@@ -107,3 +107,25 @@ def test_scripts_are_plain_text_with_shebangs() -> None:
     ):
         first = (HERE / name).read_text().splitlines()[0]
         assert first == f"#!{shell}", name
+
+
+def test_store_layout_ships_the_launcher_next_to_the_binary() -> None:
+    binary = CONTAINERFILE.split("AS binary", 1)[1].split("FROM ", 1)[0]
+    assert "COPY entrypoint.sh /firecrawl-local-entrypoint" in binary
+    assert "COPY healthcheck.sh /firecrawl-local-healthcheck" in binary
+    runtime = CONTAINERFILE.split("AS runtime", 1)[1]
+    # The entrypoint runs the firecrawl-local in its own folder.
+    assert "/usr/local/bin/firecrawl-local\n" in runtime
+    assert "/usr/local/bin/firecrawl-local-entrypoint\n" in runtime
+    build = (HERE / "build.sh").read_text()
+    for name in ("firecrawl-local", "firecrawl-local-entrypoint", "firecrawl-local-healthcheck"):
+        assert name in build
+
+
+def test_every_documented_route_starts_the_entrypoint() -> None:
+    # The binary alone runs with the cloud hand-off on: the README never offers it
+    # as a server argv.
+    assert "{bin}/firecrawl-local-entrypoint --port {port}" in README
+    for line in README.splitlines():
+        if line.lstrip().startswith(("{bin}/firecrawl-local ", '"{bin}/firecrawl-local"')):
+            raise AssertionError(f"README starts the binary directly: {line}")

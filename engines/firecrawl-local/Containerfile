@@ -5,8 +5,10 @@
 #
 # Stages:
 #   builder  compiles the pinned crate with cargo --locked
-#   binary   only the binary and its hash, for `--target binary --output <dir>`
-#            (podman or BuildKit; build.sh copies it out of the image instead)
+#   binary   the store layout: the binary, its hash, the entrypoint (the only
+#            supported launcher) and the health check, for
+#            `--target binary --output <dir>` (podman or BuildKit; build.sh copies
+#            the same files out of the runtime image instead)
 #   runtime  (default) slim image: cloud hand-off off, no browser, loopback only
 #
 # Build:  bash engines/firecrawl-local/build.sh   (podman, or docker with FW_ENGINE=docker)
@@ -44,6 +46,8 @@ RUN echo "${CRATE_SHA256}  firecrawl-local-0.1.1.crate" | sha256sum -c - \
 
 FROM scratch AS binary
 COPY --from=builder /out/bin/firecrawl-local /out/bin/firecrawl-local.sha256 /
+COPY entrypoint.sh /firecrawl-local-entrypoint
+COPY healthcheck.sh /firecrawl-local-healthcheck
 
 FROM ${RUNTIME_IMAGE} AS runtime
 

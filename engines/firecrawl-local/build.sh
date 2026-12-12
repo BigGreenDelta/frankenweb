@@ -6,7 +6,9 @@
 #   FW_ENGINE=docker bash engines/firecrawl-local/build.sh
 #   FW_IMAGE=localhost/fw-firecrawl-local:test bash engines/firecrawl-local/build.sh
 #
-# The binary and its .sha256 also land in $FW_BINARY_OUT (default: a temp folder).
+# The store layout lands in $FW_BINARY_OUT (default: a temp folder): the binary, its
+# .sha256, firecrawl-local-entrypoint (the only supported launcher) and
+# firecrawl-local-healthcheck.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -25,9 +27,11 @@ start=$(date +%s)
 "$engine" build "${opts[@]}" -t "$tag" -f "$here/Containerfile" "$here"
 end=$(date +%s)
 
-# Copy the binary out of the image; works with podman and with any docker builder.
+# Copy the store layout out of the image; works with podman and any docker builder.
 cid=$("$engine" create "$tag")
-"$engine" cp "$cid:/usr/local/bin/firecrawl-local" "$out/firecrawl-local" >/dev/null
+for name in firecrawl-local firecrawl-local-entrypoint firecrawl-local-healthcheck; do
+  "$engine" cp "$cid:/usr/local/bin/$name" "$out/$name" >/dev/null
+done
 "$engine" rm "$cid" >/dev/null
 (cd "$out" && sha256sum firecrawl-local > firecrawl-local.sha256)
 
@@ -37,4 +41,4 @@ echo "build seconds:  $((end - start))"
 echo "image bytes:    $size ($((size / 1000000)) MB)"
 echo "binary bytes:   $(stat -c %s "$out/firecrawl-local")"
 echo "binary sha256:  $(cut -d' ' -f1 "$out/firecrawl-local.sha256")"
-echo "binary at:      $out/firecrawl-local"
+echo "store layout:   $out"

@@ -13,9 +13,9 @@ binary over HTTP only.
 | File | What it does |
 |---|---|
 | `Containerfile` | Three stages: `builder`, `binary`, `runtime` (the default). |
-| `entrypoint.sh` | Refuses a `FIRECRAWL_API_KEY`, builds an allowlisted environment, starts `serve` on 127.0.0.1. |
+| `entrypoint.sh` | The only supported launcher. Refuses a `FIRECRAWL_API_KEY`, gives the binary a fixed environment with the cloud off, starts `serve` on 127.0.0.1. |
 | `healthcheck.sh` | Healthy only when `/health` is Firecrawl Local and `OPTIONS /v2/search` answers `501 CLOUD_ONLY`. |
-| `build.sh` | Builds the image, copies the binary out, prints build time, image size and binary sha256. |
+| `build.sh` | Builds the image, copies the store layout out (binary, entrypoint, health check), prints build time, image size and binary sha256. |
 
 The Containerfile uses no BuildKit-only syntax (`ADD --checksum`, `COPY --chmod`,
 `RUN --mount`), so podman, buildah and the legacy docker builder all build it.
@@ -64,24 +64,43 @@ the crate, and `firecrawl-local --browser never serve --help`:
   `search|search-only` passes search on; `auto|on|...` (and unset) falls back to
   the cloud. An unknown value counts as off.
 
-So the argv for the plan's `engines.toml` entry is:
+**No argv flag turns the cloud off.** `serve` has no such flag, and with
+`FIRECRAWL_CLOUD` unset the binary falls back to the cloud. So the binary is
+never started directly, on any route: the entrypoint is the server argv.
 
 ```
-{bin}/firecrawl-local --browser never serve --host 127.0.0.1 --port {port}
+{bin}/firecrawl-local-entrypoint --port {port}
 ```
+
+The entrypoint then runs `{bin}/firecrawl-local --browser never serve --host 127.0.0.1 --port {port}`
+with the fixed environment below.
 
 ## What the entrypoint enforces
 
 - `FIRECRAWL_API_KEY` present, even empty: exit 64, nothing starts.
-- The binary gets only `PATH`, `HOME`, `TMPDIR`, `LANG`, `SSL_CERT_FILE`, and
-  forced `FIRECRAWL_CLOUD=off`, `FIRECRAWL_LOCAL_BROWSER=never`,
-  `FIRECRAWL_LOCAL_HOME=$HOME/.firecrawl-local`,
-  `FIRECRAWL_CLI_CREDENTIALS=$HOME/.firecrawl-local/no-login.json` (no saved
-  login). A caller's `FIRECRAWL_CLOUD=auto`, API URL, token and proxy variables
-  never reach it.
-- Listens on `127.0.0.1:$FIRECRAWL_LOCAL_PORT` (default 3002). The image has no
-  `EXPOSE`. The only accepted argument is `--allow-private` (used by the tests).
-- Runs as uid 10001 (`firecrawl`).
+- It runs the file `firecrawl-local` next to itself. No variable can point it at
+  another program.
+- It sets `PATH` first and calls `/usr/bin/env` by absolute path, so a caller's
+  `PATH` cannot swap in another `env`.
+- The binary gets exactly this environment, whatever the caller set:
+
+  | Variable | Value |
+  |---|---|
+  | `PATH` | `/usr/local/bin:/usr/bin:/bin` |
+  | `HOME`, `FIRECRAWL_LOCAL_HOME` | `/nonexistent/firecrawl-local` |
+  | `FIRECRAWL_CLI_CREDENTIALS` | `/nonexistent/firecrawl-local/no-login.json` |
+  | `FIRECRAWL_CLOUD` | `off` |
+  | `FIRECRAWL_LOCAL_BROWSER` | `never` |
+  | `TMPDIR`, `LANG`, `SSL_CERT_FILE` | `/tmp`, `C.UTF-8`, `/etc/ssl/certs/ca-certificates.crt` |
+
+  The home path does not exist: no saved login can be read and no install ID
+  can be written. A caller's cloud mode, API URL, token, proxies, `HOME` and
+  `LD_PRELOAD` never reach the binary.
+- It listens on `127.0.0.1`. The port is `--port <N>`, else
+  `FIRECRAWL_LOCAL_PORT`, else 3002. The image has no `EXPOSE`.
+- The only other accepted argument is `--allow-private` (used by the tests).
+  Anything else: exit 64.
+- In the image it runs as uid 10001 (`firecrawl`).
 
 ## Health check
 
@@ -100,11 +119,14 @@ The image declares it as `HEALTHCHECK`. Podman keeps that only with
 The plan's run mode is `server`: the core supervises the binary on a loopback
 port it picks. Two ways to get there:
 
-- **Binary into the store.** `build.sh` copies `firecrawl-local` out of the image
-  and writes its `.sha256`. With podman or BuildKit,
-  `--target binary --output type=local,dest=<dir>` does the same from the cache. Record that hash as
-  `binary_sha256` in the lock. The core then starts it with the argv above and the
-  same environment rules as `entrypoint.sh`.
+- **Store layout.** `build.sh` copies `firecrawl-local`, `firecrawl-local-entrypoint`
+  and `firecrawl-local-healthcheck` out of the image into one folder. With podman
+  or BuildKit, `--target binary --output type=local,dest=<dir>` gives the same
+  folder from the cache. The core starts `{bin}/firecrawl-local-entrypoint --port {port}`
+  and checks health with `{bin}/firecrawl-local-healthcheck {port}`. Never start
+  `{bin}/firecrawl-local` directly: without the entrypoint the cloud hand-off is on.
+  The engines.toml for this needs no forced environment, because the entrypoint
+  builds it; it only needs to pass no `FIRECRAWL_API_KEY`, or the start is refused.
 - **Separate container.** Run the runtime image in the core's network namespace,
   so 127.0.0.1 is shared and nothing is published:
 
