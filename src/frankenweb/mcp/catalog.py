@@ -12,20 +12,16 @@ from ..routes.reddit import SORTS, TIMES
 type Object = dict[str, Any]
 
 
-def number(default: int, low: int, high: int | None = None) -> Object:
-    schema: Object = dict(type="integer", minimum=low, default=default)
-    if high is not None:
-        schema["maximum"] = high
-    return schema
+def number(default: int, description: str) -> Object:
+    return dict(type="integer", default=default, description=description)
 
 
-def choice(default: str, choices: tuple[str, ...]) -> Object:
-    return dict(type="string", enum=list(choices), default=default)
-
-
-TEXT = dict(type="string", minLength=1, maxLength=4096)
+# Existing arguments have type-only wire schemas. Runtime limits are applied
+# before scheduling, including when the client skips schema validation.
+TEXT = dict(type="string")
+PAGE_TEXT = dict(**TEXT, minLength=1, maxLength=4096)
 OPTIONAL = dict(anyOf=[TEXT, {"type": "null"}], default=None)
-LIST = dict(type="array", items=TEXT, minItems=1, maxItems=100)
+LIST = dict(type="array", items=TEXT)
 NAMES = dict(anyOf=[LIST, {"type": "null"}], default=None)
 FLAG = dict(type="boolean", default=False)
 READ = dict(
@@ -33,13 +29,14 @@ READ = dict(
     fresh=FLAG,
     max_chars=dict(type="integer", minimum=1, maximum=PAGE_MAX),
     fields=dict(type="array", items={"enum": list(FIELD_CHOICES)}, minItems=1, maxItems=32),
-    sections=dict(type="array", items=TEXT, minItems=1, maxItems=32),
-    cursor=TEXT,
+    sections=dict(type="array", items=PAGE_TEXT, minItems=1, maxItems=32),
+    cursor=PAGE_TEXT,
 )
 FETCH = dict(
     remove_links=FLAG,
     dedup_mode=dict(
-        **choice("exact", ("exact", "off")),
+        **TEXT,
+        default="exact",
         description="Remove repeated Markdown paragraphs with exact, or keep them with off.",
     ),
     storage_state=dict(
@@ -50,19 +47,17 @@ GUIDE = (
     " Choose markdown to read, json for code or both as a list only if needed "
     f"(about double the tokens). Schema at {SCHEMA_URI}. "
     "Page with max_chars and cursor. Keep sections and content options unchanged. "
-    "For a batch, continue one page with crawl and its URL."
+    "For a batch, continue one page with crawl and its URL. "
+    "Use nonempty text up to 4096 characters and lists of at most 100 entries."
 )
 TOOLS: dict[str, Tool] = {}
 
 
 def register(name: str, description: str, props: Object, *required: str) -> None:
     read = "format" in props
-    schema = dict(
-        type="object",
-        properties=props,
-        additionalProperties=False,
-        required=[*required, *(["format"] if read else [])],
-    )
+    schema: Object = dict(type="object", properties=props, additionalProperties=False)
+    if required or read:
+        schema["required"] = [*required, *(["format"] if read else [])]
     TOOLS[name] = Tool(
         name=name, description=description + (GUIDE if read else ""), input_schema=schema
     )
@@ -75,11 +70,11 @@ register(
     dict(
         **READ,
         **FETCH,
-        urls=LIST,
-        concurrency=number(3, 1, 16),
-        timeout=number(15, 1),
+        urls=dict(**LIST, description="Supply 1 to 100 HTTP(S) URLs."),
+        concurrency=number(3, "Concurrent fetches are limited to 1 to 16."),
+        timeout=number(15, "Seconds per URL, at least 1."),
         wait_for=OPTIONAL,
-        wait_ms=number(0, 0, 30000),
+        wait_ms=number(0, "Wait between 0 and 30000 milliseconds."),
         ocr=dict(type="boolean", default=True),
         images=FLAG,
     ),
@@ -92,10 +87,10 @@ register(
         **READ,
         **FETCH,
         url=TEXT,
-        max_depth=number(2, 0, 10),
-        max_pages=number(25, 1),
+        max_depth=number(2, "Depth is limited to 0 to 10."),
+        max_pages=number(25, "Visit at least 1 page."),
         include_subdomains=FLAG,
-        timeout=number(120, 1),
+        timeout=number(120, "Seconds for the whole crawl, at least 1."),
     ),
     "url",
 )
@@ -109,11 +104,11 @@ register(
         time_range=OPTIONAL,
         categories=NAMES,
         engines=NAMES,
-        safesearch=number(1, 0, 2),
-        pageno=number(1, 1, 100),
-        max_results=number(10, 1, 100),
-        max_retries=number(3, 0, 10),
-        providers=NAMES,
+        safesearch=number(1, "Choose 0, 1 or 2."),
+        pageno=number(1, "Pages start at 1. The maximum page is 100."),
+        max_results=number(10, "Results are limited to 1 to 50."),
+        max_retries=number(3, "Total attempts are limited to 1 to 10."),
+        providers=dict(**NAMES, description="Use searxng. You.com is unavailable."),
         include_content=FLAG,
     ),
     "query",
@@ -124,9 +119,17 @@ register(
     dict(
         **READ,
         subreddit=OPTIONAL,
-        sort=choice("hot", SORTS),
-        time=choice("week", TIMES),
-        limit=number(25, 1, 100),
+        sort=dict(
+            **TEXT,
+            default="hot",
+            description="Unknown sort falls back to hot. Options include " + ", ".join(SORTS),
+        ),
+        time=dict(
+            **TEXT,
+            default="week",
+            description="Unknown time falls back to week. Options include " + ", ".join(TIMES),
+        ),
+        limit=number(25, "Post count is limited to 1 to 100."),
         query=OPTIONAL,
         author=OPTIONAL,
     ),
@@ -137,9 +140,9 @@ register(
     dict(
         **READ,
         post=TEXT,
-        comment_limit=number(200, 0, 25000),
-        max_depth=number(6, 0, 50),
-        max_comment_chars=number(1500, 1, 20000),
+        comment_limit=number(200, "Request up to 25000 comments."),
+        max_depth=number(6, "Expand replies to a depth of at most 50."),
+        max_comment_chars=number(1500, "Allow 1 to 20000 characters per comment."),
     ),
     "post",
 )
@@ -147,13 +150,66 @@ register("site_sessions", "Show configured session references and in-memory stat
 register(
     "aliexpress_fetch_log",
     "Summarise recent AliExpress reads by outcome.",
-    dict(days=number(7, 1, 90)),
+    dict(days=number(7, "Choose 1 to 90 days.")),
 )
 register(
     "firecrawl_local_log",
     "Summarise recent local document attempts by outcome.",
-    dict(days=number(7, 1, 90)),
+    dict(days=number(7, "Choose 1 to 90 days.")),
 )
+
+
+def apply_limits(name: str, args: Object) -> None:
+    """Normalize legacy fallbacks before deriving cache keys or creating a job."""
+    for key, value in args.items():
+        if key in READ:
+            continue
+        if isinstance(value, list) and len(value) > 100:
+            raise InputError("Too many items")
+        for item in value if isinstance(value, list) else [value]:
+            if isinstance(item, str) and len(item) > 4096:
+                raise InputError("Text argument too long")
+            if item == "" and key not in ("dedup_mode", "sort", "time", "wait_for", "time_range"):
+                raise InputError("Expected nonempty text")
+    if name in ("crawl", "crawl_site"):
+        if args["timeout"] < 1:
+            raise InputError("Expected a positive timeout")
+        if args["dedup_mode"] != "off":
+            args["dedup_mode"] = "exact"
+    if name == "crawl":
+        if not args["urls"] or not 0 <= args["wait_ms"] <= 30000:
+            raise InputError("Expected URLs and a valid page wait")
+        args["concurrency"] = min(16, max(1, args["concurrency"]))
+        args["wait_for"] = args["wait_for"] or None
+    elif name == "crawl_site":
+        if args["max_pages"] < 1:
+            raise InputError("Expected a positive page count")
+        args["max_depth"] = min(10, max(0, args["max_depth"]))
+    elif name == "reddit_thread":
+        args["comment_limit"] = min(25000, max(1, args["comment_limit"]))
+        args["max_depth"] = min(50, max(1, args["max_depth"]))
+        args["max_comment_chars"] = min(20000, max(1, args["max_comment_chars"]))
+    elif name == "reddit_posts":
+        if args["sort"] not in SORTS:
+            args["sort"] = "hot"
+        if args["time"] not in TIMES:
+            args["time"] = "week"
+        args["limit"] = min(100, max(1, args["limit"]))
+    elif name == "search":
+        if args["safesearch"] not in (0, 1, 2) or args["pageno"] > 100:
+            raise InputError("Invalid safe search level or page")
+        args["pageno"] = max(1, args["pageno"])
+        args["max_results"] = min(50, max(1, args["max_results"]))
+        args["max_retries"] = min(10, max(1, args["max_retries"]))
+        period = (args["time_range"] or "").lower()
+        args["time_range"] = period if period in ("day", "week", "month", "year") else None
+        if args["providers"] is not None:
+            names = {p.strip().lower() for p in args["providers"] if p.strip()}
+            if names != {"searxng"}:
+                raise InputError("Only SearXNG is available")
+            args["providers"] = ["searxng"]
+    elif name.endswith("_log") and not 1 <= args["days"] <= 90:
+        raise InputError("Expected 1 to 90 days")
 
 
 def arguments(name: str, supplied: Object) -> Object:
@@ -169,4 +225,6 @@ def arguments(name: str, supplied: Object) -> Object:
     ):
         raise InputError("Invalid tool arguments. Check tools/list.")
     defaults = {k: v["default"] for k, v in props.items() if "default" in v}
-    return defaults | supplied
+    args = defaults | supplied
+    apply_limits(name, args)
+    return args

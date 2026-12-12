@@ -169,6 +169,20 @@ def test_reddit_dispatch(web: TestClient, router: Core) -> None:
     assert comments["limit"] == ["531"] and comments["start_depth"] == ["9"]
 
 
+def parameter(key: str, default: Any) -> dict:
+    """Reconstruct the public parameter types from the offline signatures."""
+    strings = {"type": "array", "items": {"type": "string"}}
+    if isinstance(default, dict):
+        return strings if key == "urls" else {"type": "string"}
+    if default is None:
+        kind = strings if key in ("providers", "engines", "categories") else {"type": "string"}
+        return {"anyOf": [kind, {"type": "null"}], "default": None}
+    return {
+        "type": {bool: "boolean", int: "integer", str: "string"}[type(default)],
+        "default": default,
+    }
+
+
 def test_catalog(web: TestClient) -> None:
     expected = json.loads(Path(__file__).with_name("mcp_baseline.json").read_text())
     tools = rpc(web, "tools/list")[-1]["result"]["tools"]
@@ -185,10 +199,14 @@ def test_catalog(web: TestClient) -> None:
             assert "default" not in props["format"] and SCHEMA_URI in tool["description"]
         else:
             assert set(props) == old.keys()
-        assert set(schema.get("required", [])) == {k for k, v in old.items() if isinstance(v, dict)}
+        required = {k for k, v in old.items() if isinstance(v, dict)}
+        assert set(schema.get("required", [])) == required
+        assert ("required" in schema) == bool(required)
+        assert schema["type"] == "object" and schema["additionalProperties"] is False
         for key, value in old.items():
-            if not isinstance(value, dict):
-                assert props[key].get("default") == value
+            if key != "format":
+                actual = {k: v for k, v in props[key].items() if k not in ("title", "description")}
+                assert actual == parameter(key, value), (tool["name"], key)
     skills = rpc(web, "skills/list")[-1]["result"]["skills"]
     assert {s["frontmatter"]["name"] for s in skills} == {"login", "web"}
     for s in skills:
@@ -541,9 +559,13 @@ def test_search_from_generation(
                     format="json",
                     engines=["one", "two"],
                     pageno=2,
-                    max_retries=1,
+                    max_retries=2,
                     include_content=True,
                 )
+                first = call(client, "search", query="check attempts", max_retries=1, format="json")
+                assert json.loads(first["content"][0]["text"])["status"] == "error"
+                assert len(seen) == 1
+                seen.clear()
                 answer = call(client, "search", **args)
                 pages = json.loads(answer["content"][0]["text"])["results"]
                 assert "Loopback result" in pages[0]["markdown"]
@@ -583,6 +605,7 @@ def test_dedup_views(web: TestClient, router: Core, name: str, first: str) -> No
     assert one["from_cache"] is False
     exact = read(None)
     off = read("off")
+    assert read("unknown")["markdown"] == exact["markdown"]
     assert one["markdown"] == (exact if first == "exact" else off)["markdown"]
     assert exact["from_cache"] and off["from_cache"]
     assert exact["markdown"].count(paragraph) == 3
@@ -610,15 +633,16 @@ def test_crawl_compatibility(web: TestClient, router: Core) -> None:
         for t in rpc(web, "tools/list")[-1]["result"]["tools"]
     }
     for name in ("crawl", "crawl_site"):
-        assert tools[name]["dedup_mode"]["enum"] == ["exact", "off"]
+        assert tools[name]["dedup_mode"]["default"] == "exact"
         assert "maximum" not in tools[name]["timeout"]
         assert call(web, name, **TOOLS[name], format="json", timeout=0)["isError"]
-        assert call(web, name, **TOOLS[name], format="json", dedup_mode="none")["isError"]
+        assert call(web, name, **TOOLS[name], format="json", timeout=False)["isError"]
     assert "maximum" not in tools["crawl_site"]["max_pages"]
-    assert tools["crawl"]["wait_ms"]["maximum"] == 30000
+    assert call(web, "crawl", urls=[URL], format="json", wait_ms=-1)["isError"]
     assert call(web, "crawl", urls=[URL], format="json", wait_ms=30001)["isError"]
     for tool in ("aliexpress_fetch_log", "firecrawl_local_log"):
-        assert tools[tool]["days"]["maximum"] == 90
+        assert call(web, tool, days=0)["isError"]
+        assert not call(web, tool, days=90).get("isError")
         assert call(web, tool, days=91)["isError"]
     for mode in ("exact", "off"):
         result = call(web, "crawl", urls=[URL, URL], timeout=300, format="json", dedup_mode=mode)
@@ -629,12 +653,78 @@ def test_crawl_compatibility(web: TestClient, router: Core) -> None:
     site = call(web, "crawl_site", url=URL, timeout=900, max_pages=200, format="json")
     assert len(json.loads(site["content"][0]["text"])["results"]) == 2
     assert router.fetchers[0].opts[-1].timeout_s == 900
-    assert tools["reddit_thread"]["comment_limit"]["maximum"] == 25000
     for n in (5000, 25000):
         result = call(web, "reddit_thread", post="abcd1", comment_limit=n, format="json")
         assert json.loads(result["content"][0]["text"])["status"] == "ok"
         assert any(f"limit={n}" in url for url in router.fetchers[0].calls)
-    assert call(web, "reddit_thread", post="abcd1", comment_limit=25001, format="json")["isError"]
+    capped = call(web, "reddit_thread", post="abcd1", comment_limit=25001, format="json")
+    assert json.loads(capped["content"][0]["text"])["from_cache"]
+    assert not any("25001" in url for url in router.fetchers[0].calls)
+
+
+@pytest.mark.parametrize(
+    ("tool", "inputs", "expected"),
+    [
+        (
+            "crawl",
+            dict(wait_for="", wait_ms=30000, concurrency=17),
+            dict(wait_for=None, concurrency=16),
+        ),
+        ("crawl", dict(concurrency=0), dict(concurrency=1)),
+        ("crawl_site", dict(max_depth=11), dict(max_depth=10)),
+        (
+            "reddit_posts",
+            dict(sort="other", time="unknown", limit=110),
+            dict(sort="hot", time="week", limit=100),
+        ),
+        ("reddit_posts", dict(limit=0), dict(limit=1)),
+        (
+            "reddit_thread",
+            dict(comment_limit=0, max_depth=51, max_comment_chars=20001),
+            dict(comment_limit=1, max_depth=50, max_comment_chars=20000),
+        ),
+        (
+            "search",
+            dict(pageno=0, max_retries=0, max_results=0, time_range="bad"),
+            dict(pageno=1, max_retries=1, max_results=1, time_range=None),
+        ),
+        (
+            "search",
+            dict(
+                max_retries=11,
+                max_results=100,
+                providers=[" SearXNG ", "searxng"],
+                time_range="DAY",
+            ),
+            dict(max_retries=10, max_results=50, providers=["searxng"], time_range="day"),
+        ),
+    ],
+)
+def test_runtime_limits(tool: str, inputs: dict, expected: dict) -> None:
+    from frankenweb.mcp.catalog import arguments
+
+    result = arguments(tool, {**TOOLS[tool], "format": "json", **inputs})
+    assert {key: result[key] for key in expected} == expected
+
+
+def test_runtime_rejections(web: TestClient, router: Core) -> None:
+    for tool, overrides in (
+        ("crawl", dict(urls=[])),
+        ("crawl", dict(urls=[URL] * 101)),
+        ("crawl", dict(urls=[URL + "s" * 4096])),
+        ("crawl", dict(storage_state="")),
+        ("crawl", dict(wait_ms=1.0)),
+        ("crawl_site", dict(max_pages=0)),
+        ("search", dict(categories=["test"] * 101)),
+        ("search", dict(safesearch=3)),
+        ("search", dict(pageno=101)),
+        ("search", dict(providers=[])),
+        ("search", dict(providers=["other"])),
+        ("search", dict(providers=["youcom", "searxng"])),
+        ("reddit_posts", dict(author="s" * 4097)),
+    ):
+        assert call(web, tool, format="json", **(TOOLS[tool] | overrides))["isError"]
+    assert not router.fetchers[0].calls and not router.slots["index"].engine.calls
 
 
 def test_sdk_context_strips_authorization(web: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

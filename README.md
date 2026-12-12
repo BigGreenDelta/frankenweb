@@ -73,6 +73,23 @@ and code. Use `off` to keep every paragraph. Both views use the same
 cached page. Keep the mode unchanged when following a cursor. A batch
 preserves repeated URLs. Site traversal visits each URL once.
 
+The catalog retains the existing argument types and defaults. The server
+applies limits before it schedules a job. Use nonempty text up to 4096
+characters, at most 100 URLs or filter entries, and these runtime limits.
+
+- Crawl timeouts and page counts must be positive. Page waits must be
+  0 to 30000 ms. Concurrency is clamped to 1 to 16 and site depth to 0 to 10.
+  Unrecognized deduplication modes use `exact`.
+- Search clamps the requested result count to 1 to 50. It can return fewer
+  when results are scarce.
+  `max_retries` counts total attempts, clamped to 1 to 10. Page numbers
+  below 1 use the first page. Values above 100 and safe search levels
+  outside 0 to 2 are rejected.
+- Reddit listings use 1 to 100 posts and fall back to `hot` and `week`
+  for unknown sort or time values. Thread requests use 1 to 25000 comments,
+  depth 1 to 50 and 1 to 20000 characters per comment.
+- Both log windows must be 1 to 90 days.
+
 Clients supporting the Tasks extension on protocol 2026-07-28 can poll or
 cancel site crawls and large batches. Tasks expire after two hours or on
 Core restart. Private results require a current session. Older clients use

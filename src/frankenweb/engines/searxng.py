@@ -78,7 +78,8 @@ class Remote:
             "time_range": q.time_range,
         }
         data = urlencode({k: v for k, v in params.items() if v})
-        for retry in range(q.max_retries + 1):
+        attempts = max(1, q.max_retries)
+        for retry in range(attempts):
             try:
                 rows = await asyncio.to_thread(self.request, data)
                 return [
@@ -94,7 +95,7 @@ class Remote:
                     if isinstance(row, dict) and isinstance(row.get("url"), str)
                 ]
             except OSError, http.client.HTTPException:
-                if retry >= q.max_retries:
+                if retry + 1 == attempts:
                     raise
                 await asyncio.sleep(min(2, 0.2 * 2**retry))
         return []
