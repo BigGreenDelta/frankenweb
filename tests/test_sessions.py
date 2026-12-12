@@ -177,6 +177,21 @@ def test_a_session_without_a_live_login_is_expired():
     assert got2 is not None and got2.state == "expired"
 
 
+def test_login_expires_during_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    reader = Reader(json.dumps(state(expires=101)).encode())
+    sessions = store(reader)
+    url = "https://www.aliexpress.com/"
+    monkeypatch.setattr(time, "time", lambda: 100)
+    first = asyncio.run(sessions.get("aliexpress"))
+    assert first and sessions.cookies_for(first, url)
+    monkeypatch.setattr(time, "time", lambda: 101)
+    assert sessions.cookies_for(first, url) is None
+    again = asyncio.run(sessions.get("aliexpress"))
+    assert again and again.state == "expired"
+    assert [c["name"] for c in again.cookies] == ["xman_t"]
+    assert len(reader.reads) == 1
+
+
 def test_logged_in_counts_the_main_domain_only():
     s = store(Reader(b""))
     on_us = [{"name": "_hvn_login", "value": "1", "domain": ".aliexpress.us", "expires": -1}]
@@ -201,7 +216,11 @@ def test_logged_in_counts_the_main_domain_only():
 )
 def test_cookies_go_only_to_the_sites_own_hosts(url, sent):
     s = store(Reader(b""))
-    sess = Session("aliexpress", "logged_in", [{"name": "a", "value": CANARY}])
+    sess = Session(
+        "aliexpress",
+        "logged_in",
+        [{"name": "_hvn_login", "domain": ".aliexpress.com", "value": CANARY}],
+    )
     assert (s.cookies_for(sess, url) is not None) is sent
 
 

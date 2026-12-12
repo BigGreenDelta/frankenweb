@@ -3,6 +3,7 @@
 import time
 from typing import Any
 
+from ..sessions.sites import live_cookies
 from .base import Cookies, EngineContext, EngineReply, FetchOpts, Health, ReplyStatus
 
 
@@ -89,7 +90,7 @@ def cookie_jar(cookies: Cookies) -> Any:
     from curl_cffi.requests import Cookies as Jar
 
     jar = Jar()
-    for c in cookies:
+    for c in live_cookies(cookies):
         name, value = c.get("name"), c.get("value")
         if isinstance(name, str) and isinstance(value, str) and name:
             jar.set(

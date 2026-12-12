@@ -63,3 +63,20 @@ def test_cookies_stay_on_their_host_across_a_redirect():
         for s in (mine, other):
             s.shutdown()
             s.server_close()
+
+
+def test_http_drops_expired_cookies_but_keeps_session_cookies() -> None:
+    seen: list[str] = []
+    listener = server(seen)
+    try:
+        engine = HttpEngine(EngineContext("http", "0.5.1"))
+        jar = [
+            {"name": name, "value": VALUE, "domain": "localhost", "expires": expires}
+            for name, expires in (("old", 1), ("live", -1))
+        ]
+        url = f"http://localhost:{listener.server_port}/"
+        assert asyncio.run(engine.fetch(url, FetchOpts(cookies=jar))).status == "ok"
+        assert seen == [f"live={VALUE}"]
+    finally:
+        listener.shutdown()
+        listener.server_close()

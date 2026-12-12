@@ -70,7 +70,7 @@ from .engines.base import (
 from .envelope.types import CostClass, Status
 from .hosts import canonical_host
 from .paths import Paths
-from .sessions.sites import SITES
+from .sessions.sites import SITES, live_cookies
 
 SCHEMA = 1
 STEP_NAMES = ("http", "browser", "stealth", "vpn", "docs", "paid")
@@ -874,7 +874,6 @@ class Runner:
         eng = slot.engine
         # A session's cookies go to engines on this machine only, never to a paid,
         # metered or remote engine (they would leave with the request).
-        jar = cookies if cookies and slot.cost not in REMOTE_COSTS else None
         if step.name == "docs" and isinstance(eng, DocParser):
             if doc_bytes is None or doc_bytes.raw is None:  # run() checks before the call
                 raise RuntimeError("the docs step ran without document bytes")
@@ -882,16 +881,16 @@ class Runner:
             return await eng.parse(
                 doc_bytes.raw, doc_bytes.content_type, doc_bytes.final_url, parse_opts
             )
+        await self._pace(slot, url)
+        jar = live_cookies(cookies) or None if cookies and slot.cost not in REMOTE_COSTS else None
         if step.name in RENDERED_STEPS and isinstance(eng, BrowserProvider):
             browser_opts = BrowserOpts(timeout_s=timeout_s, proxy=proxy, wait=wait, cookies=jar)
-            await self._pace(slot, url)
             return await eng.run_page(url, browser_opts)
         if isinstance(eng, Fetcher):
             want = frozenset({"raw"}) if step.name == "docs" else frozenset({"html"})
             fetch_opts = FetchOpts(
                 timeout_s=timeout_s, proxy=proxy, wait=wait, want=want, cookies=jar
             )
-            await self._pace(slot, url)
             return await eng.fetch(url, fetch_opts)
         raise TypeError(f"{type(eng).__name__} cannot play the {step.name} step")
 
@@ -916,15 +915,17 @@ class Runner:
             if slot is None or slot.cost in PAID_COSTS or not isinstance(slot.engine, Fetcher):
                 continue
             started = time.monotonic()
-            fetch_opts = FetchOpts(
-                timeout_s=timeout_s,
-                proxy=proxy,
-                wait=wait,
-                want=frozenset({"raw"}),
-                cookies=cookies if cookies and slot.cost not in REMOTE_COSTS else None,
-            )
             try:
                 await self._pace(slot, url)
+                fetch_opts = FetchOpts(
+                    timeout_s=timeout_s,
+                    proxy=proxy,
+                    wait=wait,
+                    want=frozenset({"raw"}),
+                    cookies=live_cookies(cookies) or None
+                    if cookies and slot.cost not in REMOTE_COSTS
+                    else None,
+                )
                 reply = await slot.engine.fetch(url, fetch_opts)
             except asyncio.CancelledError:
                 raise

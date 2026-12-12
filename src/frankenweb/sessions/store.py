@@ -25,7 +25,15 @@ from urllib.parse import urlsplit
 
 from ..engines.base import Cookies
 from ..secrets import TokenHolder
-from .sites import SITES, SiteSpec, StorageStateError, describe, has_login_cookie, site_cookies
+from .sites import (
+    SITES,
+    SiteSpec,
+    StorageStateError,
+    describe,
+    has_login_cookie,
+    live_cookies,
+    site_cookies,
+)
 
 # logged_in: the session carries a login for the site. expired: it is configured,
 # but its login cookies ran out or sit on another domain.
@@ -181,7 +189,12 @@ class OpSessionStore:
             if got is None:
                 return None
             if self.clock() - got[0] < self.keep_s:
-                return got[1]
+                session = got[1]
+                live = live_cookies(session.cookies)
+                if len(live) != len(session.cookies):
+                    session = self._session(self.refs[name], live)
+                    self._kept[name] = (got[0], session)
+                return session
             del self._kept[name]
             self._unwatch(name)
         return None
@@ -232,7 +245,10 @@ class OpSessionStore:
             cookies = site_cookies(state, entry.spec)
         except StorageStateError as exc:
             raise SessionError(f"session {entry.name}: {exc}") from None
-        if not entry.spec.login_cookies or has_login_cookie(cookies, entry.spec):
+        return self._session(entry, live_cookies(cookies))
+
+    def _session(self, entry: SessionRef, cookies: Cookies) -> Session:
+        if cookies and (not entry.spec.login_cookies or has_login_cookie(cookies, entry.spec)):
             return Session(entry.name, "logged_in", cookies)
         return Session(entry.name, "expired", cookies, f"no live {entry.spec.title} login cookie")
 
@@ -240,7 +256,9 @@ class OpSessionStore:
         entry = self.refs.get(name)
         if entry is None:
             return False
-        return has_login_cookie(cookies, entry.spec)
+        return bool(live_cookies(cookies)) and (
+            not entry.spec.login_cookies or has_login_cookie(cookies, entry.spec)
+        )
 
     def cookies_for(self, session: Session, url: str) -> Cookies | None:
         entry = self.refs.get(session.name)
@@ -250,7 +268,10 @@ class OpSessionStore:
             host = urlsplit(url).hostname or ""
         except ValueError:
             return None
-        return list(session.cookies) if host and entry.spec.covers(host) else None
+        if not host or not entry.spec.covers(host) or session.state != "logged_in":
+            return None
+        live = live_cookies(session.cookies)
+        return live if self.logged_in(session.name, live) else None
 
     def status(self) -> list[dict[str, object]]:
         """Non-secret: every configured session, its reference and what memory holds

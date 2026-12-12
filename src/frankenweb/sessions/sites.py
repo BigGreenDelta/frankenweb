@@ -7,6 +7,7 @@ storage and every other domain are dropped on the way in, so a session can never
 reach another site. Errors name what was wrong, never a value.
 """
 
+import math
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -101,7 +102,11 @@ def site_cookies(state: Any, spec: SiteSpec) -> list[dict[str, Any]]:
         cookie: dict[str, Any] = {k: raw[k] for k in _COOKIE_KEYS if k in raw}
         cookie.setdefault("path", "/")
         expires = cookie.get("expires", -1)
-        if not isinstance(expires, int | float) or isinstance(expires, bool):
+        if (
+            type(expires) not in (int, float)
+            or not math.isfinite(expires)
+            or (expires < 0 and expires != -1)
+        ):
             raise StorageStateError(f"cookie {index} has a bad expiry")
         cookie["expires"] = expires
         if raw.get("sameSite") in _SAME_SITE:
@@ -110,6 +115,12 @@ def site_cookies(state: Any, spec: SiteSpec) -> list[dict[str, Any]]:
     if not out:
         raise StorageStateError(f"no {spec.title} cookies in this storage_state")
     return out
+
+
+def live_cookies(cookies: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Playwright uses -1 for a browser session. All other expiries are Unix times."""
+    now = time.time()
+    return [c for c in cookies if c.get("expires", -1) == -1 or c["expires"] > now]
 
 
 def _on_domain(cookie: dict[str, Any], domain: str) -> bool:
@@ -146,7 +157,7 @@ def has_login_cookie(
     domain = None if any_domain else spec.login_domain
     for cookie in _login_cookies(cookies, spec, domain):
         expires = cookie.get("expires", -1)
-        if expires is None or expires < 0 or expires > now:
+        if expires == -1 or expires > now:
             return True
     return False
 
