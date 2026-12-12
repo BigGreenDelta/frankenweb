@@ -47,11 +47,10 @@ class Cursor:
 
     Stateless: it names the cache entry, the entry's cached_at and an offset, and
     the reader looks the entry up again. No secret key: a checksum catches a
-    damaged cursor, and a forged one can only read another part of the same
-    single-user cache.
+    damaged cursor, but the caller must authorize its key before cache access.
     """
 
-    entry: str  # cache entry key: an opaque digest, never a URL, session name or cookie
+    entry: str  # Hit.ref: key plus version, never a URL, session name or cookie
     cached_at: str  # ISO time of the entry, so a refetched entry invalidates the cursor
     offset: int  # characters of the (section-filtered) body already returned
     sections: str = ""  # digest of the sections filter the offset counts in; "" for none

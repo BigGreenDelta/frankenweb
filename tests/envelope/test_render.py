@@ -28,7 +28,7 @@ from frankenweb.envelope.types import (
 )
 from frankenweb.stats import tokens_est
 
-ENTRY = "k:0123abcd"
+ENTRY = "a" * 64 + "." + "b" * 16
 CACHED = "2026-12-12T09:00:00Z"
 PARTS = [f"## Part {i}\n\n" + f"Words of part {i}. " * 12 + "\n" for i in range(6)]
 BODY = "# Guide\n\nIntro text.\n\n" + "\n".join(PARTS) + "\n```py\n# not a heading\n\nx = 1\n```\n"
@@ -407,12 +407,17 @@ def test_format_is_required_and_checked(value):
 
 def test_format_choices():
     assert r.parse_format("json") == ("json",)
-    assert r.parse_format(["json", "markdown", "json"]) == ("markdown", "json")
+    assert r.parse_format(["json", "markdown"]) == ("markdown", "json")
 
 
 @pytest.mark.parametrize(
     ("body", "msg"),
     [
+        ({"format": ["json"]}, "format"),
+        ({"format": ["json", "json"]}, "format"),
+        ({"format": ["json", "markdown", "json"]}, "format"),
+        ({"max_chars": r.PAGE_MAX + 1}, "max_chars"),
+        ({"fields": ["x" * 100_000]}, "at most 200"),
         ({"max_chars": 0}, "max_chars"),
         ({"max_chars": True}, "max_chars"),
         ({"max_chars": "10"}, "max_chars"),
@@ -449,3 +454,24 @@ def test_good_options():
     assert got == r.RenderOpts(("markdown",), 1, None, ("meta", "blocks.links"), ("A", "B"))
     assert r.parse_options({"format": "json", "sections": ["x" * 200]}).sections
     assert len(r.parse_options({"format": "json", "fields": ["meta"] * 32}).fields or ()) == 1
+
+
+def test_versioned_cursor_rejects_replacement_in_same_second():
+    cur = r.render(envelope(), opts(max_chars=2), ENTRY).next_cursor
+    assert cur
+    decoded = cursor_mod.decode(cur)
+    cursor_mod.authorize(decoded, "a" * 64)
+    with pytest.raises(cursor_mod.CursorExpired):
+        cursor_mod.authorize(decoded, "d" * 64)
+    with pytest.raises(cursor_mod.CursorExpired):
+        r.render(envelope(markdown="replacement"), opts(cursor=cur), "a" * 64 + "." + "c" * 16)
+
+
+def test_warning_and_numbers_are_bounded():
+    env = envelope(markdown=("# " + "x" * 10000 + "\n") * 40)
+    out = r.render(env, opts(sections=["missing"]))
+    assert len(out.warnings[-1]) <= r.WARNING_MAX
+    env.cost.credits = float("inf")
+    for fmt in ("json", "markdown"):
+        with pytest.raises(ValueError):
+            r.render(env, opts(format=fmt))

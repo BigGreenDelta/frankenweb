@@ -211,6 +211,10 @@ def test_from_json_round_trips_through_json_text():
 @pytest.mark.parametrize(
     ("change", "msg"),
     [
+        ({"schema_version": 2}, "schema_version"),
+        ({"blocks": [{"type": []}]}, "not one of"),
+        ({"cost": {"credits": float("inf")}}, "finite"),
+        ({"cost": {"wall_s": float("nan")}}, "finite"),
         ({"extra": 1}, "unknown keys"),
         ({"chars": "3"}, "envelope.chars: str is not int"),
         ({"truncated": 1}, "is not bool"),
@@ -226,7 +230,9 @@ def test_from_json_round_trips_through_json_text():
     ],
 )
 def test_from_json_is_strict(change, msg):
-    from frankenweb.envelope.render import from_json
+    from frankenweb.envelope.render import from_json, restore_cursor
 
+    with pytest.raises(c.CursorExpired):
+        restore_cursor(to_json(full_envelope()) | change)
     with pytest.raises(ValueError, match=msg):
         from_json(to_json(full_envelope()) | change)

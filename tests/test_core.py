@@ -715,13 +715,21 @@ def test_render_options_reach_the_answer(paths):
 
 @pytest.mark.parametrize(
     "extra",
-    [{"fields": ["nope"]}, {"sections": []}, {"max_chars": 0}, {"cursor": "fw1.x.y"}],
+    [
+        {"fields": ["nope"]},
+        {"sections": []},
+        {"max_chars": 0},
+        {"cursor": "fw1.x.y"},
+        {"cursor": "fw1.\ud800.x"},
+        {"sections": ["\ud800"]},
+        {"fields": ["\ud800"]},
+    ],
 )
 def test_bad_render_options_are_input_errors_with_a_row(paths, extra):
     ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=PAGE))
     c, rec = _core(paths, ok)
     r = TestClient(core.make_app(c, admin=False)).post(
-        "/v0/fetch", json={"url": "https://x.test/p", "format": "json", **extra}
+        "/v0/fetch", content=json.dumps({"url": "https://x.test/p", "format": "json", **extra})
     )
     rec.close()
     assert r.status_code == 422 and ok.calls == 0

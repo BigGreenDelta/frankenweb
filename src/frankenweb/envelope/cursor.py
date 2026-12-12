@@ -4,8 +4,8 @@
 
 The checksum (12 hex digits of SHA-256 over the payload) catches a cursor that was
 cut or mistyped; it is not a signature. No key: a per-process key would void every
-cursor on a core restart, and a stored one would be a secret on disk. A forged
-cursor can only point into the same single-user cache.
+cursor on a core restart, and a stored one would be a secret on disk. Call
+authorize before cache access, using a key derived from the request.
 
 Two kinds of failure, both explicit, never a silent refetch:
 
@@ -71,7 +71,12 @@ def decode(text: str) -> Cursor:
     if not isinstance(text, str) or len(text) > MAX_LEN:
         raise bad
     parts = text.split(".")
-    if len(parts) != 3 or parts[0] != PREFIX or _sum(parts[1]) != parts[2]:
+    if (
+        len(parts) != 3
+        or parts[0] != PREFIX
+        or not re.fullmatch(r"[A-Za-z0-9_-]+", parts[1])
+        or _sum(parts[1]) != parts[2]
+    ):
         raise bad
     try:
         raw = base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4))
@@ -82,13 +87,26 @@ def decode(text: str) -> Cursor:
         isinstance(entry, str)
         and ENTRY.fullmatch(entry)
         and isinstance(cached_at, str)
+        and cached_at.isascii()
         and isinstance(offset, int)
         and not isinstance(offset, bool)
         and offset >= 0
         and isinstance(sections, str)
+        and sections.isascii()
     ):
         raise bad
     return Cursor(entry, cached_at, offset, sections)
+
+
+def authorize(c: Cursor, request_key: str) -> None:
+    """Before Cache.entry(c.entry, c.cached_at), check the independently derived key.
+
+    Include the eligible session, route variant, OCR and wait options in request_key.
+    Only the cache can validate the version. Pass the returned Hit.ref to render.
+    """
+    key, _, version = c.entry.partition(".")
+    if key != request_key or not re.fullmatch(r"[0-9a-f]{16}", version):
+        raise CursorExpired("the cached result it pages through is gone")
 
 
 def check(c: Cursor, entry: str | None, cached_at: str | None, sections: str) -> None:

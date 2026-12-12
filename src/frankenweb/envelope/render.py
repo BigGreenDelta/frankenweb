@@ -1,7 +1,7 @@
 """Rendering an Envelope for the caller (plan 8.3): Envelope in, text blocks out.
 
 Rendering happens after the cache and never refetches. The cache (S2.3) stores the
-Envelope and calls render() for every answer, with the cache entry key, so another
+Envelope and calls render() for every answer, with the versioned Hit.ref, so another
 format, other fields or sections, or the next page all come from the stored
 result. render() never changes the Envelope it is given.
 
@@ -9,7 +9,8 @@ Request options (parse_options), all checked strictly:
 
 - format, required: "markdown", "json", or ["markdown", "json"]. Both give two text
   blocks, the Markdown first.
-- max_chars: page size of the Markdown body. The page ends at a block boundary
+- max_chars: 1 to 20,000,000 characters of the Markdown body only. Use fields
+  to exclude blocks. The page ends at a block boundary
   (sections.cut); truncated says more is left, next_cursor points at it.
 - cursor: a next_cursor from an earlier answer: the next page of the same result.
 - fields: which parts come back: "meta", "body", "blocks", or "blocks.<type>".
@@ -30,6 +31,7 @@ tables. Front matter values are JSON, which YAML reads as it is.
 
 import dataclasses
 import json
+import math
 import types
 import typing
 from collections.abc import Mapping
@@ -39,7 +41,7 @@ from typing import Any, Literal
 from ..stats import tokens_est
 from . import cursor as cursor_mod
 from . import sections as sections_mod
-from .types import BLOCK_TYPES, Cost, Cursor, Envelope
+from .types import BLOCK_TYPES, ENVELOPE_SCHEMA_VERSION, Cost, Cursor, Envelope
 
 type Format = Literal["markdown", "json"]
 FORMATS: tuple[Format, ...] = ("markdown", "json")
@@ -66,7 +68,9 @@ FRONT_MATTER = (
 )
 OPTION_KEYS = ("format", "max_chars", "cursor", "fields", "sections")
 LIST_MAX = 32  # entries in fields or sections
-NAME_MAX = 200  # characters in one sections entry
+NAME_MAX = 200
+PAGE_MAX = 20_000_000
+WARNING_MAX = 1024
 
 
 class InputError(ValueError):
@@ -100,10 +104,13 @@ class Rendered:
 def parse_format(value: Any) -> tuple[Format, ...]:
     """Required: "markdown", "json", or both as a list. No default. Both: Markdown first."""
     choices = 'format is required: "markdown", "json", or ["markdown", "json"]'
-    items = [value] if isinstance(value, str) else value
-    if not isinstance(items, list) or not items or any(i not in FORMATS for i in items):
-        raise InputError(choices)
-    return tuple(f for f in FORMATS if f in items)
+    if value == "markdown":
+        return ("markdown",)
+    if value == "json":
+        return ("json",)
+    if value in (["markdown", "json"], ["json", "markdown"]):
+        return FORMATS
+    raise InputError(choices)
 
 
 def _str_list(value: Any, name: str) -> tuple[str, ...]:
@@ -111,9 +118,18 @@ def _str_list(value: Any, name: str) -> tuple[str, ...]:
         not isinstance(value, list)
         or not value
         or len(value) > LIST_MAX
-        or not all(isinstance(v, str) and v.strip() for v in value)
+        or not all(isinstance(v, str) and v for v in value)
     ):
         raise InputError(f"{name} must be a list of 1 to {LIST_MAX} non-empty strings")
+    for item in value:
+        if len(item) > NAME_MAX:
+            raise InputError(f"a {name} entry is at most {NAME_MAX} characters")
+        if not item.strip():
+            raise InputError(f"{name} must be non-empty")
+        try:
+            item.encode()
+        except UnicodeEncodeError:
+            raise InputError(f"{name} must contain valid Unicode") from None
     return tuple(dict.fromkeys(value))
 
 
@@ -123,9 +139,11 @@ def parse_options(body: Mapping[str, Any]) -> RenderOpts:
     formats = parse_format(body.get("format"))
     max_chars = body.get("max_chars")
     if max_chars is not None and (
-        not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars < 1
+        not isinstance(max_chars, int)
+        or isinstance(max_chars, bool)
+        or not 1 <= max_chars <= PAGE_MAX
     ):
-        raise InputError("max_chars must be a positive integer")
+        raise InputError(f"max_chars must be an integer from 1 to {PAGE_MAX}")
     cursor = body.get("cursor")
     if cursor is not None:
         if not isinstance(cursor, str) or not cursor:
@@ -139,12 +157,10 @@ def parse_options(body: Mapping[str, Any]) -> RenderOpts:
         fields = _str_list(fields, "fields")
         unknown = [f for f in fields if f not in FIELD_CHOICES]
         if unknown:
-            raise InputError(f"unknown fields {unknown}; choices: {', '.join(FIELD_CHOICES)}")
+            raise InputError(f"unknown fields {unknown[0]!r}; choices: {', '.join(FIELD_CHOICES)}")
     sections = body.get("sections")
     if sections is not None:
         sections = _str_list(sections, "sections")
-        if any(len(s) > NAME_MAX for s in sections):
-            raise InputError(f"a sections entry is at most {NAME_MAX} characters")
     return RenderOpts(formats, max_chars, cursor, fields, sections)
 
 
@@ -172,7 +188,11 @@ def _value(tp: Any, raw: Any, where: str) -> Any:
         if len(members) == 1:
             return _value(members[0], raw, where)
         kinds = {_literal_type(m): m for m in members}
-        if not isinstance(raw, dict) or raw.get("type") not in kinds:
+        if (
+            not isinstance(raw, dict)
+            or not isinstance(raw.get("type"), str)
+            or raw["type"] not in kinds
+        ):
             raise ValueError(f"{where}: not one of {sorted(k for k in kinds if k)}")
         return _value(kinds[raw["type"]], raw, where)
     if origin is list:
@@ -190,8 +210,12 @@ def _value(tp: Any, raw: Any, where: str) -> Any:
     if dataclasses.is_dataclass(tp) and isinstance(tp, type):
         return _object(tp, raw, where)
     if tp is float and isinstance(raw, int | float) and not isinstance(raw, bool):
+        if isinstance(raw, float) and not math.isfinite(raw):
+            raise ValueError(f"{where}: finite number expected")
         return raw
     if tp in (str, int, bool) and type(raw) is tp:
+        if isinstance(raw, str):
+            raw.encode()
         return raw
     raise ValueError(f"{where}: {type(raw).__name__} is not {getattr(tp, '__name__', tp)}")
 
@@ -221,7 +245,20 @@ def from_json(doc: dict[str, Any]) -> Envelope:
     """The Envelope of a full JSON envelope (to_json output): the cache's way back.
     from_json(to_json(env)) == env. Keys left out take their defaults; unknown keys
     and wrong types are a ValueError."""
+    if (
+        not isinstance(doc, dict)
+        or doc.get("schema_version", ENVELOPE_SCHEMA_VERSION) != ENVELOPE_SCHEMA_VERSION
+    ):
+        raise ValueError("unsupported envelope schema_version")
     return _object(Envelope, doc, "envelope")
+
+
+def restore_cursor(doc: dict[str, Any]) -> Envelope:
+    """Decode a cursor hit. A corrupt entry expires without falling back to a fetch."""
+    try:
+        return from_json(doc)
+    except ValueError:
+        raise cursor_mod.CursorExpired("invalid cached envelope") from None
 
 
 def _keys(fields: tuple[str, ...] | None) -> tuple[set[str], set[str] | None]:
@@ -328,7 +365,7 @@ def _markdown(doc: dict[str, Any], named: set[str], body: str) -> str:
     meta = [k for k in FRONT_MATTER if k in doc and (k != "next_cursor" or doc[k])]
     parts = []
     if meta:
-        lines = [f"{k}: {json.dumps(doc[k], ensure_ascii=False)}" for k in meta]
+        lines = [f"{k}: {json.dumps(doc[k], ensure_ascii=False, allow_nan=False)}" for k in meta]
         parts.append("---\n" + "\n".join(lines) + "\n---\n")
     if "markdown" in doc:
         parts.append(doc["markdown"])
@@ -342,7 +379,7 @@ def _markdown(doc: dict[str, Any], named: set[str], body: str) -> str:
 
 
 def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendered:
-    """Render env as opts ask. entry: the cache key env was stored under (S2.3), for
+    """Render env as opts ask. entry: Hit.ref of the stored result (S2.3), for
     next_cursor; None when env was not cached, and then no cursor is given out.
 
     Raises cursor.CursorExpired when opts.cursor pages through another entry or an
@@ -354,10 +391,10 @@ def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendere
     if opts.sections:
         body, missing = sections_mod.select(full, opts.sections)
         if missing:
-            names = ", ".join(json.dumps(m, ensure_ascii=False) for m in missing)
+            names = ", ".join(json.dumps(m, ensure_ascii=False, allow_nan=False) for m in missing)
             heads = sections_mod.outline(full)
             known = "; headings: " + " | ".join(heads) if heads else "; the page has no headings"
-            warnings.append(f"no section matches {names}{known}")
+            warnings.append(f"no section matches {names}{known}"[:WARNING_MAX])
     skey = cursor_mod.sections_key(opts.sections)
     start = 0
     if opts.cursor is not None:
@@ -399,7 +436,7 @@ def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendere
             if f == "markdown":
                 out.append(_markdown(doc, named, flat_body))
             else:
-                out.append(json.dumps(doc, ensure_ascii=False))
+                out.append(json.dumps(doc, ensure_ascii=False, allow_nan=False))
         return out
 
     # tokens_est covers the texts as returned; it leaves out its own few digits.
