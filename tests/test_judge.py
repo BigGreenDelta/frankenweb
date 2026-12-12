@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -283,3 +285,29 @@ def test_ssr_roots_that_hold_content_are_not_shells(key):
     html = script_app_page(key)
     assert judge.script_app(html) is None
     assert judge.judge(page(html), "short text", html, "http", T).kind == "thin"
+
+
+TIMED = """
+import sys, time
+from frankenweb import judge
+html = sys.stdin.read()
+started = time.perf_counter()
+verdict = judge.script_app(html)
+print(f"{time.perf_counter() - started:.3f} {verdict!r}")
+"""
+
+
+@pytest.mark.parametrize("sep", ["", "\n"])
+def test_many_comments_in_a_mount_do_not_backtrack(sep):
+    """The judge runs on the event loop: 30 comments must not take minutes (2^29 splits).
+    A subprocess, because a regex holds the GIL: a thread could not time it out."""
+    comments = sep.join(["<!---->"] * 30)
+    html = app(f'<div id="app">{comments}<p>{"w" * 60}</p></div>' + JS)
+    try:
+        out = subprocess.run(
+            [sys.executable, "-c", TIMED], input=html, capture_output=True, text=True, timeout=20
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("script_app backtracked on 30 comments")
+    took, verdict = out.stdout.split(maxsplit=1)
+    assert verdict.strip() == "None" and float(took) < 0.5, out.stdout + out.stderr
