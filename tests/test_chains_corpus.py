@@ -317,3 +317,21 @@ def test_a_short_render_after_a_shell_stays_partial():
     assert browser.calls == [SHOP_URL] and res.tiers_tried[1].startswith("browser: thin")
     assert res.status == "partial" and res.step == "browser", res.tiers_tried
     assert res.warnings[-1] == "short page: no step returned more than this"
+
+
+SCRIPT_APP_PAGES = REPO / "tests" / "fixtures" / "script-app"
+
+
+def fixture_fetcher(key: str) -> FakeFetcher:
+    html = (SCRIPT_APP_PAGES / f"{key}.html").read_text()
+    return FakeFetcher(
+        "fixture-http", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=html)
+    )
+
+
+@pytest.mark.parametrize("key", ["n1", "n2", "n3", "n4", "n5", "n7", "n8"])
+def test_common_shells_stay_partial_on_the_shipped_chains(key):
+    """Empty mounts among server-rendered chrome: partial, as before PR 17, never ok."""
+    res = asyncio.run(shipped(fixture_fetcher(key)).run(SHOP_URL, 5))
+    assert res.status == "partial", res.tiers_tried
+    assert res.tiers_tried[0].startswith("http: shell (script app (empty mount ")

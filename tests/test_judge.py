@@ -250,7 +250,11 @@ TEXT = "w" * 60  # above the bare-body floor, so the other two rules decide'
         (app(f'<div id="root"><p>{TEXT}</p></div>' + JS), False),  # not empty
         (app(f'<div id="rooted"></div><p>{TEXT}</p>' + JS), False),  # not a mount id
         (app(f'<div id="root"></div><p>{TEXT}</p>' + JS), True),  # empty mount
-        (app('<div id="root"></div>' + "<p>" + "w" * 200 + "</p>" + JS), False),  # body text
+        # An empty mount is a shell whatever the text around it (N1); the body cap
+        # applies to the inline-code rule only.
+        (app('<div id="root"></div>' + "<p>" + "w" * 200 + "</p>" + JS), True),
+        (app("<p>" + "w" * 199 + "</p><script>" + "x" * 1990 + "</script>"), True),
+        (app("<p>" + "w" * 200 + "</p><script>" + "x" * 2000 + "</script>"), False),
         (app('<div id="root"></div><script type="application/ld+json">{}</script>'), False),
         # A body that shows next to nothing, whatever holds it: a spinner, an unknown id.
         (app('<div id="rooted"></div>' + JS), True),
@@ -311,3 +315,50 @@ def test_many_comments_in_a_mount_do_not_backtrack(sep):
         pytest.fail("script_app backtracked on 30 comments")
     took, verdict = out.stdout.split(maxsplit=1)
     assert verdict.strip() == "None" and float(took) < 0.5, out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("key", ["n1", "n2", "n3", "n4", "n5", "n7", "n8"])
+def test_empty_mounts_are_shells_whatever_the_chrome_around_them(key):
+    """An island root between a server-rendered header and footer, a spinner in #root,
+    Quasar's #q-app, #react-root, an Angular selector, an upper-case id."""
+    html = script_app_page(key)
+    assert (why := judge.script_app(html)) and why.startswith("script app (empty mount "), why
+    assert judge.judge(page(html), "short text", html, "http", T).kind == "shell"
+
+
+def test_a_meta_refresh_stub_with_no_script_is_not_a_script_app():
+    assert judge.script_app(script_app_page("n6")) is None
+
+
+@pytest.mark.parametrize(
+    ("html", "label"),
+    [
+        (
+            app(
+                f'<p>{TEXT}</p><section id="app"><div class="spinner"><i></i></div></section>' + JS
+            ),
+            "#app",
+        ),
+        (app(f"<p>{TEXT}</p><app-root><!-- a --></app-root>" + JS), "<app-root>"),
+        (app(f'<p>{TEXT}</p><div id="__next"></div>' + JS), "#__next"),
+        (app(f'<p>{TEXT}</p><main id="root">' + JS), "#root"),  # never closed
+        # Script text inside a mount is not text it shows.
+        (app(f'<p>{TEXT}</p><div id="root"><script>var a = "{TEXT}";</script></div>'), "#root"),
+    ],
+)
+def test_mount_labels(html, label):
+    assert judge.script_app(html) == f"script app (empty mount {label}, 60 chars shown in <body>)"
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        app(f'<p>{TEXT}</p><div id="approve"></div>' + JS),  # not a token
+        app(f'<p>{TEXT}</p><span id="root"></span>' + JS),  # not a container tag
+        app(f'<p>{TEXT}</p><img id="app-logo" src="/l.png">' + JS),  # void, never closes
+        app(f'<div id="root"><div><div></div><p>{TEXT}</p></div></div>' + JS),  # nested text
+        app(f'<div id="root"><script>var a = 1;</script><p>{TEXT}</p></div>' + JS),
+    ],
+)
+def test_not_empty_mounts(html):
+    assert judge.script_app(html) is None
