@@ -5,17 +5,26 @@ status, winning step and engine, cache hit and age, wall time, cost class and
 credits, whether a session was applied and how many warnings came back. Never a
 full URL, a query, page content, a cookie, a token or a session's contents.
 
-As a second layer, a Redactor filter on the handler replaces any value it was told
-about (the cookie values of the sessions in memory) with <secret> in every
-message, whatever logger wrote it. An exception is logged by its type only.
+As a second layer, a Redactor filter on the handler cleans every record that
+reaches it, whatever logger wrote it:
+
+- any value it was told about (the cookie values of the sessions in memory)
+  becomes <secret>;
+- any URL is cut to its scheme and host: no user part, path, query or fragment.
+
+Every record reaches it: setup() puts the one handler on the root logger, routes
+uvicorn through it (serve() passes log_config=None) and takes the console handler
+away from engine libraries that add their own (QUIET_LIBRARIES), which also log
+below WARNING no more. An exception is logged by its type only.
 """
 
 import json
 import logging
+import re
 import sys
 import threading
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, TextIO
 
 FETCH_FIELDS = (
     "tool",
@@ -32,6 +41,19 @@ FETCH_FIELDS = (
     "warnings",
 )
 MIN_SECRET = 6  # shorter values would redact ordinary words
+# Engine libraries that log every URL they fetch at INFO, through a handler of their
+# own: only WARNING and up, and only through ours.
+QUIET_LIBRARIES = ("scrapling",)
+_URL = re.compile(r"\b([a-z][a-z0-9+.-]*)://([^\s/?#<>\"'\\]*)[^\s<>\"'\\]*", re.IGNORECASE)
+
+
+def _host_only(m: re.Match[str]) -> str:
+    return f"{m.group(1)}://{m.group(2).rpartition('@')[2]}"
+
+
+def cut_urls(text: str) -> str:
+    """Every URL in text cut to scheme://host[:port]."""
+    return _URL.sub(_host_only, text) if "://" in text else text
 
 
 class JsonFormatter(logging.Formatter):
@@ -76,6 +98,8 @@ class Redactor(logging.Filter):
             self._values.clear()
 
     def scrub(self, text: str) -> str:
+        # Cut the whole URL before a <secret> replacement can split its query.
+        text = cut_urls(text)
         with self._lock:
             values = [v for vs in self._values.values() for v in vs]
         for v in sorted(values, key=len, reverse=True):
@@ -97,7 +121,28 @@ class Redactor(logging.Filter):
 REDACTOR = Redactor()
 
 
-def setup(level: int = logging.INFO) -> logging.Handler:
+def _warnings_only(record: logging.LogRecord) -> bool:
+    return record.levelno >= logging.WARNING
+
+
+def quiet(name: str) -> None:
+    """A library logger: WARNING and up only, through the root handler only.
+
+    Works before or after the library is imported. The NullHandler keeps a library
+    that adds its console handler only "if not logger.handlers" (scrapling) from
+    adding it later, and the filter holds even if the library sets its level again.
+    """
+    logger = logging.getLogger(name)
+    for old in list(logger.handlers):
+        logger.removeHandler(old)
+    logger.addHandler(logging.NullHandler())
+    if _warnings_only not in logger.filters:
+        logger.addFilter(_warnings_only)
+    logger.setLevel(logging.WARNING)
+    logger.propagate = True
+
+
+def setup(level: int = logging.INFO) -> logging.StreamHandler[TextIO]:
     """JSON lines on stderr through the redactor, for the whole process."""
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(JsonFormatter())
@@ -107,6 +152,12 @@ def setup(level: int = logging.INFO) -> logging.Handler:
         root.removeHandler(old)
     root.addHandler(handler)
     root.setLevel(level)
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        logger = logging.getLogger(name)
+        logger.handlers.clear()
+        logger.propagate = True
+    for name in QUIET_LIBRARIES:
+        quiet(name)
     return handler
 
 

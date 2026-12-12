@@ -550,7 +550,12 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
     paths.core_sock.unlink(missing_ok=True)
     public = uvicorn.Server(
         uvicorn.Config(
-            make_app(core, admin=False), host=host, port=port, log_level="warning", access_log=False
+            make_app(core, admin=False),
+            host=host,
+            port=port,
+            log_level="warning",
+            access_log=False,
+            log_config=None,  # uvicorn's records go through logs.setup()'s handler
         )
     )
     admin = uvicorn.Server(
@@ -559,6 +564,7 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
             uds=str(paths.core_sock),
             log_level="warning",
             access_log=False,
+            log_config=None,
         )
     )
     LOG.info("core of generation %s on %s:%s", generation, host, port)
