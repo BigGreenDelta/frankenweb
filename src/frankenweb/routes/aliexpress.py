@@ -817,6 +817,21 @@ def outcome(reply: EngineReply, pid: str) -> Load:
     return Load(None, blocked or problem, status)
 
 
+def _login_marker(cookies: Cookies) -> bool:
+    """An alias can accept any live cookie. Require AliExpress login evidence too."""
+    for cookie in cookies:
+        value = cookie.get("value")
+        if not isinstance(value, str) or not value.strip():
+            continue
+        if cookie.get("name") == "_hvn_login":
+            return True
+        if cookie.get("name") == "xman_us_t":
+            ids = parse_qs(value, keep_blank_values=True).get("x_lid", [])
+            if len(ids) == 1 and ids[0].strip():
+                return True
+    return False
+
+
 def _site_cookies(cookies: Cookies) -> Cookies:
     """The route always opens the .com site, even for a .us item link."""
     return [
@@ -865,8 +880,8 @@ class AliExpressRoute:
         if session.state != "logged_in":
             return None, EXPIRED, session.why
         cookies = request_cookies(ctx.url, _site_cookies(store.cookies_for(session, ctx.url) or []))
-        if not cookies:
-            return None, EXPIRED, "no cookies for this site"
+        if not _login_marker(cookies):
+            return None, EXPIRED, "no login cookie for this item"
         return cookies, LOGGED_IN, ""
 
     async def _load(self, ctx: RouteContext, cookies: Cookies | None) -> Load:
@@ -896,8 +911,8 @@ class AliExpressRoute:
                 load.product_url, request_cookies(reply.final_url, _site_cookies(after[0]))
             )
             load.still_logged_in = bool(
-                sent
-                and remaining
+                _login_marker(sent)
+                and _login_marker(remaining)
                 and ctx.sessions.logged_in(ctx.session, sent)
                 and ctx.sessions.logged_in(ctx.session, remaining)
             )

@@ -25,7 +25,7 @@ from frankenweb.routes.base import Session
 FIX = HERE / "aliexpress"
 A, B, WELCOME = "1005003561184819", "1005013417484054", "1005012556272268"
 COOKIES = [
-    {"name": "xman_t", "value": "fake-login", "domain": ".aliexpress.com", "path": "/"},
+    {"name": "_hvn_login", "value": "fake-login", "domain": ".aliexpress.com", "path": "/"},
     {
         "name": "aep_usuc_f",
         "value": "site=glo&c_tp=EUR&region=DE",
@@ -242,7 +242,15 @@ class OcrParser(FakeDocParser):
     caps = frozenset({"ocr"})
 
 
-def run(browser, pid: str = A, store=None, ocr_on: bool = False, parser=None, fetcher=None):
+def run(
+    browser,
+    pid: str = A,
+    store=None,
+    ocr_on: bool = False,
+    parser=None,
+    fetcher=None,
+    session: str = "aliexpress",
+):
     ctx = context(
         url(pid),
         browser=browser,
@@ -252,7 +260,7 @@ def run(browser, pid: str = A, store=None, ocr_on: bool = False, parser=None, fe
         ocr=parser,
         ocr_id="rapidocr" if parser else "",
         sessions=store,
-        session="aliexpress" if store else "",
+        session=session if store else "",
         opts=chains.RequestOpts(ocr=ocr_on),
     )
     route = ae.AliExpressRoute(
@@ -766,7 +774,7 @@ def test_signed_in_prices_need_applicable_login_on_both_requests(
 ) -> None:
     class MarkerStore(Store):
         def logged_in(self, name: str, cookies: list[dict]) -> bool:
-            return any(c["name"] == "xman_t" for c in cookies)
+            return any(c["name"] == "_hvn_login" for c in cookies)
 
     restricted = [dict(COOKIES[0], domain=domain, path=path), COOKIES[1]]
     initial, after = (restricted, COOKIES) if before else (COOKIES, restricted)
@@ -776,3 +784,35 @@ def test_signed_in_prices_need_applicable_login_on_both_requests(
     assert res.status == "ok" and res.no_cache and res.cache_variant == ""
     assert "regular prices only" in res.markdown and "4.89" not in res.markdown
     assert set(all_prices(res.blocks)) == {12.04}
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("preference", "en"),
+        ("_hvn_login", ""),
+        ("_hvn_login", "  "),
+        ("xman_us_t", "x_lid="),
+        ("xman_us_t", "x_lid=&region=uk"),
+        ("xman_us_t", "other_x_lid=abc"),
+        ("xman_us_t", "x_lid=%20"),
+    ],
+)
+@pytest.mark.parametrize("before", [True, False])
+def test_alias_requires_a_nonempty_site_login(name: str, value: str, before: bool) -> None:
+    limited = [dict(COOKIES[0], name=name, value=value)]
+    initial, after = (limited, COOKIES) if before else (COOKIES, limited)
+    store = Store({"shop": Session("shop", "logged_in", initial)})
+    browser = Browser(page(pdp_capture(WELCOME), final=url(WELCOME)), after=after)
+    res = run(browser, pid=WELCOME, store=store, session="shop")
+    assert res.status == "ok" and res.no_cache and not res.cache_variant
+    assert "regular prices only" in res.markdown and "4.89" not in res.markdown
+    assert set(all_prices(res.blocks)) == {12.04}
+
+
+def test_alias_with_nonempty_login_id_can_show_session_prices() -> None:
+    jar = [dict(COOKIES[0], name="xman_us_t", value="region=uk&x_lid=example")]
+    store = Store({"shop": Session("shop", "logged_in", jar)})
+    browser = Browser(page(pdp_capture(A)), after=jar)
+    res = run(browser, store=store, session="shop")
+    assert "your own" in res.markdown and res.cache_variant == "session" and not res.no_cache
