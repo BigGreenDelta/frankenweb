@@ -1,0 +1,12 @@
+# his side: overrides and their locks live in his setup repo, not here
+*.local.toml
+*.local.lock
+local/
+# python and uv
+__pycache__/
+*.py[cod]
+.venv/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
