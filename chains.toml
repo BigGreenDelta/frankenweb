@@ -122,10 +122,19 @@ browser = "patchright-stealth"
 session = "aliexpress"
 
 [[site]]
-match = "*thingiverse.com/thing:*"
+match = "thingiverse.com/thing:*"
 route = "thingiverse"
 browser = "patchright-stealth"
 
 [[site]]
-match = "*reddit.com/*"
+match = "*.thingiverse.com/thing:*"
+route = "thingiverse"
+browser = "patchright-stealth"
+
+[[site]]
+match = "reddit.com/*"
+route = "reddit-json"
+
+[[site]]
+match = "*.reddit.com/*"
 route = "reddit-json"

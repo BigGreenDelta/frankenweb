@@ -491,3 +491,17 @@ def test_a_look_alike_host_is_not_an_aliexpress_page():
 
     plan = chains.parse(tomllib.loads((REPO / "chains.toml").read_text()))
     assert plan.site_for(f"https://notaliexpress.com/item/{A}.html") is None
+
+
+def test_site_rules_do_not_catch_look_alike_hosts():
+    import tomllib
+
+    from routefakes import REPO
+
+    plan = chains.parse(tomllib.loads((REPO / "chains.toml").read_text()))
+    assert plan.site_for("https://evilreddit.com/r/x/") is None
+    assert plan.site_for("https://notthingiverse.com/thing:5") is None
+    found = plan.site_for("https://old.reddit.com/r/x/")
+    assert found is not None and found.route == "reddit-json"
+    found = plan.site_for("https://thingiverse.com/thing:5")
+    assert found is not None and found.route == "thingiverse"
