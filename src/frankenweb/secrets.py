@@ -104,6 +104,9 @@ class TokenHolder:
         env = {k: os.environ[k] for k in allow if k in os.environ}
         env.setdefault("HOME", "/tmp")  # noqa: S108 - op wants a home for its config dir
         env[TOKEN_ENV] = token.decode()
+        # No cache: with caching on, op starts a background daemon that inherits this
+        # environment, token included, and outlives the call and the lock.
+        env["OP_CACHE"] = "false"
         return env
 
     def run_op(self, args: list[str]) -> bytes:
@@ -112,7 +115,7 @@ class TokenHolder:
             raise OpError("the 1Password CLI (op) is not installed here")
         try:
             done = subprocess.run(
-                ["op", *args],
+                ["op", "--cache=false", *args],
                 capture_output=True,
                 timeout=OP_TIMEOUT_S,
                 stdin=subprocess.DEVNULL,

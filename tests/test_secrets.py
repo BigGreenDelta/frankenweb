@@ -38,6 +38,19 @@ def test_holder_puts_token_only_into_op_env(monkeypatch):
     assert not h.loaded
 
 
+def test_op_runs_without_cache_daemon(tmp_path, monkeypatch):
+    """With caching on, op forks a daemon that keeps the token after the call."""
+    seen = tmp_path / "seen"
+    fake = tmp_path / "op"
+    fake.write_text(f'#!/bin/sh\necho "$OP_CACHE $*" > {seen}\necho ok\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    h = secrets.TokenHolder()
+    h.set(b"ops_canary")
+    assert h.run_op(["whoami"]) == b"ok\n"
+    assert seen.read_text().split() == ["false", "--cache=false", "whoami"]
+
+
 def test_holder_follows_pipe():
     r, w = os.pipe()
     h = secrets.TokenHolder()
