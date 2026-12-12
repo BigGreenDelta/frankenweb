@@ -114,6 +114,16 @@ health = { kind = "cmd", args = ["{bin}/firecrawl-local-healthcheck", "{port}"] 
 env_allow = []
 enabled = false
 
+# Remote service. The lock contains only the name of the URL setting.
+[engines.searxng]
+kind = "remote"
+base_url = "env:SEARXNG_URL"
+entry = "frankenweb.engines.searxng:Remote"
+licence = "AGPL-3.0-or-later"
+caps = ["search"]
+cost = "free-remote"
+update = "strict"
+
 # ---- worker group: clashing dependencies, own venv, MCP over stdio ----
 
 # Upstream searxNcrawl, pinned. Its wheel installs a top-level package named

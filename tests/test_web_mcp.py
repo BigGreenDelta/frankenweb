@@ -3,16 +3,19 @@ of the eight tool signatures at the fork revision in docs/provenance.
 """
 
 import json
+import threading
 import time
 from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
 import pytest
 from jsonschema import validate
 from starlette.testclient import TestClient
 
-from frankenweb import cache, chains, stats
+from frankenweb import cache, chains, config, stats
 from frankenweb.core import Core, make_app
 from frankenweb.engines.base import EngineReply, SearchHit
 from frankenweb.engines.fakes import FakeFetcher, FakeSearcher
@@ -180,6 +183,18 @@ def test_handshake(web: TestClient) -> None:
     request.update(id=2, method="tools/list", params={})
     assert len(events(web.post("/mcp", headers=session, json=request))[-1]["result"]["tools"]) == 8
     assert web.post("/mcp", headers={"mcp-session-id": "other"}, json=request).status_code == 404
+    request.update(
+        id=3,
+        method="tools/call",
+        params={
+            "name": "crawl",
+            "arguments": {"urls": [URL], "format": "json"},
+            "_meta": {"progressToken": 0},
+        },
+    )
+    frames = events(web.post("/mcp", headers=session, json=request))
+    assert frames[0]["params"]["progressToken"] == 0
+    assert json.loads(frames[-1]["result"]["content"][0]["text"])["status"] == "ok"
 
 
 @pytest.mark.parametrize("name", TOOLS)
@@ -412,3 +427,97 @@ def test_fields_sections_and_free_only(web: TestClient, router: Core) -> None:
     body = json.loads(page["content"][0]["text"])
     assert "select this" in body["markdown"] and "](https" not in body["markdown"]
     assert "engine" not in body and "blocks" not in body
+
+
+def test_search_from_generation(
+    paths: Paths, make_gen: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(__file__).resolve().parents[1]
+    for name in ("engines.toml", "chains.toml"):
+        (paths.defaults / name).write_bytes((root / name).read_bytes())
+    cfg = config.load(paths)
+    resolved = {}
+    for key in ("searxng", "scrapling-http", "trafilatura", "html-to-markdown"):
+        spec = cfg.spec(key)
+        assert spec.enabled
+        resolved[key] = dict(
+            run_mode=spec.run_mode,
+            entry=spec.get("entry"),
+            base_url=spec.get("base_url"),
+            resolved=spec.get("version", "remote"),
+        )
+    make_gen("test", dict(engines=resolved))
+    seen = []
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None: ...
+        def reply(self, ctype: str, data: bytes) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self) -> None:
+            form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            seen.append((self.path, form, self.headers.get("authorization")))
+            if len(seen) == 1:
+                self.send_error(503)
+                return
+            self.reply(
+                "application/json",
+                json.dumps(
+                    dict(
+                        results=[
+                            dict(url=base + "/item", title="Loopback result", content="Excerpt")
+                        ]
+                    )
+                ).encode(),
+            )
+
+        def do_GET(self) -> None:
+            seen.append((self.path, {}, self.headers.get("authorization")))
+            data = (
+                b"<html><body><article><p>"
+                + b"Rendered by the HTTP engine. " * 42
+                + b"</p></article></body></html>"
+            )
+            self.reply("text/html", data)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.setenv("SEARXNG_URL", base)
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        core = Core.load(paths, "test", TokenHolder(), None)
+        thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+        try:
+            app = make_app(core, False, bearer=AccessKey(verifier(b"synthetic")))
+            with TestClient(
+                app,
+                base_url="http://localhost",
+                headers={**HEAD, "authorization": "Bearer synthetic"},
+            ) as client:
+                args = dict(
+                    query="topic words",
+                    format="json",
+                    engines=["one", "two"],
+                    pageno=2,
+                    max_retries=1,
+                    include_content=True,
+                )
+                answer = call(client, "search", **args)
+                pages = json.loads(answer["content"][0]["text"])["results"]
+                assert "Loopback result" in pages[0]["markdown"]
+                assert "Rendered by the HTTP engine" in pages[1]["markdown"], (seen, pages[1])
+                assert "Rendered by" in str(call(client, "search", **args))
+                assert len(seen) == 3
+                assert seen[0] == seen[1] and seen[0][0] == "/search"
+                assert seen[0][1]["engines"] == ["one,two"]
+                assert seen[0][1]["q"] == ["topic words"] and seen[0][1]["pageno"] == ["2"]
+                assert seen[2][0] == "/item" and not any(row[-1] for row in seen)
+        finally:
+            server.shutdown()
+            thread.join()
+            if core.cache:
+                core.cache.close()

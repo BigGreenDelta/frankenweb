@@ -140,13 +140,16 @@ class Core:
         mains: dict[str, Any] = {}
         converters: dict[str, Any] = {}
         for eid, e in sorted(doc["engines"].items()):
-            if e.get("run_mode") not in {"inproc", "worker"} or not e.get("entry"):
+            if e.get("run_mode") == "remote":
+                if e.get("entry") != "frankenweb.engines.searxng:Remote":
+                    continue
+            elif e.get("run_mode") not in {"inproc", "worker"} or not e.get("entry"):
                 continue
             if e["run_mode"] == "worker" and e["entry"] != "frankenweb.engines.searxncrawl:Engine":
                 raise ValueError(f"{eid}: unknown worker adapter")
             mod_name, _, cls_name = e["entry"].partition(":")
             engine_cls = getattr(importlib.import_module(mod_name), cls_name)
-            version = e["resolved"].split("==")[-1]
+            version = "remote" if e["run_mode"] == "remote" else e["resolved"].split("==")[-1]
             if e["run_mode"] == "worker":
                 from .workers.client import spec_for
                 from .workers.engine import WorkerEngine
