@@ -36,7 +36,7 @@ from typing import Any
 from urllib.parse import quote, urlparse
 
 from .. import judge
-from ..engines.base import Cookies, request_cookies
+from ..engines.base import Cookies, EngineReply, request_cookies
 from ..envelope.types import Block, Price, ProductFacts, VariantRow, Variants
 from . import product_facts
 from .base import Need, RouteContext, RouteResult, SessionError
@@ -336,8 +336,7 @@ async def _wait_turn() -> None:
 # (ASIN, page login verdict) -> (time, price, was). In memory only.
 _answers: dict[tuple[str, str | None], tuple[float, str, str]] = {}
 
-# (url, cookies) -> (HTTP status, body text)
-type SlotFetcher = Callable[[str, Cookies | None], Awaitable[tuple[int | None, str]]]
+type SlotFetcher = Callable[[str, Cookies | None], Awaitable[EngineReply | None]]
 
 
 async def price_variants(
@@ -366,21 +365,30 @@ async def price_variants(
         batch = [v.asin for v in todo[start : start + BATCH]]
         url = slot_url(page_url, batch, landing, tw.ajax_params)
         try:
-            status, text = await fetcher(url, cookies)
+            reply = await fetcher(url, cookies)
         except Exception as exc:  # noqa: BLE001 - the table stands without prices
             problems.append(f"price call failed ({type(exc).__name__})")
             continue
-        if status != 200:
-            problems.append(f"price call answered HTTP {status}")
+        if reply is None:
+            problems.append("session unavailable for the price call")
             continue
-        for asin, (price, was) in parse_slots(text).items():
-            v = by_asin.get(asin)
-            if v is not None:
-                v.price, v.was, v.priced = price, was, True
-                if price and not cookies:
-                    _answers[(asin, login)] = (_clock(), price, was)
+        if reply.http_status != 200:
+            problems.append(f"price call answered HTTP {reply.http_status}")
+            continue
+        if reply.status != "ok":
+            problems.append("price call failed")
+            continue
+        if reply.final_url != url:
+            problems.append("unexpected price call destination")
+            continue
+        text = reply.raw.decode("utf-8", "replace") if reply.raw is not None else reply.html
+        prices = parse_slots(text)
         for asin in batch:
-            by_asin[asin].priced = True  # asked and answered, priced or not
+            v = by_asin[asin]
+            v.price, v.was = prices.get(asin, ("", ""))
+            v.priced = True  # asked and answered, priced or not
+            if v.price and not cookies:
+                _answers[(asin, login)] = (_clock(), v.price, v.was)
     return problems
 
 
@@ -553,7 +561,9 @@ async def sheet(
             warnings.append("variant prices: " + "; ".join(dict.fromkeys(problems)))
     line = session_line(login, bool(tw and tw.prime), info)
     for block in blocks:
-        if isinstance(block, (ProductFacts, Variants)):
+        if isinstance(block, Variants) and warnings and not any(row.price for row in block.rows):
+            block.prices = "Variant prices unavailable."
+        elif isinstance(block, (ProductFacts, Variants)):
             block.prices = line.removeprefix("- **Prices and delivery:** ")
     head = product_facts.markdown(found, [line]) if found else product_facts.HEAD + line + "\n"
     md = head + ("\n" + table if table else "") + "\n" + page_markdown
@@ -572,15 +582,19 @@ class AmazonRoute:
 
     @staticmethod
     def _slot_fetcher(ctx: RouteContext) -> SlotFetcher:
-        async def fetch(url: str, cookies: Cookies | None) -> tuple[int | None, str]:
+        async def fetch(url: str, cookies: Cookies | None) -> EngineReply | None:
             scoped = request_cookies(url, cookies)
             if cookies and (
                 not scoped or not ctx.sessions or not ctx.sessions.logged_in(ctx.session, scoped)
             ):
-                return None, ""
-            reply = await ctx.get(url, raw=True, cookies=scoped or None, timeout_s=SLOT_TIMEOUT_S)
-            body = reply.raw if reply.raw is not None else reply.html.encode()
-            return reply.http_status, body.decode("utf-8", "replace")
+                return None
+            return await ctx.get(
+                url,
+                raw=True,
+                cookies=scoped or None,
+                timeout_s=SLOT_TIMEOUT_S,
+                follow_redirects=False,
+            )
 
         return fetch
 

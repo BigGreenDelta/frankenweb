@@ -9,7 +9,7 @@ import pytest
 from routefakes import CORPUS, REPO, Replay, Store, broken_store, context
 
 from frankenweb import chains, routes
-from frankenweb.engines.base import EngineContext, EngineReply
+from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser
 from frankenweb.engines.trafilatura import MainContent
 from frankenweb.envelope.types import ProductFacts, Variants
@@ -202,6 +202,43 @@ def test_price_call_status_is_reported():
     assert res.warnings == ["variant prices: price call answered HTTP 503"]
 
 
+@pytest.mark.parametrize("fault", ["apex", "foreign", "query", "redirect", "engine"])
+def test_unverified_swatch_cannot_supply_or_cache_prices(
+    fault: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class BadSlots(Page):
+        async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+            reply = await super().fetch(url, opts)
+            if amazon.SLOT_PATH in url:
+                if fault == "apex":
+                    reply.final_url = url.replace("www.amazon.co.uk", "amazon.co.uk")
+                elif fault == "foreign":
+                    reply.final_url = url.replace("www.amazon.co.uk", "other.test")
+                elif fault == "query":
+                    reply.final_url = url + "&other=1"
+                elif fault == "redirect":
+                    reply.http_status = 302
+                else:
+                    reply.status = "failed"
+            return reply
+
+    def unexpected_parse(text: str) -> None:
+        pytest.fail("unverified swatch body reached the parser")
+
+    monkeypatch.setattr(amazon, "parse_slots", unexpected_parse)
+    host_only = [dict(COOKIES[0], domain="www.amazon.co.uk")]
+    store = Store({"amazon": Session("amazon", "logged_in", host_only)})
+    signed_in = fault == "apex"
+    http = BadSlots(PAGE_1D.replace(">Hello, sign in<", ">Hello, Pat<"))
+    res = run(http, sessions=store if signed_in else None, session="amazon")
+    assert len(http.opts) == 2 and not http.opts[1].follow_redirects
+    assert http.opts[1].cookies == (host_only if signed_in else None)
+    assert res.status == "ok" and res.warnings and "2 variant(s) not priced" in res.markdown
+    (var,) = [b for b in res.blocks if isinstance(b, Variants)]
+    assert len(var.rows) == 2 and all(r.price is None and r.was is None for r in var.rows)
+    assert "your own" not in var.prices and not amazon._answers
+
+
 @pytest.mark.parametrize(
     ("html", "status", "result", "reason"),
     [
@@ -337,8 +374,8 @@ def test_max_priced_caps_swatches_even_for_large_families() -> None:
     variants = [amazon.Variant(f"{i:010}", [str(i)]) for i in range(amazon.MAX_PRICED + 10)]
     tw = amazon.Twister(variants[-1].asin, "", ["size"], variants)
 
-    async def fetch(url: str, cookies: object) -> tuple[int, str]:
-        return 200, ""
+    async def fetch(url: str, cookies: object) -> EngineReply:
+        return EngineReply("ok", 200, url)
 
     asyncio.run(amazon.price_variants(URL_1D, tw, fetch))
     assert variants[-1].priced and sum(v.priced for v in variants) == amazon.MAX_PRICED
