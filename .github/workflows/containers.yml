@@ -68,5 +68,6 @@ jobs:
             -H 'Content-Type: application/json' \
             -d '{"url":"https://example.com/","formats":["markdown"]}' > "$RUNNER_TEMP/https.json"
           jq -c '{success, error, status: .data.metadata.statusCode, markdown: ((.data.markdown // "")[0:300])}' "$RUNNER_TEMP/https.json"
-          jq -e '.success == true and (.data.markdown | test("example domain"; "i"))' "$RUNNER_TEMP/https.json"
+          jq -e '.success == true and .data.metadata.statusCode == 200
+                 and (.data.markdown | test("documentation examples"))' "$RUNNER_TEMP/https.json"
           echo "HTTPS scrape from the runtime image: ok" >> "$GITHUB_STEP_SUMMARY"
