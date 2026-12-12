@@ -8,8 +8,8 @@ It speaks MCP over stdio (see host.py).
     <drop> <group venv>/bin/python -I -B -X pycache_prefix=<empty dir> -c BOOT \
         <code path> <module> <mode>
 
-- <drop> (drop_argv): as root (the container) secrets.engine_drop_argv(), so the
-  worker runs as another uid with no capabilities and no_new_privs, and mode is
+- <drop> (drop_argv): as root (the container) secrets.engine_drop_argv(user), so the
+  worker runs as fwworker with no capabilities and no_new_privs, and mode is
   "dropped": the host calls secrets.assert_unprivileged() before any engine code.
   A non-root core cannot change uid: it starts a worker only when the owner set
   FW_UNSAFE_SAME_UID_OP=1 (as for browsers), then with no_new_privs and no
@@ -71,12 +71,13 @@ NOTIFY_S = 10.0  # a notification must be in the pipe within this
 SAME_UID_DROP = ["setpriv", "--no-new-privs", "--inh-caps=-all", "--"]
 
 
-def drop_argv() -> tuple[list[str], str]:
-    """The prefix that starts a worker unprivileged, and the host's privilege mode."""
+def drop_argv() -> tuple[list[str], pwd.struct_passwd | None]:
+    """Resolve once per start so setpriv and state ownership use the same ids."""
     if os.geteuid() == 0:
-        return secrets.engine_drop_argv(), "dropped"
+        user = secrets.worker_user()
+        return secrets.engine_drop_argv(user), user
     if os.environ.get(secrets.UNSAFE_SAME_UID_OP) == "1":
-        return list(SAME_UID_DROP), "same-uid"
+        return list(SAME_UID_DROP), None
     raise OSError(
         "a worker runs only as another uid (a root core drops it, as in the container);"
         f" set {secrets.UNSAFE_SAME_UID_OP}=1 to run it under this uid"
@@ -463,12 +464,11 @@ def _state_parent(path: Path, dropped: bool) -> Generator[int]:
         yield parent
 
 
-def _prepare_state(path: Path, dropped: bool) -> None:
+def _prepare_state(path: Path, user: pwd.struct_passwd | None) -> None:
     """Build a fresh private tree. Hand it over only after all setup succeeds."""
     if not path.is_absolute() or ".." in path.parts or not path.name:
         raise OSError("invalid worker state path")
-    user = pwd.getpwnam(secrets.BROWSER_USER) if dropped else None
-    with _state_parent(path.parent, dropped) as parent:
+    with _state_parent(path.parent, user is not None) as parent:
         # Linux rmtree uses directory descriptors and refuses a symlink root.
         # A failed or incomplete removal must never lead to reusing old files.
         with contextlib.suppress(FileNotFoundError):
@@ -523,8 +523,9 @@ class Worker:
             raise OSError("code path entries must be absolute and hold no ':'")
         if not Path(s.python).is_absolute():
             raise OSError("the worker's python must be an absolute path")
-        drop, mode = drop_argv()
-        _prepare_state(s.state_dir, mode == "dropped")
+        drop, user = drop_argv()
+        _prepare_state(s.state_dir, user)
+        mode = "dropped" if user is not None else "same-uid"
         self._privilege_mode = mode
         if mode == "same-uid":
             print(
@@ -635,9 +636,8 @@ def spec_for(
 ) -> WorkerSpec:
     """A worker spec from a generation's resolved.json: group venv plus the core wheel.
 
-    Worker engines stay disabled by default until workers run under a uid of their
-    own: with the core's uid a worker could signal the core and reach the launcher's
-    control socket and the core's admin socket (PR 15 review, D3)."""
+    Worker state lives beside the private run directory. The worker must never
+    need access to the launcher's control socket or the core's admin socket."""
     if not engine_id or engine_id in (".", "..") or Path(engine_id).name != engine_id:
         raise ValueError("invalid worker id")
     entry = resolved_doc["engines"][engine_id]

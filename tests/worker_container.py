@@ -3,21 +3,46 @@
 import asyncio
 import dataclasses
 import os
+import signal
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from frankenweb import config, store
+from frankenweb import config, control, store
 from frankenweb.kinds import pypi
 from frankenweb.paths import resolve
 from frankenweb.workers.client import Worker, spec_for
 
 # The host imports this module after setpriv and before answering health.
 PROBE = """
-import ctypes, os, signal
+import ctypes, os, signal, socket
 from pathlib import Path
-assert os.getresuid() == (10001,)*3 and os.getresgid() == (10001,)*3
+assert os.getresuid() == (10003,)*3 and os.getresgid() == (10003,)*3
 assert not os.getgroups()
+assert not any(k.startswith(("OP_", "FW_")) for k in os.environ)
+for directory in ("/run/frankenweb", "/home/fwop", "/home/fw"):
+    try:
+        os.listdir(directory)
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError(directory)
+for path in ("/run/frankenweb/control.sock", "/run/frankenweb/core.sock",
+             "/run/frankenweb-admin/admin.sock"):
+    with socket.socket(socket.AF_UNIX) as sock:
+        try:
+            sock.connect(path)
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError(path)
+for pid in (CORE_PID, LAUNCHER_PID):
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("worker can signal a privileged process")
 sig = ctypes.c_int()
 assert ctypes.CDLL(None).prctl(2, ctypes.byref(sig), 0, 0, 0) == 0
 assert sig.value == signal.SIGKILL
@@ -50,10 +75,26 @@ class Page(BaseHTTPRequestHandler):
         pass
 
 
+async def ready(worker: Worker, previous: int | None = None) -> int:
+    async with asyncio.timeout(120):
+        while True:
+            status = worker.status()
+            assert status["state"] != "down", status
+            pid = status["pid"]
+            if status["state"] == "up" and pid and pid != previous:
+                assert status["privilege_mode"] == "dropped"
+                assert (await worker.call("engine_info", {}))["version"] == "0.33.2"
+                return pid
+            await asyncio.sleep(0.1)
+
+
 async def check() -> None:
     paths = resolve()
     assert paths.run.stat().st_mode & 0o777 == 0o700
     assert paths.run.stat().st_uid == 0
+    status = control.call(paths.control_sock, {"cmd": "status"})
+    assert status["ok"] and status["core"]["pid"] and status["launcher_pid"]
+    assert control.core_request(paths.core_sock, "GET", "/v0/status")[0] == 200
     doc = store.resolved(paths)
     name = "searxncrawl"
     assert name not in doc["engines"]
@@ -64,16 +105,15 @@ async def check() -> None:
     os.environ["PLAYWRIGHT_BROWSERS_PATH"] = doc["browsers"]["path"]
     allow = config.load(paths, use_local=False).spec(name).get("env_allow", ())
     spec = spec_for(paths.store, paths.run, doc, name, "worker_probe", allow)
-    Path("/opt/worker_probe.py").write_text(PROBE)
-    worker = Worker(dataclasses.replace(spec, code_path=(*spec.code_path, "/opt"), max_starts=1))
+    pids = f"CORE_PID = {status['core']['pid']}\nLAUNCHER_PID = {status['launcher_pid']}\n"
+    Path("/opt/worker_probe.py").write_text(pids + PROBE)
+    worker = Worker(dataclasses.replace(spec, code_path=(*spec.code_path, "/opt"), max_starts=2))
     worker.start()
     try:
-        async with asyncio.timeout(120):
-            while worker.state not in ("up", "down"):
-                await asyncio.sleep(0.1)
-        assert worker.state == "up", worker.status()
-        assert worker.status()["privilege_mode"] == "dropped"
-        assert (await worker.call("engine_info", {}))["version"] == "0.33.2"
+        first = await ready(worker)
+        os.kill(first, signal.SIGKILL)
+        await ready(worker, first)  # repeats the probe and needs a fresh HOME
+        assert worker.status()["failed_starts"] == 1
         with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:

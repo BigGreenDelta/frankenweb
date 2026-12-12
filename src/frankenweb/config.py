@@ -188,9 +188,7 @@ class EngineSpec:
 
     @property
     def enabled(self) -> bool:
-        # A worker engine (run mode "worker") is never enabled by default until workers
-        # run under a uid of their own: under the core's uid a worker could signal the
-        # core and reach its sockets. engines.toml ships them with enabled = false.
+        # engines.toml explicitly keeps searxncrawl off pending core integration.
         return bool(self.table.get("enabled", True))
 
     @property

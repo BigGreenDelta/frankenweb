@@ -37,7 +37,8 @@ if MODE == "dotenv":  # what crawl4ai does at import (crawl4ai/config.py)
 TERM_CHILD = """
 import os, signal, sys
 fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-signal.signal(signal.SIGTERM, lambda *_: (os.write(fd, b"term"), os._exit(0)))
+# Group and direct signals can both arrive before exit. Record receipt once.
+signal.signal(signal.SIGTERM, lambda *_: (os.pwrite(fd, b"term", 0), os._exit(0)))
 print("ready", flush=True)
 while True:
     signal.pause()
