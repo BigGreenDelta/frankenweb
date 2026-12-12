@@ -858,17 +858,18 @@ class AliExpressRoute:
     async def run(self, ctx: RouteContext) -> RouteResult:
         pid = item_id(ctx.url) or ""
         cookies, state, why = await self._session(ctx)
-        load: Load | None = None
-        used_session = cookies is not None
-        if used_session:
-            try:
-                load = await self._load(ctx, cookies)
-                # A session the site no longer accepts loses its login cookie on the load.
-                state = LOGGED_IN if load.still_logged_in else EXPIRED
-            except Exception as exc:  # noqa: BLE001 - the type only: never a cookie
-                used_session, state, why, load = False, SESSION_ERROR, type(exc).__name__, None
-        if load is None:
-            load = await self._load(ctx, None)
+        try:
+            load = await self._load(ctx, cookies)
+        except Exception as exc:  # noqa: BLE001 - the type only: never a cookie
+            which = "logged-in" if cookies is not None else "logged-out"
+            return RouteResult(
+                "final",
+                ctx.browser_id,
+                no_cache=True,
+                reason=f"the {which} page load failed ({type(exc).__name__})",
+            )
+        if cookies is not None:
+            state = LOGGED_IN if load.still_logged_in else EXPIRED
         no_cache = state in (EXPIRED, SESSION_ERROR)
         result = pdp_result(load.answer)
         if result is None:

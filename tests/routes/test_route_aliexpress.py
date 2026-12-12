@@ -299,13 +299,13 @@ def test_unreadable_session_loads_logged_out():
     assert "could not be read (store locked)" in res.markdown and res.no_cache
 
 
-def test_browser_error_on_the_session_load_falls_back_to_a_logged_out_load():
+def test_browser_error_on_the_session_load_is_final():
     store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)})
     br = Browser(RuntimeError("boom with fake-login"), page(pdp_capture(A)))
     res = run(br, store=store)
-    assert len(br.calls) == 2 and res.status == "ok"
-    assert "could not be read (RuntimeError)" in res.markdown and "fake-login" not in res.markdown
-    assert [c["name"] for c in br.opts[1].cookies or []] == ["aep_usuc_f", "intl_locale"]
+    assert len(br.calls) == 1 and res.status == "final" and res.no_cache
+    assert res.reason == "the logged-in page load failed (RuntimeError)"
+    assert "fake-login" not in repr(res)
 
 
 def test_slider_captcha_stops_the_chain():
