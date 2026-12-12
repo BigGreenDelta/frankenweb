@@ -271,8 +271,9 @@ def _sync(paths: Paths, activate: str) -> SyncResult:
 def fix_hint(genid: str) -> str:
     """What to do about a live generation that fails verify (launcher log, fw engines status)."""
     return (
-        "Fix: fw engines use <a generation that verifies> (fw engines status lists them;"
-        " fw engines use also restarts the core). If it belongs to the lock in use,"
+        "Fix: fw engines use <a generation that verifies> (check one with fw engines verify"
+        " --generation <id>; fw engines use also restarts the core). If it belongs to the"
+        " lock in use,"
         f" fw engines sync --locked rebuilds it; then fw engines use {genid}."
     )
 

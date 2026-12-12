@@ -137,6 +137,7 @@ def test_engines_status_shows_a_live_generation_that_fails_verify(
     assert out["live_verify"]["ok"] is False and out["live_verify"]["problems"]
     assert "g1 fails verify" in cap.err
     assert "fw engines use <a generation that verifies>" in cap.err
+    assert "fw engines verify --generation <id>" in cap.err
     assert "fw engines sync --locked rebuilds it; then fw engines use g1" in cap.err
 
 
