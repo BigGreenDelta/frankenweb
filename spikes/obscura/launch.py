@@ -13,6 +13,7 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import BinaryIO
 
 
 def free_port() -> int:
@@ -32,6 +33,7 @@ class Obscura:
     port: int = 0
     secret: str = ""
     proc: subprocess.Popen[bytes] | None = None
+    log: BinaryIO | None = None
 
     @property
     def http_url(self) -> str:
@@ -74,15 +76,17 @@ class Obscura:
             "--quiet",
             *self.extra,
         ]
-        log = (self.workdir / "obscura.log").open("ab")
-        self.proc = subprocess.Popen(argv, env=env, stdout=log, stderr=log, cwd=self.workdir)
+        self.log = (self.workdir / "obscura.log").open("ab")
+        self.proc = subprocess.Popen(
+            argv, env=env, stdout=self.log, stderr=self.log, cwd=self.workdir
+        )
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             if ready.exists() and ready.read_text().strip():
                 return
             if self.proc.poll() is not None:
                 raise RuntimeError(f"obscura exited with {self.proc.returncode}")
-            time.sleep(0.05)
+            time.sleep(0.005)
         raise TimeoutError("obscura did not publish its ready file")
 
     def stop(self) -> None:
@@ -94,6 +98,9 @@ class Obscura:
                 self.proc.kill()
                 self.proc.wait()
         self.proc = None
+        if self.log:
+            self.log.close()
+            self.log = None
 
     def rss_mb(self) -> float:
         """Resident memory of the server and its worker children, in MB."""

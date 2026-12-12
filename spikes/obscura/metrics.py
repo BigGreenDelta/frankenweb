@@ -10,9 +10,10 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-# Tags whose content is never visible text. <title> is kept: some pages name
-# themselves only there.
-_SKIP = frozenset({"script", "style", "noscript", "template", "svg"})
+# Tags whose content is not body text. <title> is left out on purpose: an app
+# shell that never rendered often still has the product name in its title, and
+# must_contain must not pass on that. page_title() reads it separately.
+_SKIP = frozenset({"script", "style", "noscript", "template", "svg", "title"})
 # Tags that end a line of text.
 _BLOCK = frozenset(
     {
@@ -37,7 +38,6 @@ _BLOCK = frozenset(
         "ol",
         "table",
         "pre",
-        "title",
         "blockquote",
     }
 )
@@ -71,7 +71,7 @@ class _TextParser(HTMLParser):
 
 
 def html_text(html: str) -> str:
-    """Visible text of an HTML document, one line per block, spaces collapsed.
+    """Body text of an HTML document, one line per block, spaces collapsed.
 
     Both engines' page.content() goes through this same reducer, so text
     lengths compare fairly; innerText would depend on each engine's layout.
@@ -81,6 +81,17 @@ def html_text(html: str) -> str:
     parser.close()
     lines = (re.sub(r"\s+", " ", line).strip() for line in "".join(parser.parts).split("\n"))
     return "\n".join(line for line in lines if line)
+
+
+def page_title(html: str) -> str:
+    """The document title, spaces collapsed, or "" when there is none."""
+    m = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
+    if not m:
+        return ""
+    parser = _TextParser()
+    parser.feed(m.group(1))
+    parser.close()
+    return re.sub(r"\s+", " ", "".join(parser.parts)).strip()
 
 
 def quote_count(html: str) -> int:

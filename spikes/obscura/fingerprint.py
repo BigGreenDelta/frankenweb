@@ -5,13 +5,18 @@
 
 Per engine: the request headers the loopback echo route sees, a few
 navigator properties often used for bot checks, and one fetch of a public TLS
-echo service (TLS_ECHO) for the JA3/JA4 and HTTP/2 fingerprints. Nothing
-identifying is kept: the echo service's IP field is dropped.
+echo service (TLS_ECHO) for the JA3/JA4 and HTTP/2 fingerprints.
+
+Nothing about the host is kept. redact() replaces the host-derived navigator
+fields (HOST_FIELDS) of the launched Chromium, and the same fields of any
+engine whose value equals this host's own. The echo service's IP field is
+never read.
 """
 
 import argparse
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -46,6 +51,30 @@ JS_PROPS = """() => {
     webgl: webgl,
   };
 }"""
+
+
+# navigator fields a launched browser takes from the host it runs on.
+HOST_FIELDS = ("hardwareConcurrency", "deviceMemory", "timezone", "languages")
+REDACTED = "(host value, not recorded)"
+
+
+def host_timezone() -> str:
+    """The IANA name /etc/localtime points at, or "" when it cannot be read."""
+    try:
+        parts = Path("/etc/localtime").resolve().parts
+    except OSError:
+        return ""
+    return "/".join(parts[parts.index("zoneinfo") + 1 :]) if "zoneinfo" in parts else ""
+
+
+def redact(engine: str, js: dict[str, Any], host: dict[str, Any]) -> dict[str, Any]:
+    """js with host values replaced. A launched Chromium reports the host in all
+    HOST_FIELDS; an Obscura profile is redacted only where it equals the host."""
+    out = dict(js)
+    for key in HOST_FIELDS:
+        if key in out and (engine == "chromium" or out[key] == host.get(key)):
+            out[key] = REDACTED
+    return out
 
 
 async def look(browser: Browser, base: str) -> dict[str, Any]:
@@ -83,6 +112,10 @@ async def main() -> None:
     async with async_playwright() as p:
         chromium = await p.chromium.launch(headless=True)
         result["chromium"] = await look(chromium, base)
+        # Read the host's own values from the launched browser, to redact by.
+        host = {k: result["chromium"]["js"].get(k) for k in HOST_FIELDS}
+        host["timezone"] = host.get("timezone") or host_timezone()
+        host.setdefault("hardwareConcurrency", os.cpu_count())
         await chromium.close()
         for name, env, stealth in (
             ("obscura-stealth", "OBSCURA_BIN", True),
@@ -98,7 +131,9 @@ async def main() -> None:
                 obs.stop()
             await asyncio.sleep(2)
     server.shutdown()
-    args.out.write_text(json.dumps(result, indent=1))
+    for name, seen in result.items():
+        seen["js"] = redact(name, seen["js"], host)
+    args.out.write_text(json.dumps(result, indent=1) + "\n")
 
 
 if __name__ == "__main__":

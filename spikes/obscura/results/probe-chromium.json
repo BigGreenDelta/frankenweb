@@ -3,6 +3,12 @@
  "version": "160.0.8195.19",
  "checks": [
   {
+   "check": "CDP token required (401 without it)",
+   "status": "n/a",
+   "detail": "launched browser, no CDP server",
+   "s": 0
+  },
+  {
    "check": "default context",
    "status": "missing",
    "detail": "browser.contexts is empty",
@@ -41,8 +47,8 @@
   {
    "check": "page.content() HTML",
    "status": "works",
-   "detail": "608 chars, live DOM=True, inner_text=52",
-   "s": 2.35
+   "detail": "617 chars, live DOM=True, inner_text=52",
+   "s": 1.84
   },
   {
    "check": "cookies: add_cookies sent",
@@ -54,12 +60,18 @@
    "check": "cookies: read back",
    "status": "works",
    "detail": "Set-Cookie and document.cookie both visible",
-   "s": 0.03
+   "s": 0.04
   },
   {
-   "check": "storage_state save and restore",
+   "check": "storage_state save (cookies + localStorage)",
    "status": "works",
-   "detail": "save cookies=True localStorage=True; restore cookie='from-server' ls='ls_val'",
+   "detail": "cookies and localStorage saved",
+   "s": 0.04
+  },
+  {
+   "check": "storage_state restore with localStorage",
+   "status": "works",
+   "detail": "",
    "s": 0.09
   },
   {
@@ -89,8 +101,14 @@
   {
    "check": "response status and headers",
    "status": "works",
-   "detail": "status=200 content-type='application/json' set-cookie in all_headers=True request headers=13",
-   "s": 0.03
+   "detail": "status=200 content-type='application/json' set-cookie in all_headers=True",
+   "s": 0.02
+  },
+  {
+   "check": "request headers in network events",
+   "status": "works",
+   "detail": "13 headers",
+   "s": 0.02
   },
   {
    "check": "screenshot (viewport, full, element)",
@@ -113,7 +131,7 @@
   {
    "check": "route: abort",
    "status": "works",
-   "detail": "naturalWidth=0 requestfailed=1",
+   "detail": "naturalWidth=0 png requestfailed=True",
    "s": 0.03
   },
   {
@@ -132,13 +150,13 @@
    "check": "multiple pages, one context",
    "status": "works",
    "detail": "titles=['probe index', 'probe second', '']",
-   "s": 0.07
+   "s": 0.06
   },
   {
    "check": "two contexts, cookie isolation",
    "status": "works",
    "detail": "",
-   "s": 0.06
+   "s": 0.05
   },
   {
    "check": "click a block element",
@@ -147,9 +165,33 @@
    "s": 0.08
   },
   {
-   "check": "click an inline link",
+   "check": "click a link inside text (<p>)",
    "status": "works",
-   "detail": "",
+   "detail": "link box=[36, 17]",
+   "s": 0.08
+  },
+  {
+   "check": "click a bare link in <body>",
+   "status": "works",
+   "detail": "link box=[36, 17]",
+   "s": 0.06
+  },
+  {
+   "check": "click a link beside an <img> (same parent)",
+   "status": "works",
+   "detail": "link box=[36, 17]",
+   "s": 0.08
+  },
+  {
+   "check": "click a link beside an <input> (same parent)",
+   "status": "works",
+   "detail": "link box=[36, 17]",
+   "s": 0.07
+  },
+  {
+   "check": "click a link after an <img> in its own block",
+   "status": "works",
+   "detail": "link box=[36, 17]",
    "s": 0.07
   },
   {
@@ -168,7 +210,7 @@
    "check": "add_init_script",
    "status": "works",
    "detail": "",
-   "s": 0.02
+   "s": 0.03
   },
   {
    "check": "viewport size",

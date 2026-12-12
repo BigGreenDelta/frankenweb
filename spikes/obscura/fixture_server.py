@@ -67,8 +67,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except BrokenPipeError, ConnectionResetError:
+            # The browser closed the page while a slow answer (/api/data) was due.
+            self.close_connection = True
 
     def _cookies(self) -> dict[str, str]:
         out: dict[str, str] = {}

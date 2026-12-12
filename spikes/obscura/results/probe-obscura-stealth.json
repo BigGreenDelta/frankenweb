@@ -3,10 +3,16 @@
  "version": "145.0.0.0",
  "checks": [
   {
+   "check": "CDP token required (401 without it)",
+   "status": "works",
+   "detail": "no token=401 token=200",
+   "s": 0
+  },
+  {
    "check": "default context",
    "status": "works",
    "detail": "default context opens pages",
-   "s": 0.02
+   "s": 0.03
   },
   {
    "check": "new_context",
@@ -24,13 +30,13 @@
    "check": "goto, wait for networkidle",
    "status": "partial",
    "detail": "returned after 0.51s, #late='waiting'",
-   "s": 0.53
+   "s": 0.54
   },
   {
    "check": "wait_for_function / selector",
    "status": "works",
    "detail": "wait_for_function and locator.wait_for",
-   "s": 1.84
+   "s": 1.86
   },
   {
    "check": "evaluate JS",
@@ -40,9 +46,9 @@
   },
   {
    "check": "page.content() HTML",
-   "status": "partial",
-   "detail": "598 chars, live DOM=False, inner_text=50",
-   "s": 0.52
+   "status": "works",
+   "detail": "617 chars, live DOM=True, inner_text=60",
+   "s": 1.83
   },
   {
    "check": "cookies: add_cookies sent",
@@ -54,13 +60,19 @@
    "check": "cookies: read back",
    "status": "works",
    "detail": "Set-Cookie and document.cookie both visible",
+   "s": 0.02
+  },
+  {
+   "check": "storage_state save (cookies + localStorage)",
+   "status": "works",
+   "detail": "cookies and localStorage saved",
    "s": 0.03
   },
   {
-   "check": "storage_state save and restore",
-   "status": "partial",
-   "detail": "save cookies=True localStorage=True; restore cookie='error: Browser.new_context: Error setting storage state:' ls=None",
-   "s": 0.04
+   "check": "storage_state restore with localStorage",
+   "status": "missing",
+   "detail": "new_context(storage_state=...) failed: Browser.new_context: Error setting storage state: | Protocol error (Network.setBypassServiceWorker): Unknown Network method: setBypassServiceWorker",
+   "s": 0.03
   },
   {
    "check": "storage_state restore, cookies only",
@@ -76,27 +88,33 @@
   },
   {
    "check": "extra request headers",
-   "status": "partial",
-   "detail": "navigation=None fetch=None",
+   "status": "missing",
+   "detail": "call returned, header never sent",
    "s": 0.02
   },
   {
    "check": "user agent override",
-   "status": "partial",
-   "detail": "header='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36' navigator='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36'",
+   "status": "missing",
+   "detail": "call returned, UA unchanged: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36'",
    "s": 0.01
   },
   {
    "check": "response status and headers",
    "status": "works",
-   "detail": "status=200 content-type='application/json' set-cookie in all_headers=True request headers=0",
-   "s": 0.02
+   "detail": "status=200 content-type='application/json' set-cookie in all_headers=True",
+   "s": 0.01
+  },
+  {
+   "check": "request headers in network events",
+   "status": "missing",
+   "detail": "request.all_headers() has 0 headers",
+   "s": 0.01
   },
   {
    "check": "screenshot (viewport, full, element)",
    "status": "works",
    "detail": "800x600 red=0.05; 800x600 red=0.05; 200x120 red=1.00",
-   "s": 0.41
+   "s": 0.39
   },
   {
    "check": "route: fulfill XHR",
@@ -108,19 +126,19 @@
    "check": "route: fulfill document",
    "status": "works",
    "detail": "",
-   "s": 0.02
+   "s": 0.03
   },
   {
    "check": "route: abort",
    "status": "works",
-   "detail": "naturalWidth=0 requestfailed=1",
+   "detail": "naturalWidth=0 png requestfailed=True",
    "s": 0.02
   },
   {
    "check": "route: continue with headers",
    "status": "works",
    "detail": "",
-   "s": 0.01
+   "s": 0.02
   },
   {
    "check": "response events and body",
@@ -144,19 +162,43 @@
    "check": "click a block element",
    "status": "works",
    "detail": "",
-   "s": 0.08
+   "s": 0.07
   },
   {
-   "check": "click an inline link",
+   "check": "click a link inside text (<p>)",
+   "status": "works",
+   "detail": "link box=[37.3515625, 17]",
+   "s": 0.07
+  },
+  {
+   "check": "click a bare link in <body>",
+   "status": "works",
+   "detail": "link box=[37.3515625, 17]",
+   "s": 0.07
+  },
+  {
+   "check": "click a link beside an <img> (same parent)",
    "status": "missing",
-   "detail": "Page.click: Timeout 5000ms exceeded.; link rect={\"x\":0,\"y\":0,\"width\":0,\"height\":0,\"top\":0,\"right\":0,\"bottom\":0,\"left\":0}",
+   "detail": "Page.click: Timeout 5000ms exceeded.; link box=[0, 0]",
    "s": 5.02
+  },
+  {
+   "check": "click a link beside an <input> (same parent)",
+   "status": "missing",
+   "detail": "Page.click: Timeout 5000ms exceeded.; link box=[0, 0]",
+   "s": 5.02
+  },
+  {
+   "check": "click a link after an <img> in its own block",
+   "status": "works",
+   "detail": "link box=[37.3515625, 17]",
+   "s": 0.07
   },
   {
    "check": "go_back / go_forward",
    "status": "works",
    "detail": "",
-   "s": 0.04
+   "s": 0.03
   },
   {
    "check": "fill, press, keyboard.type",
@@ -180,13 +222,13 @@
    "check": "console events",
    "status": "works",
    "detail": "",
-   "s": 0.21
+   "s": 0.22
   },
   {
    "check": "iframes",
    "status": "works",
    "detail": "frames=['', 'probe second']",
-   "s": 0.33
+   "s": 0.32
   }
  ]
 }

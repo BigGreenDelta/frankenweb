@@ -39,6 +39,7 @@ CASES = [
     "amazon-variants-1d",
     "amazon-variants-2d",
 ]
+ENGINES = ("chromium", "obscura-stealth", "obscura-plain")
 # Engines skipped for a case: keep Amazon traffic to the stealth build and Chromium.
 SKIP = {"obscura-plain": {"amazon-variants-1d", "amazon-variants-2d"}}
 # A selector that marks a script shell as filled, per case.
@@ -65,7 +66,16 @@ def pace_for(url: str) -> float:
     return float(pace["default"])
 
 
-async def fetch(browser: Browser, case: dict[str, Any]) -> dict[str, Any]:
+async def fetch(
+    browser: Browser,
+    case: dict[str, Any],
+    wait_text: str | None = None,
+    keep_html: Path | None = None,
+    engine: str = "",
+) -> dict[str, Any]:
+    """One fetch of a case. wait_text: also wait up to READY_TIMEOUT_MS for that text
+    in the body (the Thingiverse follow-up). keep_html: save the page there, outside
+    the repo, so the numbers can be recounted without a refetch."""
     url = case["url"]
     ctx = await browser.new_context()
     page = await ctx.new_page()
@@ -77,6 +87,8 @@ async def fetch(browser: Browser, case: dict[str, Any]) -> dict[str, Any]:
             hosts[host] = hosts.get(host, 0) + 1
 
     page.on("response", on_response)
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
     out: dict[str, Any] = {"id": case["id"]}
     t0 = time.monotonic()
     try:
@@ -92,9 +104,22 @@ async def fetch(browser: Browser, case: dict[str, Any]) -> dict[str, Any]:
                 await page.wait_for_selector(sel, timeout=READY_TIMEOUT_MS)
             except Exception:
                 out["ready_timeout"] = True
+        if wait_text:
+            try:
+                await page.wait_for_function(
+                    "(t) => document.body && document.body.innerText.includes(t)",
+                    arg=wait_text,
+                    timeout=READY_TIMEOUT_MS,
+                )
+                out["wait_text_found"] = True
+            except Exception:
+                out["wait_text_found"] = False
         await page.wait_for_timeout(SETTLE_MS)
         html = await page.content()
         out["total_s"] = round(time.monotonic() - t0, 2)
+        if keep_html:
+            keep_html.mkdir(parents=True, exist_ok=True)
+            (keep_html / f"{case['id']}.{engine}.html").write_text(html)
         text = metrics.html_text(html)
         expect = case.get("expect", {})
         out |= {
@@ -103,16 +128,18 @@ async def fetch(browser: Browser, case: dict[str, Any]) -> dict[str, Any]:
             "text_chars": len(text),
             "missing": metrics.missing(text, expect.get("must_contain", [])),
             "min_chars": expect.get("min_chars"),
+            "title_chars": len(metrics.page_title(html)),
             "block": metrics.soft_block(html),
             "xhr_hosts": hosts,
+            "pageerrors": len(errors),
         }
         if case["id"].startswith("quotes"):
             out["quotes"] = metrics.quote_count(html)
         if case["id"].startswith("amazon"):
             out["variant_rows"] = metrics.amazon_variant_rows(html)
     except Exception as e:
-        msg = str(e).strip().splitlines()
-        out["error"] = f"{type(e).__name__}: {msg[0] if msg else ''}"[:200]
+        msg = [line.strip() for line in str(e).splitlines() if line.strip()]
+        out["error"] = f"{type(e).__name__}: {' | '.join(msg[:2])}"[:200]
         out["total_s"] = round(time.monotonic() - t0, 2)
     finally:
         await ctx.close()
@@ -126,18 +153,24 @@ async def main() -> None:
         "--workdir", type=Path, required=True, help="throwaway dir for the obscura child"
     )
     ap.add_argument("--only", nargs="*", help="case ids to run (default: all)")
+    ap.add_argument("--engines", nargs="*", default=list(ENGINES), choices=ENGINES)
+    ap.add_argument("--wait-text", help="also wait for this text in the body (20 s cap)")
+    ap.add_argument("--keep-html", type=Path, help="save each page here (never in the repo)")
     args = ap.parse_args()
     cases = [c for c in load_cases() if not args.only or c["id"] in args.only]
-    servers = {
-        "obscura-stealth": Obscura(env_binary("OBSCURA_BIN"), args.workdir / "stealth"),
-        "obscura-plain": Obscura(
+    servers: dict[str, Obscura] = {}
+    if "obscura-stealth" in args.engines:
+        servers["obscura-stealth"] = Obscura(env_binary("OBSCURA_BIN"), args.workdir / "stealth")
+    if "obscura-plain" in args.engines:
+        servers["obscura-plain"] = Obscura(
             env_binary("OBSCURA_PLAIN_BIN"), args.workdir / "plain", stealth=False
-        ),
-    }
+        )
     results: list[dict[str, Any]] = []
     amazon_blocked = False
     async with async_playwright() as p:
-        browsers: dict[str, Browser] = {"chromium": await p.chromium.launch(headless=True)}
+        browsers: dict[str, Browser] = {}
+        if "chromium" in args.engines:
+            browsers["chromium"] = await p.chromium.launch(headless=True)
         for name, server in servers.items():
             server.start()
             browsers[name] = await p.chromium.connect_over_cdp(
@@ -153,7 +186,8 @@ async def main() -> None:
                         skipped = {"id": case["id"], "engine": engine, "skipped": "soft block"}
                         results.append(skipped)
                         continue
-                    row = {"engine": engine, **await fetch(browser, case)}
+                    got = await fetch(browser, case, args.wait_text, args.keep_html, engine)
+                    row = {"engine": engine, **got}
                     if engine in servers:
                         row["rss_mb"] = round(servers[engine].rss_mb(), 1)
                     results.append(row)
@@ -169,7 +203,7 @@ async def main() -> None:
                     print(f"close: {e}", file=sys.stderr)
             for server in servers.values():
                 server.stop()
-    args.out.write_text(json.dumps(results, indent=1))
+    args.out.write_text(json.dumps(results, indent=1) + "\n")
 
 
 if __name__ == "__main__":

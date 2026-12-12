@@ -17,11 +17,20 @@ import asyncio
 import json
 import sys
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
+from playwright.async_api import (
+    Browser,
+    BrowserContext,
+    Page,
+    Playwright,
+    StorageState,
+    async_playwright,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture_server  # noqa: E402
@@ -32,6 +41,12 @@ type Result = tuple[str, str]  # (works | partial | missing, detail)
 type Check = Callable[[Browser, str], Awaitable[Result]]
 
 CHECK_TIMEOUT_S = 25.0
+
+
+def first_lines(e: BaseException, n: int = 2) -> str:
+    """The first n non-empty lines of an error: Playwright puts the CDP reason on line 2."""
+    lines = [line.strip() for line in str(e).splitlines() if line.strip()]
+    return " | ".join(lines[:n])
 
 
 async def fresh(browser: Browser, **kw: Any) -> tuple[BrowserContext, bool]:
@@ -143,7 +158,9 @@ async def c_evaluate(browser: Browser, base: str) -> Result:
 async def c_content(browser: Browser, base: str) -> Result:
     ctx, new = await fresh(browser)
     page = await ctx.new_page()
-    await page.goto(base + "/", wait_until="networkidle")
+    await page.goto(base + "/", wait_until="load")
+    # Wait on the DOM itself: networkidle is checked on its own above.
+    await page.wait_for_function("document.getElementById('late').textContent !== 'waiting'")
     html = await page.content()
     inner = await page.inner_text("body")
     await close(ctx, new, page)
@@ -181,7 +198,7 @@ async def c_cookies_read(browser: Browser, base: str) -> Result:
     return "partial", f"got {got}"
 
 
-async def c_storage_state(browser: Browser, base: str) -> Result:
+async def _saved_state(browser: Browser, base: str) -> StorageState:
     ctx, new = await fresh(browser)
     page = await ctx.new_page()
     await page.goto(base + "/set-cookie")
@@ -189,25 +206,37 @@ async def c_storage_state(browser: Browser, base: str) -> Result:
     await page.evaluate("localStorage.setItem('ls_key', 'ls_val')")
     state = await ctx.storage_state()
     await close(ctx, new, page)
+    return state
+
+
+async def c_storage_state_save(browser: Browser, base: str) -> Result:
+    state = await _saved_state(browser, base)
     cookie_ok = any(c["name"] == "srv_cookie" for c in state["cookies"])
     ls_ok = any(
         any(i["name"] == "ls_key" for i in o.get("localStorage", [])) for o in state["origins"]
     )
-    # Restore into a fresh context and check the server sees it.
+    if cookie_ok and ls_ok:
+        return "works", "cookies and localStorage saved"
+    if cookie_ok or ls_ok:
+        return "partial", f"cookies={cookie_ok} localStorage={ls_ok}"
+    return "missing", "nothing saved"
+
+
+async def c_storage_state_restore(browser: Browser, base: str) -> Result:
+    """Restore cookies and localStorage into a fresh context; the server must see the cookie."""
+    state = await _saved_state(browser, base)
     try:
-        ctx2 = await browser.new_context(storage_state=state)
-        page2 = await ctx2.new_page()
-        await page2.goto(base + "/second")
-        back = (await echo(page2, base))["cookies"].get("srv_cookie")
-        ls_back = await page2.evaluate("localStorage.getItem('ls_key')")
-        await ctx2.close()
+        ctx = await browser.new_context(storage_state=state)
     except Exception as e:
-        back, ls_back = f"error: {str(e).splitlines()[0]}", None
-    detail = (
-        f"save cookies={cookie_ok} localStorage={ls_ok}; restore cookie={back!r} ls={ls_back!r}"
-    )
-    full = cookie_ok and ls_ok and back == "from-server" and ls_back == "ls_val"
-    return ("works" if full else "partial"), detail
+        return "missing", f"new_context(storage_state=...) failed: {first_lines(e)}"
+    page = await ctx.new_page()
+    await page.goto(base + "/second")
+    back = (await echo(page, base))["cookies"].get("srv_cookie")
+    ls_back = await page.evaluate("localStorage.getItem('ls_key')")
+    await ctx.close()
+    if back == "from-server" and ls_back == "ls_val":
+        return "works", ""
+    return "partial", f"cookie={back!r} localStorage={ls_back!r}"
 
 
 async def c_clear_cookies(browser: Browser, base: str) -> Result:
@@ -229,6 +258,8 @@ async def c_extra_headers(browser: Browser, base: str) -> Result:
     await close(ctx, new, page)
     if nav == "ctx" and sub == "ctx":
         return "works", "on navigation and on fetch"
+    if nav != "ctx" and sub != "ctx":
+        return "missing", "call returned, header never sent"
     return "partial", f"navigation={nav!r} fetch={sub!r}"
 
 
@@ -241,6 +272,8 @@ async def c_user_agent(browser: Browser, base: str) -> Result:
     await ctx.close()
     if nav == "ProbeAgent/1.0" and js == "ProbeAgent/1.0":
         return "works", "header and navigator.userAgent"
+    if nav != "ProbeAgent/1.0" and js != "ProbeAgent/1.0":
+        return "missing", f"call returned, UA unchanged: {js!r}"
     return "partial", f"header={nav!r} navigator={js!r}"
 
 
@@ -251,16 +284,27 @@ async def c_response_headers(browser: Browser, base: str) -> Result:
     assert resp is not None
     h = resp.headers
     allh = await resp.all_headers()
-    req_h = await resp.request.all_headers()
     status = resp.status
     await close(ctx, new, page)
     ok = status == 200 and h.get("content-type") == "application/json"
     sc = "set-cookie" in allh
     detail = (
-        f"status={status} content-type={h.get('content-type')!r}"
-        f" set-cookie in all_headers={sc} request headers={len(req_h)}"
+        f"status={status} content-type={h.get('content-type')!r} set-cookie in all_headers={sc}"
     )
     return ("works" if ok and sc else "partial"), detail
+
+
+async def c_request_headers(browser: Browser, base: str) -> Result:
+    """Request headers as the network events report them (not what the server got)."""
+    ctx, new = await fresh(browser)
+    page = await ctx.new_page()
+    resp = await page.goto(base + "/echo")
+    assert resp is not None
+    req_h = await resp.request.all_headers()
+    await close(ctx, new, page)
+    if "user-agent" in req_h:
+        return "works", f"{len(req_h)} headers"
+    return "missing", f"request.all_headers() has {len(req_h)} headers"
 
 
 async def c_screenshot(browser: Browser, base: str) -> Result:
@@ -318,8 +362,9 @@ async def c_route_abort(browser: Browser, base: str) -> Result:
     await page.goto(base + "/", wait_until="load")
     width = await page.evaluate("document.getElementById('img').naturalWidth")
     await close(ctx, new, page)
-    ok = width == 0
-    return ("works" if ok else "partial"), f"naturalWidth={width} requestfailed={len(failed)}"
+    png_failed = any(u.endswith("/blank.png") for u in failed)
+    ok = width == 0 and png_failed
+    return ("works" if ok else "partial"), f"naturalWidth={width} png requestfailed={png_failed}"
 
 
 async def c_route_continue_headers(browser: Browser, base: str) -> Result:
@@ -404,21 +449,46 @@ async def c_click_block(browser: Browser, base: str) -> Result:
     return ("works", "") if title == "probe second" else ("partial", f"title={title!r}")
 
 
-async def c_click_link(browser: Browser, base: str) -> Result:
+async def _click_case(browser: Browser, base: str, markup: str) -> Result:
+    """Put markup holding <a id=t href=/echo> into a page, click it, expect /echo."""
     ctx, new = await fresh(browser)
     page = await ctx.new_page()
-    await page.goto(base + "/")
+    await page.goto(base + "/second")
+    await page.evaluate("(m) => document.body.insertAdjacentHTML('beforeend', m)", markup)
     rect = await page.evaluate(
-        "JSON.stringify(document.getElementById('next').getBoundingClientRect())"
+        "(() => { const r = document.getElementById('t').getBoundingClientRect();"
+        " return [r.width, r.height]; })()"
     )
     try:
-        await page.click("#next", timeout=5000)
-        await page.wait_for_url("**/second", timeout=5000)
+        await page.click("#t", timeout=5000)
+        await page.wait_for_url("**/echo", timeout=5000)
     except Exception as e:
         await close(ctx, new, page)
-        return "missing", f"{str(e).splitlines()[0]}; link rect={rect}"
+        return "missing", f"{first_lines(e, 1)}; link box={rect}"
     await close(ctx, new, page)
-    return "works", ""
+    return "works", f"link box={rect}"
+
+
+async def c_click_link_in_text(browser: Browser, base: str) -> Result:
+    return await _click_case(browser, base, '<p>Some text <a id="t" href="/echo">a link</a>.</p>')
+
+
+async def c_click_link_bare(browser: Browser, base: str) -> Result:
+    return await _click_case(browser, base, '<a id="t" href="/echo">a link</a>')
+
+
+async def c_click_link_beside_img(browser: Browser, base: str) -> Result:
+    markup = '<p><img src="/blank.png" alt=""> <a id="t" href="/echo">a link</a></p>'
+    return await _click_case(browser, base, markup)
+
+
+async def c_click_link_beside_input(browser: Browser, base: str) -> Result:
+    return await _click_case(browser, base, '<p><input> <a id="t" href="/echo">a link</a></p>')
+
+
+async def c_click_link_img_in_own_block(browser: Browser, base: str) -> Result:
+    markup = '<div><p><img src="/blank.png" alt=""></p> <a id="t" href="/echo">a link</a></div>'
+    return await _click_case(browser, base, markup)
 
 
 async def c_go_back(browser: Browser, base: str) -> Result:
@@ -534,12 +604,14 @@ CHECKS: dict[str, Check] = {
     "page.content() HTML": c_content,
     "cookies: add_cookies sent": c_cookies_add,
     "cookies: read back": c_cookies_read,
-    "storage_state save and restore": c_storage_state,
+    "storage_state save (cookies + localStorage)": c_storage_state_save,
+    "storage_state restore with localStorage": c_storage_state_restore,
     "storage_state restore, cookies only": c_storage_state_cookies,
     "cookies: clear": c_clear_cookies,
     "extra request headers": c_extra_headers,
     "user agent override": c_user_agent,
     "response status and headers": c_response_headers,
+    "request headers in network events": c_request_headers,
     "screenshot (viewport, full, element)": c_screenshot,
     "route: fulfill XHR": c_route_fulfill,
     "route: fulfill document": c_route_document,
@@ -549,7 +621,11 @@ CHECKS: dict[str, Check] = {
     "multiple pages, one context": c_multi_pages,
     "two contexts, cookie isolation": c_context_isolation,
     "click a block element": c_click_block,
-    "click an inline link": c_click_link,
+    "click a link inside text (<p>)": c_click_link_in_text,
+    "click a bare link in <body>": c_click_link_bare,
+    "click a link beside an <img> (same parent)": c_click_link_beside_img,
+    "click a link beside an <input> (same parent)": c_click_link_beside_input,
+    "click a link after an <img> in its own block": c_click_link_img_in_own_block,
     "go_back / go_forward": c_go_back,
     "fill, press, keyboard.type": c_fill_type,
     "add_init_script": c_init_script,
@@ -566,8 +642,7 @@ async def run_checks(browser: Browser, base: str) -> list[dict[str, Any]]:
         try:
             status, detail = await asyncio.wait_for(check(browser, base), CHECK_TIMEOUT_S)
         except Exception as e:
-            msg = str(e).strip().splitlines()
-            status, detail = "missing", f"{type(e).__name__}: {msg[0] if msg else ''}"[:300]
+            status, detail = "missing", f"{type(e).__name__}: {first_lines(e)}"[:300]
         out.append(
             {
                 "check": name,
@@ -578,6 +653,31 @@ async def run_checks(browser: Browser, base: str) -> list[dict[str, Any]]:
         )
         print(f"{status:8} {name}: {detail}", file=sys.stderr, flush=True)
     return out
+
+
+def token_check(obs: Obscura | None) -> dict[str, Any]:
+    """CDP discovery must refuse a client without the bearer token."""
+    name = "CDP token required (401 without it)"
+    if obs is None:
+        return {"check": name, "status": "n/a", "detail": "launched browser, no CDP server", "s": 0}
+
+    def get(headers: dict[str, str]) -> int:
+        url = obs.http_url + "/json/version"  # always http://127.0.0.1
+        req = urllib.request.Request(url, headers=headers)  # noqa: S310
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
+                return resp.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    without, with_token = get({}), get(obs.headers)
+    status = "works" if (without, with_token) == (401, 200) else "partial"
+    return {
+        "check": name,
+        "status": status,
+        "detail": f"no token={without} token={with_token}",
+        "s": 0,
+    }
 
 
 async def connect(p: Playwright, engine: str, workdir: Path) -> tuple[Browser, Obscura | None]:
@@ -602,7 +702,7 @@ async def main() -> None:
     async with async_playwright() as p:
         browser, obs = await connect(p, args.engine, args.workdir)
         try:
-            results = await run_checks(browser, base)
+            results = [token_check(obs), *await run_checks(browser, base)]
             version = browser.version
         finally:
             try:

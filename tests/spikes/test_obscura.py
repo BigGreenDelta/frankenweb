@@ -12,6 +12,7 @@ import os
 import re
 import struct
 import sys
+import time
 import tomllib
 import urllib.request
 import zlib
@@ -36,6 +37,10 @@ def _load(name: str) -> ModuleType:
 
 metrics = _load("metrics")
 fixture_server = _load("fixture_server")
+# report and fingerprint import their siblings by plain name, as when run as scripts.
+sys.path.insert(0, str(SPIKE))
+report = _load("report")
+fingerprint = _load("fingerprint")
 
 
 def _fixture(case: str) -> str:
@@ -48,19 +53,28 @@ def _fixture(case: str) -> str:
 # ---------------------------------------------------------------- reducer
 
 
-def test_html_text_skips_code_and_keeps_title() -> None:
+def test_html_text_is_body_text_only() -> None:
     html = (
         "<html><head><title>Name</title><style>p{color:red}</style></head>"
         "<body><h1>Head</h1><p>one  two</p><script>var x = 'hidden';</script>"
+        "<svg><text>icon label</text></svg>"
         "<p>three<br>four</p></body></html>"
     )
-    assert metrics.html_text(html) == "Name\nHead\none two\nthree\nfour"
+    assert metrics.html_text(html) == "Head\none two\nthree\nfour"
+    assert metrics.page_title(html) == "Name"
 
 
-def test_html_text_reads_the_example_fixture() -> None:
-    text = metrics.html_text(_fixture("example-domain"))
-    assert text.startswith("Example Domain\n")
-    assert metrics.missing(text, ["Example Domain", "nope"]) == ["nope"]
+def test_example_fixture_names_itself_only_in_the_title() -> None:
+    html = _fixture("example-domain")
+    assert metrics.page_title(html) == "Example Domain"
+    assert metrics.missing(metrics.html_text(html), ["Example Domain"]) == ["Example Domain"]
+
+
+def test_empty_app_shell_does_not_pass_must_contain() -> None:
+    """The Thingiverse shell has the product name only in <title>: that is no pass."""
+    html = _fixture("thingiverse-benchy")
+    assert "3DBenchy" in metrics.page_title(html)
+    assert metrics.missing(metrics.html_text(html), ["3DBenchy"]) == ["3DBenchy"]
 
 
 # ---------------------------------------------------------------- page checks
@@ -80,6 +94,22 @@ def test_amazon_variant_rows(case: str, rows: int) -> None:
 
 def test_amazon_variant_rows_zero_without_twister_data() -> None:
     assert metrics.amazon_variant_rows(_fixture("books-product")) == 0
+
+
+def test_amazon_variant_rows_twister_map_spacing() -> None:
+    html = '"dimensionValuesDisplayData":{"B000000001" : ["S"], "B000000002":["M"]}'
+    assert metrics.amazon_variant_rows(html) == 2
+    # A value that is not an ASIN key does not count.
+    assert metrics.amazon_variant_rows('"dimensionValuesDisplayData":{"B000000001" ["S"]}') == 0
+
+
+def test_amazon_variant_rows_data_asin_fallback() -> None:
+    html = "".join(
+        f'<li data-asin="{asin}" class="swatch" data-dp-url="/dp/{asin}">'
+        for asin in ("B000000001", "B000000002", "B000000003", "B000000001")
+    )
+    html += '<div data-asin="B000000009">no dp url</div>'
+    assert metrics.amazon_variant_rows(html) == 3
 
 
 def test_soft_block() -> None:
@@ -128,6 +158,43 @@ def test_png_info_every_filter(filt: int) -> None:
     w, h, red = metrics.png_info(_png(10, 4, 3, filt))
     assert (w, h) == (10, 4)
     assert red == pytest.approx(0.3)
+
+
+def test_paeth_matches_the_png_spec() -> None:
+    def spec(a: int, b: int, c: int) -> int:
+        p = a + b - c
+        pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+        if pa <= pb and pa <= pc:
+            return a
+        if pb <= pc:
+            return b
+        return c
+
+    values = range(0, 256, 15)
+    for a in values:
+        for b in values:
+            for c in values:
+                assert metrics._paeth(a, b, c) == spec(a, b, c), (a, b, c)
+
+
+def test_png_info_counts_only_red() -> None:
+    """Yellow (high green) and magenta (high blue) are not red."""
+    rows = b"".join(
+        b"\x00" + px * 4
+        for px in (b"\xff\x00\x00", b"\xff\xff\x00", b"\xff\x00\xff", b"\xc8\x10\x10")
+    )
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        crc = zlib.crc32(kind + body) & 0xFFFFFFFF
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
+
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+    assert metrics.png_info(png) == (4, 4, 0.5)
 
 
 def test_png_info_rejects_non_png() -> None:
@@ -184,16 +251,72 @@ def test_committed_results_hold_numbers_only() -> None:
 def test_fixture_server_echo_and_cookies() -> None:
     server, base = fixture_server.start()
     try:
-        req = urllib.request.Request(base + "/set-cookie", headers={"Cookie": "a=1", "X-T": "v"})
+        req = urllib.request.Request(
+            base + "/set-cookie", headers={"Cookie": "a=1; b=2", "X-T": "v"}
+        )
         with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
             body = json.loads(resp.read())
             assert resp.headers["Set-Cookie"].startswith("srv_cookie=from-server")
-        assert body["cookies"] == {"a": "1"}
+        assert body["cookies"] == {"a": "1", "b": "2"}
         assert body["headers"]["x-t"] == "v"
         with urllib.request.urlopen(base + "/blank.png", timeout=5) as resp:  # noqa: S310
             assert resp.read().startswith(b"\x89PNG")
     finally:
         server.shutdown()
+
+
+def test_fixture_server_api_is_slow() -> None:
+    """The networkidle check means something only if the XHR answer is late."""
+    server, base = fixture_server.start()
+    try:
+        t0 = time.monotonic()
+        with urllib.request.urlopen(base + "/api/data", timeout=5) as resp:  # noqa: S310
+            assert json.loads(resp.read()) == {"msg": "late text arrived"}
+        assert time.monotonic() - t0 >= 1.0
+    finally:
+        server.shutdown()
+
+
+# ---------------------------------------------------------------- report and redaction
+
+
+def test_results_md_tables_come_from_the_json() -> None:
+    """Every table in RESULTS.md is exactly what report.py builds from results/*.json."""
+    md = (SPIKE / "RESULTS.md").read_text()
+    assert report.fill(md) == md
+    for build in report.SECTIONS.values():
+        assert build() in md
+
+
+def test_probe_table_statuses() -> None:
+    table = report.probe_table()
+    rows = {line.split(" | ")[0].strip("| "): line for line in table.splitlines()[2:]}
+    assert len(rows) == len(
+        json.loads((SPIKE / "results/probe-chromium.json").read_text())["checks"]
+    )
+    assert "| works | missing | missing |" in rows["`click a link beside an <img> (same parent)`"]
+
+
+def test_fingerprint_redacts_host_values() -> None:
+    host = {"hardwareConcurrency": 6, "timezone": "Asia/Tokyo", "languages": ["fr-FR"]}
+    js = {"hardwareConcurrency": 6, "timezone": "Asia/Tokyo", "webdriver": True}
+    assert fingerprint.redact("chromium", js, host) == {
+        "hardwareConcurrency": fingerprint.REDACTED,
+        "timezone": fingerprint.REDACTED,
+        "webdriver": True,
+    }
+    profile = {"hardwareConcurrency": 16, "timezone": "Asia/Tokyo", "languages": ["en-US"]}
+    assert fingerprint.redact("obscura-stealth", profile, host) == {
+        "hardwareConcurrency": 16,
+        "timezone": fingerprint.REDACTED,
+        "languages": ["en-US"],
+    }
+
+
+def test_committed_fingerprint_has_no_host_values() -> None:
+    fp = json.loads((SPIKE / "results/fingerprint.json").read_text())
+    for key in fingerprint.HOST_FIELDS:
+        assert fp["chromium"]["js"][key] == fingerprint.REDACTED, key
 
 
 # ---------------------------------------------------------------- the real probe
