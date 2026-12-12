@@ -4,7 +4,8 @@ import time
 
 import pytest
 
-from frankenweb.secrets import OpError, SessionLocked
+from frankenweb.logs import Redactor
+from frankenweb.secrets import OpError, SessionLocked, TokenHolder
 from frankenweb.sessions import (
     SITES,
     OpSessionStore,
@@ -81,6 +82,31 @@ def test_no_token_is_locked_and_forgets_what_memory_held():
     r._loaded = True
     asyncio.run(s.get("aliexpress"))
     assert len(r.reads) == 2  # read again after the lock, not served from memory
+
+
+def test_token_change_drops_cookies_and_rejects_an_inflight_read(monkeypatch):
+    holder = TokenHolder()
+    holder.set(b"first")
+    refs = refs_from({"aliexpress": ("op://example-vault/aliexpress/state", ())})
+    watch = Redactor()
+    sessions = OpSessionStore(refs, holder, watch=watch)
+    payload = json.dumps(state()).encode()
+    monkeypatch.setattr(holder, "read", lambda ref: payload)
+    assert asyncio.run(sessions.get("aliexpress"))
+    assert watch.scrub(CANARY) == "<secret>"
+    holder.set(None)
+    assert not sessions._kept and watch.scrub(CANARY) == CANARY
+
+    def replace_token(ref: str) -> bytes:
+        holder.set(None)
+        holder.set(b"replacement")
+        return payload
+
+    holder.set(b"second")
+    monkeypatch.setattr(holder, "read", replace_token)
+    with pytest.raises(SessionError, match="token changed"):
+        asyncio.run(sessions.get("aliexpress"))
+    assert not sessions._kept and watch.scrub(CANARY) == CANARY
 
 
 def test_reader_locked_mid_call_is_locked():
@@ -207,3 +233,42 @@ def test_site_cookies_drops_local_storage_and_keeps_fields():
     )
     with pytest.raises(StorageStateError):
         site_cookies([], SITES["aliexpress"])
+
+
+class Watch:
+    def __init__(self) -> None:
+        self.held: dict[str, list[str]] = {}
+
+    def hold(self, owner: str, values: list[str]) -> None:
+        self.held[owner] = values
+
+    def drop(self, owner: str) -> None:
+        self.held.pop(owner, None)
+
+
+def test_sweep_forgets_everything_once_the_token_is_cleared():
+    r = Reader(json.dumps(state()).encode())
+    w = Watch()
+    refs = refs_from({"aliexpress": ("op://example-vault/aliexpress/state", ())})
+    s = OpSessionStore(refs, r, keep_s=300, watch=w)
+    asyncio.run(s.get("aliexpress"))
+    s.sweep()
+    assert s._kept and CANARY in w.held["aliexpress"]  # control: the token is loaded
+    r._loaded = False
+    s.sweep()  # no read needed
+    assert s._kept == {} and w.held == {}
+
+
+def test_sweep_drops_a_session_past_keep_s():
+    now = [100.0]
+    r = Reader(json.dumps(state()).encode())
+    w = Watch()
+    refs = refs_from({"aliexpress": ("op://example-vault/aliexpress/state", ())})
+    s = OpSessionStore(refs, r, keep_s=300, clock=lambda: now[0], watch=w)
+    asyncio.run(s.get("aliexpress"))
+    now[0] += 299
+    s.sweep()
+    assert s._kept
+    now[0] += 1
+    s.sweep()
+    assert s._kept == {} and w.held == {}

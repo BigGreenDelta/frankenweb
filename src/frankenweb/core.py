@@ -51,6 +51,7 @@ from .stats import Call, Recorder, domain_of, tokens_est
 LOG = logging.getLogger("frankenweb.core")
 FORMATS = ("markdown", "json")
 HEALTH_EVERY_S = 60.0
+SWEEP_EVERY_S = 5.0  # how soon a cleared token empties the session memory
 TIMEOUT_RANGE_S = (1.0, 120.0)
 CLIENT_RE = re.compile(r"[a-z0-9._-]{1,40}")
 SESSION_NAME_RE = re.compile(r"[a-z0-9_-]{1,40}")
@@ -218,6 +219,13 @@ class Core:
             await self.check_health()
             await asyncio.sleep(every_s)
 
+    async def sweep_loop(self, every_s: float = SWEEP_EVERY_S) -> None:
+        """Forget sessions once the token is cleared or their keep time is over."""
+        while True:
+            if self.sessions is not None:
+                self.sessions.sweep()
+            await asyncio.sleep(every_s)
+
     def runner(self) -> chains_mod.Runner:
         slots = dict(self.slots)
         for f in self.fetchers:
@@ -251,6 +259,8 @@ class Core:
         site = plan.site_for(url)
         wanted = opts.session or (site.session if site else "")
         notes: list[str] = []  # per-request warnings: never stored in the cache
+        if self.sessions is not None:
+            self.sessions.sweep()  # a cleared token: nothing read under it stays
         usable = bool(wanted) and self.sessions is not None and self.sessions.configured(wanted)
         if wanted and not usable:
             notes.append(f"session {wanted} is not configured; fetched logged out")
@@ -546,6 +556,7 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
     core = Core.load(paths, generation, tokens, recorder)
     await core.start()
     health_task = asyncio.get_running_loop().create_task(core.health_loop())
+    sweep_task = asyncio.get_running_loop().create_task(core.sweep_loop())
     paths.run.mkdir(parents=True, exist_ok=True)
     paths.core_sock.unlink(missing_ok=True)
     public = uvicorn.Server(
@@ -572,6 +583,7 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
         await asyncio.gather(public.serve(), admin.serve())
     finally:
         health_task.cancel()
+        sweep_task.cancel()
         recorder.close()
 
 

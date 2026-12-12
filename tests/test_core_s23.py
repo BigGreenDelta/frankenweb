@@ -563,3 +563,42 @@ def test_a_hit_on_a_paid_page_costs_nothing(paths):
     r1, r2 = rows(paths, rec)
     assert (r1["credits"], r1["cost_class"]) == (2.5, "paid")
     assert (r2["credits"], r2["cost_class"]) == (0, "free")
+
+
+# ---- review R5: a cleared token empties the session memory
+
+
+def test_a_cleared_token_forgets_the_sessions_on_the_next_fetch(paths):
+    reader = Reader()
+    http = fakes.FakeFetcher("http", reply=ok())
+    c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
+    client = TestClient(core.make_app(c, admin=False))
+    post(client, url=ITEM)
+    assert c.sessions is not None and c.sessions._kept  # control: in memory
+    assert CANARY in json.dumps([sorted(v) for v in logs.REDACTOR._values.values()])
+    reader.loaded = False
+    post(client, url=ITEM, fresh=True)
+    rec.close()
+    held = json.dumps([sorted(v) for v in logs.REDACTOR._values.values()])
+    logs.REDACTOR.clear()
+    assert c.sessions._kept == {} and CANARY not in held
+
+
+def test_the_sweep_loop_forgets_without_any_fetch(paths):
+    reader = Reader()
+    http = fakes.FakeFetcher("http", reply=ok())
+    c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
+    client = TestClient(core.make_app(c, admin=False))
+    post(client, url=ITEM)
+    rec.close()
+    assert c.sessions is not None and c.sessions._kept
+    reader.loaded = False
+
+    async def tick():
+        task = asyncio.get_running_loop().create_task(c.sweep_loop(every_s=0.01))
+        await asyncio.sleep(0.05)
+        task.cancel()
+
+    asyncio.run(tick())
+    logs.REDACTOR.clear()
+    assert c.sessions._kept == {}

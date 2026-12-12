@@ -24,6 +24,7 @@ from typing import Literal, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
 from ..engines.base import Cookies
+from ..secrets import TokenHolder
 from .sites import SITES, SiteSpec, StorageStateError, describe, has_login_cookie, site_cookies
 
 # logged_in: the session carries a login for the site. expired: it is configured,
@@ -142,16 +143,33 @@ class OpSessionStore:
         self._kept: dict[str, tuple[float, Session]] = {}
         self._lock = threading.Lock()
         self._reads: dict[str, asyncio.Lock] = {}
+        self._generation = 0
+        if isinstance(reader, TokenHolder):
+            reader.on_change(self.forget)
 
     def configured(self, name: str) -> bool:
         return name in self.refs
 
     def forget(self) -> None:
         with self._lock:
-            names = list(self._kept)
+            self._generation += 1
+            for name in self._kept:
+                self._unwatch(name)
             self._kept.clear()
-        for name in names:
-            self._unwatch(name)
+
+    def sweep(self) -> None:
+        """Drop what memory should no longer hold: everything once the token is
+        cleared, else each session past keep_s. The core calls it on every fetch and
+        every few seconds, so a cleared token empties memory without waiting for a read."""
+        if not self.reader.loaded:
+            self.forget()
+            return
+        now = self.clock()
+        with self._lock:
+            old = [n for n, (at, _s) in self._kept.items() if now - at >= self.keep_s]
+            for name in old:
+                del self._kept[name]
+                self._unwatch(name)
 
     def _unwatch(self, name: str) -> None:
         if self.watch is not None:
@@ -165,7 +183,7 @@ class OpSessionStore:
             if self.clock() - got[0] < self.keep_s:
                 return got[1]
             del self._kept[name]
-        self._unwatch(name)
+            self._unwatch(name)
         return None
 
     async def get(self, name: str) -> Session | None:
@@ -182,10 +200,14 @@ class OpSessionStore:
         async with lock:  # one op read per session at a time
             if (kept := self._kept_session(name)) is not None:
                 return kept
-            session = await asyncio.to_thread(self._read, entry)
-            if self.watch is not None:
-                self.watch.hold(name, [str(c.get("value", "")) for c in session.cookies])
             with self._lock:
+                generation = self._generation
+            session = await asyncio.to_thread(self._read, entry)
+            with self._lock:
+                if generation != self._generation or not self.reader.loaded:
+                    raise SessionError("session locked: token changed during read", locked=True)
+                if self.watch is not None:
+                    self.watch.hold(name, [str(c.get("value", "")) for c in session.cookies])
                 self._kept[name] = (self.clock(), session)
             return session
 
