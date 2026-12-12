@@ -401,6 +401,48 @@ def test_dark_by_default(stack):
     assert '<meta name="color-scheme" content="dark">' in page
 
 
+def test_environment_proxies_are_ignored(stack, monkeypatch):
+    """The admin API is on the stack network: an http_proxy must not see its traffic."""
+    site, _ = stack
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        dead = s.getsockname()[1]
+    for var in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(var, f"http://127.0.0.1:{dead}")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    code, _, page = req(site, "GET", "/engines")
+    assert code == 200 and "did not answer" not in page and "BSD-3-Clause" in page
+
+
+def test_admin_redirects_are_not_followed():
+    import http.server
+    import threading
+
+    hits = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            hits.append(self.path)
+            self.send_response(302)
+            self.send_header("location", "/elsewhere")
+            self.send_header("content-length", "0")
+            self.end_headers()
+
+        def log_message(self, format, *args):  # noqa: A002
+            pass
+
+    s = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    try:
+        body, err = srv.AdminClient(f"http://127.0.0.1:{s.server_address[1]}").get("/v0/status")
+        assert body is None and err and err.startswith("HTTP 302")
+        assert hits == ["/v0/status"]
+    finally:
+        s.shutdown()
+        s.server_close()
+
+
 def test_admin_api_down_is_a_banner_not_a_crash(paths):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

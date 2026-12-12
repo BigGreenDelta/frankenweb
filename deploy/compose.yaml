@@ -66,6 +66,9 @@ services:
     # routes it through a tunnel. FW_SETTINGS_ORIGINS lists the origins a browser
     # uses for it (scheme://host:port, comma separated); without it only
     # http://127.0.0.1:9560 and http://localhost:9560 are accepted.
+    # Careful: under network_mode: host, --host 0.0.0.0 below would put the site on
+    # every host address whatever FW_SETTINGS_BIND says; there, bind it to the LAN
+    # address and point --admin-api at http://127.0.0.1:9556.
     # It mounts no volume: everything it shows comes from the admin API, and the
     # run volume (control.sock takes the token and flips) stays out of its reach.
     image: *image

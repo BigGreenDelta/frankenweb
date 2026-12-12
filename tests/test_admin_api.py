@@ -150,6 +150,35 @@ def test_strict_requests(api):
     assert ask(p, "GET", "/v0/stats/summary?days=366")[0] == 200
     assert ask(p, "POST", "/v0/use", body=b"x" * (api_mod.MAX_BODY + 1))[0] == 413
     assert ask(p, "POST", "/v0/use?x=1")[0] == 400
+    conn = http.client.HTTPConnection("127.0.0.1", p, timeout=10)
+    try:
+        conn.putrequest("POST", "/v0/use", skip_host=True)
+        conn.putheader("Host", f"127.0.0.1:{p}")
+        conn.putheader("Content-Length", "abc")
+        conn.endheaders()
+        assert conn.getresponse().status == 400
+    finally:
+        conn.close()
+
+
+def test_admin_api_answers_before_any_generation_exists(paths):
+    """The settings site must work while the launcher waits for a first sync."""
+    launcher = Launcher(paths, "127.0.0.1", 0, admin=("127.0.0.1", 0))
+    stop = threading.Event()
+    t = threading.Thread(target=launcher.run, args=(stop,), daemon=True)
+    t.start()
+    try:
+        deadline = time.time() + 10
+        while launcher.admin_api is None and time.time() < deadline:
+            time.sleep(0.05)
+        assert launcher.admin_api is not None
+        code, body = ask(launcher.admin_api.port, "GET", "/v0/status")
+        assert code == 200 and body["current"] is None
+        assert launcher.core.status()["pid"] is None  # still waiting, core not started
+    finally:
+        stop.set()
+        t.join(timeout=20)
+    assert not t.is_alive()
 
 
 def test_a_failing_call_is_a_500_without_details_and_the_server_lives_on(paths):

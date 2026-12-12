@@ -105,6 +105,16 @@ class AdminClient:
     def __init__(self, base: str, timeout: float = ADMIN_TIMEOUT_S) -> None:
         self.base = parse_admin_api(base)
         self.timeout = timeout
+        # No proxy from the environment and no redirects: the admin API is on the
+        # stack network, and nothing about it may travel anywhere else.
+        self.opener = urllib.request.OpenerDirector()
+        for handler in (
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPHandler(),
+            urllib.request.HTTPDefaultErrorHandler(),
+            urllib.request.HTTPErrorProcessor(),
+        ):
+            self.opener.add_handler(handler)
 
     def call(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
         data = json.dumps(body or {}).encode() if method == "POST" else None
@@ -115,7 +125,7 @@ class AdminClient:
             headers={"content-type": "application/json"} if data else {},
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310
+            with self.opener.open(req, timeout=self.timeout) as resp:
                 return resp.status, json.loads(resp.read() or b"{}")
         except urllib.error.HTTPError as exc:
             try:

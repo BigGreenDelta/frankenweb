@@ -35,7 +35,9 @@ from . import statsview
 LOG = logging.getLogger("frankenweb.admin")
 DEFAULT_PORT = 9556
 MAX_BODY = 64 * 1024
-# path -> the stage that brings it. Refused (501) until then.
+# path -> the stage that brings it. Refused (501) until then. A write that changes
+# chains.toml or chains.local.toml must restart the core child: the core reads the
+# chains at start only.
 WRITE_CALLS: dict[str, str] = {
     "/v0/updates/check": "S3.3",
     "/v0/lock/dry-run": "S3.4",
@@ -248,7 +250,10 @@ def _make_handler(api: AdminAPI) -> type[BaseHTTPRequestHandler]:
                 else:
                     if parts.query:
                         raise BadRequest("no query string on a write call")
-                    size = int(self.headers.get("content-length") or 0)
+                    try:
+                        size = int(self.headers.get("content-length") or 0)
+                    except ValueError:
+                        raise BadRequest("bad content-length") from None
                     if not 0 <= size <= MAX_BODY:
                         self._send(
                             HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": "too big"}
