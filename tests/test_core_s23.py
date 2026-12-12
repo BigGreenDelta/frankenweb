@@ -887,3 +887,42 @@ def test_charges_across_attempts_and_failed_calls(paths, winner: str) -> None:
     assert [(r["credits"], r["cost_class"]) for r in rest] == (
         [(0, "free")] if winner in ("paid", "free") else []
     )
+
+
+def test_route_fallback_reuse_veto_and_signed_in_recovery(
+    paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from frankenweb.envelope.types import Table
+
+    http = fakes.FakeFetcher("http", reply=ok())
+    c, rec = make_core(paths, http, site_session="aliexpress")
+    c.chains = replace(c.chains, sites=(replace(c.chains.sites[0], route="shop"),))
+    client = TestClient(core.make_app(c, admin=False))
+    try:
+        post(client, url=ITEM)
+        assert post(client, url=ITEM)["from_cache"] and len(http.calls) == 1
+        assert http.opts[0].cookies
+        replies = iter(
+            [
+                chains.ChainResult(
+                    "ok", markdown="sheet", blocks=[Table(rows=[[CANARY]])], cache_variant="session"
+                ),
+                chains.ChainResult("ok", markdown="stale", no_cache=True),
+                chains.ChainResult("ok", markdown="recovered", cache_variant="session"),
+            ]
+        )
+
+        async def route(*args) -> chains.ChainResult:
+            return next(replies)
+
+        monkeypatch.setattr(chains.Runner, "run", route)
+        assert post(client, url=ITEM, fresh=True)["markdown"] == "sheet"
+        hit = post(client, url=ITEM)
+        assert hit["from_cache"] and hit["markdown"] == "sheet"
+        assert hit["blocks"][0]["rows"] == [["<secret>"]]
+        assert post(client, url=ITEM, fresh=True)["markdown"] == "stale"
+        assert c.cache.size() == 0
+        assert post(client, url=ITEM)["markdown"] == "recovered"
+    finally:
+        rec.close()
+        logs.REDACTOR.clear()

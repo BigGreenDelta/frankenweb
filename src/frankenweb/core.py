@@ -31,7 +31,8 @@ import secrets as secrets_mod
 import sys
 import time
 import traceback
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from typing import Any
 
 from . import cache as cache_mod
@@ -117,6 +118,24 @@ def render(envelope: dict[str, Any], formats: list[str]) -> list[str]:
         else:
             blocks.append(json.dumps(envelope, ensure_ascii=False))
     return blocks
+
+
+def _clean_block(value: Any, clean: Callable[[str], str]) -> Any:
+    """Redact nested route data while preserving the block types."""
+    if isinstance(value, str):
+        return clean(value)
+    if isinstance(value, list):
+        return [_clean_block(v, clean) for v in value]
+    if is_dataclass(value) and not isinstance(value, type):
+        return replace(
+            value,
+            **{
+                f.name: _clean_block(getattr(value, f.name), clean)
+                for f in fields(value)
+                if f.name != "type"
+            },
+        )
+    return value
 
 
 @dataclass
@@ -279,17 +298,19 @@ class Core:
                         notes.append(f"session {wanted} expired: {session.why}")
                     cookies = self.sessions.cookies_for(session, url)
         applied = session.cache_scope if session and cookies else ""
-        variant = "session" if site and site.route and applied else ""
-        lookup = cache_mod.make_key(url, applied, opts.ocr, opts.wait, variant)
+        # Prefer a signed-in sheet. Only reuse a generic fallback within the
+        # same eligible scope and when the route did not veto caching.
+        variants = ("session", "") if site and site.route and applied else ("",)
+        keys = {v: cache_mod.make_key(url, applied, opts.ocr, opts.wait, v) for v in variants}
 
         def eligible() -> bool:
             return not applied or bool(session and self.sessions and self.sessions.current(session))
 
         if self.cache is not None and not opts.fresh:
-            hit = self.cache.get(lookup)
-            if hit is not None and eligible():
-                return self._from_cache(hit, notes, started, variant)
-        requested_url = url
+            for variant, key in keys.items():
+                hit = self.cache.get(key)
+                if hit is not None and eligible():
+                    return self._from_cache(hit, notes, started, variant)
         values = [c["value"] for c in cookies or []]
         with logs.REDACTOR.protect(values) as clean:
             res = await self.runner().run(url, timeout_s, attempts, opts, cookies)
@@ -297,6 +318,7 @@ class Core:
             url = clean(url)
             res.final_url = clean(res.final_url)
             res.title = clean(res.title)
+            res.blocks = _clean_block(res.blocks, clean)
             res.content_type = clean(res.content_type)
             res.markdown = clean(res.markdown)
             res.warnings = [clean(w) for w in res.warnings]
@@ -312,6 +334,7 @@ class Core:
             tiers_tried=res.tiers_tried,
             warnings=list(res.warnings),
             markdown=res.markdown,
+            blocks=res.blocks,
             cost=Cost(res.cost_class, round(time.monotonic() - started, 3), res.credits),
         )
         if res.engine_id:
@@ -323,11 +346,11 @@ class Core:
             **{k: v for k, v in out["cost"].items() if k != "cost_class"},
         }
         if self.cache is not None and res.no_cache:
-            self.cache.discard(lookup)
-        elif self.cache is not None and eligible():
+            for key in keys.values():
+                self.cache.discard(key)
+        elif self.cache is not None and eligible() and res.cache_variant in keys:
             # The whole envelope, before any cut or rendering, without this request's notes.
-            key = cache_mod.make_key(requested_url, applied, opts.ocr, opts.wait, res.cache_variant)
-            stored = self.cache.put(key, out)
+            stored = self.cache.put(keys[res.cache_variant], out)
             if stored is not None:
                 out["cached_at"], out["expires_at"] = stored.cached_at, stored.expires_at
         out["warnings"] = out["warnings"] + notes

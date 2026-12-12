@@ -68,7 +68,7 @@ from .engines.base import (
     PageWait,
     ParseOpts,
 )
-from .envelope.types import CostClass, Status
+from .envelope.types import Block, CostClass, Status
 from .hosts import canonical_host
 from .paths import Paths
 from .sessions.sites import SITES, live_cookies
@@ -812,6 +812,7 @@ class ChainResult:
     cache_age_s: float | None = None
     no_cache: bool = False  # a route can veto caching even on a successful handover
     cache_variant: str = ""  # "session" for a route's signed-in sheet
+    blocks: list[Block] = field(default_factory=list)
 
     @property
     def tiers_tried(self) -> list[str]:
