@@ -237,7 +237,14 @@ def test_anchors_scan_quotes_tags_entities_and_cap():
 
 
 @pytest.mark.parametrize(
-    "raw", ["http://[", "java&#9;script:alert", "https://x.test:bad/", "DATA:text/html,x"]
+    "raw",
+    [
+        "http://[",
+        "java&#9;script:alert",
+        "https://x.test:bad/",
+        "DATA:text/html,x",
+        "/embedded&#9;control",
+    ],
 )
 def test_invalid_targets_and_real_base(raw):
     html = (
@@ -251,6 +258,9 @@ def test_invalid_targets_and_real_base(raw):
         convert.base_url(html.replace(f'href = "{raw}"', "href = /real/"), URL)
         == "https://x.test/real/"
     )
+    recorder = Recording()
+    convert.html_to_markdown(html, URL, Passthrough(), recorder)
+    assert f'href = "{raw}"' not in recorder.calls[0][1]
     got = convert.html_to_markdown(html, URL, Passthrough(), CONV)
     assert convert.links_lost(html, "a long anchor label", URL) == (0, 0)
     (links,) = got.blocks
