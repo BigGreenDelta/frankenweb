@@ -22,7 +22,9 @@ from dataclasses import dataclass
 from urllib.parse import urljoin
 
 from ..engines.base import Converter, MainContent
+from .blocks import generic_blocks
 from .normalise import absolute_links, link_targets
+from .types import Block
 
 _TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 _BASE_HREF = re.compile(r"<base\s[^>]*href=[\"']([^\"']+)[\"']", re.I)
@@ -41,6 +43,9 @@ class Converted:
     title: str
     markdown: str
     whole_page: bool = False  # the link-loss fallback made this Markdown
+    # Generic typed blocks (blocks.generic_blocks) of the HTML the Markdown came from:
+    # the selection, or the whole page when the fallback ran.
+    blocks: tuple[Block, ...] = ()
 
 
 def page_title(html: str) -> str:
@@ -139,12 +144,23 @@ def html_to_markdown(
     """
     title = page_title(html)
     base = base_url(html, url)
+
+    def whole_page() -> Converted:
+        assert converter is not None
+        md = absolute_links(converter.convert_page(html, base), base)
+        return Converted(title, md, True, tuple(generic_blocks(html, base)))
+
     if converter is None:
         selected = main.select(html, url) if main is not None else html
-        return Converted(title, absolute_links(selected, base))
+        return Converted(title, absolute_links(selected, base), False, _blocks(selected, base))
     if main is None:
-        return Converted(title, absolute_links(converter.convert_page(html, base), base), True)
-    md = absolute_links(converter.convert(flatten_pre(main.select(html, url)), base), base)
+        return whole_page()
+    selected = flatten_pre(main.select(html, url))
+    md = absolute_links(converter.convert(selected, base), base)
     if lost_too_many(*links_lost(html, md, base)):
-        return Converted(title, absolute_links(converter.convert_page(html, base), base), True)
-    return Converted(title, md)
+        return whole_page()
+    return Converted(title, md, False, _blocks(selected, base))
+
+
+def _blocks(html: str, base: str) -> tuple[Block, ...]:
+    return tuple(generic_blocks(html, base))

@@ -67,7 +67,7 @@ from .engines.base import (
 from .envelope import convert as convert_mod
 from .envelope import normalise
 from .envelope.convert import page_title as page_title  # re-exported (S2.1 interface)
-from .envelope.types import CostClass, Status
+from .envelope.types import Block, CostClass, Status
 from .paths import Paths
 
 SCHEMA = 1
@@ -458,21 +458,31 @@ def _is_html(content_type: str) -> bool:
 def convert(
     reply: EngineReply, main: MainContent | None, converter: Converter | None = None
 ) -> tuple[str, str, str]:
+    """(title, markdown, html the judge should look at); convert_blocks without the
+    blocks."""
+    return convert_blocks(reply, main, converter)[:3]
+
+
+def convert_blocks(
+    reply: EngineReply, main: MainContent | None, converter: Converter | None = None
+) -> tuple[str, str, str, list[Block]]:
     """(title, markdown, html the judge should look at) for a text reply.
 
+    (title, markdown, html the judge should look at, generic blocks) for a text reply.
+
     HTML goes through the main-content step and the converter
-    (frankenweb.envelope.convert); Markdown from Markdown-only engines goes through
-    the normaliser; JSON, XML, feeds and plain text come back as they are (pretty
-    JSON).
+    (frankenweb.envelope.convert), which also gives the generic blocks; Markdown from
+    Markdown-only engines goes through the normaliser; JSON, XML, feeds and plain
+    text come back as they are (pretty JSON).
     """
     if reply.html and _is_html(reply.content_type):
         if main is None:
-            return "", "", reply.html
+            return "", "", reply.html, []
         got = convert_mod.html_to_markdown(reply.html, reply.final_url, main, converter)
-        return got.title, got.markdown, reply.html
+        return got.title, got.markdown, reply.html, list(got.blocks)
     if reply.markdown and not reply.html:
         to_md = converter.convert if converter is not None else None
-        return "", normalise.normalise(reply.markdown, reply.final_url, to_md), ""
+        return "", normalise.normalise(reply.markdown, reply.final_url, to_md), "", []
     text = reply.html
     if not text and reply.raw is not None:
         text = reply.raw.decode("utf-8", errors="replace")
@@ -481,7 +491,7 @@ def convert(
             text = json.dumps(json.loads(text), indent=1, ensure_ascii=False)
         except ValueError:
             pass
-    return "", text, ""
+    return "", text, "", []
 
 
 # ---------------------------------------------------------------- the guard
@@ -611,6 +621,7 @@ class _Got:
     reply: EngineReply
     title: str
     markdown: str
+    blocks: list[Block] = field(default_factory=list)
 
 
 @dataclass
@@ -623,6 +634,7 @@ class ChainResult:
     content_type: str = ""
     title: str = ""
     markdown: str = ""
+    blocks: list[Block] = field(default_factory=list)  # generic blocks of the winner
     attempts: list[Attempt] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     credits: float = 0.0
@@ -782,7 +794,7 @@ class Runner:
                 res.engine_version = getattr(slot.engine, "version", "")
                 res.final_url = got.reply.final_url or url
                 res.content_type = got.reply.content_type
-                res.title, res.markdown = got.title, got.markdown
+                res.title, res.markdown, res.blocks = got.title, got.markdown, got.blocks
                 res.credits = got.reply.credits
                 if slot.cost in PAID_COSTS:
                     res.cost_class = "paid" if slot.cost == "paid" else "metered"
@@ -874,8 +886,10 @@ class Runner:
                     self.health[eid] = {"ok": True, "detail": "answered a fetch", "at": time.time()}
                 kind = None if shape == "document" else judge.reply_kind(reply)
                 try:
-                    title, md, html = (
-                        ("", "", "") if kind else convert(reply, self.main, self.converter)
+                    title, md, html, blocks = (
+                        ("", "", "", [])
+                        if kind
+                        else convert_blocks(reply, self.main, self.converter)
                     )
                 except Exception as exc:
                     # A main-content bug is the core's failure, not this engine's: it
@@ -885,7 +899,7 @@ class Runner:
                     raise
                 t = replace(self.thresholds, min_chars=min_chars)
                 verdict = judge.judge(reply, md, html, shape, t)
-                got = _Got(name, eid, reply, title, md)
+                got = _Got(name, eid, reply, title, md, blocks)
                 attempts.append(Attempt(name, eid, verdict.outcome, wall, verdict.reason))
                 if verdict.kind == "ok":
                     return finish("ok", got)

@@ -336,7 +336,13 @@ def test_markdown_front_matter_and_block_tables():
     assert "| Colour | asin | price | was | availability |" in text
     assert "| Red | B0X | 19.0 GBP |  | available |" in text
     assert "### Table: Sizes" in text and "| 3 |  |" in text
-    assert "| Home | https://x.test/ |" in text
+    # The links block repeats the body's links: Markdown shows it only when named.
+    assert "| Home | https://x.test/ |" not in text and "### Links" not in text
+    named = r.render(envelope(), r.parse_options({"format": "markdown", "fields": ["blocks"]}))
+    assert "| Home | https://x.test/ |" in named.texts[0]
+    links = r.parse_options({"format": "markdown", "fields": ["body", "blocks.links"]})
+    assert "### Links" in r.render(envelope(), links).texts[0]
+    assert len(as_json(r.render(envelope(), opts()))["blocks"]) == 5  # JSON carries it
     assert "| pic | https://x.test/i.png | text in pic |" in text
 
 
@@ -349,6 +355,20 @@ def test_variant_id_columns_show_only_when_filled():
     assert "| C | sku | price | was | availability |" in md and "| r | 123 |  |  | y |" in md
     block["rows"].append(row | {"asin": "B0", "availability": "z"})
     assert "| C | asin | sku | price |" in r.block_markdown(block)
+
+
+def test_a_table_already_in_the_body_is_shown_only_when_named():
+    table = Table("", ["Size", "Price"], [["S", "1 GBP"]])
+    body = "| Size | Price |\n| --- | --- |\n| S | 1 GBP |\n"
+    env = envelope(markdown=body, blocks=[table])
+    md = r.parse_options({"format": "markdown"})
+    assert "## Blocks" not in r.render(env, md).texts[0]
+    named = r.parse_options({"format": "markdown", "fields": ["body", "blocks.table"]})
+    assert "### Table" in r.render(env, named).texts[0]
+    other = envelope(markdown="text only", blocks=[table])
+    assert "| S | 1 GBP |" in r.render(other, md).texts[0]
+    empty = envelope(markdown="x", blocks=[Table("c", [], [])])
+    assert "### Table: c" in r.render(empty, md).texts[0]
 
 
 def test_block_markdown_edge_cases():

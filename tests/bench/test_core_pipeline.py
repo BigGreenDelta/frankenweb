@@ -73,3 +73,19 @@ def test_only_the_listing_page_takes_the_whole_page_path(scored) -> None:
         if convert.html_to_markdown(p.html, p.url, MAIN, CONV).whole_page
     ]
     assert whole == ["hn-front"]
+
+
+def test_corpus_block_expectations_hold() -> None:
+    """[case.expect] blocks of type links and table, on the pages the bench scores."""
+    checked = 0
+    for p in fixtures.load_pages():
+        got = convert.html_to_markdown(p.html, p.url, MAIN, CONV).blocks
+        for want in p.expect.get("blocks", []):
+            if want["type"] == "links" and "min_items" in want:
+                items = [i for blk in got if blk.type == "links" for i in blk.items]
+                assert len(items) >= want["min_items"], p.id
+                checked += 1
+            elif want["type"] == "table" and "min_count" in want:
+                assert sum(blk.type == "table" for blk in got) >= want["min_count"], p.id
+                checked += 1
+    assert checked == 2  # wikipedia-article and hn-front

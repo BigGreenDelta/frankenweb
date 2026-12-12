@@ -187,6 +187,7 @@ class Core:
             tiers_tried=res.tiers_tried,
             warnings=res.warnings + ([] if self.tokens.loaded else ["session locked"]),
             markdown=res.markdown,
+            blocks=list(res.blocks),  # S2.4: generic blocks of the main content
             cost=Cost(res.cost_class, round(time.monotonic() - started, 3), res.credits),
         )
         if res.engine_id:

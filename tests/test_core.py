@@ -741,3 +741,29 @@ def test_a_cursor_expired_without_the_cache_and_nothing_is_fetched(paths):
     (row,) = stats.recent(paths.stats_db, 10)
     assert row["status"] == "cursor_expired" and row["format"] == "markdown"
     assert row["domain"] == "x.test"
+
+
+def test_generic_blocks_reach_the_envelope(paths):
+    page = PAGE.replace(
+        "</article>",
+        "<p>"
+        + "Some words of the closing part. " * 10
+        + 'See <a href="/more">the longer guide here</a> for the rest.</p>'
+        "<table><tr><th>k</th><th>v</th></tr><tr><td>a</td><td>1</td></tr></table></article>",
+    )
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=page))
+    c, rec = _core(paths, ok)
+    r = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch", json={"url": "https://x.test/p", "format": ["markdown", "json"]}
+    )
+    rec.close()
+    md, js = r.json()["blocks"]
+    env = json.loads(js)
+    assert {
+        "type": "links",
+        "items": [{"text": "the longer guide here", "href": "https://x.test/more"}],
+    } in env["blocks"]
+    assert {"type": "table", "caption": "", "columns": ["k", "v"], "rows": [["a", "1"]]} in env[
+        "blocks"
+    ]
+    assert "### Links" not in md and "### Table" not in md  # both repeat the body

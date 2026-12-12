@@ -20,6 +20,10 @@ Request options (parse_options), all checked strictly:
 A page after the first (a cursor page) leaves the blocks out, since the first page
 had them, unless fields names them.
 
+The Markdown format leaves out blocks that repeat the body: the links block, and a
+table block whose cells are all in the body, show only when fields names them
+(_shown). The JSON format always carries them.
+
 The Markdown format is YAML front matter, the body, then the blocks as Markdown
 tables. Front matter values are JSON, which YAML reads as it is.
 """
@@ -233,7 +237,25 @@ def block_markdown(block: dict[str, Any]) -> str:
     raise ValueError(f"unknown block type {kind!r}")
 
 
-def _markdown(doc: dict[str, Any]) -> str:
+def _shown(block: dict[str, Any], named: set[str], body: str) -> bool:
+    """Whether the Markdown format shows a block that the JSON format carries.
+
+    A links block repeats the body's own links, so it shows only when fields names
+    it. A table block whose every cell is already in the body (the converter wrote
+    the same table) is left out unless named; a route's table shows.
+    """
+    kind = block["type"]
+    if kind in named:
+        return True
+    if kind == "links":
+        return False
+    if kind == "table":
+        cells = [c for row in [block["columns"], *block["rows"]] for c in row if c]
+        return not cells or not all(c in body for c in cells)
+    return True
+
+
+def _markdown(doc: dict[str, Any], named: set[str], body: str) -> str:
     # next_cursor only when there is a next page.
     meta = [k for k in FRONT_MATTER if k in doc and (k != "next_cursor" or doc[k])]
     parts = []
@@ -242,8 +264,9 @@ def _markdown(doc: dict[str, Any]) -> str:
         parts.append("---\n" + "\n".join(lines) + "\n---\n")
     if "markdown" in doc:
         parts.append(doc["markdown"])
-    if doc.get("blocks"):
-        parts.append("## Blocks\n\n" + "\n\n".join(block_markdown(b) for b in doc["blocks"]))
+    shown = [b for b in doc.get("blocks", []) if _shown(b, named, body)]
+    if shown:
+        parts.append("## Blocks\n\n" + "\n\n".join(block_markdown(b) for b in shown))
     return "\n".join(p if p.endswith("\n") else p + "\n" for p in parts if p)
 
 
@@ -298,10 +321,17 @@ def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendere
     if "blocks" in doc and kinds is not None:
         doc["blocks"] = [b for b in doc["blocks"] if b["type"] in kinds]
 
+    named = set(BLOCK_TYPES) if opts.fields and "blocks" in opts.fields else set()
+    named |= {f.split(".", 1)[1] for f in opts.fields or () if f.startswith("blocks.")}
+    flat_body = " ".join(full.split())
+
     def texts() -> list[str]:
         out = []
         for f in opts.formats:
-            out.append(_markdown(doc) if f == "markdown" else json.dumps(doc, ensure_ascii=False))
+            if f == "markdown":
+                out.append(_markdown(doc, named, flat_body))
+            else:
+                out.append(json.dumps(doc, ensure_ascii=False))
         return out
 
     # tokens_est covers the texts as returned; it leaves out its own few digits.
