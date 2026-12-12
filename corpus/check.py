@@ -95,7 +95,8 @@ def visible_text(body: bytes, content_type: str) -> str | None:
         except UnicodeDecodeError:
             return None
     if ctype in ("text/html", "application/xhtml+xml"):
-        text = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", text)
+        # The scorer reads the Markdown body, so <title> text is not evidence either.
+        text = re.sub(r"(?is)<(script|style|title)\b.*?</\1>", " ", text)
         text = re.sub(r"<[^>]+>", " ", text)
     return " ".join(html.unescape(text).split())
 
