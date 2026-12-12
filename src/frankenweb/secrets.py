@@ -44,6 +44,7 @@ import json
 import os
 import pwd
 import shutil
+import string
 import struct
 import subprocess
 import sys
@@ -175,23 +176,64 @@ def engine_drop_argv(user: str = BROWSER_USER) -> list[str]:
     ]
 
 
+CAP_NAMES = {
+    CAP_SETUID: "CAP_SETUID",
+    CAP_SETGID: "CAP_SETGID",
+    1: "CAP_DAC_OVERRIDE",
+    2: "CAP_DAC_READ_SEARCH",
+    19: "CAP_SYS_PTRACE",
+    21: "CAP_SYS_ADMIN",
+}
+# Every capability set engine_drop_argv() empties. Any bit left in one is a problem:
+# CAP_DAC_READ_SEARCH alone reads op's config, CAP_SYS_PTRACE helps read its memory.
+CAP_SETS = ("CapEff", "CapPrm", "CapInh", "CapAmb", "CapBnd")
+
+
+def _op_uid() -> int | None:
+    """The op user's uid (FW_OP_USER, default fwop), or None when there is no such user."""
+    try:
+        return pwd.getpwnam(os.environ.get(OP_USER_ENV) or DEFAULT_OP_USER).pw_uid
+    except KeyError:
+        return None
+
+
 def privilege_problem(status: str | None = None, euid: int | None = None) -> str | None:
-    """Why this process is privileged, or None. Reads /proc/self/status."""
+    """Why this process is privileged, or None. Reads /proc/self/status.
+
+    Unprivileged is what engine_drop_argv() gives: not root, not the op user, every
+    capability set empty, and no_new_privs on. A missing capability line counts as a
+    problem: the kernel always writes them, so a status without one is not trusted."""
     euid = os.geteuid() if euid is None else euid
     if euid == 0:
         return "runs as root"
+    op_uid = _op_uid()
+    if op_uid is not None and euid == op_uid:
+        return "runs as the op user"
     if status is None:
         status = Path("/proc/self/status").read_text()
     fields = dict(line.split(":", 1) for line in status.splitlines() if ":" in line)
-    for key in ("CapEff", "CapPrm", "CapBnd"):
-        caps = int(fields.get(key, "0").strip() or "0", 16)
-        held = [
-            n
-            for n, bit in (("CAP_SETUID", CAP_SETUID), ("CAP_SETGID", CAP_SETGID))
-            if caps >> bit & 1
-        ]
-        if held:
-            return f"holds {', '.join(held)} ({key})"
+    if "Uid" not in fields:
+        return "has no Uid line in its status"
+    columns = fields["Uid"].split()  # real, effective, saved, fs
+    if len(columns) != 4 or not all(c.isascii() and c.isdigit() for c in columns):
+        return "has a malformed Uid line in its status"
+    uids = {int(u) for u in columns}
+    if 0 in uids:
+        return "may become root again (uid 0 is its real, saved or fs uid)"
+    if op_uid in uids:
+        return "may become the op user (its real, saved or fs uid)"
+    for key in CAP_SETS:
+        if key not in fields:
+            return f"has no {key} line in its status"
+        value = fields[key].strip()
+        if not value or not all(c in string.hexdigits for c in value):
+            return f"has a malformed {key} line in its status"
+        caps = int(value, 16)
+        if caps:
+            held = [n for bit, n in sorted(CAP_NAMES.items()) if caps >> bit & 1]
+            rest = caps & ~sum(1 << bit for bit in CAP_NAMES)
+            named = ", ".join(held + ([f"bits {rest:#x}"] if rest else []))
+            return f"holds {named} ({key})"
     if fields.get("NoNewPrivs", "0").strip() != "1":
         return "may gain privileges (no_new_privs is off)"
     return None
