@@ -124,10 +124,17 @@ BLOCK_TYPES = ("product_facts", "variants", "table", "links", "images")
 # ---------------------------------------------------------------- envelope
 
 
+# Bumped on any change a reader of the JSON envelope must know about. 1: plan 8.2
+# with engine.step, cached_at, expires_at, tokens_est and "<step>: <outcome>" labels.
+# The JSON Schema resource (S2.4) carries the same number.
+ENVELOPE_SCHEMA_VERSION = 1
+
+
 @dataclass
 class Envelope:
     url: str
     final_url: str
+    schema_version: int = ENVELOPE_SCHEMA_VERSION
     status: Status = "error"
     title: str = ""
     engine: EngineRef | None = None

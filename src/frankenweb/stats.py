@@ -43,6 +43,16 @@ CREATE TABLE IF NOT EXISTS calls (
 CREATE INDEX IF NOT EXISTS calls_ts ON calls(ts);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 """
+# PRAGMA user_version of stats.sqlite. The calls table is the same in every version;
+# what changed is the JSON in engines_tried.
+#   0/1 (S1): [{"engine", "outcome"}], outcome one of ok, blocked, not_found, error.
+#   2 (S2.1): [{"step", "engine", "outcome", "wall_s"}], one entry per chain step in
+#     the order it ran; engine is "" for a step skipped before any engine ran;
+#     outcome is a judge outcome (chains.Attempt). Bad requests are rows with status
+#     "bad_request".
+# A database older than 2 gets meta "engines_tried_v2_from" = the time it moved to 2:
+# rows before that time have the S1 shape.
+SCHEMA_VERSION = 2
 DEFAULT_RETENTION_DAYS = 180
 # Characters per token by output format, to be calibrated against a real tokenizer.
 CHARS_PER_TOKEN = {"markdown": 3.5, "json": 3.0}
@@ -88,7 +98,22 @@ def connect(db: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(db, timeout=30)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    migrate(conn)
     return conn
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """Stamp the schema version; an older database records when its rows changed shape."""
+    (version,) = conn.execute("PRAGMA user_version").fetchone()
+    if version >= SCHEMA_VERSION:
+        return
+    has_rows = conn.execute("SELECT 1 FROM calls LIMIT 1").fetchone() is not None
+    if version < 2 and has_rows:
+        conn.execute(
+            "INSERT OR IGNORE INTO meta VALUES ('engines_tried_v2_from', ?)", (str(time.time()),)
+        )
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION:d}")
+    conn.commit()
 
 
 def insert(conn: sqlite3.Connection, call: Call) -> None:
