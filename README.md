@@ -2,6 +2,37 @@
 
 Own web reading router for agents: a small core that borrows pinned engines from any source.
 
+## Run it
+
+```
+cd deploy
+podman compose up -d        # or docker compose
+```
+
+`engines-sync` fills the store for the lock in use, then `web` starts the launcher on
+port 9555. Put one user's overrides in `deploy/local/` (`engines.local.toml`,
+`engines.local.lock`, `compose.override.yaml`); that folder is gitignored.
+
+Logged-in sessions need a 1Password service account token. Pipe it in; it stays in
+memory and is gone after a restart:
+
+```
+<your secret source> | podman exec -i frankenweb_web_1 fw secrets load
+podman exec frankenweb_web_1 fw secrets status --check
+```
+
+## The fw command
+
+| Command | What it does |
+|---|---|
+| `fw engines lock [--local]` | Resolve `engines.toml` (plus `engines.local.toml`) into the aggregate lock and the native locks. |
+| `fw engines sync --locked [--activate\|--no-activate]` | Build a generation in the store beside the live one. The first one goes live. |
+| `fw engines use <generation\|previous>` | Flip the live generation. Only the core child restarts; the token stays. |
+| `fw engines status`, `verify`, `gc` | Show, check and prune generations. |
+| `fw secrets load\|status\|lock` | Token into memory, session state, forget the token. |
+| `fw fetch URL [--format markdown json] [--max-chars N] [--server URL]` | One fetch through the core. |
+| `fw stats [--days N] [--recent N]` | Usage statistics: one row per call, domain only. Rows older than `FW_STATS_RETENTION_DAYS` (default 180) are pruned. |
+
 ## Development
 
 ```
@@ -12,5 +43,12 @@ uv run pytest -n auto
 ```
 
 CI runs the same on every push and pull request, plus a private-name check over
-the tree and every commit since main, and the copy detector once
-`tools/provenance/copycheck` exists.
+the tree and every commit since main, and the copy detector.
+
+Checks that need a container runtime or a running deploy carry the pytest markers
+`container` and `host`. CI skips them; run them with
+
+```
+scripts/host-check.sh --build                       # image: fetch, stats row, token canary
+scripts/host-check.sh --host http://<host>:9555     # plus a running deploy
+```

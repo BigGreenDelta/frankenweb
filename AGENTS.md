@@ -42,6 +42,8 @@ The design decisions behind it, in short:
 
 - Tests come with every change. Checks that need a container or the real host carry
   the pytest marker `container` or `host`; hosted CI skips them.
+  `scripts/host-check.sh [--build] [--host URL]` runs them on a machine with podman
+  or docker.
 - Commit after every task, not only at the end.
 
 ## Branches and pull requests
@@ -80,7 +82,7 @@ To add an engine:
 4. Set its update rule: `strict` (never moves without the maintainer), `patch` or
    `minor` (may go live when the corpus is green).
 5. Lock it with `uv run fw engines lock` and commit `engines.lock` with the native
-   locks. This step applies once the `fw` CLI lands with stage S1.
+   locks. `tests/test_repo_lock.py` fails when the lock and the config drift apart.
 
 `engines.local.toml` and `engines.local.lock` hold one user's overrides. They merge
 in memory only, are gitignored, and never go into this repo.
