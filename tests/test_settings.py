@@ -369,8 +369,16 @@ def test_form_posts_are_strict(stack):
     form = f"csrf={token}".encode()
     assert req(site, "POST", "/actions/rollback", good, form)[0] == 415
     ctype = {**good, "Content-Type": "application/x-www-form-urlencoded"}
-    big = f"csrf={token}&engine={'a' * srv.MAX_FORM}".encode()
-    assert req(site, "POST", "/actions/rollback", ctype, big)[0] == 413
+    # refused on the header alone: the body is never read
+    big = (
+        f"POST /actions/rollback HTTP/1.0\r\nHost: 127.0.0.1:{site.port}\r\n"
+        f"Origin: {origin}\r\nCookie: fw_csrf={cookie}\r\n"
+        "Content-Type: application/x-www-form-urlencoded\r\n"
+        f"Content-Length: {srv.MAX_FORM + 1}\r\n\r\n"
+    )
+    assert raw_site(site, big.encode()).startswith(b"HTTP/1.0 413")
+    small = f"csrf={token}&engine={'a' * (srv.MAX_FORM - 200)}".encode()
+    assert req(site, "POST", "/actions/rollback", ctype, small)[0] != 413
     assert post(site, "/actions/nope", f"csrf={token}", cookie)[0] == 404
     assert post(site, "/actions/rollback", f"csrf={token}&x=1", cookie)[0] == 400
     assert post(site, "/actions/check-updates", f"csrf={token}&engine=a/b", cookie)[0] == 400
@@ -598,7 +606,8 @@ def test_every_reply_carries_every_security_header(stack):
         "431": raw_site(
             site, f"GET / HTTP/1.0\r\nHost: {host}\r\nX: {'a' * 70000}\r\n\r\n".encode()
         ),
-        "400": raw_site(site, b"NOT A REQUEST LINE AT ALL\r\n\r\n"),
+        # four words with a valid version: a 400 from parse_request itself
+        "400": raw_site(site, b"GET / extra HTTP/1.0\r\n\r\n"),
     }
     assert replies["431"].startswith(b"HTTP/1.0 431")
     assert replies["400"].startswith(b"HTTP/1.0 400")

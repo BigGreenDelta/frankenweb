@@ -49,13 +49,13 @@ def raw_exchange(path, data: bytes, wait: float = 10) -> bytes:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(wait)
         s.connect(str(path))
-        s.sendall(data)
         out = b""
         try:
+            s.sendall(data)
             while chunk := s.recv(65536):
                 out += chunk
-        except ConnectionResetError:
-            pass  # a refused peer: closed with our request unread
+        except ConnectionResetError, BrokenPipeError:
+            pass  # a refused peer: closed before or after our request was sent
         return out
 
 
@@ -164,10 +164,10 @@ import socket, sys
 s = socket.socket(socket.AF_UNIX)
 s.settimeout(10)
 s.connect(sys.argv[1])
-s.sendall(b"GET /v0/stats/recent HTTP/1.0\\r\\n\\r\\n")
 try:
+    s.sendall(b"GET /v0/stats/recent HTTP/1.0\\r\\n\\r\\n")
     print(repr(s.recv(100)))
-except ConnectionResetError:
+except (ConnectionResetError, BrokenPipeError):
     print(repr(b""))
 """
 
@@ -264,7 +264,9 @@ def test_strict_requests(api, paths):
     assert ask(p, "GET", "/v0/stats/summary?days=3&days=4")[0] == 400
     assert ask(p, "GET", "/v0/stats/recent?n=501")[0] == 400
     assert ask(p, "GET", "/v0/stats/summary?days=366")[0] == 200
-    assert ask(p, "POST", "/v0/use", body=b"x" * (api_mod.MAX_BODY + 1))[0] == 413
+    # refused on the header alone: the body is never read
+    big = f"POST /v0/use HTTP/1.0\r\nContent-Length: {api_mod.MAX_BODY + 1}\r\n\r\n"
+    assert raw_exchange(p, big.encode()).startswith(b"HTTP/1.0 413")
     assert ask(p, "POST", "/v0/use?x=1")[0] == 400
     for length in ("abc", "+2", "2_0", "\u0662", "-1"):
         head = f"POST /v0/use HTTP/1.0\r\nContent-Length: {length}\r\n\r\nxx"
