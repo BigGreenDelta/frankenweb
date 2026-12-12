@@ -198,7 +198,7 @@ def test_worker_env_is_an_allowlist_without_secrets(tmp_path, monkeypatch):
         "SITE_SESSIONS": "cookie-file",
         "SEARXNG_URL": "http://searx.test:8080",
         "NOT_ALLOWED": "x",
-        "HOME": "/home/someone",
+        "HOME": "/nonexistent-home",
         "PLAYWRIGHT_AUTO_INSTALL": "true",
     }.items():
         monkeypatch.setenv(k, v)
