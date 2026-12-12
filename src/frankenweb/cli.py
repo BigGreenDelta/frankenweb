@@ -88,11 +88,22 @@ def cmd_use(paths: Paths, args) -> int:
 
 
 def cmd_status(paths: Paths, args) -> int:
+    cur = store.read_pointer(paths, "current")
     out: dict = {
-        "current": store.read_pointer(paths, "current"),
+        "current": cur,
         "previous": store.read_pointer(paths, "previous"),
         "generations": [g.name for g in store.generations(paths)],
     }
+    if cur:
+        problems = store.verify(paths, cur)
+        out["live_verify"] = {"ok": not problems, "problems": problems}
+        if problems:
+            print(
+                f"the live generation {cur} fails verify; the launcher will not start the core"
+                " from it. Fix: fw engines sync --locked (rebuilds it) or fw engines use"
+                " <another genid>",
+                file=sys.stderr,
+            )
     try:
         cfg, lk = lock.choose(paths)
         out["lock"] = lk.path.name

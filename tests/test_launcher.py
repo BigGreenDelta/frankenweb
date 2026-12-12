@@ -133,9 +133,8 @@ def test_secret_like_variables_do_not_reach_the_core(paths, monkeypatch):
     assert env["UV_NO_PROGRESS"] == "1"
 
 
-def test_core_never_starts_from_a_changed_generation(paths, make_gen):
-    """F5: the launcher verifies the live generation before it starts the core."""
-    import pytest
+def _live_gen_with_venv(paths, make_gen) -> tuple[Launcher, Path]:
+    import json
 
     from frankenweb import store
     from frankenweb.util import tree_sha256
@@ -147,16 +146,43 @@ def test_core_never_starts_from_a_changed_generation(paths, make_gen):
     (venv / "bin" / "python").symlink_to(py / "bin" / "python3.14")
     doc = store.resolved(paths, "g1")
     doc["groups"] = {"core": {"venv": str(venv), "tree_sha256": tree_sha256(venv)}}
-    import json
-
     (paths.gen_dir / "g1" / "resolved.json").write_text(json.dumps(doc))
     store.set_current(paths, "g1")
-    launcher = Launcher(paths, "127.0.0.1", 0)
+    return Launcher(paths, "127.0.0.1", 0), venv
+
+
+def test_core_never_starts_from_a_changed_generation(paths, make_gen):
+    """F5: the launcher verifies the live generation before it starts the core."""
+    import pytest
+
+    launcher, venv = _live_gen_with_venv(paths, make_gen)
     argv = launcher._argv()
     assert argv[0] == str(venv / "bin" / "python") and "-P" in argv
+    assert launcher.live_verify == {"generation": "g1", "ok": True, "problems": []}
     (venv / "bin" / "planted.py").write_text("x")
     with pytest.raises(OSError, match="failed verify"):
         launcher._argv()
+
+
+def test_a_live_generation_that_fails_verify_shows_in_status_and_log(paths, make_gen, caplog):
+    """D1: sync exits 0 and leaves it live; the launcher's log and status surface it."""
+    import socket
+
+    import pytest
+
+    launcher, venv = _live_gen_with_venv(paths, make_gen)
+    (venv / "bin" / "planted.py").write_text("x")
+    with caplog.at_level("ERROR", logger="frankenweb.launcher"), pytest.raises(OSError):
+        launcher._argv()
+    assert "live generation g1 fails verify" in caplog.text and "fw engines sync" in caplog.text
+    a, b = socket.socketpair()
+    try:
+        lv = launcher._dispatch({"cmd": "status"}, a, b"")["live_verify"]
+    finally:
+        a.close()
+        b.close()
+    assert lv["generation"] == "g1" and lv["ok"] is False
+    assert any("venv changed" in p for p in lv["problems"])
 
 
 def test_token_never_reaches_the_log(paths, caplog, capsys):

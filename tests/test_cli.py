@@ -113,3 +113,36 @@ def test_call_refuses_a_socket_served_by_another_uid(paths, monkeypatch):
     t.join(5)
     srv.close()
     assert got in ([], [b""])  # nothing was sent
+
+
+def test_engines_status_shows_a_live_generation_that_fails_verify(
+    paths, make_gen, monkeypatch, capsys
+):
+    """D1: fw engines status names the problem and the fix; the exit code stays 0."""
+    import json
+
+    _env(monkeypatch, paths)
+    make_gen(
+        "g1",
+        {
+            "genid": "g1",
+            "groups": {"core": {"venv": "/nowhere", "tree_sha256": "0"}},
+            "engines": {},
+        },
+    )
+    store.set_current(paths, "g1")
+    assert cli.main(["engines", "status"]) == 0
+    cap = capsys.readouterr()
+    out = json.loads(cap.out)
+    assert out["live_verify"]["ok"] is False and out["live_verify"]["problems"]
+    assert "g1 fails verify" in cap.err and "fw engines sync --locked" in cap.err
+
+
+def test_engines_status_shows_a_healthy_live_generation(paths, make_gen, monkeypatch, capsys):
+    import json
+
+    _env(monkeypatch, paths)
+    make_gen("g1")
+    store.set_current(paths, "g1")
+    assert cli.main(["engines", "status"]) == 0
+    assert json.loads(capsys.readouterr().out)["live_verify"] == {"ok": True, "problems": []}

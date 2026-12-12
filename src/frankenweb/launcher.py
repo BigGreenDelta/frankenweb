@@ -76,6 +76,10 @@ class Launcher:
         self._wfd: int | None = None
         self._rfd: int | None = None
         self.genid: str | None = None
+        # The live generation's verify result at the last core start: a sync leaves a
+        # live generation that fails verify in place (it may be a rollback), so this
+        # is where it shows (status, log; later the settings site).
+        self.live_verify: dict = {"generation": None, "ok": None, "problems": []}
         self.core = Managed(
             "core",
             make_argv=self._argv,
@@ -94,7 +98,14 @@ class Launcher:
         if not self.genid:
             raise OSError("no live generation")
         problems = store.verify(self.paths, self.genid)  # never run a tree that changed
+        self.live_verify = {"generation": self.genid, "ok": not problems, "problems": problems}
         if problems:
+            LOG.error(
+                "the live generation %s fails verify, so the core stays down: %s. Fix: "
+                "fw engines sync --locked (rebuilds it) or fw engines use <another genid>",
+                self.genid,
+                "; ".join(problems),
+            )
             raise OSError(f"generation {self.genid} failed verify: {'; '.join(problems)}"[:500])
         venv = Path(store.resolved(self.paths, self.genid)["groups"]["core"]["venv"])
         return [
@@ -210,6 +221,7 @@ class Launcher:
                 "current": store.read_pointer(self.paths, "current"),
                 "previous": store.read_pointer(self.paths, "previous"),
                 "core": self.core.status(),
+                "live_verify": self.live_verify,
                 "sessions": "unlocked" if self._token else "locked",
             }
         if cmd == "use":
