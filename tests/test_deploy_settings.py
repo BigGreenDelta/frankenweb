@@ -99,8 +99,9 @@ def test_the_admin_api_and_the_site_import_the_standard_library_only():
     code = (
         "import sys\n"
         f"sys.path.insert(0, {str(ROOT / 'src')!r})\n"
+        "before = set(sys.modules)\n"  # the interpreter's own start-up (sitecustomize)
         "import frankenweb.launcher, frankenweb.settings.server, frankenweb.admin.api\n"
-        "third = sorted({m.split('.')[0] for m in sys.modules}"
+        "third = sorted({m.split('.')[0] for m in set(sys.modules) - before}"
         " - set(sys.stdlib_module_names) - {'frankenweb', '__main__'})\n"
         "print(','.join(third))\n"
     )
