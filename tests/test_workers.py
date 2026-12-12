@@ -66,7 +66,7 @@ def _alive(pid: int) -> bool:
     try:
         with open(f"/proc/{pid}/stat") as f:
             return f.read().split(")")[-1].split()[0] != "Z"
-    except FileNotFoundError:
+    except FileNotFoundError, ProcessLookupError:  # gone, or exiting while we read
         return False
 
 
@@ -806,9 +806,10 @@ def test_stop_kills_a_detached_child(tmp_path):
 
 @pytest.mark.parametrize("detached", [False, True], ids=["same-group", "setsid"])
 def test_grandchildren_get_a_sigterm_before_the_sigkill(tmp_path, detached):
-    """The grace is the worker's; a grandchild gets its SIGTERM but no time of its own."""
+    """The grace is the worker's: a grandchild gets its SIGTERM, and time only while the
+    worker itself is still stopping (here 0.5 s)."""
     marker = tmp_path / "term-marker"
-    w = _started(_spec(tmp_path))
+    w = _started(_spec(tmp_path, "linger"))
     try:
         args = {"url": "fake://term-child", "marker": str(marker), "detached": detached}
         child = int(_run(w.call("engine_fetch", args))["html"])
@@ -822,7 +823,7 @@ def test_grandchildren_get_a_sigterm_before_the_sigkill(tmp_path, detached):
 def test_a_same_group_orphan_gets_a_sigterm_too(tmp_path):
     """Its parent exited, so no tree walk finds it: only the group signal does."""
     marker = tmp_path / "orphan-marker"
-    w = _started(_spec(tmp_path))
+    w = _started(_spec(tmp_path, "linger"))
     try:
         reply = _run(w.call("engine_fetch", {"url": "fake://term-orphan", "marker": str(marker)}))
         orphan = int(reply["html"])

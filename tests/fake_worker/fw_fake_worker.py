@@ -22,6 +22,10 @@ if MODE == "crash_on_start":
     raise SystemExit(5)
 if MODE == "print":
     print("library noise on stdout at import")  # must not reach the protocol
+if MODE == "linger":  # a worker that takes a moment to stop: its children get that time
+    import signal
+
+    signal.signal(signal.SIGTERM, lambda *_: (time.sleep(0.5), os._exit(0)))
 DOTENV_FOUND = ""
 if MODE == "dotenv":  # what crawl4ai does at import (crawl4ai/config.py)
     import dotenv
