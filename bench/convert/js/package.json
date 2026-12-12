@@ -1,0 +1,12 @@
+{
+  "name": "frankenweb-bench-convert-js",
+  "private": true,
+  "type": "module",
+  "description": "Mozilla Readability and Defuddle for the converter bake-off, run as a subprocess.",
+  "license": "MIT",
+  "dependencies": {
+    "@mozilla/readability": "0.6.0",
+    "defuddle": "0.19.13",
+    "jsdom": "31.0.1"
+  }
+}
