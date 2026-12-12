@@ -19,16 +19,17 @@ jobs:
     if: contains(github.event.head_commit.message, '[worker-live]')
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      FW_STORE: ${{ runner.temp }}/fw/store
-      FW_DATA: ${{ runner.temp }}/fw/data
-      FW_CACHE: ${{ runner.temp }}/fw/cache
-      FW_RUN: ${{ runner.temp }}/fw/run
-      FW_LOCAL: ${{ runner.temp }}/fw/local
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/fw/pw
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: store paths under the runner's temp dir
+        run: |
+          {
+            for d in store data cache run local; do
+              echo "FW_${d^^}=$RUNNER_TEMP/fw/$d"
+            done
+            echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/fw/pw"
+          } >> "$GITHUB_ENV"
       - name: uv sync --locked
         run: uv sync --locked
       - name: fw engines sync --locked
