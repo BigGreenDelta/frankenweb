@@ -38,6 +38,7 @@ from urllib.parse import quote, urlparse
 from .. import judge
 from ..engines.base import Cookies, EngineReply, request_cookies
 from ..envelope.types import Block, Price, ProductFacts, VariantRow, Variants
+from ..sessions import SITES, has_login_cookie
 from . import product_facts
 from .base import Need, RouteContext, RouteResult, SessionError
 
@@ -400,6 +401,16 @@ def on_domain(cookie: dict, domain: str) -> bool:
     return host == domain or host.endswith("." + domain)
 
 
+def _verified_login(ctx: RouteContext, scoped: Cookies) -> bool:
+    """A custom session can accept a preference alone. Check the UK markers too."""
+    nonblank = [c for c in scoped if isinstance(c.get("value"), str) and c["value"].strip()]
+    return (
+        has_login_cookie(nonblank, SITES["amazon"])
+        and ctx.sessions is not None
+        and ctx.sessions.logged_in(ctx.session, scoped)
+    )
+
+
 @dataclass
 class SessionInfo:
     """The cookies sent with the page and the price calls, and why there are none."""
@@ -426,7 +437,7 @@ async def session_for(ctx: RouteContext) -> SessionInfo:
     cookies = [c for c in scoped if on_domain(c, LOGIN_DOMAIN)]
     if not cookies:
         return SessionInfo(None, True, "the saved session has no amazon.co.uk cookies")
-    if not store.logged_in(name, cookies):
+    if not _verified_login(ctx, cookies):
         return SessionInfo(None, True, "the saved Amazon login has expired")
     return SessionInfo(cookies, True)
 
@@ -544,7 +555,8 @@ async def sheet(
     tw = twister(html)
     if tw is None and not found:
         return None
-    login = page_login(html) if info and info.cookies else LOGGED_OUT
+    greeting = page_login(html)
+    login = greeting if info and info.cookies else LOGGED_OUT
     blocks: list[Block] = []
     warnings: list[str] = []
     if found:
@@ -552,7 +564,10 @@ async def sheet(
     table = ""
     if tw is not None:
         cookies = info.cookies if info and login == LOGGED_IN else None
-        problems = await price_variants(url, tw, fetcher, cookies, login)
+        if info and info.configured and greeting == LOGGED_IN and not cookies:
+            problems = ["session unavailable for the price call"]
+        else:
+            problems = await price_variants(url, tw, fetcher, cookies, login)
         avail = found.get("Availability", "")
         table = variants_markdown(tw, avail, problems)
         currency = (product_facts.parse_price(found.get("Price", "")) or Price(0, "GBP")).currency
@@ -584,9 +599,7 @@ class AmazonRoute:
     def _slot_fetcher(ctx: RouteContext) -> SlotFetcher:
         async def fetch(url: str, cookies: Cookies | None) -> EngineReply | None:
             scoped = request_cookies(url, cookies)
-            if cookies and (
-                not scoped or not ctx.sessions or not ctx.sessions.logged_in(ctx.session, scoped)
-            ):
+            if cookies and not _verified_login(ctx, scoped):
                 return None
             return await ctx.get(
                 url,
@@ -606,6 +619,10 @@ class AmazonRoute:
             return RouteResult(
                 "final", ctx.fetcher_id, reason="unexpected product destination", no_cache=True
             )
+        if info.cookies and not _verified_login(
+            ctx, request_cookies(reply.final_url, info.cookies)
+        ):
+            info = SessionInfo(None, True, "no active login for the product page")
         html = reply.html
         code = reply.http_status
         if reply.status == "not_found":

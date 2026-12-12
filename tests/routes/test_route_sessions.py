@@ -57,6 +57,7 @@ def combined(
     refs = refs_from(
         {
             "amazon": ("op://example/amazon/state", ()),
+            "uk-shop": ("op://example/uk-shop/state", ("amazon.co.uk",)),
             "aliexpress": ("op://example/aliexpress/state", ()),
             "shop": ("op://example/shop/state", ("aliexpress.com",)),
         }
@@ -137,6 +138,87 @@ def test_private_sheet_fresh_fallback_and_recovery(paths: Paths) -> None:
     assert all(rows[i]["route"] == "amazon-variants" for i in [0, 2, 3])
     assert all(r["domain"] == "www.amazon.co.uk" for r in rows)
     assert "B0GC4RH7HT" not in json.dumps(rows)
+
+
+@pytest.mark.parametrize("session", ["amazon", "uk-shop"])
+@pytest.mark.parametrize(
+    ("name", "value", "verified"),
+    [
+        ("preference", "region", False),
+        ("sess-at-acbuk", "", False),
+        ("at-acbuk", "  ", False),
+        ("sess-at-acbuk", "fixture", True),
+        ("at-acbuk", "fixture", True),
+    ],
+)
+def test_private_swatch_requires_its_own_applicable_login(
+    paths: Paths, session: str, name: str, value: str, verified: bool
+) -> None:
+    page_only = dict(uk.COOKIES[0], path="/dp")
+    root = dict(uk.COOKIES[0], name=name, value=value)
+    http = uk.Page(GREETING)
+    runner = uk.runner(http, FakeBrowser("patchright-stealth"))
+    opts = chains.RequestOpts(session=session)
+    with combined(paths, runner, Reader([page_only, root])) as (app, _, _, _):
+        for repeat in (False, True):
+            env, result = asyncio.run(app.fetch(uk.URL_1D, opts=opts))
+            assert result.from_cache is repeat and result.cache_variant == "session"
+            facts, variants = env["blocks"]
+            assert "your own" in facts["prices"] and facts["price"]["amount"] == 17.19
+            assert len(variants["rows"]) == 2
+            if verified:
+                assert len(http.calls) == 2 and not env["warnings"]
+                assert [c["path"] for c in http.opts[1].cookies or []] == ["/"]
+                assert "your own" in variants["prices"] and all(
+                    r["price"] for r in variants["rows"]
+                )
+            else:
+                assert http.calls == [uk.URL_1D] and env["warnings"]
+                assert "2 variant(s) not priced" in env["markdown"]
+                assert "your own" not in variants["prices"]
+                assert all(r["price"] is None and r["was"] is None for r in variants["rows"])
+            assert not uk.amazon._answers
+
+
+@pytest.mark.parametrize("session", ["amazon", "uk-shop"])
+@pytest.mark.parametrize(
+    ("name", "value"), [("preference", "region"), ("at-acbuk", ""), ("sess-at-acbuk", " ")]
+)
+def test_private_product_requires_login_before_trusting_greeting(
+    paths: Paths, session: str, name: str, value: str
+) -> None:
+    jar = [dict(uk.COOKIES[0], name=name, value=value)]
+    http = uk.Page(GREETING)
+    runner = uk.runner(http, FakeBrowser("patchright-stealth"))
+    with combined(paths, runner, Reader(jar)) as (app, entries, _, _):
+        for _ in range(2):
+            env, result = asyncio.run(
+                app.fetch(uk.URL_1D, opts=chains.RequestOpts(session=session))
+            )
+            assert not result.from_cache and result.no_cache and not result.cache_variant
+            assert result.warnings and "your own" not in env["markdown"]
+            assert all(row["price"] is None for row in env["blocks"][1]["rows"])
+        assert entries.size() == 0 and http.calls == [uk.URL_1D, uk.URL_1D]
+        assert all(opts.cookies is None for opts in http.opts)
+
+
+def test_product_redirect_cannot_keep_a_host_only_login(paths: Paths) -> None:
+    class Redirect(uk.Page):
+        async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+            reply = await super().fetch(url, opts)
+            if url == uk.URL_1D:
+                reply.final_url = url.replace("www.amazon.co.uk", "amazon.co.uk")
+            return reply
+
+    reader = Reader([dict(uk.COOKIES[0], domain="www.amazon.co.uk")])
+    http = Redirect(GREETING)
+    runner = uk.runner(http, FakeBrowser("patchright-stealth"))
+    with combined(paths, runner, reader) as (app, entries, _, _):
+        env, result = asyncio.run(app.fetch(uk.URL_1D))
+        assert result.no_cache and not result.cache_variant and entries.size() == 0
+        assert http.calls == [uk.URL_1D] and result.warnings
+        assert "your own" not in env["markdown"]
+        assert all(row["price"] is None for row in env["blocks"][1]["rows"])
 
 
 def test_private_swatch_host_change_keeps_rows_unpriced(paths: Paths) -> None:
