@@ -41,7 +41,31 @@ ASSERTIONS = {
     "max_wall_s",
 }
 DEFAULT_BUDGET = 120
+RUN_TIMEOUT = 10800
 type Case = dict[str, Any]
+
+
+def valid_args(case: Case) -> bool:
+    args = case.get("args", {})
+    if not isinstance(args, dict):
+        return False
+    match case.get("tool", "crawl"):
+        case "crawl":
+            return not args
+        case "reddit_thread":
+            return set(args) == {"comment_limit", "max_depth"} and all(
+                type(n) is int and n > 0 for n in args.values()
+            )
+        case "reddit_posts":
+            return (
+                set(args) == {"subreddit", "sort", "limit"}
+                and isinstance(args["subreddit"], str)
+                and args["sort"] == "hot"
+                and type(args["limit"]) is int
+                and 1 <= args["limit"] <= 100
+            )
+        case _:
+            return False
 
 
 def seconds(value: object) -> bool:
@@ -88,13 +112,28 @@ def load(defaults: Path) -> Corpus:
         if (
             not re.fullmatch("[a-z0-9][a-z0-9-]{1,62}", key)
             or key in cases
+            or set(case)
+            - {
+                "id",
+                "kind",
+                "url",
+                "tool",
+                "args",
+                "session",
+                "smoke",
+                "live_only",
+                "live_only_reason",
+                "note",
+                "expect",
+                "fixture",
+            }
             or not case["url"].startswith("https://")
             or set(exp) - ASSERTIONS
             or exp["cost"] != "free"
             or not seconds(exp.get("max_wall_s", DEFAULT_BUDGET))
             or any(c["name"] not in CHECKS for c in exp.get("checks", []))
             or case.get("session", "none") not in ("none", "amazon", "aliexpress")
-            or case.get("tool", "crawl") not in ("crawl", "reddit_thread", "reddit_posts")
+            or not valid_args(case)
         ):
             raise ValueError("invalid corpus case")
         cases[key] = case

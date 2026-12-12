@@ -27,6 +27,7 @@ from tempfile import NamedTemporaryFile
 
 from . import config as config_mod
 from . import control, hardening, lock, stats, store
+from .corpus import RUN_TIMEOUT
 from .kinds import browsers
 from .paths import Paths, resolve
 from .util import ToolError
@@ -241,7 +242,7 @@ def cmd_corpus(paths: Paths, args: argparse.Namespace) -> int:
         print("expected a full commit SHA", file=sys.stderr)
         return 2
     try:
-        report: dict = control.call(paths.control_sock, {"cmd": "corpus"}, timeout=10800)
+        report: dict = control.call(paths.control_sock, {"cmd": "corpus"}, timeout=RUN_TIMEOUT)
     except control.Unreachable, OSError, ValueError:
         report = {"ok": False, "error": "launcher"}
     ok = report.get("ok") is True

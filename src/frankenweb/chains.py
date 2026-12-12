@@ -1144,9 +1144,9 @@ class Runner:
             return self._route_result(route, done, url, attempts)
         if done is not None and done.status == "final":
             return self._route_result(route, done, url, attempts)
-        if done is not None and done.status == "blocked" and opts.stop_on_block:
-            return self._route_only(route.name, done, url, attempts)
-        if site.chain == ():
+        if site.chain == () or opts.stop_on_block:
+            # A corpus shop probe cannot retry an inconclusive load through
+            # generic fallback or enrichment, even when the route timed out.
             # chain = []: only the route may answer (AliExpress: any other step would
             # return the logged-out page, whose prices are new-shopper prices).
             return self._route_only(route.name, done, url, attempts)

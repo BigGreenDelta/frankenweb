@@ -69,8 +69,7 @@ def checked(fetch: Fetch, generation: str, digest: str, case_id: str) -> dict:
         or not 0 <= out["wall_s"] <= TIMEOUT
         or not isinstance(out["failed"], list)
         or set(out["failed"]) - (ASSERTIONS | CHECKS)
-        or out["stop"] is not None
-        and out["stop"] not in STOPS
+        or (out["stop"] is not None and out["stop"] not in STOPS)
     ):
         raise ValueError("invalid corpus reply")
     return {k: out[k] for k in ("status", "wall_s", "failed", "stop")}
@@ -94,6 +93,16 @@ def compare(
             if stop.wait(max(0, due.get(domain, 0) - time.monotonic())):
                 raise InterruptedError
             result = checked(fetch, report[side], corpus.digest, key)
+            if (
+                result["wall_s"] > case["expect"].get("max_wall_s", DEFAULT_BUDGET)
+                and "max_wall_s" not in result["failed"]
+            ):
+                result["failed"].append("max_wall_s")
+            if (
+                result["status"] not in case["expect"]["status"]
+                and "status" not in result["failed"]
+            ):
+                result["failed"].append("status")
             row[side] = result
             due[domain] = time.monotonic() + gap
             if result["stop"] or "cost" in result["failed"]:
@@ -101,7 +110,8 @@ def compare(
                 return
         new, old = row["candidate"], row["live"]
         regression = sorted(set(new["failed"]) - set(old["failed"]))
-        if old["status"] == "ok" and new["status"] != "ok" and "status" not in regression:
+        rank = {"ok": 3, "partial": 2, "blocked": 1, "error": 0}
+        if rank[new["status"]] < rank[old["status"]] and "status" not in regression:
             regression.append("status")
         row["regressions"] = regression
         green &= not (regression or new["failed"])
@@ -194,6 +204,8 @@ class Runner:
                     return staged(port, key, body)
 
                 yield fetch
+                if proc.poll() is not None:
+                    raise RuntimeError("candidate exited")
 
     def run(self) -> dict:
         if not self.busy.acquire(blocking=False):

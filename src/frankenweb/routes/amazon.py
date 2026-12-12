@@ -350,6 +350,8 @@ async def price_variants(
     fetcher: SlotFetcher,
     cookies: Cookies | None = None,
     login: str | None = None,
+    *,
+    isolated: bool = False,
 ) -> list[str]:
     """Fill in price/was of the variants; returns the problems seen."""
     # The selected variant too, so every row has a price from one source.
@@ -360,7 +362,7 @@ async def price_variants(
     now = _clock()
     todo = []
     for v in wanted:
-        kept = None if cookies else _answers.get((v.asin, login))
+        kept = None if cookies or isolated else _answers.get((v.asin, login))
         if kept and now - kept[0] < SLOT_TTL_S:
             v.price, v.was, v.priced = kept[1], kept[2], True
         else:
@@ -394,7 +396,7 @@ async def price_variants(
             v = by_asin[asin]
             v.price, v.was = prices.get(asin, ("", ""))
             v.priced = True  # asked and answered, priced or not
-            if v.price and not cookies:
+            if v.price and not cookies and not isolated:
                 _answers[(asin, login)] = (_clock(), v.price, v.was)
     return problems
 
@@ -555,6 +557,8 @@ async def sheet(
     fetcher: SlotFetcher,
     info: SessionInfo | None,
     mask: Callable[[str], str] | None = None,
+    *,
+    isolated: bool = False,
 ) -> Sheet | None:
     """Facts, whose-prices line and variants above the page text, or None when the page
     is not a product page (an interstitial, a CAPTCHA)."""
@@ -576,7 +580,7 @@ async def sheet(
         if info and info.configured and greeting == LOGGED_IN and not cookies:
             problems = ["session unavailable for the price call"]
         else:
-            problems = await price_variants(url, tw, fetcher, cookies, login)
+            problems = await price_variants(url, tw, fetcher, cookies, login, isolated=isolated)
         avail = found.get("Availability", "")
         table = variants_markdown(tw, avail, problems)
         currency = (product_facts.parse_price(found.get("Price", "")) or Price(0, "GBP")).currency
@@ -663,7 +667,15 @@ class AmazonRoute:
         page = await ctx.convert(html, reply.final_url or ctx.url) if ctx.convert else None
         page_md = page.markdown if page else ""
         try:
-            out = await sheet(html, ctx.url, page_md, self._slot_fetcher(ctx), info, ctx.mask)
+            out = await sheet(
+                html,
+                ctx.url,
+                page_md,
+                self._slot_fetcher(ctx),
+                info,
+                ctx.mask,
+                isolated=ctx.opts.stop_on_block,
+            )
         except PriceBlocked:
             return RouteResult("blocked", ctx.fetcher_id, reason="prices blocked", tried=tried)
         if out is None:

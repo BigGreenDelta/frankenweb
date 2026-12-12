@@ -16,6 +16,7 @@ from frankenweb.admin.api import AdminAPI
 from frankenweb.corpus import Corpus, load, runner, stage
 from frankenweb.launcher import Launcher
 from frankenweb.paths import Paths
+from frankenweb.settings.server import AdminClient
 
 LIVE = "1" * 16
 CANDIDATE = "2" * 16
@@ -122,7 +123,10 @@ def test_reaper_and_cancel(launcher: Launcher, monkeypatch: pytest.MonkeyPatch) 
     from frankenweb import opreap
 
     paths = launcher.paths
-    with launcher.corpus.candidate(paths, CANDIDATE):
+    with (
+        pytest.raises(RuntimeError, match="candidate exited"),
+        launcher.corpus.candidate(paths, CANDIDATE),
+    ):
         proc = launcher.corpus.child
         assert proc
         monkeypatch.setattr(opreap, "children", lambda _: [proc.pid])
@@ -228,7 +232,10 @@ def test_admin_and_host(launcher: Launcher, monkeypatch: pytest.MonkeyPatch) -> 
         assert control.core_request(admin.path, "GET", url)[0] == 405
         assert control.core_request(admin.path, "POST", url, {"free": False})[0] == 400
         assert not calls
-        assert control.core_request(admin.path, "POST", url, {}) == (200, {"ok": True, "cases": []})
+        assert AdminClient(admin.path, timeout=0).call("POST", url) == (
+            200,
+            {"ok": True, "cases": []},
+        )
     finally:
         admin.stop()
     monkeypatch.setattr(cli, "resolve", lambda: paths)
@@ -246,3 +253,50 @@ def test_admin_and_host(launcher: Launcher, monkeypatch: pytest.MonkeyPatch) -> 
     report = json.loads(dest.read_text())
     assert len(calls) == 2 and report["commit_status"]["state"] == "failure"
     assert report["commit"] == "a" * 40 and os.stat(dest).st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"generation": LIVE},
+        {"status": "unknown"},
+        {"failed": ["private"]},
+        {"stop": "private"},
+        {"wall_s": float("nan")},
+        {"extra": "private"},
+    ],
+)
+def test_malformed_summary(changes: dict) -> None:
+    def fetch(body: dict) -> tuple[int, dict]:
+        return 200, {
+            "generation": CANDIDATE,
+            "id": "empty",
+            "status": "ok",
+            "wall_s": 1,
+            "failed": [],
+            "stop": None,
+            **changes,
+        }
+
+    with pytest.raises(ValueError, match="invalid corpus reply"):
+        runner.checked(fetch, CANDIDATE, "digest", "empty")
+
+
+def test_status_and_time_regressions(launcher: Launcher) -> None:
+    corpus = load(launcher.paths.defaults)
+    corpus.cases["empty"]["expect"].update(status=["ok", "partial"], max_wall_s=2)
+    report: dict = {"ok": False, "live": LIVE, "candidate": CANDIDATE, "cases": []}
+
+    def fetch(body: dict) -> tuple[int, dict]:
+        new = body["generation"] == CANDIDATE
+        return 200, {
+            "generation": body["generation"],
+            "id": "empty",
+            "status": "partial" if new else "ok",
+            "wall_s": 3 if new else 1,
+            "failed": [],
+            "stop": None,
+        }
+
+    runner.compare(corpus, report, fetch, fetch, threading.Event())
+    assert report["ok"] is False and report["cases"][0]["regressions"] == ["max_wall_s", "status"]

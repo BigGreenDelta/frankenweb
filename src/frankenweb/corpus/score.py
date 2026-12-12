@@ -92,8 +92,12 @@ def check(env: Envelope, spec: dict, entry: str | None) -> bool:
                 else "logged out" in line and "new-shopper" in line
             )
         case "sku-table":
-            return "| SKU |" in md and any(
-                isinstance(b, Variants) and sum(bool(r.sku) for r in b.rows) >= minimum
+            lines = md.partition("| SKU |")[2].splitlines()
+            skus = {
+                s.rstrip("| ").rsplit("|", 1)[-1].strip() for s in lines[2:] if s.startswith("| ")
+            }
+            return any(
+                isinstance(b, Variants) and len(skus & {r.sku for r in b.rows if r.sku}) >= minimum
                 for b in env.blocks
             )
         case "comment-depth":

@@ -15,7 +15,7 @@ from frankenweb.core import Core, make_app
 from frankenweb.corpus import CHECKS, load
 from frankenweb.corpus.probe import case_route, isolated, probe
 from frankenweb.corpus.score import check, failures
-from frankenweb.engines.base import EngineReply
+from frankenweb.engines.base import EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.envelope.types import (
     Cost,
@@ -27,7 +27,7 @@ from frankenweb.envelope.types import (
     Variants,
 )
 from frankenweb.paths import Paths
-from frankenweb.routes import aliexpress
+from frankenweb.routes import aliexpress, amazon
 from frankenweb.secrets import TokenHolder
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -118,6 +118,34 @@ def test_amazon_never_falls_back(paths: Paths) -> None:
     assert result["stop"] == "amazon-soft-block" and not stealth.calls
 
 
+def test_amazon_price_block(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    key = "amazon-variants-2d"
+
+    class Blocked(Replay):
+        async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+            if amazon.SLOT_PATH in url:
+                self.calls.append(url)
+                return EngineReply("blocked", 429, url)
+            return await super().fetch(url, opts)
+
+    http = Blocked(key)
+    monkeypatch.setattr(amazon, "_uniform", lambda *_: 0)
+    result = asyncio.run(probe(reader(paths, http), CASES[key], stats.Call("crawl"), []))
+    assert result["stop"] == "amazon-soft-block" and len(http.calls) == 2
+
+
+def test_slider(paths: Paths) -> None:
+    case = CASES["aliexpress-item-a-logged-out"]
+    http = FakeFetcher("http")
+    core = reader(paths, http)
+    browser = FakeBrowser(
+        "patchright-stealth", reply=EngineReply("ok", 200, case["url"] + "/" + aliexpress.PUNISH)
+    )
+    core.slots[browser.id] = chains.Slot(browser, "free")
+    result = asyncio.run(probe(core, case, stats.Call("crawl"), []))
+    assert result["stop"] == "aliexpress-slider" and len(browser.calls) == 1 and not http.calls
+
+
 def test_sessions_and_prices(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
     core = reader(paths, FakeFetcher("http"))
     monkeypatch.setattr(core, "sessions", object())
@@ -134,7 +162,9 @@ def test_sessions_and_prices(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> N
         "",
         status="ok",
         engine=EngineRef("e", "v", "gen", "route:aliexpress-item"),
-        markdown=aliexpress.session_line(aliexpress.LOGGED_IN) + "\n| SKU |\n" + "GBP " * 500,
+        markdown=aliexpress.session_line(aliexpress.LOGGED_IN)
+        + "\n| SKU |\n|---|\n| 0 |\n| 1 |\n"
+        + "GBP " * 500,
         blocks=[Variants(rows=rows)],
     )
     assert not failures(signed, env, [], None)

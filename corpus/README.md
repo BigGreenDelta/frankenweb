@@ -46,6 +46,40 @@ Live runs follow `[run]` in `corpus.toml`: free steps only, at most 2 runs a
 day, the per-host pacing in `pace_s`, and an AliExpress slider or an Amazon
 soft block stops the run at once. The corpus never retries a blocked page.
 
+## Running the comparison
+
+The launcher reads the bundled case file and syncs the lock selected by the
+normal repo and local configuration. It never activates that generation.
+Both cores need the private case endpoint and the same case file. The
+candidate has a temporary run directory and a loopback port that accepts
+only case requests authenticated with a per-run key. The live core takes
+those requests on its Unix socket. Neither takes a URL from the caller.
+
+* The settings client calls `POST /v0/corpus/run` with an empty object on
+  the admin socket. The response is the report. A concurrent request gets
+  HTTP 409 and an exhausted daily allowance gets HTTP 429.
+* A weekly caller runs `fw corpus run` once for the entire batch. It prints
+  JSON and exits zero only on green.
+* A host caller can use `fw corpus run --report report.json --commit <full-sha>`.
+  The CLI writes the report atomically and includes a `commit_status` payload.
+  The caller owns the association between the tested lock and the commit,
+  and any publication. The launcher has no repository credentials.
+
+All callers share two starts per UTC day. Failed starts count. Each pair
+runs candidate first, then live, with a shared per-domain wait between
+calls and each core's normal pacing inside them. A session lock or token
+change cancels the run. A case with no session always runs logged out.
+Only free engines are eligible and the spending guard denies the paid step
+even when its engine is free. Pagination uses a temporary cache for the
+public case. No probe writes to the live page cache.
+
+The report identifies cases by their IDs in this file's sibling
+`corpus.toml`. It records both generation IDs, the corpus digest, statuses,
+wall times, failed assertions and regressions. It excludes response bodies,
+warnings and exception text. Green requires every candidate assertion to
+pass and no status downgrade. The default per-case budget is 120 seconds,
+with `max_wall_s` for tighter limits. A stopped or incomplete run is red.
+
 ## A case
 
 ```toml
