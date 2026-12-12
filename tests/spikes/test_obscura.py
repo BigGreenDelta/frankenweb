@@ -163,7 +163,12 @@ def test_committed_results_hold_numbers_only() -> None:
         text = path.read_text()
         assert "/home/" not in text and "/tmp/" not in text, path
         data = json.loads(text)
-        rows = data if isinstance(data, list) else data["checks"]
+        if isinstance(data, list):
+            rows = data
+        elif "checks" in data:
+            rows = data["checks"]
+        else:  # fingerprint.json: one object per engine
+            rows = list(data.values())
         for row in rows:
             assert not {"html", "text", "cookies", "body"} & set(row), path
 

@@ -1,0 +1,192 @@
+{
+ "engine": "obscura",
+ "version": "145.0.0.0",
+ "checks": [
+  {
+   "check": "default context",
+   "status": "works",
+   "detail": "default context opens pages",
+   "s": 0.02
+  },
+  {
+   "check": "new_context",
+   "status": "works",
+   "detail": "",
+   "s": 0.02
+  },
+  {
+   "check": "goto, wait for load",
+   "status": "works",
+   "detail": "0.01s",
+   "s": 0.02
+  },
+  {
+   "check": "goto, wait for networkidle",
+   "status": "partial",
+   "detail": "returned after 0.51s, #late='waiting'",
+   "s": 0.53
+  },
+  {
+   "check": "wait_for_function / selector",
+   "status": "works",
+   "detail": "wait_for_function and locator.wait_for",
+   "s": 1.84
+  },
+  {
+   "check": "evaluate JS",
+   "status": "works",
+   "detail": "",
+   "s": 0.08
+  },
+  {
+   "check": "page.content() HTML",
+   "status": "partial",
+   "detail": "598 chars, live DOM=False, inner_text=50",
+   "s": 0.52
+  },
+  {
+   "check": "cookies: add_cookies sent",
+   "status": "works",
+   "detail": "sent on fetch and on navigation",
+   "s": 0.03
+  },
+  {
+   "check": "cookies: read back",
+   "status": "works",
+   "detail": "Set-Cookie and document.cookie both visible",
+   "s": 0.03
+  },
+  {
+   "check": "storage_state save and restore",
+   "status": "partial",
+   "detail": "save cookies=True localStorage=True; restore cookie='error: Browser.new_context: Error setting storage state:' ls=None",
+   "s": 0.04
+  },
+  {
+   "check": "storage_state restore, cookies only",
+   "status": "works",
+   "detail": "",
+   "s": 0.02
+  },
+  {
+   "check": "cookies: clear",
+   "status": "works",
+   "detail": "",
+   "s": 0.0
+  },
+  {
+   "check": "extra request headers",
+   "status": "partial",
+   "detail": "navigation=None fetch=None",
+   "s": 0.02
+  },
+  {
+   "check": "user agent override",
+   "status": "partial",
+   "detail": "header='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36' navigator='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36'",
+   "s": 0.01
+  },
+  {
+   "check": "response status and headers",
+   "status": "works",
+   "detail": "status=200 content-type='application/json' set-cookie in all_headers=True request headers=0",
+   "s": 0.02
+  },
+  {
+   "check": "screenshot (viewport, full, element)",
+   "status": "works",
+   "detail": "800x600 red=0.05; 800x600 red=0.05; 200x120 red=1.00",
+   "s": 0.41
+  },
+  {
+   "check": "route: fulfill XHR",
+   "status": "works",
+   "detail": "",
+   "s": 1.34
+  },
+  {
+   "check": "route: fulfill document",
+   "status": "works",
+   "detail": "",
+   "s": 0.02
+  },
+  {
+   "check": "route: abort",
+   "status": "works",
+   "detail": "naturalWidth=0 requestfailed=1",
+   "s": 0.02
+  },
+  {
+   "check": "route: continue with headers",
+   "status": "works",
+   "detail": "",
+   "s": 0.01
+  },
+  {
+   "check": "response events and body",
+   "status": "works",
+   "detail": "expect_response json={'msg': 'late text arrived'} events=['{\"msg\": \"late text arrived\"}']",
+   "s": 2.12
+  },
+  {
+   "check": "multiple pages, one context",
+   "status": "works",
+   "detail": "titles=['probe index', 'probe second', '']",
+   "s": 0.05
+  },
+  {
+   "check": "two contexts, cookie isolation",
+   "status": "works",
+   "detail": "",
+   "s": 0.04
+  },
+  {
+   "check": "click a block element",
+   "status": "works",
+   "detail": "",
+   "s": 0.08
+  },
+  {
+   "check": "click an inline link",
+   "status": "missing",
+   "detail": "Page.click: Timeout 5000ms exceeded.; link rect={\"x\":0,\"y\":0,\"width\":0,\"height\":0,\"top\":0,\"right\":0,\"bottom\":0,\"left\":0}",
+   "s": 5.02
+  },
+  {
+   "check": "go_back / go_forward",
+   "status": "works",
+   "detail": "",
+   "s": 0.04
+  },
+  {
+   "check": "fill, press, keyboard.type",
+   "status": "works",
+   "detail": "",
+   "s": 0.04
+  },
+  {
+   "check": "add_init_script",
+   "status": "works",
+   "detail": "",
+   "s": 0.02
+  },
+  {
+   "check": "viewport size",
+   "status": "works",
+   "detail": "",
+   "s": 0.01
+  },
+  {
+   "check": "console events",
+   "status": "works",
+   "detail": "",
+   "s": 0.21
+  },
+  {
+   "check": "iframes",
+   "status": "works",
+   "detail": "frames=['', 'probe second']",
+   "s": 0.33
+  }
+ ]
+}

@@ -1,0 +1,141 @@
+{
+ "chromium": {
+  "request_headers": {
+   "connection": "keep-alive",
+   "sec-ch-ua": "\"Chromium\";v=\"160\", \"HeadlessChrome\";v=\"160\", \"Not)A;Brand\";v=\"99\"",
+   "sec-ch-ua-mobile": "?0",
+   "sec-ch-ua-platform": "\"Linux\"",
+   "upgrade-insecure-requests": "1",
+   "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/160.0.8195.19 Safari/537.36",
+   "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+   "sec-fetch-site": "none",
+   "sec-fetch-mode": "navigate",
+   "sec-fetch-user": "?1",
+   "sec-fetch-dest": "document",
+   "accept-encoding": "gzip, deflate, br, zstd"
+  },
+  "js": {
+   "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/160.0.8195.19 Safari/537.36",
+   "webdriver": true,
+   "platform": "Linux x86_64",
+   "languages": "(host value, not recorded)",
+   "hardwareConcurrency": "(host value, not recorded)",
+   "deviceMemory": "(host value, not recorded)",
+   "plugins": 0,
+   "windowChrome": "undefined",
+   "uaDataBrands": [
+    "Chromium",
+    "HeadlessChrome",
+    "Not)A;Brand"
+   ],
+   "screen": [
+    1280,
+    720
+   ],
+   "timezone": "(host value, not recorded)",
+   "webgl": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+  },
+  "tls": {
+   "http_version": "h2",
+   "ja3_hash": "1decde7656c79c14e430d07a1009e302",
+   "ja4": "t13d1516h2_8daaf6152771_806a8c22fdea",
+   "peetprint_hash": "8f568b2a409b82d0ec24cb84bf3bc3fc",
+   "akamai_fingerprint_hash": "52d84b11737d980aef856699f885ca86"
+  }
+ },
+ "obscura-stealth": {
+  "request_headers": {
+   "sec-ch-ua": "\"Not:A-Brand\";v=\"99\", \"Google Chrome\";v=\"145\", \"Chromium\";v=\"145\"",
+   "sec-ch-ua-mobile": "?0",
+   "sec-ch-ua-platform": "\"Windows\"",
+   "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36",
+   "sec-fetch-dest": "document",
+   "sec-fetch-mode": "navigate",
+   "sec-fetch-site": "none",
+   "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+   "accept-encoding": "gzip, deflate, br, zstd",
+   "accept-language": "en-US,en;q=0.9",
+   "priority": "u=0, i",
+   "upgrade-insecure-requests": "1",
+   "sec-fetch-user": "?1"
+  },
+  "js": {
+   "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36",
+   "webdriver": false,
+   "platform": "Win32",
+   "languages": [
+    "en-US",
+    "en"
+   ],
+   "hardwareConcurrency": 16,
+   "deviceMemory": 4,
+   "plugins": 5,
+   "windowChrome": "object",
+   "uaDataBrands": [
+    "Not:A-Brand",
+    "Google Chrome",
+    "Chromium"
+   ],
+   "screen": [
+    1280,
+    720
+   ],
+   "timezone": "Europe/Berlin",
+   "webgl": null
+  },
+  "tls": {
+   "http_version": "h2",
+   "ja3_hash": "bb500cac62095c7223ac37272f461666",
+   "ja4": "t13d1516h2_8daaf6152771_d8a2da3f94cd",
+   "peetprint_hash": "1d4ffe9b0e34acac0bd883fa7f79d7b5",
+   "akamai_fingerprint_hash": "52d84b11737d980aef856699f885ca86"
+  }
+ },
+ "obscura-plain": {
+  "request_headers": {
+   "sec-ch-ua": "\"Google Chrome\";v=\"143\", \"Chromium\";v=\"143\", \"Not A(Brand\";v=\"24\"",
+   "sec-ch-ua-mobile": "?0",
+   "sec-ch-ua-platform": "\"Windows\"",
+   "upgrade-insecure-requests": "1",
+   "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+   "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+   "sec-fetch-site": "none",
+   "sec-fetch-mode": "navigate",
+   "sec-fetch-user": "?1",
+   "sec-fetch-dest": "document",
+   "accept-language": "en-US,en;q=0.9",
+   "accept-encoding": "gzip,deflate,br"
+  },
+  "js": {
+   "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+   "webdriver": false,
+   "platform": "Win32",
+   "languages": [
+    "en-US",
+    "en"
+   ],
+   "hardwareConcurrency": 2,
+   "deviceMemory": 4,
+   "plugins": 5,
+   "windowChrome": "object",
+   "uaDataBrands": [
+    "Google Chrome",
+    "Chromium",
+    "Not A(Brand"
+   ],
+   "screen": [
+    1280,
+    720
+   ],
+   "timezone": "Europe/Berlin",
+   "webgl": null
+  },
+  "tls": {
+   "http_version": "HTTP/1.1",
+   "ja3_hash": "3e5f86f7305b0771550e9e6a20dc3e06",
+   "ja4": "t13d1011h1_61a7ad8aa9b6_3fcd1a44f3e3",
+   "peetprint_hash": "2b6a7b012ebaa2e751d4ab91c639d1a4",
+   "akamai_fingerprint_hash": null
+  }
+ }
+}
