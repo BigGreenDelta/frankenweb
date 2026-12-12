@@ -337,6 +337,12 @@ def test_common_shells_stay_partial_on_the_shipped_chains(key):
     assert res.tiers_tried[0].startswith("http: shell (script app (empty mount ")
 
 
+def test_immediate_meta_redirect_stays_partial_on_the_shipped_chains() -> None:
+    res = asyncio.run(shipped(fixture_fetcher("n6")).run(SHOP_URL, 5))
+    assert res.status == "partial", res.tiers_tried
+    assert res.tiers_tried[0] == "http: shell (meta refresh redirect)"
+
+
 class AllowAll:
     def __init__(self) -> None:
         self.asked: list[str] = []
@@ -415,3 +421,12 @@ def test_only_a_rendered_page_replaces_the_http_shell_at_equal_length():
     vpn_try = [a for a in res.attempts if a.step == "vpn"]
     assert vpn_try and vpn_try[0].outcome == "thin", res.tiers_tried
     assert guard.asked == ["fake-paid"] and len(paid.calls) == 1, res.tiers_tried
+
+
+@pytest.mark.parametrize("key", ["f1", "f2", "g1", "g2", "g3"])
+def test_complete_pages_with_empty_widgets_are_ok_on_the_shipped_chains(key: str) -> None:
+    """A portal root, an icon, a video player or a toast root is no app mount (R2)."""
+    res = asyncio.run(shipped(fixture_fetcher(key)).run(SHOP_URL, 5))
+    assert res.status == "ok" and res.step == "http", res.tiers_tried
+    assert res.tiers_tried[0].startswith("http: thin (")
+    assert res.warnings == ["short page: no step returned more than this"]

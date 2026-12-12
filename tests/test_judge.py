@@ -357,6 +357,12 @@ def test_a_meta_refresh_stub_with_no_script_is_not_a_script_app():
     assert judge.script_app(script_app_page("n6")) is None
 
 
+@pytest.mark.parametrize("content", ["0", "60;url=/new", "0;url=", "0;bogus"])
+def test_only_immediate_redirects_are_shells(content: str) -> None:
+    html = script_app_page("n6").replace("0;url=/new", content)
+    assert judge.judge(page(html), "Redirecting...", html, "http", T).kind == "thin"
+
+
 @pytest.mark.parametrize(
     ("html", "label"),
     [
@@ -452,6 +458,13 @@ SCRIPT_APP_TABLE = {
     "n6": None,
     "n7": "script app (empty mount #root, 60 chars shown in <body>)",
     "n8": "script app (empty mount #ROOT, 60 chars shown in <body>)",
+    # Complete short pages with empty elements that are not app mounts (R2).
+    "f1": None,
+    "f2": None,
+    "g1": None,
+    "g2": None,
+    "g3": None,
+    "g4": "script app (empty mount #root, 809 chars shown in <body>)",
 }
 
 
@@ -462,3 +475,34 @@ def test_every_script_app_fixture_has_a_verdict():
 @pytest.mark.parametrize("key", sorted(SCRIPT_APP_TABLE))
 def test_script_app_fixture_table(key):
     assert judge.script_app(script_app_page(key)) == SCRIPT_APP_TABLE[key]
+
+
+@pytest.mark.parametrize(
+    ("html", "shell"),
+    [
+        # Weak mounts count only as direct children of <body>.
+        (app(f"<p>{TEXT}</p><my-app></my-app>" + JS), True),
+        (app(f"<main><p>{TEXT}</p><my-app></my-app></main>" + JS), False),
+        (app(f'<p>{TEXT}</p><div id="q-app"></div>' + JS), True),
+        (app(f'<main><p>{TEXT}</p><div id="q-app"></div></main>' + JS), False),
+        # Void elements do not open a level: the mount after them is still a body child.
+        (app(f'<p>{TEXT}</p><br><img src="/a.png"><hr/><my-app></my-app>' + JS), True),
+        # Strong mounts count anywhere.
+        (app(f'<main><p>{TEXT}</p><div id="root"></div></main>' + JS), True),
+        # Portals are never mounts, strong-looking or weak.
+        (app(f'<p>{TEXT}</p><div id="modal-root"></div>' + JS), False),
+        (app(f'<p>{TEXT}</p><div id="app-overlay"></div>' + JS), False),
+        # A weak mount counts only under the body cap; a strong one above it too.
+        (app(f"<p>{'w' * 200}</p><my-app></my-app>" + JS), False),
+        (app(f"<p>{'w' * 199}</p><my-app></my-app>" + JS), True),
+        (app(f'<p>{"w" * 200}</p><div id="app"></div>' + JS), True),
+        # A mount that shows text means the app rendered: an empty one beside it is not
+        # a shell.
+        (app(f'<div id="__next"><p>{TEXT}</p></div><div id="root"></div>' + JS), False),
+        (app(f"<my-app><p>{TEXT}</p></my-app><your-app></your-app>" + JS), False),
+        # A self-closing <div/> mount is empty and closed.
+        (app(f'<p>{TEXT}</p><div id="root"/>' + JS), True),
+    ],
+)
+def test_strong_and_weak_mounts(html: str, shell: bool) -> None:
+    assert (judge.script_app(html) is not None) is shell, judge.script_app(html)

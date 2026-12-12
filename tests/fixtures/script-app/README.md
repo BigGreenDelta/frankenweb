@@ -22,6 +22,12 @@ Hand-written pages, modelled on what each framework or site type sends. They are
 | n3 | empty `#react-root`, 120 chars of chrome | yes |
 | n4 | empty `<my-app>` (Angular selector), 120 chars of chrome | yes |
 | n5 | `#root` holding only a spinner, 120 chars of chrome | yes |
-| n6 | a meta refresh stub, no script | no |
+| n6 | an immediate meta refresh redirect, no script | yes (HTTP redirect stub, separate from the script check) |
 | n7 | empty `#root` with comments on separate lines, 60 chars beside it | yes |
 | n8 | empty `#ROOT`, 60 chars beside it | yes |
+| f1 | Next.js SSR, `#__next` holds content, an empty `#modal-root` portal | no (portals are never mounts) |
+| f2 | content, and an empty `#portal-root` beside it | no |
+| g1 | content, and an `<ion-icon>` in the header | no (a custom element inside the content) |
+| g2 | content, and a `<lite-youtube>` in `main` | no |
+| g3 | a 40-link nav, a short article, an empty `#toast-root` at the end of the body | no |
+| g4 | a 40-link nav, a short article, an empty `#root` in `main` | yes (an island root; its Markdown is long, so only `script_app` sees it) |

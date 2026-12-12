@@ -109,16 +109,25 @@ EMPTY_BODY_CHARS = 200
 APP_BARE_BODY_CHARS = 50
 APP_MIN_INLINE_CODE = 1000
 APP_CODE_RATIO = 10
-# Mount points that single-page apps fill, when they show no text: an element whose id
-# has the token root or app (#root, #app, #q-app, #react-root, #ROOT), one of these ids,
-# or a custom element (<app-root>, <my-app>). Child elements with no text (a spinner)
-# still leave a mount empty.
-APP_MOUNT_IDS = frozenset({"__next", "__nuxt", "___gatsby", "svelte"})
-APP_MOUNT_ID_PATTERN = r"(?:^|[-_])(?:root|app)(?:[-_]|$)"
+# Mount points that single-page apps fill, when they show no text. Child elements with
+# no text (a spinner) still leave a mount empty.
+# Strong: a div, main, section, article or body with one of these ids (any case), or
+# <app-root>. They count anywhere, whatever the text around them (an island root).
+APP_MOUNT_IDS = frozenset({"root", "app", "__next", "__nuxt", "___gatsby", "svelte"})
 APP_MOUNT_TAGS = frozenset({"div", "main", "section", "article", "body"})
-# At most this many mounts are tracked at once, so every tag, text node and end tag
-# costs at most this much: the pass stays linear on 40,000 nested custom elements. A
-# real page has a handful of mounts, and the outermost decide.
+# Weak: an id with the token root or app (#q-app, #react-root), or a custom element
+# (<my-app>). They count only as direct children of <body>, and only in a body under
+# EMPTY_BODY_CHARS: inside the content they are icons, players and widgets.
+APP_MOUNT_ID_PATTERN = r"(?:^|[-_])(?:root|app)(?:[-_]|$)"
+# Ids of portals a complete page keeps empty until a dialog opens: never mounts.
+PORTAL_WORDS = ("modal", "portal", "toast", "tooltip", "popover", "dialog", "overlay")
+# Elements with no end tag: they do not open a level of nesting.
+VOID_TAGS = frozenset(
+    {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source"}
+    | {"track", "wbr"}
+)
+# Only the outermost mount for each tag needs a depth counter. Bound the number
+# of different tags tracked too, even on malformed pages.
 MAX_OPEN_MOUNTS = 32
 # Script types a browser runs: no type, module, or a JavaScript type. Anything else
 # (JSON, ld+json, import maps, text/html or x-template templates) is data.
@@ -263,15 +272,20 @@ class _Visible(HTMLParser):
             self.body.append(data)
 
 
-def _mount_label(tag: str, attrs: list[tuple[str, str | None]]) -> str | None:
-    """#id or <tag> when this element is a mount point a single-page app fills."""
-    if "-" in tag:
-        return f"<{tag}>"
+def _mount_label(
+    tag: str, attrs: list[tuple[str, str | None]], body_child: bool
+) -> tuple[str, bool] | None:
+    """(#id or <tag>, strong) when this element is a mount point a single-page app fills."""
     ident = (dict(attrs).get("id") or "").strip()
-    if tag in APP_MOUNT_TAGS and (
-        ident.lower() in APP_MOUNT_IDS or _MOUNT_TOKEN.search(ident) is not None
-    ):
-        return f"#{ident}"
+    low = ident.lower()
+    if tag == "app-root" or (tag in APP_MOUNT_TAGS and low in APP_MOUNT_IDS):
+        return (f"#{ident}" if ident else f"<{tag}>"), True
+    if not body_child or any(w in low for w in PORTAL_WORDS):
+        return None
+    if "-" in tag:
+        return f"<{tag}>", False
+    if tag in APP_MOUNT_TAGS and _MOUNT_TOKEN.search(ident) is not None:
+        return f"#{ident}", False
     return None
 
 
@@ -285,8 +299,13 @@ class _AppPage(HTMLParser):
         self.code = 0
         self.inside = False
         self.skip = 0
-        self.open: list[list] = []  # [tag, depth, text chars, label] per open mount
-        self.empty: list[str] = []  # labels of mounts that closed with no text
+        self.depth = 0  # open elements, void ones left out
+        self.body_depth: int | None = None
+        self.open: dict[str, int] = {}
+        self.strong: str | None = None
+        self.weak: str | None = None
+        self.filled = False
+        self.redirect = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "script":
@@ -294,41 +313,58 @@ class _AppPage(HTMLParser):
             if not kind or kind == "module" or any(t in kind for t in RUNNABLE_SCRIPT_TYPES):
                 self.count += 1
                 self.inside = True
+        elif tag == "meta" and not self.skip:
+            meta = dict(attrs)
+            if (meta.get("http-equiv") or "").strip().lower() == "refresh":
+                delay, _, target = (meta.get("content") or "").partition(";")
+                if delay.strip() == "0" and re.match(r"\s*url\s*=\s*\S", target, re.I):
+                    self.redirect = True
         if tag in _Visible.SKIP:
             self.skip += 1
-        for m in self.open:
-            if m[0] == tag:
-                m[1] += 1
-        if len(self.open) < MAX_OPEN_MOUNTS and (label := _mount_label(tag, attrs)):
-            self.open.append([tag, 1, 0, label])
+        body_child = self.body_depth is not None and self.depth == self.body_depth + 1
+        if tag == "body":
+            self.body_depth = self.depth
+        if tag not in VOID_TAGS:
+            self.depth += 1
+        if self.filled:
+            return
+        if tag in self.open:
+            self.open[tag] += 1
+        if len(self.open) < MAX_OPEN_MOUNTS and (found := _mount_label(tag, attrs, body_child)):
+            self.open.setdefault(tag, 1)
+            # Any visible text inside any mount rules out the empty-mount verdict.
+            # Until then only the first label of each kind matters, even at EOF.
+            label, strong = found
+            if strong:
+                self.strong = self.strong or label
+            else:
+                self.weak = self.weak or label
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        if tag not in VOID_TAGS:
+            self.handle_endtag(tag)
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "script":
             self.inside = False
         if tag in _Visible.SKIP and self.skip:
             self.skip -= 1
-        for m in list(self.open):
-            if m[0] == tag:
-                m[1] -= 1
-                if m[1] == 0:
-                    self.open.remove(m)
-                    if not m[2]:
-                        self.empty.append(m[3])
+        if tag not in VOID_TAGS and self.depth:
+            self.depth -= 1
+        if tag == "body":
+            self.body_depth = None
+        if tag in self.open:
+            self.open[tag] -= 1
+            if not self.open[tag]:
+                del self.open[tag]
 
     def handle_data(self, data: str) -> None:
         if self.inside:
             self.code += len(data.strip())
-        if self.skip:
-            return
-        chars = len(data.strip())
-        for m in self.open:
-            m[2] += chars
-
-    def close(self) -> None:
-        super().close()
-        # A mount never closed ends with the document.
-        self.empty.extend(m[3] for m in self.open if not m[2])
-        self.open = []
+        if not self.skip and self.open and data.strip():
+            self.filled = True
+            self.open.clear()
 
 
 def _squash(parts: list[str]) -> int:
@@ -429,13 +465,14 @@ def empty_app_root(body_chars: int | None) -> str | None:
     return f"empty app root ({body_chars} chars shown in <body>, text only from page metadata)"
 
 
-def script_app(html: str) -> str | None:
+def script_app(html: str, *, include_redirects: bool = False) -> str | None:
     """Why a short http page looks like a script app that has not run, or None.
 
     A short page is often the whole page (example.com). It is a script app when a
     script a browser runs carries it: a body that shows next to nothing, a mount
     element that shows no text, or a body under EMPTY_BODY_CHARS with much more inline
-    code than text. A browser gets a go; without one the page is partial.
+    code than text. The HTTP judge also checks for immediate meta redirects in
+    the same pass. A browser gets a go and without one the page is partial.
     """
     if not html:
         return None
@@ -447,17 +484,21 @@ def script_app(html: str) -> str | None:
         scripts.close()
     except Exception:  # noqa: BLE001 - broken markup: no verdict from scripts
         return None
+    if include_redirects and scripts.redirect and shown < APP_BARE_BODY_CHARS:
+        return "meta refresh redirect"
     if not scripts.count:
         return None
     if shown < APP_BARE_BODY_CHARS:
         return f"script app ({shown} chars shown in <body>, {scripts.count} scripts)"
-    # Before the body cap: a server-rendered header and footer around an empty island
-    # root show text, but the page itself never loaded. The caller already gates on
-    # markdown under min_chars.
-    if scripts.empty:
-        return f"script app (empty mount {scripts.empty[0]}, {shown} chars shown in <body>)"
+    # A strong mount counts before the body cap: a server-rendered header and footer
+    # around an empty island root show text, but the page itself never loaded. The
+    # caller already gates on markdown under min_chars.
+    if scripts.strong and not scripts.filled:
+        return f"script app (empty mount {scripts.strong}, {shown} chars shown in <body>)"
     if shown >= EMPTY_BODY_CHARS:
         return None
+    if scripts.weak and not scripts.filled:
+        return f"script app (empty mount {scripts.weak}, {shown} chars shown in <body>)"
     if scripts.code >= APP_MIN_INLINE_CODE and scripts.code >= APP_CODE_RATIO * shown:
         return f"script app ({scripts.code} chars of inline script, {shown} chars shown in <body>)"
     return None
@@ -583,7 +624,7 @@ def judge(reply: EngineReply, markdown: str, html: str, shape: StepShape, t: Thr
         if reason := loading_shell(markdown):
             return Verdict("shell", reason)
         # A short script app is a shell too: only a browser shows its content.
-        if shape == "http" and (reason := script_app(html)):
+        if shape == "http" and (reason := script_app(html, include_redirects=True)):
             return Verdict("shell", reason)
         return Verdict("thin", f"thin page ({text} chars)")
     if shape == "http":
