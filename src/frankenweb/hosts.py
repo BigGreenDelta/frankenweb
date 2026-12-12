@@ -7,7 +7,7 @@ Unicode and punycode spellings of one name would each get a queue or entry of th
 own, and a pacing rule would miss them.
 """
 
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import idna
 
@@ -23,6 +23,12 @@ def canonical_host(host: str) -> str:
     A host IDNA refuses (an underscore, a glob) keeps the rest of the cleaning.
     An IPv6 literal comes back as it is, lower-cased, without brackets.
     """
+    if "%" in host and ":" not in host:
+        # curl decodes host escapes before resolving. Only accept a decoded DNS
+        # name here, never a new authority delimiter or another layer of escapes.
+        decoded = unquote(host)
+        if all(c.isalnum() or c in ".-_。．｡" for c in decoded):
+            host = decoded
     h = host.strip().translate(_DOTS).lower().rstrip(".")
     if not h or ":" in h:
         return h

@@ -13,6 +13,8 @@ from frankenweb.sessions.sites import SITES
 SPELLINGS = [
     "https://www.aliexpress.com/x",  # the control
     "https://WWW.AliExpress.COM/x",
+    "https://%77ww%2Ealiexpress%2ecom/x",
+    "https://www%E3%80%82aliexpress.com/x",
     "https://www.aliexpress.com./x",  # absolute DNS name
     "https://www.aliexpress.com../x",
     "https://www.aliexpress。com/x",  # ideographic full stop
@@ -88,3 +90,26 @@ def test_session_domains_and_site_rules_agree_across_spellings():
     assert not ali.covers("evil-aliexpress.com.")
     site = Site(match="www.aliexpress.com/item/*")
     assert site.matches("https://www.aliexpress.com./item/1.html")
+
+
+def test_encoded_dots_reach_one_listener_and_use_one_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    from test_scrapling_cookies import server
+
+    from frankenweb.engines.base import EngineContext, FetchOpts
+    from frankenweb.engines.scrapling import HttpEngine
+
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    seen: list[str] = []
+    listener = server(seen)
+    try:
+        urls = [f"http://{host}:{listener.server_port}/" for host in ("127.0.0.1", "127%2e0.0.1")]
+        engine = HttpEngine(EngineContext("http", "0.5.1"))
+        for url in urls:
+            assert asyncio.run(engine.fetch(url, FetchOpts(timeout_s=5))).status == "ok"
+        assert len(seen) == 2
+        p = pacer(Clock(), rules=())
+        assert p.queue(urls[0]) == p.queue(urls[1])
+    finally:
+        listener.shutdown()
+        listener.server_close()
