@@ -202,7 +202,7 @@ def test_parse_runs_in_the_pool_and_reports_type_names_only():
     e = engine(OCR_WORKERS="2")
     seen: list[bytes] = []
 
-    def recognise(data: bytes) -> list[str]:
+    def recognise(data: bytes, deadline: float | None) -> list[str]:
         seen.append(data)
         if data == b"bad":
             raise ValueError("secret detail")
@@ -336,3 +336,31 @@ def test_image_sources_and_the_after_image_hook():
         "a\n\n![x](https://cdn.test/1.jpg)\n\n> read 1.jpg\n\n![](/2.png)\n\n> read 2.png"
         "\n\n![](https://cdn.test/1.jpg)\n\n> read 1.jpg"
     )
+
+
+@pytest.mark.parametrize(
+    ("width", "height", "reason"),
+    [(20_000, 20_000, "pixel cap"), (10, 64_000, "slice cap"), (1, 1, "OCR time budget")],
+)
+def test_ocr_limits_before_decode(width: int, height: int, reason: str) -> None:
+    header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + width.to_bytes(4, "big") + height.to_bytes(4, "big")
+    with pytest.raises(rapidocr.ImageLimitError, match=reason):
+        engine()._recognise(header, 0)
+
+
+def test_ocr_stops_between_slices(monkeypatch: pytest.MonkeyPatch) -> None:
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    _, png = cv2.imencode(".png", np.zeros((3200, 10, 3), np.uint8))
+    now = [0]
+    e = engine()
+
+    def read(part: object) -> tuple[list, None]:
+        now[0] += 1
+        return [], None
+
+    monkeypatch.setattr(e, "_engine", lambda: read)
+    monkeypatch.setattr(rapidocr.time, "monotonic", lambda: now[0])
+    with pytest.raises(rapidocr.ImageLimitError, match="OCR time budget"):
+        e._recognise(png.tobytes(), 1)
+    assert now == [1]

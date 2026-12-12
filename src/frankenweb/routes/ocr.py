@@ -4,8 +4,8 @@ The recognition itself is an engine's (a DocParser with the "ocr" cap: image byt
 in, one text line per Markdown line out). This module owns the page-level rules:
 every image downloads at once (up to OCR_DOWNLOADS), images go to the parser in
 page order, and an image whose recognition has not started by the deadline is
-skipped, so the skipped ones are the tail of the page. Recognitions already
-running at the deadline finish. A parser that runs several recognitions at once says
+skipped, so the skipped ones are the tail of the page. A deadline-aware parser
+also stops work between slices. A parser that runs several recognitions at once says
 how many in its parallel attribute (default 1); no more than that are handed to it at
 a time, so "started" means a recognition slot was free.
 
@@ -115,10 +115,10 @@ async def read_images(
     skipped: dict[str, str] = {}
 
     async def fetch(url: str) -> bytes | None:
-        left = deadline - clock()
-        if left <= 0:
-            raise _OverBudget
         async with gate:
+            left = deadline - clock()
+            if left <= 0:
+                raise _OverBudget
             try:
                 return await asyncio.wait_for(download(url), left)
             except TimeoutError:
@@ -148,7 +148,15 @@ async def read_images(
                 skipped[url] = over
                 return
             try:
-                reply = await parser.parse(data, _mime(data), url)
+                parse_until = getattr(parser, "parse_until", None)
+                async with asyncio.timeout(max(0, deadline - clock())):
+                    if parse_until is not None:
+                        reply = await parse_until(data, _mime(data), url, deadline)
+                    else:
+                        reply = await parser.parse(data, _mime(data), url)
+            except TimeoutError:
+                skipped[url] = over
+                return
             except Exception as exc:  # noqa: BLE001
                 skipped[url] = f"OCR failed: {type(exc).__name__}"
                 return
