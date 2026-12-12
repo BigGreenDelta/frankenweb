@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks CI cannot run: the built image (marker `container`) and a running deploy
-# (marker `host`). Run from the repository root on a machine with podman or docker.
+# (marker `host`), and the store against real uv (marker `uv`). Run from the repository
+# root on a machine with podman or docker.
 #
 #   scripts/host-check.sh [--build] [--host URL]
 #
@@ -27,6 +28,10 @@ if [ "$build" = 1 ]; then
   "$rt" build -t "$image" -f deploy/Containerfile .
 fi
 
+# The store against real uv (network, about 200 MB under FW_UV_TEST_DIR).
+uvdir="$(mktemp -d -p "${FW_UV_TEST_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}" fw-uv-check.XXXXXX)"
+FW_UV_TEST_DIR="$uvdir" uv run pytest -m uv -n auto tests/test_store_uv.py || { rm -rf "$uvdir"; exit 1; }
+rm -rf "$uvdir"
 # One stack per test module: loadfile keeps a module's tests on one worker.
 FW_CONTAINER_RT="$rt" FW_TEST_IMAGE="$image" \
   uv run pytest -m container -n auto --dist loadfile tests/test_container.py

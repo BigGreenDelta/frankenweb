@@ -5,11 +5,18 @@ wheel. Other groups get a generated pyproject.toml from the merged config.
 Venvs land in the store under the hash of their uv.lock (plus the core wheel),
 are built in a temporary directory and renamed into place, so a running
 generation's venv is never touched.
+
+Venv files are copies, never hardlinks into the uv cache: with hardlinks an in-place
+edit of a venv file also edits the cache (and every venv sharing the inode), so the
+rebuild would come back with the same edit. A venv that changed is rebuilt from fresh
+downloads (`--no-cache`), and the uv cache is cleared, since the change may have
+reached it through an older hardlinked venv.
 """
 
 import os
 import re
 import shutil
+import stat
 import time
 import tomllib
 from pathlib import Path
@@ -41,7 +48,7 @@ def _uv_env(store: Path | None = None) -> dict[str, str]:
     if store is not None:
         env["UV_CACHE_DIR"] = str(store / "uv-cache")
         env["UV_PYTHON_INSTALL_DIR"] = str(store / "python")
-        env["UV_LINK_MODE"] = "hardlink"
+        env["UV_LINK_MODE"] = "copy"
         env["UV_PYTHON_PREFERENCE"] = "only-managed"
     return env
 
@@ -208,24 +215,30 @@ def venv_key(project: Path, wheel: Path | None) -> str:
 def sync_group(store: Path, group: str, project: Path, wheel: Path | None) -> tuple[Path, str]:
     """Build (or reuse) the group's venv. Returns its path and tree hash.
 
-    A reused venv is rehashed: one that changed since it was built is quarantined
-    and built again."""
+    A reused venv is rehashed: one that changed since it was built, or that still
+    shares files with the uv cache (built with hardlinks by an older fw), is
+    quarantined and built again from fresh downloads."""
     key = venv_key(project, wheel)
     dest = store / "engines" / f"group-{group}" / key
     py = python_dir(store)
+    fresh = False
     if (dest / ".fw-complete").is_file():
         recorded = (dest / ".fw-tree").read_text().strip()
-        if tree_sha256(dest) == recorded and link_ok(dest, py):
+        if tree_sha256(dest) == recorded and link_ok(dest, py) and not shares_inodes(dest):
             return dest, recorded
         quarantine(dest)
+        fresh = True
     elif dest.exists():
         quarantine(dest)  # half-built by a crashed sync
+        fresh = True
+    if fresh:
+        run(["uv", "cache", "clean"], env=_uv_env(store), what="uv cache clean")
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{key}.tmp-{os.getpid()}")
     if tmp.exists():
         shutil.rmtree(tmp)
     try:
-        _build_venv(store, group, project, wheel, tmp, py)
+        _build_venv(store, group, project, wheel, tmp, py, fresh=fresh)
         tree = tree_sha256(tmp)
         (tmp / ".fw-tree").write_text(tree + "\n")
         (tmp / ".fw-complete").write_text("")
@@ -236,10 +249,27 @@ def sync_group(store: Path, group: str, project: Path, wheel: Path | None) -> tu
     return dest, tree
 
 
+def shares_inodes(tree: Path) -> bool:
+    """Any regular file with another hard link (the uv cache, another venv)?"""
+    for dirpath, _dirs, files in os.walk(tree, followlinks=False):
+        for name in files:
+            st = os.lstat(os.path.join(dirpath, name))
+            if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+                return True
+    return False
+
+
 def _build_venv(
-    store: Path, group: str, project: Path, wheel: Path | None, tmp: Path, py: Path
+    store: Path,
+    group: str,
+    project: Path,
+    wheel: Path | None,
+    tmp: Path,
+    py: Path,
+    fresh: bool = False,
 ) -> None:
     env = _uv_env(store)
+    no_cache = ["--no-cache"] if fresh else []
     run(
         ["uv", "venv", "--relocatable", "--python", PYTHON, "--no-project", str(tmp)],
         env=env,
@@ -268,6 +298,7 @@ def _build_venv(
             "uv",
             "pip",
             "sync",
+            *no_cache,
             "--require-hashes",
             "--python",
             str(tmp / "bin" / "python"),
@@ -282,6 +313,7 @@ def _build_venv(
                 "uv",
                 "pip",
                 "install",
+                *no_cache,
                 "--no-deps",
                 "--python",
                 str(tmp / "bin" / "python"),

@@ -250,31 +250,72 @@ def test_stale_tmp_dirs_are_removed(paths, make_gen):
     assert not dead.exists() and live.exists()
 
 
-def test_sync_group_rebuilds_a_changed_venv(tmp_path, monkeypatch):
-    """F5 inside the pypi kind: a reused venv is rehashed and rebuilt when it changed."""
+def _group_with_cache(tmp_path, monkeypatch):
+    """sync_group with a fake build that behaves like uv: unless fresh, files come from
+    the store's uv cache (which an older hardlinked venv may have edited); fresh means
+    new downloads. uv calls are recorded instead of run."""
     st = tmp_path / "store"
     py = st / "python" / f"cpython-{pypi.PYTHON}-x"
     (py / "bin").mkdir(parents=True)
     (py / "bin" / "python3.14").write_text("")
     monkeypatch.setattr(pypi, "python_dir", lambda _s: py)
-    builds = []
+    cache = st / "uv-cache" / "lib.py"
+    cache.parent.mkdir(parents=True)
+    cache.write_text("ok")
+    builds: list[bool] = []
+    uv_calls: list[list[str]] = []
 
-    def build(_store, _group, _project, _wheel, tmp, pydir):
+    def build(_store, _group, _project, _wheel, tmp, pydir, fresh=False):
         (tmp / "bin").mkdir(parents=True)
         (tmp / "bin" / "python").symlink_to(pydir / "bin" / "python3.14")
-        (tmp / "lib.py").write_text("ok")
-        builds.append(tmp)
+        (tmp / "lib.py").write_text("ok" if fresh else cache.read_text())
+        builds.append(fresh)
 
     monkeypatch.setattr(pypi, "_build_venv", build)
+    monkeypatch.setattr(pypi, "run", lambda argv, **_kw: uv_calls.append(list(argv)) or "")
     project = tmp_path / "proj"
     project.mkdir()
     (project / "uv.lock").write_text("lock")
+    return st, project, cache, builds, uv_calls
+
+
+def test_sync_group_rebuilds_a_changed_venv(tmp_path, monkeypatch):
+    """F5 inside the pypi kind: a reused venv is rehashed and rebuilt when it changed."""
+    st, project, _cache, builds, _uv = _group_with_cache(tmp_path, monkeypatch)
     venv, tree = pypi.sync_group(st, "core", project, None)
-    assert pypi.sync_group(st, "core", project, None) == (venv, tree) and len(builds) == 1
+    assert pypi.sync_group(st, "core", project, None) == (venv, tree) and builds == [False]
     (venv / "lib.py").write_text("tampered")
     venv2, tree2 = pypi.sync_group(st, "core", project, None)
-    assert venv2 == venv and tree2 == tree and len(builds) == 2
+    assert venv2 == venv and tree2 == tree and builds == [False, True]
     assert list(venv.parent.glob(".bad-*"))  # the changed tree is kept aside
+
+
+def test_a_changed_venv_is_rebuilt_without_the_cache(tmp_path, monkeypatch):
+    """G1: the edit reached the uv cache too (an older hardlinked venv). The rebuild
+    must not come back with it: fresh downloads, and the cache is cleared."""
+    st, project, cache, builds, uv_calls = _group_with_cache(tmp_path, monkeypatch)
+    venv, tree = pypi.sync_group(st, "core", project, None)
+    (venv / "lib.py").write_text("TAMPERED")
+    cache.write_text("TAMPERED")
+    _, tree2 = pypi.sync_group(st, "core", project, None)
+    assert (venv / "lib.py").read_text() == "ok" and tree2 == tree
+    assert builds == [False, True] and ["uv", "cache", "clean"] in uv_calls
+
+
+def test_a_venv_sharing_files_with_the_cache_is_rebuilt(tmp_path, monkeypatch):
+    """G1 migration: a venv built with hardlinks by an older fw is rebuilt once."""
+    st, project, cache, builds, _uv = _group_with_cache(tmp_path, monkeypatch)
+    venv, _ = pypi.sync_group(st, "core", project, None)
+    (venv / "lib.py").unlink()
+    os.link(cache, venv / "lib.py")
+    assert pypi.shares_inodes(venv)
+    pypi.sync_group(st, "core", project, None)
+    assert builds == [False, True] and not pypi.shares_inodes(venv)
+
+
+def test_store_venvs_are_copies_not_hardlinks(tmp_path):
+    """G1: hardlinked venv files would share their inode with the uv cache."""
+    assert pypi._uv_env(tmp_path)["UV_LINK_MODE"] == "copy"
 
 
 def test_uv_pip_sync_requires_hashes(tmp_path, monkeypatch):
@@ -294,7 +335,12 @@ def test_uv_pip_sync_requires_hashes(tmp_path, monkeypatch):
     monkeypatch.setattr(pypi, "run", run)
     pypi._build_venv(tmp_path, "core", tmp_path, None, tmp_path / "v", py)
     sync = next(c for c in calls if c[:3] == ["uv", "pip", "sync"])
-    assert "--require-hashes" in sync
+    assert "--require-hashes" in sync and "--no-cache" not in sync
+    calls.clear()
+    wheel = tmp_path / "w.whl"
+    pypi._build_venv(tmp_path, "core", tmp_path, wheel, tmp_path / "v2", py, fresh=True)
+    installs = [c for c in calls if c[:2] == ["uv", "pip"]]
+    assert len(installs) == 2 and all("--no-cache" in c for c in installs)  # G1
 
 
 def test_generation_is_published_by_one_rename(paths, fake_engines, monkeypatch):

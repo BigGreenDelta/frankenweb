@@ -94,5 +94,6 @@ testpaths = ["tests"]
 markers = [
     "container: needs a container runtime and the frankenweb image",
     "host: needs the real deploy host",
+    "uv: installs real packages with uv (network, about 200 MB of disk)",
 ]
-addopts = "-m 'not container and not host'"
+addopts = "-m 'not container and not host and not uv'"
