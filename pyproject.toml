@@ -42,7 +42,7 @@ ignore = ["S603", "S607", "S404", "S101"]
 python-version = "3.14"
 
 [tool.ty.src]
-include = ["src", "tests", "scripts"]
+include = ["src", "tests", "scripts", "tools"]
 
 [tool.ty.terminal]
 error-on-warning = true

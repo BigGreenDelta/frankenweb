@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Copy detector entry point for CI and humans. The logic is in copycheck.py
+# (an inline-metadata uv script), so ruff and ty see it as Python.
+set -euo pipefail
+exec uv run --no-project --script "$(dirname "$0")/copycheck.py" "$@"
