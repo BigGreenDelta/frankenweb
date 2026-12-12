@@ -8,6 +8,7 @@ import pytest
 from frankenweb.cache import (
     Cache,
     EntryGone,
+    Hit,
     make_key,
     normalize_url,
     ttl_for,
@@ -130,10 +131,10 @@ def test_cursor_entry_lives_an_hour_past_the_ttl_then_is_gone(cache, now):
     assert stored is not None
     now[0] += 1800 + 3599
     assert cache.get(k) is None
-    assert cache.entry(k, stored.cached_at).envelope["url"] == url
+    assert cache.entry(stored.ref, stored.cached_at).envelope["url"] == url
     now[0] += 1
     with pytest.raises(EntryGone, match="fresh=true"):
-        cache.entry(k, stored.cached_at)
+        cache.entry(stored.ref, stored.cached_at)
 
 
 def test_a_replaced_entry_breaks_the_old_cursor(cache, now):
@@ -141,12 +142,78 @@ def test_a_replaced_entry_breaks_the_old_cursor(cache, now):
     first = cache.put(k, env(body="one"))
     second = cache.put(k, env(body="two"))  # same second: cached_at still moves on
     assert first is not None and second is not None
-    assert first.cached_at != second.cached_at
+    assert first.cached_at != second.cached_at and first.ref != second.ref
     with pytest.raises(EntryGone):
-        cache.entry(k, first.cached_at)
-    assert cache.entry(k, second.cached_at).envelope["markdown"] == "two"
+        cache.entry(first.ref, first.cached_at)
+    assert cache.entry(second.ref, second.cached_at).envelope["markdown"] == "two"
     with pytest.raises(EntryGone):
-        cache.entry(make_key("https://other.example/"), second.cached_at)
+        cache.entry(make_key("https://other.example/") + "." + second.version, second.cached_at)
+    with pytest.raises(EntryGone):  # a bare key names no version
+        cache.entry(k, second.cached_at)
+
+
+def test_a_reput_after_eviction_in_the_same_second_breaks_the_old_cursor(tmp_path, now):
+    """Review R8 (C2b): the old row is gone, so cached_at alone cannot tell them apart."""
+    c = Cache(tmp_path / "c", chains(cache_max_bytes=4000), clock=lambda: now[0])
+    k = make_key("https://example.com/k")
+    one = c.put(k, env("https://example.com/k", body="one"))
+    assert one is not None
+    for i in range(3):  # fill the cap in the same second: k goes as least recently used
+        u = f"https://example.com/{i}"
+        c.put(make_key(u), env(u, body=os.urandom(1200).hex()))
+    assert c.get(k) is None  # control: k was evicted
+    two = c.put(k, env("https://example.com/k", body="two, different"))
+    assert two is not None and two.cached_at == one.cached_at  # same second, same time
+    with pytest.raises(EntryGone):
+        c.entry(one.ref, one.cached_at)
+    assert c.entry(two.ref, two.cached_at).envelope["markdown"] == "two, different"
+
+
+def test_racing_puts_never_let_a_cursor_read_the_other_page(tmp_path, now):
+    """Review R8 (Q3): two threads put under one key in the same second."""
+    import threading
+
+    c = Cache(tmp_path / "c", chains(), clock=lambda: now[0])
+    k = make_key("https://example.com/race")
+    for trial in range(50):
+        got: dict[str, Hit | None] = {}
+
+        def put(body: str, got: dict[str, Hit | None] = got) -> None:
+            got[body] = c.put(k, env("https://example.com/race", body=body))
+
+        threads = [threading.Thread(target=put, args=(b,)) for b in (f"a{trial}", f"b{trial}")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        for body, hit in got.items():
+            assert hit is not None
+            try:
+                read = c.entry(hit.ref, hit.cached_at)
+            except EntryGone:
+                continue
+            assert read.envelope["markdown"] == body
+
+
+def test_one_entry_larger_than_the_cap_keeps_the_rest(tmp_path, now):
+    """Review N2: it would have pushed every other entry out, then itself."""
+    c = Cache(tmp_path / "c", chains(cache_max_bytes=3000), clock=lambda: now[0])
+    small = make_key("https://example.com/s")
+    c.put(small, env("https://example.com/s"))
+    big = make_key("https://example.com/b")
+    assert c.put(big, env("https://example.com/b", body=os.urandom(4000).hex())) is None
+    assert c.get(small) is not None and c.get(big) is None
+
+
+def test_an_older_cache_file_starts_empty(tmp_path, now):
+    folder = tmp_path / "c"
+    folder.mkdir()
+    with sqlite3.connect(folder / "fetch.sqlite") as db:
+        db.execute("CREATE TABLE entries (key TEXT PRIMARY KEY, cached_at REAL NOT NULL)")
+        db.execute("INSERT INTO entries VALUES ('x', 1)")
+    c = Cache(folder, chains(), clock=lambda: now[0])
+    k = make_key("https://example.com/")
+    assert c.put(k, env()) is not None and c.get(k) is not None
 
 
 def test_stored_envelope_says_when_it_was_cached(cache):
@@ -198,7 +265,7 @@ def test_a_broken_cache_is_a_miss(tmp_path, now, caplog):
         db.execute("UPDATE entries SET body = x'00'")
     assert c.get(k) is None
     with pytest.raises(EntryGone):
-        c.entry(k, "2025-12-12T12:00:00Z")
+        c.entry(k + ".0011223344556677", "2025-12-12T12:00:00Z")
     c.close()
     assert c.put(k, env()) is None
     assert "cache write failed" in caplog.text

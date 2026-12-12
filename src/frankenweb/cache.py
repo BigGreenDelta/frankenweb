@@ -15,6 +15,11 @@ entries too. A ttl of 0 stores nothing for that host or type. Entries stay
 readable by cursor (entry()) for CURSOR_GRACE_S past their keep time, never by a
 plain lookup (get()).
 
+Every put gives the entry a new random version. A cursor names the entry by its
+ref, "<key>.<version>" (Hit.ref), so a replaced entry is never read through an old
+cursor, even one stored in the same second; the check and the write each happen
+under one lock.
+
 The cache holds page content only: no cookies, tokens or session data, and no
 per-request warnings. Size cap: [cache] max_bytes; expired entries go first, then
 the least recently used. Folder 0700, file 0600. Any cache error is a miss.
@@ -26,6 +31,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import sqlite3
 import threading
 import time
@@ -53,9 +59,11 @@ CREATE TABLE IF NOT EXISTS entries (
     content_type TEXT NOT NULL,
     size INTEGER NOT NULL,
     used_at REAL NOT NULL,
+    version TEXT NOT NULL,
     body BLOB NOT NULL
 );
 """
+COLUMNS = ("key", "cached_at", "host", "content_type", "size", "used_at", "version", "body")
 
 
 class EntryGone(LookupError):
@@ -122,6 +130,12 @@ class Hit:
     cached_at: str  # ISO, as the envelope says it
     expires_at: str
     age_s: float
+    version: str = ""  # random per put
+
+    @property
+    def ref(self) -> str:
+        """What a cursor carries to find this very entry again: Cache.entry(ref, ...)."""
+        return f"{self.key}.{self.version}"
 
 
 class Cache:
@@ -144,6 +158,9 @@ class Cache:
             os.close(os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600))
         os.chmod(self.path, 0o600)
         self._conn = sqlite3.connect(self.path, timeout=10, check_same_thread=False)
+        cols = tuple(r[1] for r in self._conn.execute("PRAGMA table_info(entries)"))
+        if cols and cols != COLUMNS:  # an older layout: a cache can always start empty
+            self._conn.execute("DROP TABLE entries")
         self._conn.executescript(SCHEMA)
         self._lock = threading.Lock()
         self._puts = 0
@@ -155,26 +172,24 @@ class Cache:
     def ttl(self, host: str, content_type: str) -> int:
         return ttl_for(host, content_type, self.rules, self.default_ttl_s)
 
-    def _row(self, key: str) -> tuple[float, str, str, bytes] | None:
-        with self._lock:
-            return self._conn.execute(
-                "SELECT cached_at, host, content_type, body FROM entries WHERE key = ?", (key,)
-            ).fetchone()
-
     def _hit(self, key: str, grace: float) -> Hit | None:
-        row = self._row(key)
-        if row is None:
-            return None
-        cached_at, host, ctype, body = row
-        expires = cached_at + self.ttl(host, ctype)
-        now = self.clock()
-        if now >= expires + grace:
-            return None
-        envelope = json.loads(zlib.decompress(body))
-        with self._lock:
+        with self._lock:  # one read: the version and the body belong together
+            row = self._conn.execute(
+                "SELECT cached_at, host, content_type, version, body FROM entries WHERE key = ?",
+                (key,),
+            ).fetchone()
+            if row is None:
+                return None
+            cached_at, host, ctype, version, body = row
+            expires = cached_at + self.ttl(host, ctype)
+            now = self.clock()
+            if now >= expires + grace:
+                return None
             self._conn.execute("UPDATE entries SET used_at = ? WHERE key = ?", (now, key))
             self._conn.commit()
-        return Hit(key, envelope, iso(cached_at), iso(expires), max(0.0, now - cached_at))
+        envelope = json.loads(zlib.decompress(body))
+        age = max(0.0, now - cached_at)
+        return Hit(key, envelope, iso(cached_at), iso(expires), age, version)
 
     def get(self, key: str) -> Hit | None:
         """A live entry for this key, or None. Any error is a miss."""
@@ -184,14 +199,17 @@ class Cache:
             LOG.error("cache read failed: %s", type(exc).__name__)
             return None
 
-    def entry(self, key: str, cached_at: str) -> Hit:
-        """The entry a cursor names, if it is still the same one. Raises EntryGone."""
-        try:
-            hit = self._hit(key, self.grace_s)
-        except Exception as exc:  # noqa: BLE001
-            LOG.error("cache read failed: %s", type(exc).__name__)
-            hit = None
-        if hit is None or hit.cached_at != cached_at:
+    def entry(self, ref: str, cached_at: str) -> Hit:
+        """The entry a cursor names by its ref (Hit.ref), if it is still that very
+        entry: same version, same cached_at. Raises EntryGone."""
+        key, _, version = ref.partition(".")
+        hit = None
+        if version:
+            try:
+                hit = self._hit(key, self.grace_s)
+            except Exception as exc:  # noqa: BLE001
+                LOG.error("cache read failed: %s", type(exc).__name__)
+        if hit is None or hit.version != version or hit.cached_at != cached_at:
             raise EntryGone("cursor expired: the cached page is gone; ask again with fresh=true")
         return hit
 
@@ -210,24 +228,35 @@ class Cache:
             LOG.error("cache write failed: %s", type(exc).__name__)
             return None
 
-    def _put(self, key: str, envelope: dict[str, Any], host: str, ctype: str, ttl: int) -> Hit:
-        now = float(int(self.clock()))
-        old = self._row(key)
-        if old is not None and now <= old[0]:
-            now = old[0] + 1  # a new entry never shares cached_at with the one it replaces
-        stored = dict(envelope, from_cache=False, cached_at=iso(now), expires_at=iso(now + ttl))
-        body = zlib.compress(json.dumps(stored, ensure_ascii=False).encode())
-        with self._lock:
+    def _put(
+        self, key: str, envelope: dict[str, Any], host: str, ctype: str, ttl: int
+    ) -> Hit | None:
+        version = secrets.token_hex(8)
+        with self._lock:  # the check and the write in one step
+            now = float(int(self.clock()))
+            old = self._conn.execute(
+                "SELECT cached_at FROM entries WHERE key = ?", (key,)
+            ).fetchone()
+            if old is not None and now <= old[0]:
+                now = old[0] + 1  # readable in the answer too: a new entry is later
+            stored = dict(envelope, from_cache=False, cached_at=iso(now), expires_at=iso(now + ttl))
+            body = zlib.compress(json.dumps(stored, ensure_ascii=False).encode())
+            if len(body) > self.max_bytes:
+                # It would push every other entry out and then itself: keep the rest.
+                self._conn.execute("DELETE FROM entries WHERE key = ?", (key,))
+                self._conn.commit()
+                return None
             self._conn.execute(
-                "INSERT OR REPLACE INTO entries VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (key, now, host, ctype, len(body), now, body),
+                "INSERT OR REPLACE INTO entries (key, cached_at, host, content_type, size, used_at,"
+                " version, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (key, now, host, ctype, len(body), now, version, body),
             )
             self._conn.commit()
             self._puts += 1
             (total,) = self._conn.execute("SELECT COALESCE(SUM(size), 0) FROM entries").fetchone()
         if total > self.max_bytes or self._puts % SWEEP_EVERY == 0:
             self.sweep()
-        return Hit(key, stored, iso(now), iso(now + ttl), 0.0)
+        return Hit(key, stored, iso(now), iso(now + ttl), 0.0, version)
 
     def sweep(self) -> None:
         """Drop entries past their keep time and cursor grace, then the least recently
