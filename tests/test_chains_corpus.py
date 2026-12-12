@@ -278,7 +278,7 @@ def test_a_short_app_shell_stays_partial_without_a_browser():
     )
     res = asyncio.run(shipped(http).run(SHOP_URL, 5))
     assert res.status == "partial" and res.step == "http", res.tiers_tried
-    assert res.tiers_tried[0].startswith("http: shell (script app (empty mount element")
+    assert res.tiers_tried[0] == "http: shell (script app (0 chars shown in <body>, 2 scripts))"
     assert res.warnings[-1].startswith("Incomplete page: script app")
     assert res.warnings[-1].endswith("; this chain has no step that renders pages")
 
@@ -299,3 +299,21 @@ def test_a_short_app_shell_gets_a_browser():
     res = asyncio.run(chains.Runner(chains.parse(d), engines, MAIN, env={}).run(SHOP_URL, 5))
     assert browser.calls == [SHOP_URL]
     assert res.status == "ok" and res.step == "browser", res.tiers_tried
+
+
+def test_a_short_render_after_a_shell_stays_partial():
+    """The browser rendered before the content came: short, but not known to be whole."""
+    d = copy.deepcopy(BASE)
+    d["steps"].update(http=["shell-http"], browser=["fake-browser"])
+    http = FakeFetcher(
+        "shell-http", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=APP_SHELL)
+    )
+    early = "<html><body><h1>Shop</h1><p>" + "Welcome to the shop. " * 8 + "</p></body></html>"
+    browser = FakeBrowser(
+        "fake-browser", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=early)
+    )
+    engines = {e.id: chains.Slot(e, "free") for e in (http, browser)}
+    res = asyncio.run(chains.Runner(chains.parse(d), engines, MAIN, env={}).run(SHOP_URL, 5))
+    assert browser.calls == [SHOP_URL] and res.tiers_tried[1].startswith("browser: thin")
+    assert res.status == "partial" and res.step == "browser", res.tiers_tried
+    assert res.warnings[-1] == "short page: no step returned more than this"

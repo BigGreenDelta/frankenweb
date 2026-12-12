@@ -221,7 +221,7 @@ def test_short_app_shell_is_a_shell_on_the_http_step():
     """An empty #root, an empty body and a state script: a browser gets a go."""
     md = "# Shop\n\nA small shop built as a single-page app."
     v = judge.judge(page(APP_SHELL_HTML), md, APP_SHELL_HTML, "http", T)
-    assert v.kind == "shell" and v.reason.startswith("script app (empty mount element")
+    assert v.kind == "shell" and v.reason == "script app (0 chars shown in <body>, 2 scripts)"
     # A browser already ran its scripts: there the short page is only thin.
     assert judge.judge(page(APP_SHELL_HTML), md, APP_SHELL_HTML, "rendered", T).kind == "thin"
     # Long enough markdown is judged by the long-page rules, not this one.
@@ -235,6 +235,7 @@ def app(body: str = "", head: str = "") -> str:
 CODE = "<script>" + "x" * 1000 + "</script>"  # the floor, APP_MIN_INLINE_CODE
 SHORT_CODE = "<script>" + "x" * 999 + "</script>"
 JS = '<script src="/app.js"></script>'
+TEXT = "w" * 60  # above the bare-body floor, so the other two rules decide'
 
 
 @pytest.mark.parametrize(
@@ -244,13 +245,20 @@ JS = '<script src="/app.js"></script>'
         (app("<div id=app>\n<!-- filled by JS --> </div>" + JS), True),
         (app("<app-root></app-root>", head='<script type="module" src="/m.js"></script>'), True),
         (app('<div id="root"></div>'), False),  # no script can fill it
-        (app('<div id="root"><p>Hello</p></div>' + JS), False),  # not empty
-        (app('<div id="rooted"></div>' + JS), False),  # not a mount id
+        (app(f'<div id="root"><p>{TEXT}</p></div>' + JS), False),  # not empty
+        (app(f'<div id="rooted"></div><p>{TEXT}</p>' + JS), False),  # not a mount id
+        (app(f'<div id="root"></div><p>{TEXT}</p>' + JS), True),  # empty mount
         (app('<div id="root"></div>' + "<p>" + "w" * 200 + "</p>" + JS), False),  # body text
         (app('<div id="root"></div><script type="application/ld+json">{}</script>'), False),
+        # A body that shows next to nothing, whatever holds it: a spinner, an unknown id.
+        (app('<div id="rooted"></div>' + JS), True),
+        (app('<div id="root"><div class="loader"></div></div>' + JS), True),
+        (app("<p>" + "w" * 49 + "</p>" + JS), True),
+        (app("<p>" + "w" * 50 + "</p>" + JS), False),
         (app("<p>" + "w" * 100 + "</p>" + CODE), True),  # code = 10 times the text
         (app("<p>" + "w" * 101 + "</p>" + CODE), False),  # under 10 times
-        (app("<p>hi</p>" + SHORT_CODE), False),  # under the inline code floor
+        (app(f"<p>{TEXT}</p>" + SHORT_CODE), False),  # under the inline code floor
+        (app(f"<p>{TEXT}</p>" + CODE), True),
         (app("<p>hi</p>" + CODE.replace("<script>", '<script type="application/json">')), False),
         (app("<p>hi</p>" + CODE.replace("<script>", '<script type="text/x-template">')), False),
     ],

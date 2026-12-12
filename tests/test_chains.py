@@ -696,8 +696,7 @@ def test_a_short_real_page_beats_a_loading_skeleton_m44():
     http, br = FakeFetcher("h", reply=ok(APP_ROOT)), FakeBrowser("b", reply=ok(SHORT))
     res = runner(full(http=["h"], browser=["b"]), slots(http, br), main)
     assert res.tiers_tried[0].startswith("http: shell (")
-    # The browser rendered a short real page: ok, not the skeleton's partial.
-    assert res.step == "browser" and res.status == "ok"
+    assert res.step == "browser" and res.status == "partial"
     assert "short page" in res.warnings[-1]
 
 

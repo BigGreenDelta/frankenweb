@@ -102,9 +102,11 @@ RENDERED_SHELL_MIN_HTML = 150_000
 # A <body> that shows less text than this has not rendered its content.
 EMPTY_BODY_CHARS = 200
 # A short http page is a script app (a browser gets a go) when its body is near empty
-# and scripts carry it: an empty mount element, or this much inline code and this many
-# times the body text. quotes.toscrape.com/js has 4452 chars of inline code against 74
-# of text; example.com has one external script and no inline code.
+# and scripts carry it: a body that shows next to nothing, an empty mount element, or
+# this much inline code and this many times the body text. quotes.toscrape.com/js has
+# 4452 chars of inline code against 74 of text; example.com has one external script,
+# no inline code and 156 chars of text.
+APP_BARE_BODY_CHARS = 50
 APP_MIN_INLINE_CODE = 1000
 APP_CODE_RATIO = 10
 # Mount points that single-page apps fill: <div id="root"></div>, <app-root></app-root>.
@@ -382,8 +384,9 @@ def script_app(html: str) -> str | None:
     """Why a short http page looks like a script app that has not run, or None.
 
     A short page is often the whole page (example.com). It is a script app when its
-    body shows next to no text and scripts carry it: an empty mount element, or much
-    more inline code than text. A browser gets a go; without one the page is partial.
+    body shows little text and a script a browser runs carries it: a body that shows
+    next to nothing, an empty mount element, or much more inline code than text. A
+    browser gets a go; without one the page is partial.
     """
     if not html:
         return None
@@ -399,6 +402,8 @@ def script_app(html: str) -> str | None:
         return None
     if not scripts.count:
         return None
+    if shown < APP_BARE_BODY_CHARS:
+        return f"script app ({shown} chars shown in <body>, {scripts.count} scripts)"
     if _APP_MOUNT.search(html):
         return f"script app (empty mount element, {shown} chars shown in <body>)"
     if scripts.code >= APP_MIN_INLINE_CODE and scripts.code >= APP_CODE_RATIO * shown:
