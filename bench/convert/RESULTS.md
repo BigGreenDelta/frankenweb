@@ -66,9 +66,9 @@ markdownify grew.
    - Crawl4AI, with the browser tier's filter settings: all corpus assertions
      pass, but `skip_internal_links` drops every `#fragment` link instead of
      fixing it (B2). It keeps 3 of 5 tables and 60% of links, lets more
-     chrome through (19/23) and takes 37 ms a page. Its package carries a modified copy of html2text
-     (`crawl4ai/html2text/`), and upstream html2text is GPL-3.0-or-later. It
-     brings 97 dependencies.
+     chrome through (19/23) and takes 37 ms a page. Its package carries a
+     modified copy of html2text (`crawl4ai/html2text/`), and upstream
+     html2text is GPL-3.0-or-later. It brings 97 dependencies.
    - Defuddle: leaves bare `#fragment` links (B2) and is the slowest at 61 ms.
    - resiliparse: the fastest main-content step (1.2 ms). Its minimal HTML has
      no tables, so every table is lost.
@@ -76,6 +76,24 @@ markdownify grew.
 
 The plan says the bake-off result is shown to the maintainer before the switch.
 The decision stays with the maintainer.
+
+## The core's path (S2.4)
+
+The core now runs recommendation 2 with the three needs of recommendation 3
+(`src/frankenweb/envelope/convert.py`): trafilatura 2.4.0 selects, nested
+`<pre>` is flattened, html-to-markdown 4.0.3 converts, and the title goes into
+the front matter. The link-loss fallback takes the `h2m-aggressive` pass when
+at least 20 links lost their target while their text stayed, and that is at
+least half of the links whose text stayed. Only hn-front takes it (84 of 84);
+the worst other page loses 43 of 267.
+
+`tests/bench/test_core_pipeline.py` scores that path with this scorer, in CI,
+and fails if any column falls below the `trafilatura+h2m` row:
+
+| Pipeline | Corpus assertions | Body only | Pages green | Tables | Lists | Code | Links kept | No boilerplate | B2 | Amazon ok |
+|---|---|---|---|---|---|---|---|---|---|---|
+| core (S2.4) | 27/27 | 26/27 | 10/10 | 3/5 | 4/4 | 3/3 | 65% | 21/23 | pass | 3/3 |
+| trafilatura+h2m | 25/27 | 24/27 | 9/10 | 3/5 | 4/4 | 3/3 | 52% | 21/23 | pass | 3/3 |
 
 ## Method
 
@@ -99,8 +117,11 @@ The decision stays with the maintainer.
   Tests check every string against the fixture. Content strings lie inside a
   `<table>`, `<li>` or `<pre>` of the page's main element. Chrome strings lie
   outside that element.
-- **Stale results fail CI:** `results.json` stores a digest of the scorer, the
-  expectations and `corpus.toml`, and a test compares it.
+- **Stale results:** `results.json` stores a digest of the scorer, the
+  expectations and `corpus.toml`, and a test compares it. So a change to the
+  scorer or the expectations without a re-run fails CI. The digest does not
+  cover `pipelines.py`, the fixture bodies or the package versions: a
+  converter setting change or a fixture refresh needs a re-run by hand.
 - **Markdown structure** comes from a CommonMark parse with GFM tables
   (markdown-it-py). Tables, list items, code blocks and links inside a code
   block do not count. Lists and tables inside a block quote do. A table row
