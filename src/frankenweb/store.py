@@ -196,7 +196,7 @@ def sync(paths: Paths, activate: str = "if-none") -> SyncResult:
     """fw engines sync --locked: fill the store for the chosen lock, refuse any mismatch.
 
     activate: "yes" flips current to the new generation, "if-none" only when there
-    is no live one yet, "no" never.
+    is no live one yet or the live one fails verify, "no" never.
     """
     with locked(paths):
         return _sync(paths, activate)
@@ -231,7 +231,11 @@ def _sync(paths: Paths, activate: str) -> SyncResult:
             if tmp.exists():
                 shutil.rmtree(tmp, ignore_errors=True)
     activated = False
-    if activate == "yes" or (activate == "if-none" and not read_pointer(paths, "current")):
+    live = read_pointer(paths, "current")
+    # "if-none" also replaces a live generation that fails verify: the launcher
+    # would refuse to start the core from it anyway.
+    broken = bool(live) and live != genid and bool(verify(paths, live))
+    if activate == "yes" or (activate == "if-none" and (not live or broken)):
         set_current(paths, genid)
         activated = True
     return SyncResult(genid, created, activated)

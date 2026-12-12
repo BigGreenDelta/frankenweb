@@ -303,3 +303,25 @@ def test_generation_is_published_by_one_rename(paths, fake_engines, monkeypatch)
     lock.make(paths, local=False)
     res = store.sync(paths)
     assert any(s.startswith(f".{res.genid}.tmp-") and d == res.genid for s, d in renames)
+
+
+def test_if_none_replaces_a_live_generation_that_fails_verify(paths, fake_engines, make_gen):
+    """An older generation without the pinned interpreter record cannot start; the
+    one-shot sync makes the new one live instead of leaving the stack down."""
+    make_gen("old1")
+    doc = store.resolved(paths, "old1")
+    del doc["python"]
+    (paths.gen_dir / "old1" / "resolved.json").write_text(json.dumps(doc))
+    store.set_current(paths, "old1")
+    lock.make(paths, local=False)
+    res = store.sync(paths)
+    assert res.activated and store.read_pointer(paths, "current") == res.genid
+    assert store.read_pointer(paths, "previous") == "old1"
+
+
+def test_if_none_keeps_a_healthy_live_generation(paths, fake_engines, make_gen):
+    make_gen("good1")
+    store.set_current(paths, "good1")
+    lock.make(paths, local=False)
+    assert not store.sync(paths).activated
+    assert store.read_pointer(paths, "current") == "good1"
