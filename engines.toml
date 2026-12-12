@@ -42,6 +42,7 @@ entry = "frankenweb.engines.html_to_markdown:Converter"
 licence = "MIT"
 caps = ["converter"]
 cost = "free"
+update = "patch"
 
 # ---- release binary, server mode (off until the corpus says so) ----
 
