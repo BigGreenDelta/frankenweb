@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from frankenweb import core, stats, store
+from frankenweb import chains, core, readdeadline, stats, store
 from frankenweb import launcher as launcher_mod
 from frankenweb.admin import api as api_mod
 from frankenweb.admin import statsview
@@ -207,6 +207,10 @@ def test_the_socket_directory_must_be_ours_and_closed(tmp_path):
     d.chmod(0o777)
     with pytest.raises(OSError, match="writable by others"):
         api_mod.secure_socket_dir(d)
+    for mode in (0o775, 0o757, 0o770):  # group write as much as other write
+        d.chmod(mode)
+        with pytest.raises(OSError, match="writable by others"):
+            api_mod.secure_socket_dir(d)
     link = tmp_path / "link"
     link.symlink_to(tmp_path)
     with pytest.raises(OSError, match="not a plain directory"):
@@ -492,20 +496,131 @@ def test_the_routers_own_fetcher_cannot_reach_the_admin_api(paths, monkeypatch):
     a.start()
     try:
         assert tcp_listeners() == before  # nothing new for a URL to point at
+        http = HttpEngine(EngineContext("http", "x"))
         c = core.Core(
             paths=paths,
             generation="g",
             tokens=TokenHolder(),
             recorder=None,
-            fetchers=[HttpEngine(EngineContext("http", "x"))],
+            fetchers=[http],
             main_content=MainContent(EngineContext("trafilatura", "x")),
+            # Free, as engines.toml has it: a fetcher with no known cost counts as
+            # paid and DenyAll would stop it before it fetched anything.
+            slots={"http": chains.Slot(http, "free")},
         )
         for url in ("http://127.0.0.1:9556/v0/status", "http://localhost:9556/v0/status"):
-            env = asyncio.run(c.fetch(url, 5))
+            env, res = asyncio.run(c.fetch(url, 5))
             assert env["status"] != "ok", env
             assert "g1" not in json.dumps(env)
+            # The fetcher really ran (and failed): not skipped by the guard.
+            assert [(a.step, a.engine) for a in res.attempts][:1] == [("http", "http")]
+            assert res.attempts[0].outcome != "skipped"
         # The socket itself, from this uid (the core's and the engines'): refused.
         assert raw_exchange(sock_of(paths), b"GET /v0/status HTTP/1.0\r\n\r\n") == b""
         assert a.server.refused == 1
+    finally:
+        a.stop()
+
+
+@pytest.mark.parametrize("umask", [0o002, 0o022, 0o077])
+def test_a_fresh_socket_directory_is_0755_whatever_the_umask(tmp_path, umask):
+    """Under umask 002 a plain mkdir gives 0775, which the directory check refuses:
+    the launcher would refuse its own directory and never start the core."""
+    sock = tmp_path / "fresh" / "admin" / "admin.sock"
+    old = os.umask(umask)
+    try:
+        a = api_mod.AdminAPI(View(None), sock)
+    finally:
+        os.umask(old)
+    try:
+        assert stat.S_IMODE(sock.parent.stat().st_mode) == 0o755
+    finally:
+        a.server.server_close()
+    # An existing directory keeps its mode: only one we create is set.
+    d = tmp_path / "mine"
+    d.mkdir(mode=0o700)
+    api_mod.secure_socket_dir(d)
+    assert stat.S_IMODE(d.stat().st_mode) == 0o700
+
+
+def _set_tried(paths, raw: str) -> None:
+    conn = stats.connect(paths.stats_db)
+    stats.insert(conn, _row())
+    conn.execute(
+        "UPDATE calls SET engines_tried = ? WHERE rowid = (SELECT MAX(rowid) FROM calls)", (raw,)
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_string_entries_in_engines_tried_do_not_break_the_summary(api, paths):
+    """json_extract on a string entry raises "malformed JSON": one foreign or old row
+    would take /usage and the overview totals down until retention pruned it."""
+    _set_tried(paths, json.dumps(["x", 5, None, {"engine": "a", "outcome": "ok", "wall_s": 1}]))
+    _set_tried(paths, json.dumps("x"))
+    code, s = ask(sock_of(paths), "GET", "/v0/stats/summary")
+    assert code == 200, s
+    assert s["totals"]["calls"] == 2
+    assert [(e["engine"], e["attempts"]) for e in s["engines"]] == [("a", 1)]
+
+
+def test_one_engine_over_two_steps_merges_a_weighted_mean(api, paths):
+    tried = [{"step": "s1", "engine": "e", "outcome": "ok", "wall_s": 1.0}] * 2 + [
+        {"step": "s2", "engine": "e", "outcome": "ok", "wall_s": 4.0}
+    ]
+    _set_tried(paths, json.dumps(tried))
+    code, s = ask(sock_of(paths), "GET", "/v0/stats/summary")
+    assert code == 200
+    (e,) = s["engines"]
+    assert e["attempts"] == 3
+    assert e["outcomes"]["ok"] == {"attempts": 3, "avg_wall_s": 2.0}  # (1+1+4)/3, not 2.5
+    assert {st["step"]: st["attempts"] for st in s["steps"]} == {"s1": 2, "s2": 1}
+
+
+def test_rows_without_a_step_add_no_chain_step(api, paths):
+    _set_tried(paths, json.dumps([{"engine": "http", "outcome": "ok", "wall_s": 0.2}]))
+    code, s = ask(sock_of(paths), "GET", "/v0/stats/summary")
+    assert code == 200
+    assert s["steps"] == [] and [e["engine"] for e in s["engines"]] == ["http"]
+
+
+def dribble(connect, gap: float = 0.4, limit: float = 8.0) -> float:
+    """Send a request line, then one header line every `gap` seconds; return the
+    seconds until the server closes the connection (or `limit`)."""
+    s = connect()
+    s.settimeout(0.05)
+    start = time.monotonic()
+    try:
+        s.sendall(b"GET /v0/status HTTP/1.0\r\n")
+        while time.monotonic() - start < limit:
+            time.sleep(gap)
+            try:
+                s.sendall(b"X-Slow: 1\r\n")
+                if s.recv(4096) == b"":
+                    break
+            except TimeoutError:
+                continue
+            except ConnectionResetError, BrokenPipeError:
+                break
+        return time.monotonic() - start
+    finally:
+        s.close()
+
+
+def test_a_dribbling_client_is_cut_off_at_the_request_deadline(paths):
+    """A per-read timeout alone never fires when a header line comes before each one."""
+    assert 0 < readdeadline.REQUEST_DEADLINE_S <= 60
+    a = api_mod.AdminAPI(View(paths), sock_of(paths), handler_timeout=1, request_deadline=2)
+    a.start()
+
+    def connect():
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.connect(str(sock_of(paths)))
+        return s
+
+    try:
+        took = dribble(connect)
+        assert 1.5 < took < 5, took
+        assert ask(sock_of(paths), "GET", "/v0/health")[0] == 200  # normal calls still work
     finally:
         a.stop()

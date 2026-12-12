@@ -1,0 +1,1087 @@
+import asyncio
+import copy
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from frankenweb import chains, judge
+from frankenweb.engines.base import EngineContext, EngineReply, Health
+from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
+from frankenweb.engines.trafilatura import MainContent
+
+REPO = Path(__file__).resolve().parents[1]
+BASE = tomllib.loads((REPO / "chains.toml").read_text())
+ARTICLE = (
+    "<html><head><title>A</title></head><body><article>"
+    + "".join(f"<h2>Part {i}</h2><p>{'word ' * 60}</p>" for i in range(8))
+    + "</article></body></html>"
+)
+MAIN = MainContent(EngineContext("trafilatura", "2.3.1"))
+URL = "https://x.test/p"
+
+
+def doc(**changes) -> dict:
+    d = copy.deepcopy(BASE)
+    for k, v in changes.items():
+        d[k] = v
+    return d
+
+
+def ok(html: str = ARTICLE, url: str = URL) -> EngineReply:
+    return EngineReply("ok", 200, url, "text/html", html=html)
+
+
+# ---------------------------------------------------------------- config
+
+
+def test_repo_chains_toml_is_valid_and_names_known_engines():
+    from frankenweb import config
+    from frankenweb.paths import Paths
+
+    p = Paths(REPO, REPO / "no-local", REPO, REPO, REPO, REPO)
+    ids = {s.id for s in config.load(p, use_local=False).specs()}
+    c = chains.parse(BASE, engine_ids=ids)
+    assert set(c.steps) == set(chains.STEP_NAMES)
+    assert c.chains["default"].steps == ("http", "browser", "stealth", "vpn", "paid")
+    assert c.chains["documents"] == chains.Chain("documents", ("docs", "paid"), 0)
+    assert c.steps["vpn"] == chains.Step(
+        "vpn", ("scrapling-http",), "env:FETCH_VPN_PROXY", "blocked_seen"
+    )
+    assert c.main_content == "trafilatura" and c.cache_default_ttl_s == 86400
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ({"extra": 1}, "unknown key 'extra'"),
+        ({"schema": 2}, "schema must be 1"),
+        ({"steps": {**BASE["steps"], "turbo": "x"}}, "unknown key 'turbo'"),
+        ({"steps": {k: v for k, v in BASE["steps"].items() if k != "docs"}}, "missing: docs"),
+        ({"steps": {**BASE["steps"], "http": ""}}, "must not be empty"),
+        ({"steps": {**BASE["steps"], "http": 3}}, "an engine id, a list"),
+        ({"steps": {**BASE["steps"], "http": [1]}}, "list of non-empty strings"),
+        ({"steps": {**BASE["steps"], "vpn": {"engines": [], "proxy": "x"}}}, "proxy must be"),
+        ({"steps": {**BASE["steps"], "vpn": {"engines": [], "when": "always"}}}, "when must be"),
+        ({"steps": {**BASE["steps"], "vpn": {"engines": [], "speed": 1}}}, "unknown key 'speed'"),
+        ({"steps": {**BASE["steps"], "vpn": {"proxy": "env:X"}}}, "engines is required"),
+        ({"chain": {"default": {"steps": ["http"], "min_chars": 1}}}, "chain.documents"),
+        (
+            {"chain": {**BASE["chain"], "default": {"steps": ["http", "turbo"], "min_chars": 1}}},
+            "unknown step 'turbo'",
+        ),
+        (
+            {"chain": {**BASE["chain"], "default": {"steps": ["http", "http"], "min_chars": 1}}},
+            "named twice",
+        ),
+        (
+            {"chain": {**BASE["chain"], "default": {"steps": ["http"], "min_chars": "400"}}},
+            "min_chars must be an integer",
+        ),
+        (
+            {"chain": {**BASE["chain"], "default": {"steps": ["http"], "min_chars": True}}},
+            "min_chars must be an integer",
+        ),
+        ({"chain": {**BASE["chain"], "x": {"steps": ["http"]}}}, "needs steps and min_chars"),
+        ({"convert": {"main_content": 1}}, "convert.main_content must be a string"),
+        ({"convert": {"extractor": "x"}}, "unknown key 'extractor'"),
+        ({"site": [{"chain": ["http"]}]}, "match is required"),
+        ({"site": [{"match": "x/*", "chain": ["turbo"]}]}, "unknown step"),
+        ({"site": [{"match": "x/*", "routes": "a"}]}, "unknown key 'routes'"),
+        ({"site": {"match": "x"}}, "array of tables"),
+        ({"cache": {"default_ttl_s": -1}}, "default_ttl_s must be an integer"),
+        ({"cache": {"rule": [{"ttl_s": 5}]}}, "needs ttl_s and match"),
+        ({"cache": {"rule": [{"ttl_s": 5, "match": "a"}]}}, "list of non-empty strings"),
+    ],
+)
+def test_config_is_strict(change, error):
+    with pytest.raises(chains.ChainError, match=error):
+        chains.parse(doc(**change))
+
+
+def test_unknown_engine_ids_are_errors():
+    with pytest.raises(chains.ChainError, match="scrapling-http, trafilatura"):
+        chains.parse(BASE, engine_ids={"other"})
+    site = doc(site=[{"match": "x.test/*", "browser": "ghost"}])
+    with pytest.raises(chains.ChainError, match="ghost"):
+        chains.parse(site, engine_ids={"scrapling-http", "trafilatura"})
+
+
+def test_merge_rules():
+    local = {
+        "schema": 99,  # ignored
+        "steps": {"browser": "my-browser", "vpn": ["a"]},
+        "chain": {"default": {"min_chars": 100}, "news": {"steps": ["http"], "min_chars": 50}},
+        "convert": {"converter": "h2m"},
+        "site": [{"match": "x.test/*", "chain": ["http", "paid"]}],
+        "cache": {"default_ttl_s": 60, "rule": [{"match": ["x.test"], "ttl_s": 1}]},
+    }
+    base = doc(site=[{"match": "x.test/*", "chain": ["http"]}, {"match": "y.test/*"}])
+    c = chains.parse(chains.merge(base, local), has_local=True)
+    assert c.has_local
+    assert c.steps["browser"].engines == ("my-browser",)
+    # A whole step is replaced: the table form's proxy and when are gone.
+    assert c.steps["vpn"] == chains.Step("vpn", ("a",))
+    assert c.steps["http"].engines == ("scrapling-http",)
+    # Key by key within a chain; a new chain is added.
+    assert c.chains["default"].min_chars == 100
+    assert c.chains["default"].steps == ("http", "browser", "stealth", "vpn", "paid")
+    assert c.chains["news"].min_chars == 50
+    assert (c.main_content, c.converter) == ("trafilatura", "h2m")
+    # Local sites and cache rules go first: the first match wins.
+    assert [s.chain for s in c.sites] == [("http", "paid"), ("http",), None]
+    site = c.site_for("https://x.test/a")
+    assert site is not None and site.chain == ("http", "paid")
+    assert c.cache_default_ttl_s == 60
+    assert c.cache_rules[0] == chains.CacheRule(1, ("x.test",))
+    assert len(c.cache_rules) == len(BASE["cache"]["rule"]) + 1
+    # The base document is not changed by a merge.
+    assert "site" not in BASE
+
+
+@pytest.mark.parametrize(
+    ("local", "error"),
+    [
+        ({"engines": {}}, "unknown top-level key 'engines'"),
+        ({"steps": "x"}, r"\[steps\] must be a table"),
+        ({"chain": {"default": 1}}, r"\[chain.default\] must be a table"),
+        ({"site": {"match": "x"}}, "array of tables"),
+        ({"cache": {"rule": {"ttl_s": 1}}}, "array of tables"),
+    ],
+)
+def test_merge_is_strict(local, error):
+    with pytest.raises(chains.ChainError, match=error):
+        chains.merge(BASE, local)
+
+
+def test_load_reads_local_file_and_env(paths):
+    (paths.defaults / "chains.toml").write_text((REPO / "chains.toml").read_text())
+    c = chains.load(paths, env={})
+    assert not c.has_local
+    (paths.local / "chains.local.toml").write_text('[steps]\nbrowser = "b"\n')
+    c = chains.load(paths, env={"FETCH_MIN_CHARS": "10"})
+    assert c.has_local and c.steps["browser"].engines == ("b",)
+    assert c.chains["default"].min_chars == 10
+    assert not chains.load(paths, use_local=False, env={}).has_local
+    (paths.local / "chains.local.toml").write_text("[steps\n")
+    with pytest.raises(chains.ChainError, match="chains.local.toml"):
+        chains.load(paths, env={})
+    (paths.defaults / "chains.toml").unlink()
+    with pytest.raises(chains.ChainError, match="no chains.toml"):
+        chains.load(paths, env={})
+
+
+def test_env_knobs():
+    c = chains.parse(BASE)
+    t = chains.apply_env(c, {"FETCH_TIERS": "stealth, http,firecrawl,local"})
+    assert t.order == ("stealth", "http", "paid", "docs")
+    plan, _ = t.plan(URL)
+    assert plan.steps == ("stealth", "http", "paid")  # in FETCH_TIERS order
+    assert t.plan("https://x.test/a.pdf", document=True)[0].steps == ("paid", "docs")
+    assert chains.apply_env(c, {}) == c
+    for env, err in (
+        ({"FETCH_TIERS": "http,turbo"}, "FETCH_TIERS"),
+        ({"FETCH_TIERS": ","}, "FETCH_TIERS names no step"),
+        ({"FETCH_TIERS": " , ,"}, "FETCH_TIERS names no step"),
+        ({"FETCH_MIN_CHARS": "-5"}, "FETCH_MIN_CHARS"),
+        ({"FETCH_MIN_CHARS": "4k"}, "FETCH_MIN_CHARS"),
+    ):
+        with pytest.raises(chains.ChainError, match=err):
+            chains.apply_env(c, env)
+
+
+def test_plan_picks_site_and_document_chains():
+    c = chains.parse(doc(site=[{"match": "*.shop.test/dp/*", "chain": ["http", "paid"]}]))
+    assert c.plan("https://www.shop.test/dp/1")[0].steps == ("http", "paid")
+    assert c.plan("https://www.shop.test/other")[0].steps == c.chains["default"].steps
+    assert c.plan("https://www.shop.test/dp/1", document=True)[0].name == "documents"
+
+
+def test_absolute_links_fix_b2():
+    md = (
+        "[a](#part) [b](../glossary.html#term) [c](https://o.test/x) "
+        '[d](page_(2).html "t") [e](mailto:a@b.test) ![i](img/p.png) [f](//cdn.test/x)'
+    )
+    out = chains.absolute_links(md, "https://docs.test/3/library/asyncio.html#old")
+    assert "[a](https://docs.test/3/library/asyncio.html#part)" in out
+    assert "[b](https://docs.test/3/glossary.html#term)" in out
+    assert "[c](https://o.test/x)" in out and "(mailto:a@b.test)" in out
+    assert '[d](https://docs.test/3/library/page_(2).html "t")' in out
+    assert "![i](https://docs.test/3/library/img/p.png)" in out and "(//cdn.test/x)" in out
+    based = chains.absolute_links("[a](x.html)", URL, '<base href="https://b.test/d/">')
+    assert based == "[a](https://b.test/d/x.html)"
+
+
+# ---------------------------------------------------------------- runner
+
+
+def run(c: chains.Chains, engines: dict, url: str = URL, **kw) -> chains.ChainResult:
+    return asyncio.run(chains.Runner(c, engines, MAIN, env=kw.pop("env", {}), **kw).run(url, 5))
+
+
+def full(**engines: object) -> chains.Chains:
+    steps = dict(BASE["steps"])
+    steps.update(engines)
+    return chains.parse(doc(steps=steps))
+
+
+def slots(*engines, cost: str = "free") -> dict[str, chains.Slot]:
+    return {e.id: chains.Slot(e, cost) for e in engines}
+
+
+def test_http_ok_stops_the_chain():
+    http, br = FakeFetcher("h", reply=ok()), FakeBrowser("b", reply=ok())
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.status == "ok" and res.step == "http" and res.engine_id == "h"
+    assert res.title == "A" and "Part 3" in res.markdown and br.calls == []
+    assert res.tiers_tried == ["http: ok"]
+
+
+def test_short_page_skips_stealth_and_paid_and_is_returned_with_a_warning():
+    short = ok("<html><body><p>Hello there, a short page.</p></body></html>")
+    http, br, st = FakeFetcher("h", reply=short), FakeBrowser("b", reply=short), FakeBrowser("s")
+    paid = FakeFetcher("p", reply=ok())
+    c = full(http=["h"], browser=["b"], stealth=["s"], paid=["p"])
+    res = run(c, {**slots(http, br, st), **slots(paid, cost="paid")}, guard=AllowAll())
+    assert res.status == "partial" and "short page" in res.warnings[-1]
+    assert st.calls == [] and paid.calls == []
+    assert "stealth: skipped (page is short but not blocked)" in res.tiers_tried
+    assert "paid: skipped (a free step returned the page)" in res.tiers_tried
+
+
+class AllowAll:
+    def __init__(self) -> None:
+        self.asked: list[tuple[str, str, str]] = []
+
+    async def allow(self, req: chains.GuardRequest) -> chains.Decision:
+        self.asked.append((req.step, req.engine_id, req.cost))
+        return chains.Decision(True)
+
+    async def spent(self, req: chains.GuardRequest, credits: float | None) -> None:
+        return None
+
+
+def test_paid_runs_only_through_the_guard():
+    blocked = EngineReply("blocked", 403, URL, "text/html")
+    http, paid = FakeFetcher("h", reply=blocked), FakeFetcher("p", reply=ok())
+    c = full(http=["h"], paid=["p"])
+    engines = {**slots(http), **slots(paid, cost="paid")}
+    denied = run(c, engines)  # the default guard denies everything
+    assert paid.calls == [] and denied.status == "blocked"
+    assert denied.attempts[-1].outcome == "skipped" and "no spending guard" in denied.warnings[-1]
+    guard = AllowAll()
+    res = run(c, engines, guard=guard)
+    assert res.status == "ok" and res.step == "paid" and len(paid.calls) == 1
+    assert res.cost_class == "paid" and guard.asked == [("paid", "p", "paid")]
+
+
+def test_metered_engine_on_a_free_step_still_asks_the_guard():
+    blocked = EngineReply("blocked", 403, URL, "text/html")
+    http, br = FakeFetcher("h", reply=blocked), FakeBrowser("b", reply=ok())
+    res = run(full(http=["h"], browser=["b"]), {**slots(http), **slots(br, cost="metered")})
+    assert br.calls == [] and res.status == "blocked"
+    guard = AllowAll()
+    res = run(
+        full(http=["h"], browser=["b"]), {**slots(http), **slots(br, cost="metered")}, guard=guard
+    )
+    assert res.step == "browser" and res.cost_class == "metered" and guard.asked
+
+
+def test_vpn_only_after_a_block_and_with_a_proxy():
+    blocked = EngineReply("blocked", 429, URL, "text/html")
+
+    def through_vpn(url: str) -> EngineReply:
+        return ok() if http.opts[-1].proxy else blocked
+
+    http = FakeFetcher("h", reply=through_vpn)
+    c = full(http=["h"], vpn={"engines": ["h"], "proxy": "env:VPN", "when": "blocked_seen"})
+    res = run(c, slots(http), env={})
+    assert res.status == "blocked" and "vpn: skipped (no proxy set)" in res.tiers_tried
+    res = run(c, slots(http), env={"VPN": "http://127.0.0.1:1"})
+    assert res.status == "ok" and res.step == "vpn" and http.opts[-1].proxy == "http://127.0.0.1:1"
+    http.calls.clear()
+    fine = FakeFetcher("h", reply=ok("<body>short</body>"))
+    res = run(c, slots(fine), env={"VPN": "http://127.0.0.1:1"})
+    assert "vpn: skipped (no step was blocked)" in res.tiers_tried and len(fine.calls) == 1
+
+
+def test_404_stops_at_the_first_step():
+    gone = EngineReply("not_found", 404, URL, "text/html", html="<body>Not found</body>")
+    http, br = FakeFetcher("h", reply=gone), FakeBrowser("b", reply=ok())
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.status == "error" and res.step == "http" and res.engine_id == "h"
+    assert res.tiers_tried == ["http: not_found (HTTP 404)"] and br.calls == []
+
+
+def test_document_from_http_goes_to_the_doc_parser_b1():
+    raw = b"PK\x03\x04" + b"\x00" * 3000
+    docx = EngineReply(
+        "ok", 200, "https://x.test/form", "application/vnd.openxmlformats-officedocument.x", raw=raw
+    )
+    http, br, docs = FakeFetcher("h", reply=docx), FakeBrowser("b"), FakeDocParser("d")
+    res = run(full(http=["h"], browser=["b"], docs=["d"]), slots(http, br, docs))
+    assert res.status == "ok" and res.step == "docs" and res.markdown.startswith("# Document")
+    assert docs.seen == [(len(raw), docx.content_type)] and br.calls == []
+    assert len(http.calls) == 1  # the bytes the http step got are reused, not fetched again
+    assert res.tiers_tried[0].startswith("http: document (document (office)")
+    assert "PK" not in res.markdown
+
+
+def test_document_url_skips_web_steps_and_fetches_bytes_for_the_parser():
+    pdf = EngineReply("ok", 200, "https://x.test/a.pdf", "application/pdf", raw=b"%PDF-1.7 x")
+    http, docs = FakeFetcher("h", reply=pdf), FakeDocParser("d")
+    res = run(full(http=["h"], docs=["d"]), slots(http, docs), url="https://x.test/a.pdf")
+    assert res.status == "ok" and res.step == "docs" and http.opts[0].want == {"raw"}
+    assert res.tiers_tried[0] == "http: document (bytes for the docs step)"
+    assert [a.step for a in res.attempts][:2] == ["http", "docs"]
+    nothing = run(full(http=["h"]), slots(http), url="https://x.test/a.pdf")
+    assert nothing.status == "error" and "no document reader" in nothing.warnings[-1]
+
+
+def test_binary_body_stops_the_chain():
+    png = EngineReply("ok", 200, URL, "image/png", raw=b"\x89PNG\r\n\x1a\n")
+    http, br = FakeFetcher("h", reply=png), FakeBrowser("b", reply=ok())
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.status == "error" and br.calls == [] and "binary content" in res.warnings[-1]
+
+
+def test_shell_goes_to_a_browser_and_falls_back_to_partial():
+    shell_html = "<html><body><div id='app'></div></body></html>"
+    meta_md_page = ok(
+        "<html><head><title>T</title></head><body><div id='app'></div>"
+        + "<noscript>"
+        + "word " * 200
+        + "</noscript></body></html>"
+    )
+    del shell_html
+
+    class Main:
+        id, version = "m", "1"
+
+        async def start(self) -> None: ...
+
+        async def stop(self) -> None: ...
+
+        async def health(self) -> Health:
+            return Health(True)
+
+        def select(self, html: str, url: str) -> str:
+            return html
+
+        def markdown(self, html: str, url: str) -> str:
+            return "From metadata only. " * 40
+
+    http, br = FakeFetcher("h", reply=meta_md_page), FakeBrowser("b", reply=ok())
+    res = asyncio.run(
+        chains.Runner(full(http=["h"], browser=["b"]), slots(http, br), Main(), env={}).run(URL)
+    )
+    assert res.step == "browser" and res.status == "ok"
+    assert res.tiers_tried[0].startswith("http: shell (empty app root")
+    failing = FakeBrowser("b")
+    res = asyncio.run(
+        chains.Runner(full(http=["h"], browser=["b"]), slots(http, failing), Main(), env={}).run(
+            URL
+        )
+    )
+    assert res.status == "partial" and res.step == "http"
+    assert res.warnings[-1].startswith("Incomplete page: empty app root")
+    assert res.warnings[-1].endswith("; browser did not render more")
+    # No engine plays a rendering step: still a shell, kept as partial, never ok (D2),
+    # and the warning names no step the chain does not have.
+    res = asyncio.run(chains.Runner(full(http=["h"]), slots(http), Main(), env={}).run(URL))
+    assert res.status == "partial" and res.warnings[-1].startswith("Incomplete page: empty app")
+    assert res.warnings[-1].endswith("; this chain has no step that renders pages")
+
+
+def test_rendered_shell_is_a_partial_result():
+    loading = ok("<html><body><p>Loading...</p><p>Please wait</p></body></html>")
+    http = FakeFetcher("h", reply=EngineReply("blocked", 403, URL, "text/html"))
+    br = FakeBrowser("b", reply=loading)
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.status == "partial" and res.step == "browser"
+    assert "did not finish loading" in res.warnings[-1]
+
+
+def test_hash_route_skips_http():
+    http, br = FakeFetcher("h", reply=ok()), FakeBrowser("b", reply=ok())
+    res = run(full(http=["h"], browser=["b"]), slots(http, br), url="https://x.test/app#/r/1")
+    assert http.calls == [] and res.step == "browser"
+
+
+def test_engine_exception_and_unloaded_engines():
+    http, ok2 = (
+        FakeFetcher("h", reply=RuntimeError("boom https://x.test/secret")),
+        FakeFetcher("g", reply=ok()),
+    )
+    res = run(full(http=["ghost", "h", "g"]), slots(http, ok2))
+    assert res.tiers_tried[:2] == [
+        "http: skipped (engine not loaded)",
+        "http: error (RuntimeError)",
+    ]
+    assert res.engine_id == "g" and "h: RuntimeError" in res.warnings
+    assert all("secret" not in t for t in res.tiers_tried)
+    assert [a.stats()["engine"] for a in res.attempts] == ["ghost", "h", "g"]
+
+
+def test_a_down_engine_runs_after_the_healthy_ones_not_never():
+    a, b = FakeFetcher("a", reply=ok()), FakeFetcher("b", reply=ok())
+    health = {"a": {"ok": False}}
+    res = run(full(http=["a", "b"]), slots(a, b), health=health)
+    assert res.engine_id == "b" and a.calls == []
+    only = run(full(http=["a"]), slots(a), health=health)
+    assert only.engine_id == "a" and health["a"]["ok"] is True
+
+
+def test_site_browser_override():
+    blocked = EngineReply("blocked", 403, URL, "text/html")
+    http, b1, b2 = (
+        FakeFetcher("h", reply=blocked),
+        FakeBrowser("b1", reply=ok()),
+        FakeBrowser("b2", reply=ok()),
+    )
+    steps = dict(BASE["steps"], http=["h"], browser=["b1"])
+    c = chains.parse(doc(steps=steps, site=[{"match": "x.test/p", "browser": "b2"}]))
+    res = run(c, slots(http, b1, b2))
+    assert res.engine_id == "b2" and b1.calls == []
+
+
+def test_http_only_helper():
+    c = chains.http_only(["a", "b"])
+    assert c.plan(URL)[0].steps == ("http",) and c.steps["http"].engines == ("a", "b")
+    assert judge.DEFAULT_MIN_CHARS == c.chains["default"].min_chars
+
+
+def test_the_image_ships_chains_toml():
+    """The core loads chains.toml from the defaults dir at boot; the image must carry it."""
+    copy_lines = [
+        ln
+        for ln in (REPO / "deploy" / "Containerfile").read_text().splitlines()
+        if ln.startswith("COPY") and "/usr/share/frankenweb/" in ln and "engines.toml" in ln
+    ]
+    assert copy_lines and "chains.toml" in copy_lines[0].split()
+    for ignore_file in (".containerignore", ".dockerignore"):
+        ignored = (REPO / ignore_file).read_text().split()
+        assert "chains.toml" not in ignored and "*.toml" not in ignored
+
+
+def test_document_bytes_never_come_from_a_paid_fetcher():
+    pdf = EngineReply("ok", 200, "https://x.test/a.pdf", "application/pdf", raw=b"%PDF-1.7 x")
+    metered, docs = FakeFetcher("m", reply=pdf), FakeDocParser("d")
+    c = full(http=["m"], docs=["d"])
+    res = run(c, {**slots(docs), **slots(metered, cost="metered")}, url="https://x.test/a.pdf")
+    assert metered.calls == [] and docs.calls == [] and res.status == "error"
+    assert "docs: error (no document bytes)" in res.tiers_tried
+
+
+def test_not_found_names_the_engine_version():
+    gone = EngineReply("not_found", 404, URL, "text/html")
+    res = run(full(http=["h"]), slots(FakeFetcher("h", version="9.9", reply=gone)))
+    assert (res.engine_id, res.engine_version, res.step) == ("h", "9.9", "http")
+
+
+def test_paid_runs_last_whatever_the_configured_order():
+    """D1 (reviewer P6): paid first in a local chain or FETCH_TIERS still runs last."""
+    local = tomllib.loads('[chain.default]\nsteps = ["paid", "http"]\n')
+    d = doc()
+    d["steps"].update(http="http", paid="cloud")
+    c = chains.parse(chains.merge(d, local))
+    assert c.plan(URL)[0].steps == ("paid", "http")  # the configured order is kept
+    http, cloud = FakeFetcher("http", reply=ok()), FakeFetcher("cloud", reply=ok())
+    guard = AllowAll()
+    res = run(c, {**slots(http), **slots(cloud, cost="paid")}, guard=guard)
+    assert res.step == "http" and cloud.calls == [] and guard.asked == []
+    assert res.tiers_tried == ["http: ok"]
+    env_order = chains.apply_env(chains.parse(d), {"FETCH_TIERS": "firecrawl,http"})
+    assert env_order.plan(URL)[0].steps == ("paid", "http")
+    res = run(env_order, {**slots(http), **slots(cloud, cost="paid")}, guard=guard)
+    assert res.step == "http" and cloud.calls == []
+    # A paid-only chain stays legitimate: paid runs, through the guard.
+    only = chains.apply_env(chains.parse(d), {"FETCH_TIERS": "firecrawl"})
+    res = run(only, {**slots(http), **slots(cloud, cost="paid")}, guard=guard)
+    assert (
+        res.step == "paid" and cloud.calls == [URL] and guard.asked == [("paid", "cloud", "paid")]
+    )
+    assert chains.paid_last(("paid", "docs")) == ["docs", "paid"]
+
+
+def test_error_reply_with_a_document_body_escalates_n2():
+    """Reviewer P3b and P3c: a 5xx is a failed step, never a binary stop or a document."""
+    for reply in (
+        EngineReply("failed", 500, URL, "image/png", raw=b"\x89PNG\r\n\x00\x00"),
+        EngineReply("failed", 503, URL, "application/octet-stream", raw=b"%PDF-1.7 x"),
+    ):
+        http, br, docs = (
+            FakeFetcher("h", reply=reply),
+            FakeBrowser("b", reply=ok()),
+            FakeDocParser("d"),
+        )
+        res = run(full(http=["h"], browser=["b"], docs=["d"]), slots(http, br, docs))
+        assert res.step == "browser" and res.status == "ok" and docs.calls == []
+        assert res.tiers_tried[0] == f"http: error (HTTP {reply.http_status})"
+
+
+def test_misdecoded_page_from_the_real_http_engine_is_not_a_binary_stop_n1(monkeypatch):
+    """Reviewer P3: the real HttpEngine decodes cp1251 as UTF-8; the chain goes on."""
+    from types import SimpleNamespace
+
+    import scrapling.fetchers as sf
+
+    from frankenweb.engines.scrapling import HttpEngine
+
+    cyr = ("Привет мир, это страница на русском языке. " * 60).encode("cp1251")
+    body = (
+        b"<html><head><title>"
+        + cyr[:300]
+        + b"</title></head><body><p>"
+        + cyr
+        + b"</p></body></html>"
+    )
+    resp = SimpleNamespace(
+        status=200, headers={"content-type": "text/html"}, body=body, url=URL, encoding="utf-8"
+    )
+
+    async def get(url, **kw):
+        return resp
+
+    monkeypatch.setattr(sf.AsyncFetcher, "get", staticmethod(get))
+    http = HttpEngine(EngineContext("h", "0.5.1", {}))
+    br = FakeBrowser("b", reply=ok())
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    # Judged as text again (the fork rule): the chain does not stop on it. The long
+    # mis-decoded text passes as the page; charset detection is the engine's job.
+    assert res.status == "ok" and res.tiers_tried == ["http: ok"]
+
+
+def test_text_typed_document_reaches_the_parser_as_bytes_n3(monkeypatch):
+    """Reviewer P4: text/rtf is a document; the engine honours want={"raw"} for its bytes."""
+    from types import SimpleNamespace
+
+    import scrapling.fetchers as sf
+
+    from frankenweb.engines.scrapling import HttpEngine
+
+    body = b"{\\rtf1\\ansi hello}" * 50
+    resp = SimpleNamespace(
+        status=200, headers={"content-type": "text/rtf"}, body=body, url=URL, encoding="utf-8"
+    )
+    gets: list[str] = []
+
+    async def get(url, **kw):
+        gets.append(url)
+        return resp
+
+    monkeypatch.setattr(sf.AsyncFetcher, "get", staticmethod(get))
+    http = HttpEngine(EngineContext("h", "0.5.1", {}))
+    parser = FakeDocParser("d")
+    res = run(full(http=["h"], docs=["d"]), slots(http, parser))
+    assert parser.seen == [(len(body), "text/rtf")] and res.step == "docs" and res.status == "ok"
+    assert len(gets) == 2  # the page as text, then its bytes for the parser
+    assert res.tiers_tried[:3] == [
+        "http: document (document (office): needs a document reader)",
+        "http: document (bytes for the docs step)",
+        "docs: ok",
+    ]
+
+
+# ---------------------------------------------------------------- escalation rules (F2)
+
+
+class TableMain:
+    """Main content with fixed markdown per HTML, else the real extractor."""
+
+    id, version = "table", "1"
+
+    def __init__(self, pages: dict[str, str]) -> None:
+        self.pages = pages
+
+    async def start(self) -> None: ...
+
+    async def stop(self) -> None: ...
+
+    async def health(self) -> Health:
+        return Health(True)
+
+    def select(self, html: str, url: str) -> str:
+        return html
+
+    def markdown(self, html: str, url: str) -> str:
+        if html in self.pages:
+            return self.pages[html]
+        return MAIN.markdown(html, url)
+
+
+APP_ROOT = "<html><head><title>T</title></head><body><div id='app'></div></body></html>"
+BLOCKED = EngineReply("blocked", 403, URL, "text/html")
+SHORT = "<html><body><p>Hello there, a short page.</p></body></html>"
+
+
+def runner(c: chains.Chains, engines: dict, main, **kw) -> chains.ChainResult:
+    """run() with another main-content engine."""
+    return asyncio.run(chains.Runner(c, engines, main, env={}, **kw).run(URL, 5))
+
+
+def test_a_free_engine_on_the_paid_step_still_asks_the_guard_m2():
+    http, p = FakeFetcher("h", reply=BLOCKED), FakeFetcher("p", reply=ok())
+    c, engines = full(http=["h"], paid=["p"]), slots(http, p)  # p claims to be free
+    res = run(c, engines)
+    assert p.calls == [] and res.status == "blocked"
+    guard = AllowAll()
+    res = run(c, engines, guard=guard)
+    assert guard.asked == [("paid", "p", "free")] and res.step == "paid"
+
+
+def test_paid_runs_after_a_partial_http_page_m6():
+    main = TableMain({APP_ROOT: "From metadata only. " * 40})
+    http, p = FakeFetcher("h", reply=ok(APP_ROOT)), FakeFetcher("p", reply=ok())
+    guard = AllowAll()
+    res = runner(
+        full(http=["h"], paid=["p"]), {**slots(http), **slots(p, cost="paid")}, main, guard=guard
+    )
+    assert res.tiers_tried[0].startswith("http: shell (empty app root")
+    assert res.step == "paid" and res.status == "ok" and len(p.calls) == 1
+
+
+def test_paid_never_runs_after_a_free_browser_loaded_the_page_m7():
+    loading = ok("<html><body><p>Loading...</p><p>Please wait</p></body></html>")
+    http, br, p = (
+        FakeFetcher("h", reply=BLOCKED),
+        FakeBrowser("b", reply=loading),
+        FakeFetcher("p", reply=ok()),
+    )
+    guard = AllowAll()
+    res = run(
+        full(http=["h"], browser=["b"], paid=["p"]),
+        {**slots(http, br), **slots(p, cost="paid")},
+        guard=guard,
+    )
+    assert p.calls == [] and guard.asked == []
+    assert res.status == "partial" and res.step == "browser"
+    assert "paid: skipped (a free browser loaded the page)" in res.tiers_tried
+
+
+def test_a_declined_paid_step_alone_is_blocked_m51():
+    failed = EngineReply("failed", 500, URL, "text/html", html="<body>server error</body>")
+    http, p = FakeFetcher("h", reply=failed), FakeFetcher("p", reply=ok())
+    res = run(full(http=["h"], paid=["p"]), {**slots(http), **slots(p, cost="paid")})
+    assert p.calls == [] and res.status == "blocked"
+    assert res.tiers_tried[0] == "http: error (HTTP 500)"
+    assert res.tiers_tried[-1].startswith("paid: skipped (")
+
+
+def test_stealth_runs_after_a_block_even_with_a_short_page_m5():
+    http, br = FakeFetcher("h", reply=BLOCKED), FakeBrowser("b", reply=ok(SHORT))
+    st = FakeBrowser("s", reply=ok())
+    res = run(full(http=["h"], browser=["b"], stealth=["s"]), slots(http, br, st))
+    assert len(st.calls) == 1 and res.step == "stealth" and res.status == "ok"
+
+
+def test_an_engine_exception_counts_as_a_block_for_the_vpn_step_m8():
+    def through_vpn(url: str) -> EngineReply:
+        if http.opts[-1].proxy:
+            return ok()
+        raise RuntimeError("connection reset")
+
+    http = FakeFetcher("h", reply=through_vpn)
+    c = full(http=["h"], vpn={"engines": ["h"], "proxy": "env:VPN", "when": "blocked_seen"})
+    res = run(c, slots(http), env={"VPN": "http://127.0.0.1:1"})
+    assert res.tiers_tried[0] == "http: error (RuntimeError)"
+    assert res.step == "vpn" and res.status == "ok"
+
+
+def test_a_short_real_page_beats_a_loading_skeleton_m44():
+    skeleton = "Loading...\n\nPlease wait\n\nLoading...\n\n" + "Menu " * 30
+    main = TableMain({APP_ROOT: skeleton})
+    assert judge.loading_shell(skeleton) and len(skeleton) > len("Hello there, a short page.")
+    http, br = FakeFetcher("h", reply=ok(APP_ROOT)), FakeBrowser("b", reply=ok(SHORT))
+    res = runner(full(http=["h"], browser=["b"]), slots(http, br), main)
+    assert res.tiers_tried[0].startswith("http: shell (")
+    assert res.step == "browser" and res.status == "partial"
+    assert "short page" in res.warnings[-1]
+
+
+def test_two_shells_keep_the_longer_one_m45():
+    loading_html = "<html><body><p>Loading...</p><p>Please wait</p></body></html>"
+    long_loading = "Loading...\n\nPlease wait\n\n" + "Navigation link. " * 60
+    main = TableMain({APP_ROOT: "From metadata only. " * 25, loading_html: long_loading})
+    http, br = FakeFetcher("h", reply=ok(APP_ROOT)), FakeBrowser("b", reply=ok(loading_html))
+    res = runner(full(http=["h"], browser=["b"]), slots(http, br), main)
+    assert res.tiers_tried[0].startswith("http: shell (empty app root")
+    assert res.tiers_tried[1].startswith("browser: shell (loading placeholders")
+    assert res.step == "browser" and res.status == "partial"
+    assert "did not finish loading" in res.warnings[-1]
+    # The other way round, the longer http text wins.
+    main = TableMain({APP_ROOT: "From metadata only. " * 40, loading_html: "Loading...\n\nWait"})
+    res = runner(full(http=["h"], browser=["b"]), slots(http, br), main)
+    assert res.step == "http" and res.status == "partial"
+
+
+def test_a_short_document_from_the_paid_step_is_judged_as_a_document_m46():
+    pdf_url = "https://x.test/form.pdf"
+    p = FakeFetcher(
+        "p", reply=EngineReply("ok", 200, pdf_url, "application/pdf", html="<p>Form A.</p>")
+    )
+    guard = AllowAll()
+    res = run(full(paid=["p"]), slots(p, cost="paid"), url=pdf_url, guard=guard)
+    assert guard.asked == [("paid", "p", "paid")] and len(p.calls) == 1
+    assert res.step == "paid" and res.status == "ok" and "Form A." in res.markdown
+
+
+def test_main_content_selects_html_q1():
+    """Plan section 7: select() gives the main content as HTML. The one-pass markdown()
+    is no role: an engine with only that does not play main_content."""
+    from frankenweb.engines.base import MainContent as MainContentRole
+    from frankenweb.engines.base import roles_of
+
+    page = (
+        "<html><head><title>A</title></head><body><nav>Site menu</nav><article>"
+        + "<h2>Part</h2><p>"
+        + "word " * 80
+        + '<a href="#x">anchor</a></p><table><tr><td>a1</td><td>b1</td></tr></table>'
+        + "</article></body></html>"
+    )
+    out = MAIN.select(page, URL)
+    assert "<table>" in out and "a1" in out and 'href="#x"' in out and "word word" in out
+    assert MAIN.select("<html><body></body></html>", URL) == ""
+    assert "main_content" in roles_of(MAIN) and isinstance(MAIN, MainContentRole)
+
+    class OnlyMarkdown:
+        id, version = "m", "1"
+
+        async def start(self) -> None: ...
+
+        async def stop(self) -> None: ...
+
+        async def health(self) -> Health:
+            return Health(True)
+
+        def markdown(self, html: str, url: str) -> str:
+            return ""
+
+    assert not isinstance(OnlyMarkdown(), MainContentRole)
+
+
+def test_proxy_values_stay_out_of_repr_q7():
+    from frankenweb.engines.base import BrowserOpts, FetchOpts
+
+    secret = "socks5://user:hunter2@proxy.invalid:1080"
+    assert "hunter2" not in repr(FetchOpts(proxy=secret))
+    assert "hunter2" not in repr(BrowserOpts(proxy=secret))
+
+
+def test_a_document_from_the_paid_step_is_not_fetched_twice_m15():
+    """paid can be the step that finds a document: after the switch it never runs again."""
+    pdf = EngineReply("ok", 200, URL, "application/pdf", raw=b"%PDF-1.7 x")
+    http, p = FakeFetcher("h", reply=BLOCKED), FakeFetcher("p", reply=pdf)
+    guard = AllowAll()
+    res = run(full(http=["h"], paid=["p"]), {**slots(http), **slots(p, cost="paid")}, guard=guard)
+    assert len(p.calls) == 1 and guard.asked == [("paid", "p", "paid")]
+    assert res.tiers_tried[-2:] == [
+        "paid: document (document (pdf): needs a document reader)",
+        "docs: skipped (no engine plays this step)",
+    ]
+    assert "no document reader" in res.warnings[-1]
+
+
+@pytest.mark.parametrize(
+    ("code", "first"), [(404, "not_found (HTTP 404)"), (410, "not_found (HTTP 410)")]
+)
+def test_a_gone_document_stops_before_the_parser_and_paid_r1(monkeypatch, code, first):
+    """Reviewer P10: the real http engine's bytes fetch gets a 404 for a .pdf URL."""
+    from types import SimpleNamespace
+
+    import scrapling.fetchers as sf
+
+    from frankenweb.engines.scrapling import HttpEngine
+
+    pdf_url = "https://x.test/a.pdf"
+    resp = SimpleNamespace(
+        status=code,
+        headers={"content-type": "text/html"},
+        body=b"<html><body>Not Found</body></html>",
+        url=pdf_url,
+        encoding="utf-8",
+    )
+
+    async def get(url, **kw):
+        return resp
+
+    monkeypatch.setattr(sf.AsyncFetcher, "get", staticmethod(get))
+    http = HttpEngine(EngineContext("h", "0.5.1", {}))
+    parser = FakeDocParser("d")
+    p = FakeFetcher("p", reply=ok(url=pdf_url))
+    guard = AllowAll()
+    engines = {**slots(http, parser), **slots(p, cost="paid")}
+    res = run(full(http=["h"], docs=["d"], paid=["p"]), engines, url=pdf_url, guard=guard)
+    assert res.tiers_tried == [f"http: {first}"]
+    assert res.status == "error" and res.step == "http" and res.engine_id == "h"
+    assert res.engine_version == "0.5.1"
+    assert parser.seen == [] and p.calls == [] and guard.asked == []
+
+
+def test_blocked_document_bytes_are_recorded_as_blocked_r1():
+    pdf_url = "https://x.test/a.pdf"
+    http = FakeFetcher("h", reply=EngineReply("blocked", 403, pdf_url, "text/html", raw=b"no"))
+    parser = FakeDocParser("d")
+    res = run(full(http=["h"], docs=["d"]), slots(http, parser), url=pdf_url)
+    assert res.tiers_tried[:2] == [
+        "http: blocked (no bytes (HTTP 403))",
+        "docs: error (no document bytes)",
+    ]
+    assert parser.seen == []
+
+
+@pytest.mark.parametrize(
+    ("code", "want"),
+    [
+        (200, "ok"),
+        (404, "not_found"),
+        (410, "not_found"),
+        (403, "blocked"),
+        (429, "blocked"),
+        (500, "failed"),
+    ],
+)
+def test_raw_bytes_replies_map_the_status_like_text_replies_r1(monkeypatch, code, want):
+    from types import SimpleNamespace
+
+    import scrapling.fetchers as sf
+
+    from frankenweb.engines.base import FetchOpts
+    from frankenweb.engines.scrapling import HttpEngine
+
+    resp = SimpleNamespace(
+        status=code, headers={"content-type": "application/pdf"}, body=b"%PDF", url=URL
+    )
+
+    async def get(url, **kw):
+        return resp
+
+    monkeypatch.setattr(sf.AsyncFetcher, "get", staticmethod(get))
+    http = HttpEngine(EngineContext("h", "0.5.1", {}))
+    reply = asyncio.run(http.fetch(URL, FetchOpts(want=frozenset({"raw"}))))
+    assert reply.status == want and reply.raw == b"%PDF"
+
+
+def test_the_document_switch_keeps_paid_last_v12():
+    """Reviewer V12: a documents chain that names paid first, a document found by http."""
+    d = doc()
+    d["steps"] = {**BASE["steps"], "http": "h", "docs": "d", "paid": "p"}
+    d["chain"] = {**BASE["chain"], "documents": {"steps": ["paid", "docs"], "min_chars": 0}}
+    c = chains.parse(d)
+    url = "https://x.test/download?id=1"
+    http = FakeFetcher("h", reply=EngineReply("ok", 200, url, "application/pdf", raw=b"%PDF-1.7 x"))
+    p = FakeFetcher("p", reply=ok(url=url))
+    guard = AllowAll()
+    res = run(c, {**slots(http, FakeDocParser("d")), **slots(p, cost="paid")}, url=url, guard=guard)
+    assert res.step == "docs" and res.status == "ok"
+    assert p.calls == [] and guard.asked == []
+
+
+# ---------------------------------------------------------------- request options and guard
+
+
+class Ledger:
+    """A guard that allows (or denies) and keeps every allow() and spent() it got."""
+
+    def __init__(self, allow: bool = True) -> None:
+        self.allowed = allow
+        self.asked: list[chains.GuardRequest] = []
+        self.spends: list[tuple[chains.GuardRequest, float | None]] = []
+
+    async def allow(self, req: chains.GuardRequest) -> chains.Decision:
+        self.asked.append(req)
+        return chains.Decision(self.allowed, "" if self.allowed else "no")
+
+    async def spent(self, req: chains.GuardRequest, credits: float | None) -> None:
+        self.spends.append((req, credits))
+
+
+def test_request_opts_reach_every_engine_call_and_the_guard():
+    from frankenweb.engines.base import PageWait
+
+    wait = PageWait(selector="#main", ms=500)
+    opts = chains.RequestOpts(wait=wait, session="shop", fresh=True, ocr=True)
+    http, br = FakeFetcher("h", reply=BLOCKED), FakeFetcher("p", reply=ok())
+    browser = FakeBrowser("b", reply=BLOCKED)
+    guard = Ledger()
+    c = full(http=["h"], browser=["b"], paid=["p"])
+    engines = {**slots(http, browser), **slots(br, cost="paid")}
+    runner = chains.Runner(c, engines, MAIN, guard=guard, env={})
+    res = asyncio.run(runner.run(URL, 5, None, opts))
+    assert res.step == "paid" and res.status == "ok"
+    assert http.opts[0].wait == wait and browser.opts[0].wait == wait and br.opts[0].wait == wait
+    (req,) = guard.asked
+    assert req.opts is opts and req.url == URL and req.step == "paid" and req.engine_id == "p"
+    assert req.cost == "paid" and req.estimate is None
+    # No options: the engines get no wait, the guard gets the defaults.
+    guard = Ledger()
+    asyncio.run(chains.Runner(c, engines, MAIN, guard=guard, env={}).run(URL, 5))
+    assert http.opts[-1].wait is None and guard.asked[0].opts == chains.RequestOpts()
+
+
+def test_request_opts_keep_the_approver_out_of_repr_and_equality():
+    async def approver(question: str) -> chains.Decision:
+        return chains.Decision(True)
+
+    opts = chains.RequestOpts(session="shop", approver=approver)
+    assert "approver" not in repr(opts) and opts == chains.RequestOpts(session="shop")
+
+
+def test_the_guard_is_told_what_an_allowed_call_spent():
+    paid = FakeFetcher(
+        "p", reply=EngineReply("ok", 200, URL, "text/html", html=ARTICLE, credits=2.5)
+    )
+    http = FakeFetcher("h", reply=BLOCKED)
+    guard = Ledger()
+    res = run(
+        full(http=["h"], paid=["p"]), {**slots(http), **slots(paid, cost="paid")}, guard=guard
+    )
+    assert res.status == "ok" and res.credits == 2.5
+    assert len(guard.spends) == 1 and guard.spends[0] == (guard.asked[0], 2.5)
+    assert guard.spends[0][0] is guard.asked[0]
+
+
+def test_a_failed_paid_reply_still_reports_its_credits():
+    """The spend is reported before the judge: a refused page may still have cost."""
+    paid = FakeFetcher("p", reply=EngineReply("blocked", 403, URL, "text/html", credits=1.0))
+    http = FakeFetcher("h", reply=BLOCKED)
+    guard = Ledger()
+    res = run(
+        full(http=["h"], paid=["p"]), {**slots(http), **slots(paid, cost="paid")}, guard=guard
+    )
+    assert res.status != "ok" and [c for _, c in guard.spends] == [1.0]
+
+
+def test_a_paid_call_that_raises_reports_an_unknown_cost():
+    paid = FakeFetcher("p", reply=RuntimeError("boom"))
+    http = FakeFetcher("h", reply=BLOCKED)
+    guard = Ledger()
+    run(full(http=["h"], paid=["p"]), {**slots(http), **slots(paid, cost="paid")}, guard=guard)
+    assert [c for _, c in guard.spends] == [None] and len(guard.asked) == 1
+
+
+def test_no_spend_for_a_denied_call_or_a_free_step():
+    paid = FakeFetcher("p", reply=ok())
+    http = FakeFetcher("h", reply=BLOCKED)
+    guard = Ledger(allow=False)
+    run(full(http=["h"], paid=["p"]), {**slots(http), **slots(paid, cost="paid")}, guard=guard)
+    assert len(guard.asked) == 1 and guard.spends == [] and paid.calls == []
+    guard = Ledger()
+    res = run(full(http=["h"]), slots(FakeFetcher("h", reply=ok())), guard=guard)
+    assert res.status == "ok" and guard.asked == [] and guard.spends == []
+
+
+def test_a_metered_engine_on_a_free_step_is_guarded_and_accounted():
+    http = FakeFetcher(
+        "h", reply=EngineReply("ok", 200, URL, "text/html", html=ARTICLE, credits=0.1)
+    )
+    guard = Ledger()
+    res = run(full(http=["h"]), slots(http, cost="metered"), guard=guard)
+    assert res.status == "ok" and res.cost_class == "metered"
+    assert [(r.step, r.cost) for r in guard.asked] == [("http", "metered")]
+    assert [c for _, c in guard.spends] == [0.1]
+
+
+def test_deny_all_is_a_guard_and_spends_nothing():
+    guard = chains.DenyAll()
+    req = chains.GuardRequest(URL, "paid", "p", "paid")
+    decision = asyncio.run(guard.allow(req))
+    assert not decision.allowed and asyncio.run(guard.spent(req, 1.0)) is None
+
+
+def test_a_metered_parser_is_asked_only_once_the_bytes_are_there():
+    """The bytes come before the guard: a 404 document never asks about the parser."""
+    pdf_url = "https://x.test/a.pdf"
+    gone = FakeFetcher("h", reply=EngineReply("not_found", 404, pdf_url, "text/html"))
+    parser = FakeDocParser("d")
+    guard = Ledger()
+    c = full(http=["h"], docs=["d"])
+    res = run(c, {**slots(gone), **slots(parser, cost="metered")}, url=pdf_url, guard=guard)
+    assert res.tiers_tried == ["http: not_found (HTTP 404)"] and guard.asked == []
+    pdf = EngineReply("ok", 200, pdf_url, "application/pdf", raw=b"%PDF-1.7 x")
+    guard = Ledger()
+    res = run(
+        c,
+        {**slots(FakeFetcher("h", reply=pdf)), **slots(parser, cost="metered")},
+        url=pdf_url,
+        guard=guard,
+    )
+    assert res.status == "ok" and [r.step for r in guard.asked] == ["docs"]
+    assert [c for _, c in guard.spends] == [0.0]
+
+
+def test_request_opts_reach_the_document_bytes_fetch():
+    from frankenweb.engines.base import PageWait
+
+    pdf_url = "https://x.test/a.pdf"
+    pdf = EngineReply("ok", 200, pdf_url, "application/pdf", raw=b"%PDF-1.7 x")
+    http, parser = FakeFetcher("h", reply=pdf), FakeDocParser("d")
+    opts = chains.RequestOpts(wait=PageWait(ms=1))
+    runner = chains.Runner(full(http=["h"], docs=["d"]), slots(http, parser), MAIN, env={})
+    res = asyncio.run(runner.run(pdf_url, 5, None, opts))
+    assert res.step == "docs" and http.opts[0].want == {"raw"}
+    assert http.opts[0].wait == PageWait(ms=1)
+
+
+def test_a_cancelled_paid_call_still_reports_once():
+    """spent() sits in a finally: a cancelled call reports an unknown cost, then the
+    cancellation goes on."""
+
+    def cancelled(url: str) -> EngineReply:
+        raise asyncio.CancelledError
+
+    paid = FakeFetcher("p", reply=cancelled)
+    http = FakeFetcher("h", reply=BLOCKED)
+    guard = Ledger()
+    with pytest.raises(asyncio.CancelledError):
+        run(full(http=["h"], paid=["p"]), {**slots(http), **slots(paid, cost="paid")}, guard=guard)
+    assert [c for _, c in guard.spends] == [None] and len(guard.asked) == 1
+
+
+@pytest.mark.parametrize(
+    ("ctype", "body"), [("image/png", b"\x89PNG\r\n\x1a\nxx"), ("text/html", b"%PDF-1.7 x")]
+)
+def test_a_blocked_raw_reply_goes_on_and_is_never_sniffed(ctype, body):
+    """503 with binary or document bytes: blocked (R1 maps raw replies), never a stop."""
+    http = FakeFetcher("h", reply=EngineReply("blocked", 503, URL, ctype, raw=body))
+    br = FakeBrowser("b", reply=ok())
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.status == "ok" and res.step == "browser"
+    assert res.tiers_tried[0] == "http: blocked (HTTP 503)"
+
+
+# ---------------------------------------------------------------- main content
+
+
+class SelectOnly:
+    """A main-content engine with select() alone, as the protocol asks."""
+
+    id, version = "s", "1"
+
+    async def start(self) -> None: ...
+
+    async def stop(self) -> None: ...
+
+    async def health(self) -> Health:
+        return Health(True)
+
+    def select(self, html: str, url: str) -> str:
+        return "<p>" + "chosen words " * 80 + '<a href="#x">x</a></p>'
+
+
+def test_a_select_only_engine_plays_main_content():
+    from frankenweb.engines.base import MainContent as MainContentRole
+    from frankenweb.engines.base import roles_of
+
+    assert isinstance(SelectOnly(), MainContentRole) and roles_of(SelectOnly()) == ["main_content"]
+    title, md = chains.to_markdown(SelectOnly(), "<title>T &amp; U</title><p>x</p>", URL)
+    assert title == "T & U" and md.startswith("<p>chosen words")
+    res = runner(full(http=["h"]), slots(FakeFetcher("h", reply=ok())), SelectOnly())
+    assert res.status == "ok" and res.title == "A" and "chosen words" in res.markdown
+
+
+def test_to_markdown_uses_an_engines_one_pass_markdown():
+    """trafilatura's markdown() is used, not select(): the corpus Markdown stays as it was."""
+    title, md = chains.to_markdown(MAIN, ARTICLE, URL)
+    assert title == "A" and md == MAIN.markdown(ARTICLE, URL) and "## Part 3" in md
+    assert chains.page_title("<html><body>no title</body></html>") == ""

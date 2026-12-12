@@ -39,6 +39,9 @@ SUPPORTED = {"pypi", "github-release", "remote", "playwright", "patchright"}
 UPDATE_RULES = {"strict", "patch", "minor"}
 RUN_MODES = {"inproc", "worker", "server", "service", "remote", "wasm"}
 COSTS = {"free", "free-remote", "metered", "paid"}
+# How much a call may cost, lowest first. A local file may raise an engine's cost,
+# never lower it: otherwise it could take a paid engine past the spending guard.
+COST_RANK = {"free": 0, "free-remote": 1, "metered": 2, "paid": 3}
 # SPDX ids that may run in-process (imported into the core or a worker).
 INPROC_LICENCES = ("MIT", "BSD", "Apache-2.0", "ISC", "MPL-2.0", "PSF", "Unlicense", "LGPL")
 BOUNDARY_ONLY = ("AGPL", "GPL", "SSPL")
@@ -249,7 +252,35 @@ def load(paths: Paths, use_local: bool = True) -> Config:
     merged = merge(base, _load(local_file)) if has_local else base
     cfg = Config(merged, has_local)
     validate(cfg)
+    if has_local and (problems := cost_lowered(base, merged)):
+        raise ConfigError("; ".join(problems))
     return cfg
+
+
+def effective_cost(doc: dict[str, Any], name: str) -> str | None:
+    """The cost the core gives engine id name, whatever table kind defines it: its own
+    cost, else [defaults] cost, else paid (the core's rule for an engine with no
+    cost). None when no table has that id."""
+    for section in SECTIONS:
+        if name in doc.get(section, {}):
+            table = doc[section][name]
+            return str(table.get("cost", doc.get("defaults", {}).get("cost", "paid")))
+    return None
+
+
+def cost_lowered(base: dict[str, Any], merged: dict[str, Any]) -> list[str]:
+    """Ids of the repo file whose cost the local file lowers (paid to free, ...), in
+    any table kind ([engines], [browsers]) and through [defaults] cost too.
+
+    An engine only the local file defines keeps the cost it declares."""
+    problems = []
+    for name in sorted({n for section in SECTIONS for n in base.get(section, {})}):
+        was, now = effective_cost(base, name), effective_cost(merged, name)
+        if was in COST_RANK and COST_RANK.get(now or "", -1) < COST_RANK[was]:
+            problems.append(
+                f"{name}: engines.local.toml may not lower cost from {was!r} to {now!r}"
+            )
+    return problems
 
 
 def spdx_terms(expr: str) -> tuple[str, list[str]]:
@@ -412,6 +443,15 @@ def validate(cfg: Config) -> None:
         raise ConfigError("; ".join(problems))
     if cfg.merged.get("schema") != SCHEMA:
         problems.append(f"schema must be {SCHEMA}")
+    # One id names one engine: the store, the locks and the core key engines by id,
+    # so a second table with the same id would shadow the first (its cost too).
+    seen: dict[str, str] = {}
+    for s in cfg.specs():
+        if s.id in seen:
+            problems.append(
+                f"{s.id}: defined in [{seen[s.id]}] and [{s.section}]; ids must be unique"
+            )
+        seen.setdefault(s.id, s.section)
     for s in cfg.specs():
         kind = s.table.get("kind")
         if kind not in KINDS:

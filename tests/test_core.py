@@ -1,13 +1,16 @@
+import asyncio
 import json
+from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
 
-from frankenweb import core, stats
+from frankenweb import chains, core, stats
 from frankenweb.engines.base import EngineContext, EngineReply, Fetcher, FetchOpts, Health
 from frankenweb.engines.trafilatura import MainContent
 from frankenweb.secrets import TokenHolder
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
 PAGE = (
     "<html><head><title>T &amp; Co</title></head><body><article>"
     + "".join(f"<h2>Part {i}</h2><p>{'word ' * 60}</p>" for i in range(8))
@@ -59,6 +62,7 @@ def _core(paths, *fetchers):
         recorder=rec,
         fetchers=list(fetchers),
         main_content=main,
+        slots={f.id: chains.Slot(f, "free") for f in fetchers},
     )
     return c, rec
 
@@ -79,14 +83,16 @@ def test_fetch_markdown_and_json_and_stats(paths):
     r2 = client.post("/v0/fetch", json={"url": "https://x.test/p", "format": ["markdown", "json"]})
     md, js = r2.json()["blocks"]
     env = json.loads(js)
-    assert env["engine"] == {"id": "http", "version": "1.0", "generation": "gen1"}
+    assert env["engine"] == {"id": "http", "version": "1.0", "generation": "gen1", "step": "http"}
     assert env["status"] == "ok" and env["chars"] == len(env["markdown"]) > 400
     assert client.post("/v0/fetch", json={"url": "https://x.test/"}).status_code == 422
     rec.close()
     rows = stats.recent(paths.stats_db, 10)
-    assert len(rows) == 2  # the input error is not a call
+    assert len(rows) == 3  # the input error is a call too (N4)
     assert {r["domain"] for r in rows} == {"x.test"}
-    assert rows[0]["format"] == "markdown+json" and rows[0]["winner"] == "http"
+    assert rows[0]["status"] == "bad_request" and rows[0]["format"] == ""
+    assert rows[1]["format"] == "markdown+json" and rows[1]["winner"] == "http"
+    assert env["schema_version"] == 1
     assert all("secret" not in json.dumps(r) for r in rows)
 
 
@@ -100,7 +106,8 @@ def test_falls_through_to_next_engine(paths):
         .json()["blocks"][0]
     )
     rec.close()
-    assert env["tiers_tried"] == ["a: blocked", "b: ok"] and env["engine"]["id"] == "b"
+    assert env["tiers_tried"] == ["http: blocked (HTTP 403)", "http: ok"]
+    assert env["engine"]["id"] == "b" and env["engine"]["step"] == "http"
 
 
 def test_admin_routes_only_on_admin_app(paths):
@@ -148,7 +155,10 @@ class Exploding:
     async def health(self) -> Health:
         return Health(True)
 
-    def to_markdown(self, html: str, url: str) -> tuple[str, str]:
+    def select(self, html: str, url: str) -> str:
+        return html
+
+    def markdown(self, html: str, url: str) -> str:
         raise RuntimeError(f"parser bug on {url}")
 
 
@@ -176,7 +186,8 @@ def test_engine_exception_is_a_failed_tier_with_a_row(paths):
     )
     assert r.status_code == 200
     env = json.loads(r.json()["blocks"][0])
-    assert env["tiers_tried"] == ["a: error", "b: ok"] and "a: RuntimeError" in env["warnings"]
+    assert env["tiers_tried"] == ["http: error (RuntimeError)", "http: ok"]
+    assert "a: RuntimeError" in env["warnings"]
     rec.close()
     assert len(stats.recent(paths.stats_db, 10)) == 1
 
@@ -191,6 +202,43 @@ def test_core_error_returns_500_and_still_records(paths):
     rec.close()
     rows = stats.recent(paths.stats_db, 10)
     assert len(rows) == 1 and rows[0]["status"] == "error" and rows[0]["domain"] == "x.test"
+    # The steps that ran before the crash stay in the row (N7).
+    assert ok.calls == 1
+    assert [(a["step"], a["engine"]) for a in rows[0]["engines_tried"]] == [("http", "http")]
+
+
+def test_bad_requests_write_a_stats_row(paths):
+    """N4: bad JSON, a missing format and a non-http URL are calls; domain only when parsed."""
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
+    c, rec = _core(paths, ok)
+    client = TestClient(core.make_app(c, admin=False))
+    assert client.post("/v0/fetch", content=b"{not json").status_code == 400
+    assert client.post("/v0/fetch", json={"url": "https://x.test/a?k=v"}).status_code == 422
+    assert client.post("/v0/fetch", json={"url": "ftp://x", "format": "json"}).status_code == 422
+    assert client.post("/v0/fetch", json=["https://x.test/"]).status_code == 422
+    rec.close()
+    rows = stats.recent(paths.stats_db, 10)[::-1]
+    assert [r["status"] for r in rows] == ["bad_request"] * 4
+    assert [r["domain"] for r in rows] == ["", "x.test", "", ""]
+    assert [r["format"] for r in rows] == ["", "", "json", ""]
+    assert all(r["engines_tried"] == [] and r["generation"] == "gen1" for r in rows)
+    assert ok.calls == 0
+
+
+def test_envelope_tokens_est_matches_the_stats_row(paths):
+    """N6: the envelope carries the same estimate the stats row records."""
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
+    c, rec = _core(paths, ok)
+    r = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch", json={"url": "https://x.test/", "format": ["markdown", "json"]}
+    )
+    md, js = r.json()["blocks"]
+    env = json.loads(js)
+    rec.close()
+    (row,) = stats.recent(paths.stats_db, 10)
+    want = stats.tokens_est(len(md), "markdown") + stats.tokens_est(len(js), "json")
+    assert env["tokens_est"] == row["tokens_est"] > 0
+    assert abs(env["tokens_est"] - want) <= 2  # it leaves out its own digits
 
 
 def test_a_down_engine_is_tried_last_and_recovers(paths):
@@ -270,3 +318,358 @@ def test_core_error_log_carries_no_url(paths, caplog):
     assert r.status_code == 500
     assert "RuntimeError" in caplog.text and "to_markdown" in caplog.text
     assert "secret1" not in caplog.text
+
+
+TRAFILATURA_TOML = """
+[engines.trafilatura]
+kind = "pypi"
+group = "core"
+package = "trafilatura"
+version = "==2.3.1"
+entry = "frankenweb.engines.trafilatura:MainContent"
+licence = "Apache-2.0"
+cost = "free"
+"""
+
+CHAINS_TOML = """
+schema = 1
+[steps]
+http = "http"
+browser = []
+stealth = []
+vpn = []
+docs = []
+paid = []
+[convert]
+main_content = "trafilatura"
+[chain.default]
+steps = ["http", "browser", "paid"]
+min_chars = 400
+[chain.documents]
+steps = ["docs", "paid"]
+min_chars = 0
+"""
+
+
+def _loadable(paths, make_gen):
+    engines_toml = paths.defaults / "engines.toml"
+    engines_toml.write_text(engines_toml.read_text() + TRAFILATURA_TOML)
+    (paths.defaults / "chains.toml").write_text(CHAINS_TOML)
+    entry = {"run_mode": "inproc", "kind": "pypi", "group": "core"}
+    make_gen(
+        "g1",
+        {
+            "genid": "g1",
+            "groups": {},
+            "engines": {
+                "http": {
+                    **entry,
+                    "resolved": "scrapling==0.5.1",
+                    "entry": "frankenweb.engines.scrapling:HttpEngine",
+                },
+                "trafilatura": {
+                    **entry,
+                    "resolved": "trafilatura==2.3.1",
+                    "entry": "frankenweb.engines.trafilatura:MainContent",
+                },
+            },
+        },
+    )
+
+
+def test_load_wires_roles_chains_and_costs(paths, make_gen, monkeypatch):
+    from frankenweb import chains
+
+    monkeypatch.delenv("FETCH_TIERS", raising=False)
+    _loadable(paths, make_gen)
+    c = core.Core.load(paths, "g1", TokenHolder(), None)
+    assert set(c.slots) == {"http"} and c.slots["http"].cost == "free"
+    assert [f.id for f in c.fetchers] == ["http"] and c.main_content.id == "trafilatura"
+    assert c.chains is not None and c.chains.chains["default"].steps == ("http", "browser", "paid")
+    assert isinstance(c.guard, chains.DenyAll)
+    assert len(c.engines()) == 2
+    # chains.local.toml merges in; a typo there stops the core at boot.
+    (paths.local / "chains.local.toml").write_text("[chain.default]\nmin_chars = 50\n")
+    merged = core.Core.load(paths, "g1", TokenHolder(), None).chains
+    assert merged is not None and merged.chains["default"].min_chars == 50
+    (paths.local / "chains.local.toml").write_text('[steps]\nhttp = "htttp"\n')
+    with pytest.raises(chains.ChainError, match="htttp"):
+        core.Core.load(paths, "g1", TokenHolder(), None)
+    (paths.local / "chains.local.toml").unlink()
+    monkeypatch.setenv("FETCH_SHELL_RATIO", "lots")
+    with pytest.raises(ValueError, match="FETCH_SHELL_RATIO"):
+        core.Core.load(paths, "g1", TokenHolder(), None)
+
+
+def test_paid_engine_never_runs_through_the_core(paths):
+    """A paid engine on the chain is asked of the guard; the stub guard says no."""
+    from frankenweb import chains
+
+    blocked = FakeFetcher("http", EngineReply("blocked", 403, "https://x.test/", "text/html"))
+    paid = FakeFetcher("cloud", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
+    c, rec = _core(paths, blocked)
+    plan = chains.http_only(["http"])
+    c.chains = chains.Chains(
+        steps={**plan.steps, "paid": chains.Step("paid", ("cloud",))},
+        chains={**plan.chains, "default": chains.Chain("default", ("http", "paid"), 400)},
+    )
+    c.slots = {"cloud": chains.Slot(paid, "paid")}
+    r = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch", json={"url": "https://x.test/", "format": "json"}
+    )
+    env = json.loads(r.json()["blocks"][0])
+    rec.close()
+    assert paid.calls == 0 and env["status"] == "blocked" and env["cost"]["class"] == "free"
+    assert env["tiers_tried"][-1].startswith("paid: skipped (paid steps are off")
+    (row,) = stats.recent(paths.stats_db, 10)
+    assert row["status"] == "blocked"
+    assert [t["step"] for t in row["engines_tried"]] == ["http", "paid"]
+    assert row["engines_tried"][1] == {
+        "step": "paid",
+        "engine": "cloud",
+        "outcome": "skipped",
+        "wall_s": 0.0,
+    }
+
+
+def _paid_setup(
+    paths, make_gen, local_engines: str | None, repo_extra: str = "", chains_local: str = ""
+):
+    """The reviewer's P5 setup: a repo-paid engine, moved onto the http step locally.
+
+    repo_extra: more engines.toml tables (a [browsers.brw] entry gets a generation
+    entry too). chains_local: replaces the chains.local.toml [steps] http line."""
+
+    def eng(eid: str, entry: str, pkg: str, ver: str, lic: str, cost: str) -> str:
+        return (
+            f'\n[engines.{eid}]\nkind = "pypi"\ngroup = "core"\npackage = "{pkg}"\n'
+            f'version = "=={ver}"\nentry = "{entry}"\nlicence = "{lic}"\ncost = "{cost}"\n'
+        )
+
+    http_e = "frankenweb.engines.scrapling:HttpEngine"
+    main_e = "frankenweb.engines.trafilatura:MainContent"
+    (paths.defaults / "engines.toml").write_text(
+        'schema = 1\n[defaults]\nupdate = "patch"\n'
+        + eng("cloud", http_e, "scrapling[fetchers]", "0.5.1", "BSD-3-Clause", "paid")
+        + eng("scrapling-http", http_e, "scrapling[fetchers]", "0.5.1", "BSD-3-Clause", "free")
+        + eng("trafilatura", main_e, "trafilatura", "2.3.1", "Apache-2.0", "free")
+        + repo_extra
+    )
+    (paths.defaults / "chains.toml").write_text(
+        CHAINS_TOML.replace('http = "http"', 'http = "scrapling-http"')
+    )
+    if local_engines is not None:
+        (paths.local / "engines.local.toml").write_text(local_engines)
+    (paths.local / "chains.local.toml").write_text(chains_local or '[steps]\nhttp = "cloud"\n')
+    entry = {
+        "run_mode": "inproc",
+        "kind": "pypi",
+        "group": "core",
+        "resolved": "scrapling==0.5.1",
+        "entry": http_e,
+    }
+    make_gen(
+        "g1",
+        {
+            "genid": "g1",
+            "groups": {},
+            "engines": {
+                "cloud": entry,
+                "scrapling-http": entry,
+                "brw": entry,
+                "trafilatura": {**entry, "resolved": "trafilatura==2.3.1", "entry": main_e},
+            },
+        },
+    )
+
+
+def _browser(eid: str, cost: str | None) -> str:
+    """A [browsers] table with an entry point, so the core loads it like an engine."""
+    return (
+        f'\n[browsers.{eid}]\nkind = "pypi"\ngroup = "core"\npackage = "scrapling[fetchers]"\n'
+        'version = "==0.5.1"\nentry = "frankenweb.engines.scrapling:HttpEngine"\n'
+        'licence = "BSD-3-Clause"\n' + (f'cost = "{cost}"\n' if cost else "")
+    )
+
+
+def test_a_local_table_of_another_kind_cannot_shadow_a_paid_engine_r2(paths, make_gen, monkeypatch):
+    """Reviewer P11: a local [browsers.cloud] next to the repo's paid [engines.cloud]."""
+    from frankenweb import config
+
+    monkeypatch.delenv("FETCH_TIERS", raising=False)
+    _paid_setup(paths, make_gen, _browser("cloud", "free"))
+    with pytest.raises(config.ConfigError, match=r"cloud: defined in \[engines\] and \[browsers\]"):
+        core.Core.load(paths, "g1", TokenHolder(), None)
+
+
+def test_a_local_engines_table_cannot_shadow_a_browsers_entry_r2(paths, make_gen, monkeypatch):
+    from frankenweb import config
+
+    monkeypatch.delenv("FETCH_TIERS", raising=False)
+    _paid_setup(
+        paths,
+        make_gen,
+        '[engines.brw]\nkind = "remote"\ncost = "free"\nlicence = "MIT"\n',
+        repo_extra=_browser("brw", "paid"),
+    )
+    with pytest.raises(config.ConfigError, match="brw: defined in"):
+        config.load(paths)
+
+
+@pytest.mark.parametrize(
+    ("repo_cost", "local"),
+    [
+        ("paid", '[browsers.brw]\ncost = "free"\n'),  # its own cost, lowered
+        (None, '[browsers.brw]\ncost = "free"\n'),  # no cost is paid; free is lower
+        (None, '[defaults]\ncost = "metered"\n'),  # lowered through [defaults]
+    ],
+)
+def test_a_browsers_table_cost_cannot_be_lowered_either_r2(
+    paths, make_gen, monkeypatch, repo_cost, local
+):
+    from frankenweb import config
+
+    monkeypatch.delenv("FETCH_TIERS", raising=False)
+    _paid_setup(paths, make_gen, local, repo_extra=_browser("brw", repo_cost))
+    with pytest.raises(config.ConfigError, match="brw: engines.local.toml may not lower cost"):
+        config.load(paths)
+
+
+def test_a_browsers_entry_with_no_cost_gets_a_paid_slot_m12(paths, make_gen, monkeypatch):
+    """M12 (reviewer I2): [browsers] tables need no cost; the core's default keeps
+    such an engine behind the guard."""
+    monkeypatch.delenv("FETCH_TIERS", raising=False)
+    _paid_setup(paths, make_gen, None, repo_extra=_browser("brw", None))
+    c = core.Core.load(paths, "g1", TokenHolder(), None)
+    assert c.slots["brw"].cost == "paid" and c.slots["scrapling-http"].cost == "free"
+
+
+def test_chains_cannot_name_a_browsers_entry_i4(paths, make_gen, monkeypatch):
+    monkeypatch.delenv("FETCH_TIERS", raising=False)
+    _paid_setup(
+        paths,
+        make_gen,
+        None,
+        repo_extra=_browser("brw", "free"),
+        chains_local='[steps]\nhttp = "brw"\n',
+    )
+    with pytest.raises(chains.ChainError, match=r"brw: a \[browsers\] entry, not an engine"):
+        core.Core.load(paths, "g1", TokenHolder(), None)
+
+
+@pytest.mark.parametrize("lower", ["free", "free-remote", "metered"])
+def test_local_engines_file_cannot_lower_a_paid_cost(paths, make_gen, monkeypatch, lower):
+    """F1 (reviewer P5): a local file relabelling a repo-paid engine is refused."""
+    from frankenweb import config
+
+    monkeypatch.delenv("FETCH_TIERS", raising=False)
+    _paid_setup(paths, make_gen, f'[engines.cloud]\ncost = "{lower}"\n')
+    with pytest.raises(config.ConfigError, match="cloud: engines.local.toml may not lower cost"):
+        core.Core.load(paths, "g1", TokenHolder(), None)
+    # The lock is built from the same merged config: it refuses too.
+    with pytest.raises(config.ConfigError, match="may not lower cost"):
+        config.load(paths)
+
+
+def test_local_engines_file_may_raise_a_cost_and_chains_local_alone_is_denied(
+    paths, make_gen, monkeypatch
+):
+    from frankenweb import config
+
+    monkeypatch.delenv("FETCH_TIERS", raising=False)
+    _paid_setup(paths, make_gen, '[engines.scrapling-http]\ncost = "metered"\n')
+    c = core.Core.load(paths, "g1", TokenHolder(), None)
+    assert c.slots["cloud"].cost == "paid" and c.slots["scrapling-http"].cost == "metered"
+    cloud = FakeFetcher("cloud", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
+    c.slots["cloud"].engine = cloud
+    c.fetchers = []
+    res = asyncio.run(c.runner().run("https://x.test/", 5))
+    assert cloud.calls == 0 and res.status == "blocked"
+    assert res.tiers_tried[0].startswith("http: skipped (paid steps are off")
+    # Lowering through [defaults] is caught as well.
+    base = {"defaults": {"cost": "paid"}, "engines": {"x": {"kind": "pypi"}}}
+    merged = {"defaults": {"cost": "free"}, "engines": {"x": {"kind": "pypi"}}}
+    assert config.cost_lowered(base, merged) == [
+        "x: engines.local.toml may not lower cost from 'paid' to 'free'"
+    ]
+    assert config.cost_lowered(base, base) == []
+
+
+def test_a_fetcher_with_no_known_cost_counts_as_paid(paths):
+    """N8: fail closed. A fetcher that did not come through Core.load is guarded."""
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
+    c, rec = _core(paths, ok)
+    c.slots = {}
+    r = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch", json={"url": "https://x.test/", "format": "json"}
+    )
+    rec.close()
+    env = json.loads(r.json()["blocks"][0])
+    assert ok.calls == 0 and env["status"] == "blocked"
+    assert chains.Slot(ok).cost == "paid"
+
+
+def test_stats_row_carries_the_cost_of_a_paid_win(paths):
+    """M31: the row records the cost class and credits of the engine that won."""
+    import tomllib
+
+    base = tomllib.loads((REPO_ROOT / "chains.toml").read_text())
+    base["steps"].update(http=["h"], paid=["p"])
+    blocked = FakeFetcher("h", EngineReply("blocked", 403, "https://x.test/", "text/html"))
+    paid = FakeFetcher(
+        "p", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE, credits=2.5)
+    )
+    c, rec = _core(paths, blocked)
+    c.chains = chains.parse(base)
+    c.slots["p"] = chains.Slot(paid, "paid")
+
+    class Yes:
+        async def allow(self, req):
+            return chains.Decision(True)
+
+        async def spent(self, req, credits):
+            return None
+
+    c.guard = Yes()
+    r = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch", json={"url": "https://x.test/", "format": "json"}
+    )
+    env = json.loads(r.json()["blocks"][0])
+    rec.close()
+    (row,) = stats.recent(paths.stats_db, 10)
+    assert env["cost"]["class"] == "paid" and env["cost"]["credits"] == 2.5
+    assert row["cost_class"] == "paid" and row["credits"] == 2.5 and row["winner"] == "p"
+
+
+def test_core_fetch_passes_the_request_opts_to_the_chain(paths):
+    """Core.fetch threads one RequestOpts to every engine call and to the guard."""
+    from frankenweb.engines import fakes
+    from frankenweb.engines.base import PageWait
+
+    blocked = fakes.FakeFetcher(
+        "h", reply=EngineReply("blocked", 403, "https://x.test/", "text/html")
+    )
+    paid = fakes.FakeFetcher(
+        "p", reply=EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE)
+    )
+    c, rec = _core(paths, blocked)
+    c.chains = chains.http_only(["h"])
+    c.chains.steps["paid"] = chains.Step("paid", ("p",))
+    c.chains.chains["default"] = chains.Chain("default", ("http", "paid"), 0)
+    c.slots["p"] = chains.Slot(paid, "paid")
+    seen: list[chains.GuardRequest] = []
+
+    class Yes:
+        async def allow(self, req):
+            seen.append(req)
+            return chains.Decision(True)
+
+        async def spent(self, req, credits):
+            return None
+
+    c.guard = Yes()
+    opts = chains.RequestOpts(wait=PageWait(ms=100), fresh=True)
+    env, res = asyncio.run(c.fetch("https://x.test/", 5, None, opts))
+    rec.close()
+    assert res.step == "paid" and env["status"] == "ok"
+    assert seen[0].opts is opts and blocked.opts[0].wait == PageWait(ms=100)

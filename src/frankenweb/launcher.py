@@ -72,7 +72,9 @@ class Launcher:
     ):
         self.paths = paths
         # The internal admin API for the settings sidecar: a unix socket path, or
-        # None for none. Only admin_peer_uid (default: our own uid) may connect.
+        # None for none. Only admin_peer_uid may connect. Its default is our own uid,
+        # which the core shares: the core is refused only when a separate uid is given,
+        # as compose does. The default is for development (one uid for launcher and site).
         self.admin = admin
         self.admin_peer_uid = admin_peer_uid
         self.admin_api: AdminAPI | None = None
@@ -349,7 +351,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--admin-peer-uid",
         type=int,
-        help="the one uid allowed to connect to the admin API (default: our own)",
+        help="the one uid allowed to connect to the admin API (default: our own, which"
+        " the core shares; give the settings site's own uid to keep the core out)",
     )
     ap.add_argument(
         "--child",

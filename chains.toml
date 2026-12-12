@@ -1,0 +1,53 @@
+# Fetch chains: which engine plays each step, which steps run in which order.
+# Repo defaults, tuned for the owner's setup. chains.local.toml changes them
+# (merge rules in src/frankenweb/chains.py); the two merge in memory only.
+# The judge that decides between steps is code: src/frankenweb/judge.py.
+schema = 1
+
+# Step names are fixed: http, browser, stealth, vpn, docs, paid. corpus/corpus.toml
+# uses the same names. A step is one engine id, a list of engine ids tried in order,
+# or a table. An empty list means no engine plays the step yet: it is skipped.
+[steps]
+http = "scrapling-http"
+browser = []  # S2.2: crawl4ai or searxncrawl, the corpus decides
+stealth = []  # S2.2: scrapling-stealth
+# Through a VPN exit, only after a step was blocked; skipped while the proxy is unset.
+vpn = { engines = ["scrapling-http"], proxy = "env:FETCH_VPN_PROXY", when = "blocked_seen" }
+docs = []  # S2.3: firecrawl-local
+paid = []  # S2.3: firecrawl-cloud, behind the spending guard
+
+[convert]
+main_content = "trafilatura"  # one main-content step for every HTML result
+
+[chain.default]
+steps = ["http", "browser", "stealth", "vpn", "paid"]
+min_chars = 400
+
+# .pdf and Office URLs, and any reply whose content type or bytes say document.
+[chain.documents]
+steps = ["docs", "paid"]
+min_chars = 0  # a short form is still a real document
+
+# Keep times (plan 8.4). The cache itself is S2.3. A rule applies when every key it
+# sets matches (host patterns, content-type patterns); the first such rule wins.
+[cache]
+default_ttl_s = 86400
+
+[[cache.rule]]
+match = ["www.amazon.co.uk", "*.aliexpress.com"]
+ttl_s = 1800
+
+[[cache.rule]]
+match = ["*.reddit.com"]
+ttl_s = 3600
+
+[[cache.rule]]
+content_types = ["application/pdf", "application/vnd.openxmlformats-officedocument.*"]
+ttl_s = 2592000
+
+[[cache.rule]]
+match = ["docs.python.org"]
+ttl_s = 2592000
+
+# Site rules ([[site]]: match, chain, route, browser, session) come with the
+# routes in S2.2. First match wins; chains.local.toml entries go first.

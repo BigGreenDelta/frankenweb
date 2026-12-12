@@ -1,0 +1,1017 @@
+"""Fetch chains: chains.toml plus chains.local.toml, and the runner that walks them.
+
+Config. The repo file holds the defaults; chains.local.toml changes them in memory
+only. Merge rules:
+
+- [steps]: a step in the local file replaces the whole step (string, list or table).
+- [convert] and [cache]: key by key. Local [[cache.rule]] entries go before the repo's.
+- [chain.<name>]: key by key per chain; a new name adds a chain.
+- [[site]]: local entries go before the repo's; the first match wins, so a local
+  entry for the same pattern overrides the repo one.
+- schema in the local file is ignored. Any other top-level key is an error.
+
+Everything is strict: unknown keys, wrong value types, unknown step names and
+unknown engine ids are errors, as in engines.toml.
+
+Environment knobs keep the meaning they had in the old router:
+
+- FETCH_TIERS: the steps to run and their order (old names local = docs,
+  firecrawl = paid are accepted).
+- FETCH_MIN_CHARS: min_chars of the default chain.
+- FETCH_VPN_PROXY: the proxy of the vpn step (via proxy = "env:FETCH_VPN_PROXY").
+- FETCH_SHELL_RATIO, FETCH_MIN_COVERAGE: judge thresholds (judge.Thresholds).
+
+Runner. Steps run cheapest first. After each, the judge decides: accept, keep as a
+fallback and go on, or stop (404/410, binary). The escalation rules are the old
+router's (his fork, crawler/fetch_chain.py):
+
+- a short but real page does not earn a stealth browser or paid credits;
+- the vpn step runs only after a step was blocked;
+- the paid step runs last whatever order a chain, site rule or FETCH_TIERS gives,
+  only when no free step returned the page, never after a free browser loaded it,
+  and only when the guard allows it (any engine of cost paid or metered, and any
+  engine on the paid step);
+- a document (PDF, Office) switches to the documents chain (B1);
+- a 404 or 410 stops the chain at once.
+
+An engine whose last health check failed is tried after the healthy ones of its
+step, not skipped: one failed probe must not disable it for good.
+"""
+
+import asyncio
+import copy
+import fnmatch
+import html as htmllib
+import json
+import os
+import re
+import time
+import tomllib
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any, Protocol
+from urllib.parse import urljoin, urlsplit
+
+from . import judge
+from .engines.base import (
+    BrowserOpts,
+    BrowserProvider,
+    DocParser,
+    EngineReply,
+    Fetcher,
+    FetchOpts,
+    MainContent,
+    PageWait,
+)
+from .envelope.types import CostClass, Status
+from .paths import Paths
+
+SCHEMA = 1
+STEP_NAMES = ("http", "browser", "stealth", "vpn", "docs", "paid")
+SHAPES: dict[str, judge.StepShape] = {
+    "http": "http",
+    "vpn": "http",
+    "browser": "rendered",
+    "stealth": "rendered",
+    "docs": "document",
+    "paid": "final",
+}
+RENDERED_STEPS = ("browser", "stealth")
+OLD_TIER_NAMES = {"local": "docs", "firecrawl": "paid"}
+WHEN = {"blocked_seen"}
+PAID_COSTS = {"paid", "metered"}
+
+TOP_KEYS = {"schema", "steps", "convert", "chain", "site", "cache"}
+STEP_KEYS = {"engines", "proxy", "when"}
+CONVERT_KEYS = {"main_content", "converter"}
+CHAIN_KEYS = {"steps", "min_chars"}
+SITE_KEYS = {"match", "chain", "route", "browser", "session"}
+CACHE_KEYS = {"default_ttl_s", "rule"}
+CACHE_RULE_KEYS = {"match", "content_types", "ttl_s"}
+
+
+class ChainError(ValueError):
+    pass
+
+
+# ---------------------------------------------------------------- config
+
+
+@dataclass(frozen=True)
+class Step:
+    name: str
+    engines: tuple[str, ...]
+    proxy: str | None = None  # a URL, or "env:NAME" read when the step runs
+    when: str | None = None  # "blocked_seen": only after a step was blocked
+
+
+@dataclass(frozen=True)
+class Chain:
+    name: str
+    steps: tuple[str, ...]
+    min_chars: int
+
+
+@dataclass(frozen=True)
+class Site:
+    match: str  # glob over host + path, e.g. "www.amazon.co.uk/dp/*"
+    chain: tuple[str, ...] | None = None
+    route: str = ""  # S2.2
+    browser: str = ""  # engine id that plays the browser step on this site
+    session: str = ""  # S2.3: site_sessions name
+
+    def matches(self, url: str) -> bool:
+        parts = urlsplit(url)
+        return fnmatch.fnmatchcase(
+            f"{(parts.hostname or '').lower()}{parts.path or '/'}", self.match
+        )
+
+
+@dataclass(frozen=True)
+class CacheRule:
+    ttl_s: int
+    match: tuple[str, ...] = ()  # host globs
+    content_types: tuple[str, ...] = ()  # content-type globs
+
+
+@dataclass(frozen=True)
+class Chains:
+    steps: dict[str, Step]
+    chains: dict[str, Chain]
+    sites: tuple[Site, ...] = ()
+    main_content: str = ""
+    converter: str = ""
+    cache_default_ttl_s: int = 86400
+    cache_rules: tuple[CacheRule, ...] = ()
+    has_local: bool = False
+    order: tuple[str, ...] | None = None  # FETCH_TIERS
+
+    def engine_ids(self) -> set[str]:
+        ids = {e for s in self.steps.values() for e in s.engines}
+        ids |= {s.browser for s in self.sites if s.browser}
+        return ids | ({self.main_content} if self.main_content else set())
+
+    def site_for(self, url: str) -> Site | None:
+        return next((s for s in self.sites if s.matches(url)), None)
+
+    def plan(self, url: str, document: bool = False) -> tuple[Chain, Site | None]:
+        """The chain a URL starts on, and its site rule if one matches."""
+        site = self.site_for(url)
+        if document:
+            base = self.chains["documents"]
+        elif site and site.chain:
+            base = replace(self.chains["default"], name=f"site:{site.match}", steps=site.chain)
+        else:
+            base = self.chains["default"]
+        if self.order is not None:
+            base = replace(base, steps=tuple(s for s in self.order if s in base.steps))
+        return base, site
+
+
+def _load_toml(path: Path) -> dict[str, Any]:
+    try:
+        with path.open("rb") as f:
+            return tomllib.load(f)
+    except tomllib.TOMLDecodeError as exc:
+        raise ChainError(f"{path.name}: {exc}") from None
+
+
+def merge(base: dict[str, Any], local: dict[str, Any]) -> dict[str, Any]:
+    """Apply chains.local.toml to the repo defaults (rules in the module docstring)."""
+    out = copy.deepcopy(base)
+    for top, value in local.items():
+        if top == "schema":
+            continue
+        if top not in TOP_KEYS:
+            raise ChainError(
+                f"unknown top-level key {top!r} in chains.local.toml "
+                f"(allowed: {', '.join(sorted(TOP_KEYS))})"
+            )
+        if top == "site":
+            if not isinstance(value, list):
+                raise ChainError("site must be an array of tables ([[site]])")
+            out["site"] = [*copy.deepcopy(value), *out.get("site", [])]
+            continue
+        if not isinstance(value, dict):
+            raise ChainError(f"[{top}] must be a table")
+        target = out.setdefault(top, {})
+        if not isinstance(target, dict):
+            raise ChainError(f"[{top}] must be a table")
+        if top == "chain":
+            for name, table in value.items():
+                if not isinstance(table, dict):
+                    raise ChainError(f"[chain.{name}] must be a table")
+                target.setdefault(name, {}).update(copy.deepcopy(table))
+        elif top == "cache":
+            rules = value.get("rule")
+            target.update({k: copy.deepcopy(v) for k, v in value.items() if k != "rule"})
+            if rules is not None:
+                if not isinstance(rules, list):
+                    raise ChainError("cache.rule must be an array of tables ([[cache.rule]])")
+                target["rule"] = [*copy.deepcopy(rules), *target.get("rule", [])]
+        else:  # steps, convert: a key replaces the key
+            target.update(copy.deepcopy(value))
+    return out
+
+
+def _str_list(value: Any, where: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        raise ChainError(f"{where} must be a list of non-empty strings")
+    return tuple(value)
+
+
+def _int(value: Any, where: str, minimum: int = 0) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
+        raise ChainError(f"{where} must be an integer of at least {minimum}")
+    return value
+
+
+def _str(value: Any, where: str) -> str:
+    if not isinstance(value, str):
+        raise ChainError(f"{where} must be a string")
+    return value
+
+
+def _unknown(table: dict[str, Any], allowed: set[str], where: str) -> None:
+    extra = sorted(set(table) - allowed)
+    if extra:
+        raise ChainError(
+            f"{where}: unknown key {extra[0]!r} (allowed: {', '.join(sorted(allowed))})"
+        )
+
+
+def _step(name: str, value: Any) -> Step:
+    where = f"steps.{name}"
+    if isinstance(value, str):
+        if not value:
+            raise ChainError(f"{where}: an engine id must not be empty; use [] for no engine")
+        return Step(name, (value,))
+    if isinstance(value, list):
+        return Step(name, _str_list(value, where))
+    if not isinstance(value, dict):
+        raise ChainError(f"{where} must be an engine id, a list of engine ids or a table")
+    _unknown(value, STEP_KEYS, where)
+    if "engines" not in value:
+        raise ChainError(f"{where}: engines is required")
+    proxy = value.get("proxy")
+    if proxy is not None and not (
+        isinstance(proxy, str)
+        and re.fullmatch(r"env:[A-Z][A-Z0-9_]*|(?:https?|socks5h?)://\S+", proxy)
+    ):
+        raise ChainError(f"{where}: proxy must be env:NAME or an http(s) or socks5 URL")
+    when = value.get("when")
+    if when is not None and when not in WHEN:
+        raise ChainError(f"{where}: when must be one of {sorted(WHEN)}")
+    return Step(name, _str_list(value["engines"], f"{where}.engines"), proxy, when)
+
+
+def _steps_ref(value: Any, where: str) -> tuple[str, ...]:
+    steps = _str_list(value, where)
+    for s in steps:
+        if s not in STEP_NAMES:
+            raise ChainError(f"{where}: unknown step {s!r} (steps: {', '.join(STEP_NAMES)})")
+    if len(set(steps)) != len(steps):
+        raise ChainError(f"{where}: a step is named twice")
+    return steps
+
+
+def parse(
+    doc: dict[str, Any],
+    engine_ids: set[str] | None = None,
+    has_local: bool = False,
+    browser_ids: frozenset[str] | set[str] = frozenset(),
+) -> Chains:
+    """Validate a merged chains document. engine_ids: the [engines] ids the config
+    knows. browser_ids: its [browsers] ids, named in the error when a chain uses one
+    (a browser binary is not an engine a step can run)."""
+    _unknown(doc, TOP_KEYS, "chains")
+    if doc.get("schema") != SCHEMA:
+        raise ChainError(f"schema must be {SCHEMA}")
+    raw_steps = doc.get("steps")
+    if not isinstance(raw_steps, dict):
+        raise ChainError("[steps] is required and must be a table")
+    _unknown(raw_steps, set(STEP_NAMES), "steps")
+    missing = [s for s in STEP_NAMES if s not in raw_steps]
+    if missing:
+        raise ChainError(f"[steps] must name every step; missing: {', '.join(missing)}")
+    steps = {name: _step(name, raw_steps[name]) for name in STEP_NAMES}
+
+    convert = doc.get("convert", {})
+    if not isinstance(convert, dict):
+        raise ChainError("[convert] must be a table")
+    _unknown(convert, CONVERT_KEYS, "convert")
+    main_content = _str(convert.get("main_content", ""), "convert.main_content")
+    converter = _str(convert.get("converter", ""), "convert.converter")
+
+    raw_chains = doc.get("chain")
+    if not isinstance(raw_chains, dict):
+        raise ChainError("[chain.default] and [chain.documents] are required")
+    chains: dict[str, Chain] = {}
+    for name, table in raw_chains.items():
+        where = f"chain.{name}"
+        if not isinstance(table, dict):
+            raise ChainError(f"[{where}] must be a table")
+        _unknown(table, CHAIN_KEYS, where)
+        if "steps" not in table or "min_chars" not in table:
+            raise ChainError(f"[{where}] needs steps and min_chars")
+        chains[name] = Chain(
+            name,
+            _steps_ref(table["steps"], f"{where}.steps"),
+            _int(table["min_chars"], f"{where}.min_chars"),
+        )
+    for required in ("default", "documents"):
+        if required not in chains:
+            raise ChainError(f"[chain.{required}] is required")
+
+    raw_sites = doc.get("site", [])
+    if not isinstance(raw_sites, list):
+        raise ChainError("site must be an array of tables ([[site]])")
+    sites = []
+    for i, table in enumerate(raw_sites):
+        where = f"site[{i}]"
+        if not isinstance(table, dict):
+            raise ChainError(f"{where} must be a table")
+        _unknown(table, SITE_KEYS, where)
+        match = table.get("match")
+        if not isinstance(match, str) or not match:
+            raise ChainError(f"{where}: match is required (a glob over host and path)")
+        chain = _steps_ref(table["chain"], f"{where}.chain") if "chain" in table else None
+        sites.append(
+            Site(
+                match,
+                chain,
+                _str(table.get("route", ""), f"{where}.route"),
+                _str(table.get("browser", ""), f"{where}.browser"),
+                _str(table.get("session", ""), f"{where}.session"),
+            )
+        )
+
+    cache = doc.get("cache", {})
+    if not isinstance(cache, dict):
+        raise ChainError("[cache] must be a table")
+    _unknown(cache, CACHE_KEYS, "cache")
+    rules = []
+    raw_rules = cache.get("rule", [])
+    if not isinstance(raw_rules, list):
+        raise ChainError("cache.rule must be an array of tables ([[cache.rule]])")
+    for i, table in enumerate(raw_rules):
+        where = f"cache.rule[{i}]"
+        if not isinstance(table, dict):
+            raise ChainError(f"{where} must be a table")
+        _unknown(table, CACHE_RULE_KEYS, where)
+        if "ttl_s" not in table or not ({"match", "content_types"} & set(table)):
+            raise ChainError(f"{where} needs ttl_s and match or content_types")
+        rules.append(
+            CacheRule(
+                _int(table["ttl_s"], f"{where}.ttl_s"),
+                _str_list(table["match"], f"{where}.match") if "match" in table else (),
+                _str_list(table["content_types"], f"{where}.content_types")
+                if "content_types" in table
+                else (),
+            )
+        )
+
+    out = Chains(
+        steps=steps,
+        chains=chains,
+        sites=tuple(sites),
+        main_content=main_content,
+        converter=converter,
+        cache_default_ttl_s=_int(cache.get("default_ttl_s", 86400), "cache.default_ttl_s"),
+        cache_rules=tuple(rules),
+        has_local=has_local,
+    )
+    if engine_ids is not None:
+        unknown = sorted(out.engine_ids() - engine_ids)
+        if binaries := [i for i in unknown if i in browser_ids]:
+            raise ChainError(
+                f"{', '.join(binaries)}: a [browsers] entry, not an engine; "
+                "chains name [engines] ids only"
+            )
+        if unknown:
+            raise ChainError(f"unknown engine id(s) in chains: {', '.join(unknown)}")
+    return out
+
+
+def apply_env(chains: Chains, env: Mapping[str, str] | None = None) -> Chains:
+    """FETCH_TIERS and FETCH_MIN_CHARS, strict: a bad value is an error."""
+    env = os.environ if env is None else env
+    out = chains
+    tiers = env.get("FETCH_TIERS", "").strip()
+    if tiers:
+        names = [OLD_TIER_NAMES.get(t.strip().lower(), t.strip().lower()) for t in tiers.split(",")]
+        names = [n for n in names if n]
+        if not names:
+            raise ChainError(f"FETCH_TIERS names no step: {tiers!r}")
+        bad = [n for n in names if n not in STEP_NAMES]
+        if bad:
+            raise ChainError(
+                f"FETCH_TIERS: unknown step {bad[0]!r} (steps: {', '.join(STEP_NAMES)})"
+            )
+        out = replace(out, order=tuple(dict.fromkeys(names)))
+    raw = env.get("FETCH_MIN_CHARS", "").strip()
+    if raw:
+        if not raw.isdigit():
+            raise ChainError(f"FETCH_MIN_CHARS must be a whole number, not {raw!r}")
+        default = replace(out.chains["default"], min_chars=int(raw))
+        out = replace(out, chains={**out.chains, "default": default})
+    return out
+
+
+def load(
+    paths: Paths,
+    engine_ids: set[str] | None = None,
+    use_local: bool = True,
+    env: Mapping[str, str] | None = None,
+    browser_ids: frozenset[str] | set[str] = frozenset(),
+) -> Chains:
+    base_file = paths.defaults / "chains.toml"
+    if not base_file.is_file():
+        raise ChainError(f"no chains.toml in {paths.defaults}")
+    doc = _load_toml(base_file)
+    local_file = paths.local / "chains.local.toml"
+    has_local = use_local and local_file.is_file()
+    if has_local:
+        doc = merge(doc, _load_toml(local_file))
+    return apply_env(parse(doc, engine_ids, has_local, browser_ids), env)
+
+
+# ---------------------------------------------------------------- conversion (B2)
+
+# A Markdown link or image target, allowing one level of parentheses (Wikipedia).
+_LINK = re.compile(r"(\]\()((?:[^()\s]|\([^()\s]*\))+)((?:\s+\"[^\"]*\")?\))")
+_BASE_HREF = re.compile(r"<base\s[^>]*href=[\"']([^\"']+)[\"']", re.IGNORECASE)
+_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+
+
+def absolute_links(markdown: str, page_url: str, html: str = "") -> str:
+    """B2: resolve every relative link and #fragment against the page URL.
+
+    A bare "#part" becomes "<page path>#part", "../x.html" is resolved from the page
+    path, not from the host root. <base href> wins when the page sets one.
+    """
+    base = page_url
+    if html and (m := _BASE_HREF.search(html[:20000])):
+        base = urljoin(page_url, m.group(1))
+
+    def fix(m: re.Match[str]) -> str:
+        href = m.group(2)
+        if _SCHEME.match(href) or href.startswith("//"):
+            return m.group(0)
+        return f"{m.group(1)}{urljoin(base, href)}{m.group(3)}"
+
+    return _LINK.sub(fix, markdown)
+
+
+def _is_html(content_type: str) -> bool:
+    ct = content_type.lower()
+    return not ct or "html" in ct
+
+
+def page_title(html: str) -> str:
+    """The page's <title>, unescaped; "" when it has none. The core owns the title:
+    a MainContent engine selects the body only."""
+    m = _TITLE.search(html)
+    return htmllib.unescape(m.group(1)).strip() if m else ""
+
+
+def to_markdown(main: MainContent, html: str, url: str) -> tuple[str, str]:
+    """(title, Markdown) for a page through a main-content engine. Compat until S2.4,
+    outside the MainContent protocol: S2.4 replaces it with select() plus a converter.
+
+    The title is the page's <title>. The Markdown comes from the engine's own one-pass
+    markdown(html, url) when it has one (trafilatura does; it is not part of the
+    protocol). A select-only engine gives its selected HTML as it is (HTML is valid
+    Markdown) until S2.4's converter turns it into Markdown.
+    """
+    one_pass = getattr(main, "markdown", None)
+    md = one_pass(html, url) if callable(one_pass) else main.select(html, url)
+    return page_title(html), md
+
+
+def convert(reply: EngineReply, main: MainContent | None) -> tuple[str, str, str]:
+    """(title, markdown, html the judge should look at) for a text reply.
+
+    HTML goes through the main-content step; JSON, XML, feeds and plain text come
+    back as they are (pretty JSON); Markdown from Markdown-only engines is kept.
+    """
+    if reply.html and _is_html(reply.content_type):
+        if main is None:
+            return "", "", reply.html
+        title, md = to_markdown(main, reply.html, reply.final_url)
+        return title, absolute_links(md, reply.final_url, reply.html), reply.html
+    if reply.markdown and not reply.html:
+        return "", absolute_links(reply.markdown, reply.final_url), ""
+    text = reply.html
+    if not text and reply.raw is not None:
+        text = reply.raw.decode("utf-8", errors="replace")
+    if "json" in reply.content_type.lower():
+        try:
+            text = json.dumps(json.loads(text), indent=1, ensure_ascii=False)
+        except ValueError:
+            pass
+    return "", text, ""
+
+
+# ---------------------------------------------------------------- the guard
+
+
+@dataclass(frozen=True)
+class Decision:
+    allowed: bool
+    reason: str = ""
+
+
+# The caller's answer to a spending question (S2.3: asked of the calling MCP session).
+# In: the question to show; out: the caller's decision.
+type Approver = Callable[[str], Awaitable[Decision]]
+
+
+@dataclass(frozen=True)
+class RequestOpts:
+    """What one caller asks of one request. Core.fetch passes it to Runner.run, which
+    passes it to every engine call (_call) and to the guard (GuardRequest.opts).
+
+    One type for every lane: a lane that needs a new per-request input adds a field
+    here, with a default, instead of a keyword argument on run, fetch and _call. The
+    timeout stays a separate argument. Fields nothing reads yet are typed now, so
+    S2.2 to S2.4 build on one shape.
+    """
+
+    # An explicit wait from the caller (S2.2 routes). Passed into the engines'
+    # FetchOpts and BrowserOpts; skipping http on an explicit wait is S2.2's.
+    wait: PageWait | None = None
+    # The name of a configured site session (S2.3). A name only: never cookies or
+    # tokens, which stay in the session store, in memory.
+    session: str = ""
+    # Bypass the cache (S2.3).
+    fresh: bool = False
+    # OCR scanned documents (S2.3: the docs step and the cache key).
+    ocr: bool = False
+    # Who answers a spending question for this request (S2.3). None: nobody can be
+    # asked, the guard decides alone. Not compared, not in repr.
+    approver: Approver | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class GuardRequest:
+    """One paid or metered call: what the guard is asked about, then told the cost of."""
+
+    url: str
+    step: str
+    engine_id: str
+    cost: str  # the slot's cost class (an engine on the paid step is asked whatever it is)
+    # The credits the call is expected to cost. None: unknown. No engine or config
+    # gives an estimate yet; S2.3 may add one.
+    estimate: float | None = None
+    opts: RequestOpts = field(default_factory=RequestOpts)
+
+
+class Guard(Protocol):
+    """The spending guard (S2.3). Asked before any paid or metered engine runs, and
+    told afterwards what the call cost.
+
+    Every allow() that allows is followed by exactly one spent() for the same request
+    object once the engine call is over, before the page is judged. credits is the
+    reply's credits, or None when the call raised (its cost is unknown). A denied
+    request gets no spent().
+    """
+
+    async def allow(self, req: GuardRequest) -> Decision: ...
+
+    async def spent(self, req: GuardRequest, credits: float | None) -> None: ...
+
+
+class DenyAll:
+    """Until S2.3 lands: no paid or metered engine ever runs."""
+
+    async def allow(self, req: GuardRequest) -> Decision:
+        return Decision(False, "paid steps are off: no spending guard yet")
+
+    async def spent(self, req: GuardRequest, credits: float | None) -> None:
+        return None
+
+
+# ---------------------------------------------------------------- the runner
+
+
+def paid_last(steps: tuple[str, ...] | list[str]) -> list[str]:
+    """The steps in their configured order, except that paid always runs last.
+
+    A chain, a site rule or FETCH_TIERS may name paid anywhere; it still runs only
+    after every free step, so only when no free step returned the page. A chain of
+    paid alone stays valid."""
+    return [s for s in steps if s != "paid"] + [s for s in steps if s == "paid"]
+
+
+@dataclass
+class Slot:
+    """An engine as the chain sees it. Fails closed: with no cost given it counts as
+    paid, so the guard is asked before it runs."""
+
+    engine: Any
+    cost: str = "paid"
+
+
+@dataclass
+class Attempt:
+    step: str
+    engine: str  # "" when no engine ran
+    outcome: judge.Outcome
+    wall_s: float = 0.0
+    reason: str = ""  # built here from counts, codes and type names only: never a URL
+
+    def label(self) -> str:
+        return f"{self.step}: {self.outcome}" + (f" ({self.reason})" if self.reason else "")
+
+    def stats(self) -> dict[str, Any]:
+        return {
+            "step": self.step,
+            "engine": self.engine,
+            "outcome": self.outcome,
+            "wall_s": round(self.wall_s, 3),
+        }
+
+
+@dataclass
+class _Got:
+    step: str
+    slot_id: str
+    reply: EngineReply
+    title: str
+    markdown: str
+
+
+@dataclass
+class ChainResult:
+    status: Status
+    step: str = ""  # the step that decided the result (the winner for the corpus)
+    engine_id: str = ""
+    engine_version: str = ""
+    final_url: str = ""
+    content_type: str = ""
+    title: str = ""
+    markdown: str = ""
+    attempts: list[Attempt] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    credits: float = 0.0
+    cost_class: CostClass = "free"
+
+    @property
+    def tiers_tried(self) -> list[str]:
+        return [a.label() for a in self.attempts]
+
+
+class Runner:
+    def __init__(
+        self,
+        chains: Chains,
+        engines: dict[str, Slot],
+        main: MainContent | None,
+        guard: Guard | None = None,
+        health: dict[str, dict] | None = None,
+        thresholds: judge.Thresholds | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
+        self.chains = chains
+        self.engines = engines
+        self.main = main
+        self.guard = guard or DenyAll()
+        self.health = health if health is not None else {}
+        self.thresholds = thresholds or judge.Thresholds()
+        self.env = os.environ if env is None else env
+
+    def _slots(self, step: Step, site: Site | None) -> tuple[list[str], list[Attempt]]:
+        ids = list(step.engines)
+        if step.name == "browser" and site and site.browser:
+            ids = [site.browser]
+        if not ids:
+            return [], [Attempt(step.name, "", "skipped", reason="no engine plays this step")]
+        loaded = [i for i in ids if i in self.engines]
+        skipped = [
+            Attempt(step.name, i, "skipped", reason="engine not loaded")
+            for i in ids
+            if i not in loaded
+        ]
+        up = [i for i in loaded if self.health.get(i, {}).get("ok") is not False]
+        return up + [i for i in loaded if i not in up], skipped
+
+    def _proxy(self, step: Step) -> str | None:
+        if step.proxy and step.proxy.startswith("env:"):
+            return self.env.get(step.proxy[4:], "").strip() or None
+        return step.proxy
+
+    async def _call(
+        self,
+        step: Step,
+        slot: Slot,
+        url: str,
+        timeout_s: float,
+        proxy: str | None,
+        doc_bytes: EngineReply | None,
+        opts: RequestOpts | None = None,
+    ) -> EngineReply:
+        wait = (opts or RequestOpts()).wait
+        eng = slot.engine
+        if step.name == "docs" and isinstance(eng, DocParser):
+            if doc_bytes is None or doc_bytes.raw is None:  # run() checks before the call
+                raise RuntimeError("the docs step ran without document bytes")
+            return await eng.parse(doc_bytes.raw, doc_bytes.content_type, doc_bytes.final_url)
+        if step.name in RENDERED_STEPS and isinstance(eng, BrowserProvider):
+            browser_opts = BrowserOpts(timeout_s=timeout_s, proxy=proxy, wait=wait)
+            return await eng.run_page(url, browser_opts)
+        if isinstance(eng, Fetcher):
+            want = frozenset({"raw"}) if step.name == "docs" else frozenset({"html"})
+            fetch_opts = FetchOpts(timeout_s=timeout_s, proxy=proxy, wait=wait, want=want)
+            return await eng.fetch(url, fetch_opts)
+        raise TypeError(f"{type(eng).__name__} cannot play the {step.name} step")
+
+    async def _bytes(
+        self,
+        url: str,
+        timeout_s: float,
+        proxy: str | None,
+        attempts: list[Attempt],
+        opts: RequestOpts | None = None,
+    ) -> EngineReply | None:
+        """A document's bytes for a DocParser, through a free fetcher of the http step.
+
+        Recorded as an http attempt, so the stats row lists the call. A paid or metered
+        fetcher is never used for this: the guard is asked only for whole steps. A 404
+        or 410 is returned as it is (status not_found): the caller stops the chain.
+        """
+        wait = (opts or RequestOpts()).wait
+        for eid in self.chains.steps["http"].engines:
+            slot = self.engines.get(eid)
+            if slot is None or slot.cost in PAID_COSTS or not isinstance(slot.engine, Fetcher):
+                continue
+            started = time.monotonic()
+            fetch_opts = FetchOpts(
+                timeout_s=timeout_s, proxy=proxy, wait=wait, want=frozenset({"raw"})
+            )
+            try:
+                reply = await slot.engine.fetch(url, fetch_opts)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the parser step fails, the chain goes on
+                attempts.append(
+                    Attempt("http", eid, "error", time.monotonic() - started, type(exc).__name__)
+                )
+                continue
+            wall = reply.wall_s or (time.monotonic() - started)
+            if reply.status == "not_found" or reply.http_status in judge.FINAL_STATUSES:
+                code = reply.http_status or 404
+                attempts.append(Attempt("http", eid, "not_found", wall, f"HTTP {code}"))
+                return replace(reply, status="not_found")
+            ok = reply.raw is not None and reply.status == "ok"
+            outcome: judge.Outcome = (
+                "document" if ok else "blocked" if reply.status == "blocked" else "error"
+            )
+            reason = "bytes for the docs step" if ok else f"no bytes (HTTP {reply.http_status})"
+            attempts.append(Attempt("http", eid, outcome, wall, reason))
+            if ok:
+                return reply
+        return None
+
+    async def run(
+        self,
+        url: str,
+        timeout_s: float = 15.0,
+        attempts: list[Attempt] | None = None,
+        opts: RequestOpts | None = None,
+    ) -> ChainResult:
+        """Run the chain for one URL. attempts, when given, is filled as steps run, so a
+        caller still has them when the run raises. opts: what the caller asked of this
+        request; it reaches every engine call and the guard."""
+        opts = opts or RequestOpts()
+        doc_kind = judge.document_url(url)
+        chain, site = self.chains.plan(url, document=doc_kind is not None)
+        queue = paid_last(chain.steps)
+        min_chars = chain.min_chars
+        attempts = [] if attempts is None else attempts
+        warnings: list[str] = []
+        best: _Got | None = None
+        partial: tuple[str, _Got] | None = None  # http text that looked incomplete
+        shell: tuple[str, _Got] | None = None  # a browser rendered, content never came
+        doc_bytes: EngineReply | None = None  # a document's bytes, for a DocParser
+        blocked_seen = False
+        challenged = False
+        declined: str | None = None
+        ran: set[str] = set()
+
+        def finish(status: Status, got: _Got | None, step: str = "", **kw: Any) -> ChainResult:
+            kw.setdefault("final_url", url)
+            res = ChainResult(status, attempts=attempts, warnings=warnings, step=step, **kw)
+            if got is not None:
+                slot = self.engines[got.slot_id]
+                res.step = got.step
+                res.engine_id = got.slot_id
+                res.engine_version = getattr(slot.engine, "version", "")
+                res.final_url = got.reply.final_url or url
+                res.content_type = got.reply.content_type
+                res.title, res.markdown = got.title, got.markdown
+                res.credits = got.reply.credits
+                if slot.cost in PAID_COSTS:
+                    res.cost_class = "paid" if slot.cost == "paid" else "metered"
+            return res
+
+        while queue:
+            name = queue.pop(0)
+            ran.add(name)
+            step = self.chains.steps[name]
+            shape = "document" if name == "paid" and doc_kind else SHAPES[name]
+            if name == "http" and judge.hash_route(url):
+                attempts.append(Attempt(name, "", "skipped", reason="a hash route needs a browser"))
+                continue
+            if name == "stealth" and best and not blocked_seen and not partial and not shell:
+                attempts.append(
+                    Attempt(name, "", "skipped", reason="page is short but not blocked")
+                )
+                continue
+            proxy = self._proxy(step)
+            if step.when == "blocked_seen" and not blocked_seen:
+                attempts.append(Attempt(name, "", "skipped", reason="no step was blocked"))
+                continue
+            if name == "vpn" and not proxy:
+                attempts.append(Attempt(name, "", "skipped", reason="no proxy set"))
+                continue
+            if name == "paid" and best is not None and (partial is None or best is not partial[1]):
+                attempts.append(
+                    Attempt(name, "", "skipped", reason="a free step returned the page")
+                )
+                continue
+            if name == "paid" and shell:
+                attempts.append(
+                    Attempt(name, "", "skipped", reason="a free browser loaded the page")
+                )
+                continue
+            ids, skipped = self._slots(step, site)
+            attempts.extend(skipped)
+            for eid in ids:
+                slot = self.engines[eid]
+                # The bytes come first, so the guard is asked only about a call that
+                # will happen (and a 404 document never reaches the guard).
+                if name == "docs" and isinstance(slot.engine, DocParser) and doc_bytes is None:
+                    doc_bytes = await self._bytes(url, timeout_s, proxy, attempts, opts)
+                    if doc_bytes is not None and doc_bytes.status == "not_found":
+                        # A 404 or 410 is an answer: no parser and no paid step (R1).
+                        gone = attempts[-1].engine
+                        return finish(
+                            "error",
+                            None,
+                            step="http",
+                            engine_id=gone,
+                            engine_version=getattr(self.engines[gone].engine, "version", ""),
+                            final_url=doc_bytes.final_url or url,
+                        )
+                    if doc_bytes is None:
+                        attempts.append(Attempt(name, eid, "error", reason="no document bytes"))
+                        continue
+                guarded: GuardRequest | None = None
+                if name == "paid" or slot.cost in PAID_COSTS:
+                    guarded = GuardRequest(url, name, eid, slot.cost, opts=opts)
+                    decision = await self.guard.allow(guarded)
+                    if not decision.allowed:
+                        attempts.append(Attempt(name, eid, "skipped", reason=decision.reason))
+                        declined = decision.reason
+                        continue
+                started = time.monotonic()
+                credits: float | None = None
+                try:
+                    reply = await self._call(step, slot, url, timeout_s, proxy, doc_bytes, opts)
+                    credits = reply.credits
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - one engine's bug is that engine's failure
+                    attempts.append(
+                        Attempt(name, eid, "error", time.monotonic() - started, type(exc).__name__)
+                    )
+                    warnings.append(f"{eid}: {type(exc).__name__}")
+                    blocked_seen = True
+                    continue
+                finally:
+                    # Exactly one spent() per allowed call: None when the call raised.
+                    if guarded is not None:
+                        await self.guard.spent(guarded, credits)
+                wall = reply.wall_s or (time.monotonic() - started)
+                if self.health.get(eid, {}).get("ok") is False and reply.status in (
+                    "ok",
+                    "not_found",
+                ):
+                    self.health[eid] = {"ok": True, "detail": "answered a fetch", "at": time.time()}
+                kind = None if shape == "document" else judge.reply_kind(reply)
+                try:
+                    title, md, html = ("", "", "") if kind else convert(reply, self.main)
+                except Exception as exc:
+                    # A main-content bug is the core's failure, not this engine's: it
+                    # still aborts the call, but the row keeps the step that fetched.
+                    reason = f"main content: {type(exc).__name__}"
+                    attempts.append(Attempt(name, eid, "error", wall, reason))
+                    raise
+                t = replace(self.thresholds, min_chars=min_chars)
+                verdict = judge.judge(reply, md, html, shape, t)
+                got = _Got(name, eid, reply, title, md)
+                attempts.append(Attempt(name, eid, verdict.outcome, wall, verdict.reason))
+                if verdict.kind == "ok":
+                    return finish("ok", got)
+                if verdict.kind == "not_found":
+                    # A real "not found" is an answer, not a bot wall: stop here.
+                    return finish(
+                        "error",
+                        None,
+                        step=name,
+                        engine_id=eid,
+                        engine_version=getattr(slot.engine, "version", ""),
+                        final_url=reply.final_url or url,
+                    )
+                if verdict.kind == "binary":
+                    warnings.append(verdict.reason)
+                    return finish(
+                        "error",
+                        None,
+                        step=name,
+                        engine_id=eid,
+                        engine_version=getattr(slot.engine, "version", ""),
+                        final_url=reply.final_url or url,
+                    )
+                if verdict.kind == "document":
+                    # B1: never read a document as text. The documents chain takes over.
+                    doc_kind = verdict.document
+                    doc_bytes = reply if reply.raw is not None else None
+                    min_chars = self.chains.chains["documents"].min_chars
+                    docs_chain = self.chains.plan(url, document=True)[0].steps
+                    queue = paid_last([s for s in docs_chain if s not in ran])
+                    break
+                if verdict.kind == "shell":
+                    if shape == "http":
+                        if partial is None or len(md) > len(partial[1].markdown):
+                            partial = (verdict.reason, got)
+                        if best is None or len(md) > len(best.markdown):
+                            best = got
+                    elif shell is None or len(md) > len(shell[1].markdown):
+                        shell = (verdict.reason, got)
+                    break
+                if verdict.kind in ("challenge", "failed"):
+                    blocked_seen = True
+                    challenged = challenged or verdict.kind == "challenge"
+                    continue
+                # thin: a short page is a fallback, worth more than a loading skeleton.
+                if md.strip() and (
+                    best is None
+                    or len(md) > len(best.markdown)
+                    or (
+                        partial is not None
+                        and best is partial[1]
+                        and judge.loading_shell(best.markdown)
+                    )
+                ):
+                    best = got
+
+        if best is not None and partial is not None and best is partial[1] and shell is not None:
+            if len(shell[1].markdown) > len(best.markdown):
+                best, partial = None, None
+        if best is None and shell is not None:
+            warnings.append(
+                f"Incomplete page: {shell[0]}; the page did not finish loading in any browser step"
+            )
+            return finish("partial", shell[1])
+        if best is not None:
+            if partial is not None and best is partial[1]:
+                note = f"; paid step not allowed: {declined}" if declined else ""
+                # Name only the rendering steps this chain has engines for (D2).
+                renderers = [
+                    s
+                    for s in chain.steps
+                    if s in RENDERED_STEPS and self._slots(self.chains.steps[s], site)[0]
+                ]
+                why = (
+                    f"{', '.join(renderers)} did not render more"
+                    if renderers
+                    else "this chain has no step that renders pages"
+                )
+                warnings.append(f"Incomplete page: {partial[0]}; {why}{note}")
+                return finish("partial", best)
+            # A short page beats no page, but it is not known to be the whole page.
+            warnings.append("short page: no step returned more than this")
+            return finish("partial", best)
+        if declined:
+            warnings.append(f"paid step not allowed: {declined}")
+        if doc_kind:
+            warnings.append(f"document ({doc_kind}): no document reader read it")
+        return finish("blocked" if challenged or declined else "error", None)
+
+
+def http_only(engine_ids: list[str], min_chars: int = judge.DEFAULT_MIN_CHARS) -> Chains:
+    """A chain with only the http step, played by these engines in order. For tests
+    and for a core started without chains.toml (never the deployed core)."""
+    steps = {name: Step(name, ()) for name in STEP_NAMES}
+    steps["http"] = Step("http", tuple(engine_ids))
+    return Chains(
+        steps=steps,
+        chains={
+            "default": Chain("default", ("http",), min_chars),
+            "documents": Chain("documents", ("docs", "paid"), 0),
+        },
+    )

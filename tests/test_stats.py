@@ -45,3 +45,34 @@ def test_recorder_writes_off_the_request_path(tmp_path):
 def test_tokens_estimate():
     assert stats.tokens_est(350, "markdown") == 100
     assert stats.tokens_est(300, "json") == 100
+
+
+def test_schema_version_and_the_s1_boundary(tmp_path):
+    """N5: a new database is stamped; an S1 database records when rows changed shape."""
+    fresh = stats.connect(tmp_path / "new.sqlite")
+    assert fresh.execute("PRAGMA user_version").fetchone() == (stats.SCHEMA_VERSION,)
+    assert fresh.execute("SELECT v FROM meta WHERE k = 'engines_tried_v2_from'").fetchone() is None
+    fresh.close()
+
+    import sqlite3
+
+    old = tmp_path / "s1.sqlite"
+    conn = sqlite3.connect(old)
+    conn.executescript(stats.SCHEMA)
+    conn.execute(
+        "INSERT INTO calls (ts, tool, engines_tried) VALUES (1.0, 'fetch', ?)",
+        ('[{"engine":"http","outcome":"ok"}]',),
+    )
+    conn.commit()
+    conn.close()
+    before = time.time()
+    conn = stats.connect(old)
+    assert conn.execute("PRAGMA user_version").fetchone() == (2,)
+    (since,) = conn.execute("SELECT v FROM meta WHERE k = 'engines_tried_v2_from'").fetchone()
+    assert float(since) >= before
+    conn.close()
+    conn = stats.connect(old)  # a second open keeps the first boundary
+    assert conn.execute("SELECT v FROM meta WHERE k = 'engines_tried_v2_from'").fetchone() == (
+        since,
+    )
+    conn.close()
