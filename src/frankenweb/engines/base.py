@@ -54,7 +54,7 @@ class ResponseMatch:
     """A network answer a route wants kept, matched on URL substring and content type."""
 
     url_contains: str
-    content_type: str = "json"
+    content_type: str = "json"  # a substring of the answer's content type; "" for any
 
 
 @dataclass(frozen=True)
@@ -83,6 +83,14 @@ class BrowserOpts:
     wait: PageWait | None = None
     cookies: Cookies | None = field(default=None, repr=False)
     capture: tuple[ResponseMatch, ...] = ()
+    # Routes (S2.2). The engine listens for capture before it navigates. After the
+    # page loaded it waits up to capture_ms until every match (capture_any: any
+    # match) has an answer, then runs the action. 0: no wait for captures.
+    capture_ms: int = 0
+    capture_any: bool = False
+    # Resource types the page may not load (Playwright resource types: image, media,
+    # font, stylesheet). The engine aborts those requests.
+    skip_resources: frozenset[str] = frozenset()
 
 
 @dataclass

@@ -1,0 +1,46 @@
+"""Site routes (plan section 9): one module per site, matched by [[site]] rules.
+
+ROUTES maps the route name a [[site]] rule gives to the route's class. The runner
+(chains.Runner) calls a route before the chain for the URLs its site rule matches.
+"""
+
+from .aliexpress import AliExpressRoute
+from .amazon import AmazonRoute
+from .base import (
+    Enricher,
+    Route,
+    RouteContext,
+    RouteResult,
+    Session,
+    SessionError,
+    SessionStore,
+)
+from .reddit import RedditRoute
+from .thingiverse import ThingiverseRoute
+
+ROUTES: dict[str, type[Route]] = {
+    AmazonRoute.name: AmazonRoute,
+    AliExpressRoute.name: AliExpressRoute,
+    ThingiverseRoute.name: ThingiverseRoute,
+    RedditRoute.name: RedditRoute,
+}
+NAMES = frozenset(ROUTES)
+
+
+def load() -> dict[str, Route]:
+    """One instance of every route, by name."""
+    return {name: cls() for name, cls in ROUTES.items()}
+
+
+__all__ = [
+    "NAMES",
+    "ROUTES",
+    "Enricher",
+    "Route",
+    "RouteContext",
+    "RouteResult",
+    "Session",
+    "SessionError",
+    "SessionStore",
+    "load",
+]

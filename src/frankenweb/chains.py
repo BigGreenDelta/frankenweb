@@ -36,6 +36,13 @@ router's (his fork, crawler/fetch_chain.py):
 
 An engine whose last health check failed is tried after the healthy ones of its
 step, not skipped: one failed probe must not disable it for good.
+
+Site routes (S2.2, frankenweb.routes): a [[site]] rule with a route runs that route
+before the chain. Its page is the answer when it works; otherwise the chain runs as
+usual (a route only adds content), skipping the steps the route already ran in
+effect. A route may also stop the chain (an AliExpress slider). A route that
+enriches (Amazon) adds its blocks to the page another step returned. Routes get
+free engines only.
 """
 
 import asyncio
@@ -50,7 +57,7 @@ import tomllib
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urljoin, urlsplit
 
 from . import judge
@@ -64,8 +71,11 @@ from .engines.base import (
     MainContent,
     PageWait,
 )
-from .envelope.types import CostClass, Status
+from .envelope.types import Block, CostClass, Status
 from .paths import Paths
+
+if TYPE_CHECKING:
+    from .routes.base import Route, RouteContext, RouteResult, SessionStore
 
 SCHEMA = 1
 STEP_NAMES = ("http", "browser", "stealth", "vpn", "docs", "paid")
@@ -372,6 +382,7 @@ def parse(
             )
         )
 
+    _check_routes(sites)
     out = Chains(
         steps=steps,
         chains=chains,
@@ -392,6 +403,24 @@ def parse(
         if unknown:
             raise ChainError(f"unknown engine id(s) in chains: {', '.join(unknown)}")
     return out
+
+
+def _check_routes(sites: list[Site]) -> None:
+    """Strict: a route name must exist, and a route that needs a browser must have
+    one named on its site rule."""
+    from .routes import ROUTES
+
+    for i, site in enumerate(sites):
+        if not site.route:
+            continue
+        cls = ROUTES.get(site.route)
+        if cls is None:
+            known = ", ".join(sorted(ROUTES))
+            raise ChainError(f"site[{i}].route: unknown route {site.route!r} (known: {known})")
+        if "browser" in getattr(cls, "needs", frozenset()) and not site.browser:
+            raise ChainError(
+                f"site[{i}]: route {site.route} needs a browser engine (browser = ...)"
+            )
 
 
 def apply_env(chains: Chains, env: Mapping[str, str] | None = None) -> Chains:
@@ -658,6 +687,10 @@ class ChainResult:
     warnings: list[str] = field(default_factory=list)
     credits: float = 0.0
     cost_class: CostClass = "free"
+    blocks: list[Block] = field(default_factory=list)  # typed blocks a site route gave
+    html: str = field(default="", repr=False)  # the winner's page HTML (route enrichment)
+    no_cache: bool = False  # a route asked that this result is not cached (S2.3)
+    cache_variant: str = ""  # a route's cache key word, e.g. "session" (S2.3)
 
     @property
     def tiers_tried(self) -> list[str]:
@@ -674,7 +707,11 @@ class Runner:
         health: dict[str, dict] | None = None,
         thresholds: judge.Thresholds | None = None,
         env: Mapping[str, str] | None = None,
+        routes: Mapping[str, Route] | None = None,
+        sessions: SessionStore | None = None,
     ) -> None:
+        self.routes = dict(routes or {})
+        self.sessions = sessions
         self.chains = chains
         self.engines = engines
         self.main = main
@@ -786,17 +823,189 @@ class Runner:
         caller still has them when the run raises. opts: what the caller asked of this
         request; it reaches every engine call and the guard."""
         opts = opts or RequestOpts()
+        attempts = [] if attempts is None else attempts
+        site = None if judge.document_url(url) else self.chains.site_for(url)
+        route = self.routes.get(site.route) if site and site.route else None
+        if site is None or not site.route:
+            return await self._chain(url, timeout_s, attempts, opts)
+        if route is None:
+            attempts.append(
+                Attempt(f"route:{site.route}", "", "skipped", reason="route not loaded")
+            )
+            return await self._chain(url, timeout_s, attempts, opts)
+        ctx = self._route_context(route, site, url, timeout_s, opts)
+        done = await self._run_route(route, ctx, url, attempts) if ctx else None
+        if ctx is None:
+            attempts.append(
+                Attempt(f"route:{route.name}", "", "skipped", reason="no free engine for the route")
+            )
+        if done is not None and done.status == "ok":
+            return self._route_result(route, done, url, attempts)
+        if done is not None and done.status == "final":
+            return self._route_result(route, done, url, attempts)
+        res = await self._chain(
+            url,
+            timeout_s,
+            attempts,
+            opts,
+            skip=done.tried if done else frozenset(),
+            blocked=done is not None and done.status == "blocked",
+        )
+        if done is not None:
+            res.warnings[:0] = done.warnings
+            res.no_cache = res.no_cache or done.no_cache
+        from .routes.base import Enricher
+
+        if ctx is not None and isinstance(route, Enricher) and res.html and res.status != "error":
+            extra = await route.enrich(ctx, res.html, res.final_url)
+            if extra is not None:
+                res.markdown = extra.markdown + ("\n" + res.markdown if res.markdown else "")
+                res.blocks.extend(extra.blocks)
+                res.warnings.extend(extra.warnings)
+        return res
+
+    # ---------------------------------------------------------------- site routes
+
+    def _free(self, eid: str) -> Any:
+        slot = self.engines.get(eid)
+        if slot is None or slot.cost in PAID_COSTS:
+            return None
+        return slot.engine
+
+    def _route_context(
+        self, route: Route, site: Site, url: str, timeout_s: float, opts: RequestOpts
+    ) -> RouteContext | None:
+        """The free engines a route may use, or None when one it needs is missing."""
+        from .routes.base import RouteContext
+
+        fetcher_id = next(
+            (e for e in self.chains.steps["http"].engines if isinstance(self._free(e), Fetcher)), ""
+        )
+        browser_id = (
+            site.browser
+            if site.browser and isinstance(self._free(site.browser), BrowserProvider)
+            else ""
+        )
+        ocr_id = next(
+            (
+                eid
+                for eid in sorted(self.engines)
+                if isinstance(self._free(eid), DocParser)
+                and "ocr" in getattr(self.engines[eid].engine, "caps", ())
+            ),
+            "",
+        )
+        if ("fetcher" in route.needs and not fetcher_id) or (
+            "browser" in route.needs and not browser_id
+        ):
+            return None
+        main = self.main
+
+        def to_md(html: str, page_url: str) -> tuple[str, str]:
+            if main is None:
+                return page_title(html), ""
+            title, md = to_markdown(main, html, page_url)
+            return title, absolute_links(md, page_url, html)
+
+        return RouteContext(
+            url=route.target(url) or url,
+            timeout_s=timeout_s,
+            opts=opts,
+            fetcher=self._free(fetcher_id) if fetcher_id else None,
+            fetcher_id=fetcher_id,
+            browser=self._free(browser_id) if browser_id else None,
+            browser_id=browser_id,
+            ocr=self._free(ocr_id) if ocr_id else None,
+            ocr_id=ocr_id,
+            sessions=self.sessions,
+            session=opts.session or site.session,
+            convert=to_md,
+        )
+
+    async def _run_route(
+        self, route: Route, ctx: RouteContext, url: str, attempts: list[Attempt]
+    ) -> RouteResult | None:
+        """The route's result, recorded as one attempt; None when it raised."""
+        step = f"route:{route.name}"
+        if route.target(url) is None:
+            attempts.append(
+                Attempt(step, "", "skipped", reason="the route does not read this page")
+            )
+            return None
+        started = time.monotonic()
+        try:
+            done = await route.run(ctx)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a route's bug: the chain still runs
+            attempts.append(
+                Attempt(
+                    step,
+                    ctx.browser_id or ctx.fetcher_id,
+                    "error",
+                    time.monotonic() - started,
+                    type(exc).__name__,
+                )
+            )
+            return None
+        outcome: judge.Outcome = {
+            "ok": "ok",
+            "failed": "error",
+            "blocked": "blocked",
+            "final": "blocked" if done.block else "error",
+        }[done.status]
+        attempts.append(
+            Attempt(step, done.engine_id, outcome, time.monotonic() - started, done.reason)
+        )
+        return done
+
+    def _route_result(
+        self, route: Route, done: RouteResult, url: str, attempts: list[Attempt]
+    ) -> ChainResult:
+        slot = self.engines.get(done.engine_id)
+        ok = done.status == "ok"
+        warnings = list(done.warnings)
+        if not ok and done.reason:
+            warnings.append(f"{route.name}: {done.reason}")
+        return ChainResult(
+            "ok" if ok else "blocked" if done.block else "error",
+            step=f"route:{route.name}",
+            engine_id=done.engine_id,
+            engine_version=getattr(slot.engine, "version", "") if slot else "",
+            final_url=done.final_url or url,
+            content_type=done.content_type if ok else "",
+            title=done.title,
+            markdown=absolute_links(done.markdown, done.final_url or url) if ok else "",
+            attempts=attempts,
+            warnings=warnings,
+            blocks=list(done.blocks) if ok else [],
+            no_cache=done.no_cache,
+            cache_variant=done.cache_variant,
+        )
+
+    # ---------------------------------------------------------------- the chain
+
+    async def _chain(
+        self,
+        url: str,
+        timeout_s: float,
+        attempts: list[Attempt],
+        opts: RequestOpts,
+        skip: frozenset[str] = frozenset(),
+        blocked: bool = False,
+    ) -> ChainResult:
+        """The chain itself. skip: steps a route already ran in effect. blocked: a
+        route was turned away (the vpn step may run)."""
         doc_kind = judge.document_url(url)
         chain, site = self.chains.plan(url, document=doc_kind is not None)
         queue = paid_last(chain.steps)
         min_chars = chain.min_chars
-        attempts = [] if attempts is None else attempts
         warnings: list[str] = []
         best: _Got | None = None
         partial: tuple[str, _Got] | None = None  # http text that looked incomplete
         shell: tuple[str, _Got] | None = None  # a browser rendered, content never came
         doc_bytes: EngineReply | None = None  # a document's bytes, for a DocParser
-        blocked_seen = False
+        blocked_seen = blocked
         challenged = False
         declined: str | None = None
         ran: set[str] = set()
@@ -812,6 +1021,7 @@ class Runner:
                 res.final_url = got.reply.final_url or url
                 res.content_type = got.reply.content_type
                 res.title, res.markdown = got.title, got.markdown
+                res.html = got.reply.html
                 res.credits = got.reply.credits
                 if slot.cost in PAID_COSTS:
                     res.cost_class = "paid" if slot.cost == "paid" else "metered"
@@ -821,6 +1031,9 @@ class Runner:
             name = queue.pop(0)
             ran.add(name)
             step = self.chains.steps[name]
+            if name in skip:
+                attempts.append(Attempt(name, "", "skipped", reason="the site route asked already"))
+                continue
             shape = "document" if name == "paid" and doc_kind else SHAPES[name]
             if name == "http" and judge.hash_route(url):
                 attempts.append(Attempt(name, "", "skipped", reason="a hash route needs a browser"))
