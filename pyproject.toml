@@ -5,7 +5,7 @@ description = "Own web reading router for agents: a small core that borrows pinn
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.12,<3.13"
+requires-python = ">=3.14"
 dependencies = []
 
 [dependency-groups]
@@ -29,7 +29,7 @@ exclude-newer = "2026-12-12T00:00:00Z"
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py314"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S"]
@@ -39,7 +39,7 @@ ignore = ["S603", "S607", "S404", "S101"]
 "tests/*" = ["S"]
 
 [tool.ty.environment]
-python-version = "3.12"
+python-version = "3.14"
 
 [tool.ty.src]
 include = ["src", "tests", "scripts"]

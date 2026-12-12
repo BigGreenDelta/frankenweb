@@ -8,8 +8,6 @@ and compared, which also catches names inside identifiers and paths.
     git log -p origin/main..HEAD | uv run python scripts/check_private_names.py -
 """
 
-from __future__ import annotations
-
 import hashlib
 import subprocess
 import sys
@@ -51,7 +49,7 @@ def main(argv: list[str]) -> int:
         for f in files:
             try:
                 sources.append((str(f), f.read_text(errors="replace")))
-            except (IsADirectoryError, FileNotFoundError):
+            except IsADirectoryError, FileNotFoundError:
                 continue
     for name, text in sources:
         for line, col in hits(name.lower() + "\n" + text):
