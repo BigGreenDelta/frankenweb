@@ -64,4 +64,5 @@ caps = ["search", "js_render"]
 cost = "free"
 update = "minor"
 run = { mode = "worker" }
-env_allow = ["PATH", "HOME", "TMPDIR", "LANG", "SEARXNG_URL", "PLAYWRIGHT_BROWSERS_PATH"]
+# HOME is not passed: the worker gets a private one (frankenweb.workers.client).
+env_allow = ["PATH", "TMPDIR", "LANG", "SEARXNG_URL", "PLAYWRIGHT_BROWSERS_PATH"]
