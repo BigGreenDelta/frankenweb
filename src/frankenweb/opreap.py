@@ -10,20 +10,63 @@ parent dies (PDEATHSIG), it kills every process still under it and exits.
 The caller starts it in a new session, so a signal to the caller's process
 group does not reach it before it can reap.
 
-    python -I -m frankenweb.opreap <parent-pid> <timeout-seconds> op <args...>
+The token arrives as one frame on stdin (see secrets.frame), read only after
+this process is non-dumpable, and goes only into the command's environment.
+It is never in this process's own environment: exec resets the dumpable flag,
+so a token passed in the environment would be readable by any process of the
+same uid (a browser, in the container) until the interpreter had started.
+
+In the container (root, no CAP_SYS_PTRACE) op runs as its own user, fwop
+(FW_OP_USER): uid, gid and groups all switch before the exec, with HOME and
+TMPDIR in fwop's private home. The browsers run as fw with no capabilities
+(frankenweb.kinds.browsers) and cannot read another uid's /proc/<pid>/environ,
+so they do not see the token during a call. A root process can: with CAP_SETUID
+it can become fwop. So no process but the launcher, the core and this wrapper
+may run as root (see the S2 merge condition in frankenweb.secrets). As root, an
+op user that is missing, root, our own uid, or shares the browser user's uid,
+group or home is an error: op never runs then. Not as root (a plain `uv run`),
+op runs under the caller's uid; secrets.op_separation() reports that, and
+browsers stay off there.
+
+    python -I -m frankenweb.opreap <parent-pid> <timeout-seconds> op <args...>  < frame
 """
 
 import os
+import pwd
 import signal
 import subprocess
 import sys
 from pathlib import Path
 
 from . import hardening
+from .secrets import (
+    DEFAULT_OP_USER,
+    OP_USER_ENV,
+    TOKEN_ENV,
+    op_user_problem,
+    read_frame,
+    wipe,
+)
 
 PR_SET_CHILD_SUBREAPER = 36
 PR_SET_PDEATHSIG = 1
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+def op_user() -> pwd.struct_passwd | None:
+    """The user op runs as: None when we are not root (no switch is possible)."""
+    if os.geteuid() != 0:
+        return None
+    name = os.environ.get(OP_USER_ENV) or DEFAULT_OP_USER
+    user = pwd.getpwnam(name)  # KeyError when missing: the caller refuses to run op
+    problem = op_user_problem(user)
+    if problem is not None:
+        raise KeyError(problem)
+    return user
+
+
+def user_name(user: pwd.struct_passwd | None) -> str:
+    return user.pw_name if user is not None else "the caller"
 
 
 def children(pid: int) -> list[int]:
@@ -38,6 +81,20 @@ def children(pid: int) -> list[int]:
         if int(fields[1]) == pid:
             found.append(int(stat.parent.name))
     return found
+
+
+def child_setup(
+    user: pwd.struct_passwd | None, env: dict[str, str], token: bytearray
+) -> tuple[dict[str, str], dict]:
+    """op's environment and the Popen arguments that switch it to its user."""
+    switch: dict = {}
+    if user is not None:
+        env["HOME"] = user.pw_dir
+        env["TMPDIR"] = os.path.join(user.pw_dir, "tmp")  # not /tmp: no one can squat it
+        env["USER"] = env["LOGNAME"] = user.pw_name
+        switch = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []}
+    env[TOKEN_ENV] = token.decode()
+    return env, switch
 
 
 def reap_all() -> int:
@@ -85,10 +142,33 @@ def main(argv: list[str]) -> int:
     libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0)
     if os.getppid() != parent:  # the caller died before PDEATHSIG was armed
         return 125
+    try:
+        got = read_frame(sys.stdin.fileno())
+    except OSError, ValueError:
+        got = None
+    if not got:
+        print("opreap: no token frame on stdin", file=sys.stderr)
+        return 125
+    token = bytearray(got)
+    del got
+    try:
+        user = op_user()
+    except KeyError as exc:
+        wipe(token)
+        print(f"opreap: no user to run op as ({exc}); refusing to run it as root", file=sys.stderr)
+        return 125
     code = 125
     try:
         if not stopped:
-            proc = subprocess.Popen(cmd)
+            env, switch = child_setup(user, dict(os.environ), token)
+            wipe(token)
+            try:
+                proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, **switch)
+            except OSError as exc:  # no CAP_SETUID, or no op binary
+                print(f"opreap: cannot start {cmd[0]} as {user_name(user)}: {exc}", file=sys.stderr)
+                return 126
+            finally:
+                del env
             if stopped:  # a signal landed between the check and the assignment
                 proc.kill()
             try:

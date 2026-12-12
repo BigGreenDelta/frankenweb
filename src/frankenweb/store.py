@@ -4,6 +4,8 @@
     <store>/mise/ uv-cache/ python/             native tools' own data
     <store>/tmp/                                uv's temporary files during a sync
     <store>/cas/sha256/ab/abcd...               raw artifacts (the core wheel)
+    <store>/browsers/<key>/                     Playwright and Patchright revisions
+                                                (PLAYWRIGHT_BROWSERS_PATH; kinds/browsers)
     <store>/gen/<genid>/                        lock copy + resolved.json
     <store>/current, <store>/previous           one genid each, replaced atomically
 
@@ -34,8 +36,8 @@ from pathlib import Path
 from typing import Any
 
 from . import lock as lock_mod
-from .config import Config
-from .kinds import github_release, pypi
+from .config import BROWSER_PACKAGES, Config
+from .kinds import browsers, github_release, pypi
 from .paths import Paths
 from .util import atomic_write, sha256_bytes, sha256_file, tree_sha256
 
@@ -66,6 +68,47 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def plain_dir(p: Path) -> bool:
+    """A real directory, not a symlink to one. Nothing under the store is walked
+    through a link: sync, gc and clean-up would write or delete in its target."""
+    return not p.is_symlink() and p.is_dir()
+
+
+# Directories the store writes into or deletes from. <store>/tmp is handled by
+# pypi.store_tmp (a link there is removed and the directory made again).
+STORE_DIRS = (
+    "gen",
+    "engines",
+    "browsers",
+    "python",
+    "mise",
+    "mise-cache",
+    "mise-state",
+    "uv-cache",
+    "cas",
+    "build",
+)
+
+
+def check_dirs(paths: Paths) -> None:
+    """Refuse a store whose working directories are links (or files).
+
+    sync and gc write into and delete from these directories. Through a link they
+    would act on its target: another disk, or a shared Playwright cache whose
+    browsers gc would delete. To keep the store elsewhere, point FW_STORE (or the
+    volume) at it; the store root itself may be a link."""
+    dirs = [paths.store / name for name in STORE_DIRS]
+    if plain_dir(paths.engines_dir):
+        dirs += list(paths.engines_dir.glob("group-*"))
+    for d in dirs:
+        if d.is_symlink() or (d.exists() and not d.is_dir()):
+            kind = "a symlink" if d.is_symlink() else "not a directory"
+            raise StoreError(
+                f"{d} is {kind}; the store never follows links under it. Move it out of "
+                "the way, or point FW_STORE at the other disk instead"
+            )
+
+
 def clean_stale_tmp(paths: Paths) -> list[str]:
     """Remove .<name>.tmp-<pid> and .<name>.old-<pid> directories left by a sync that died."""
     removed = []
@@ -80,12 +123,12 @@ def clean_stale_tmp(paths: Paths) -> list[str]:
             else:
                 d.unlink(missing_ok=True)
             removed.append(str(d.relative_to(paths.store)))
-    roots = [paths.gen_dir]
-    if paths.engines_dir.is_dir():
+    roots = [paths.gen_dir, paths.store / "browsers"]
+    if plain_dir(paths.engines_dir):
         roots += list(paths.engines_dir.glob("group-*"))
     for root in roots:
-        if not root.is_dir():
-            continue
+        if not plain_dir(root):
+            continue  # a link is never walked: its target is not ours to clean
         for d in [*root.glob(".*.tmp-*"), *root.glob(".*.old-*")]:
             pid = d.name.rsplit("-", 1)[-1]
             if pid.isdigit() and not _pid_alive(int(pid)):
@@ -230,6 +273,7 @@ def sync(paths: Paths, activate: str = "if-none") -> SyncResult:
 
 
 def _sync(paths: Paths, activate: str) -> SyncResult:
+    check_dirs(paths)
     clean_stale_tmp(paths)
     cfg, lk = lock_mod.choose(paths)
     wheel = core_wheel(paths)
@@ -296,10 +340,32 @@ def _check_native_locks(paths: Paths, cfg: Config, lk: lock_mod.Lock) -> None:
         if group not in lk.data.get("groups", {}):
             raise StoreError(f"group {group} is not in {lk.path.name}")
         _group_project(paths, lk, group)
+    _check_browser_locks(paths, lk, [s for s in enabled if s.kind in BROWSER_PACKAGES])
     if any(s.kind == "github-release" for s in enabled):
         mdir = _mise_dir(paths, lk)
         if sha256_file(mdir / "mise.lock") != lk.data["groups"]["mise"]["mise_lock_sha256"]:
             raise StoreError("mise.lock does not match the lock's hash; relock")
+
+
+def _check_browser_locks(paths: Paths, lk: lock_mod.Lock, specs: list) -> None:
+    """Every enabled browser is locked, for the follows version the core uv.lock pins
+    and for the install arguments the config names."""
+    if not specs:
+        return
+    versions = pypi.locked_versions(_group_project(paths, lk, "core") / "uv.lock")
+    locked = lk.data.get("browsers", {})
+    for s in specs:
+        e = locked.get(s.id)
+        if not e or not e.get("revisions"):
+            raise StoreError(f"{s.id} is enabled but not in {lk.path.name}; relock")
+        pkg = BROWSER_PACKAGES[s.kind]
+        if e.get("follows") != f"{pkg}=={versions.get(pkg)}":
+            raise StoreError(
+                f"{s.id}: the lock follows {e.get('follows')}, uv.lock has"
+                f" {pkg}=={versions.get(pkg)}; relock"
+            )
+        if e.get("install") != list(s.table["install"]) or e.get("kind") != s.kind:
+            raise StoreError(f"{s.id}: the lock was made for other install arguments; relock")
 
 
 def _mise_dir(paths: Paths, lk: lock_mod.Lock) -> Path:
@@ -330,8 +396,24 @@ def _build(paths: Paths, cfg: Config, lk: lock_mod.Lock, wheel: Path, genid: str
             paths.store, group, project, wheel if group == "core" else None
         )
         doc["groups"][group] = {"venv": str(venv), "tree_sha256": tree}
+    browser_specs = [s for s in enabled if s.kind in BROWSER_PACKAGES]
+    if browser_specs:
+        entries = {s.id: lk.data["browsers"][s.id] for s in browser_specs}
+        core_python = Path(doc["groups"]["core"]["venv"]) / "bin" / "python"
+        registry, key = browsers.sync(
+            paths.store, browser_specs, entries, core_python, pypi.store_tmp(paths.store)
+        )
+        doc["browsers"] = {
+            "path": str(registry),
+            "key": key,
+            "revisions": browsers.wanted(entries),
+            "entries": {
+                eid: {"kind": e["kind"], "follows": e["follows"], "install": e["install"]}
+                for eid, e in entries.items()
+            },
+        }
     mise_dir = _mise_dir(paths, lk)
-    for s in enabled:
+    for s in [s for s in enabled if s.kind not in BROWSER_PACKAGES]:
         locked = lk.data["engines"].get(s.id)
         if locked is None:
             raise StoreError(f"{s.id} is enabled but not in {lk.path.name}")
@@ -341,6 +423,7 @@ def _build(paths: Paths, cfg: Config, lk: lock_mod.Lock, wheel: Path, genid: str
             "update": s.update,
             "run_mode": s.run_mode,
             "entry": s.table.get("entry", ""),
+            "cost": s.get("cost", ""),
         }
         if s.kind == "pypi":
             entry["group"] = s.group
@@ -363,6 +446,10 @@ def verify(paths: Paths, genid: str | None = None) -> list[str]:
     except (OSError, ValueError) as exc:
         return [f"resolved.json unreadable: {type(exc).__name__}"]
     problems = []
+    try:
+        check_dirs(paths)  # a tree reached through a link is not the store's
+    except StoreError as exc:
+        problems.append(str(exc))
     py = doc.get("python")
     if py is None:
         problems.append("no pinned interpreter recorded (built by an older fw); sync again")
@@ -387,11 +474,22 @@ def verify(paths: Paths, genid: str | None = None) -> list[str]:
                 problems.append(f"{eid}: {p} is missing")
             elif tree_sha256(p) != e["tree_sha256"]:
                 problems.append(f"{eid}: install changed since sync")
+    if "browsers" in doc:
+        b = doc["browsers"]
+        problems += browsers.verify_registry(Path(b["path"]), b["revisions"])
     wheel = doc["core_wheel"]
     cas = paths.store / "cas" / "sha256" / wheel["sha256"][:2] / wheel["sha256"] / wheel["name"]
     if not cas.is_file() or sha256_file(cas) != wheel["sha256"]:
         problems.append("core wheel missing or changed in the store")
     return problems
+
+
+def _remove(p: Path) -> None:
+    """Delete a store entry; a link goes, its target stays."""
+    if plain_dir(p):
+        shutil.rmtree(p)  # rmtree never follows links inside the tree
+    else:
+        p.unlink(missing_ok=True)
 
 
 def gc(paths: Paths, keep: int = 5) -> list[str]:
@@ -403,10 +501,16 @@ def gc(paths: Paths, keep: int = 5) -> list[str]:
 
 
 def _gc(paths: Paths, keep: int) -> list[str]:
+    check_dirs(paths)
     dropped = clean_stale_tmp(paths)
-    if paths.engines_dir.is_dir():
-        for bad in paths.engines_dir.glob("group-*/.bad-*"):
-            shutil.rmtree(bad, ignore_errors=True)
+    groups = (
+        [g for g in paths.engines_dir.glob("group-*") if plain_dir(g)]
+        if plain_dir(paths.engines_dir)
+        else []
+    )
+    for gdir in groups:
+        for bad in gdir.glob(".bad-*"):
+            _remove(bad)
             dropped.append(str(bad.relative_to(paths.store)))
     gens = generations(paths)
     pinned = {read_pointer(paths, "current"), read_pointer(paths, "previous")}
@@ -416,14 +520,30 @@ def _gc(paths: Paths, keep: int) -> list[str]:
         if g.name not in keep_set:
             shutil.rmtree(g)
             dropped.append(g.name)
-    referenced: set[str] = set()
+    # Kept entries are matched by name, never by path: the store may be reached
+    # through another spelling (a link, a relative path) than the one in resolved.json.
+    referenced: set[tuple[str, str]] = set()
+    registries: set[str] = set()
     for g in generations(paths):
         doc = json.loads((g / "resolved.json").read_text())
-        referenced |= {str(Path(i["venv"])) for i in doc["groups"].values()}
-    groups_root = paths.engines_dir
-    if groups_root.is_dir():
-        for gdir in groups_root.glob("group-*/*"):
-            if gdir.is_dir() and not gdir.name.startswith(".") and str(gdir) not in referenced:
-                shutil.rmtree(gdir)
-                dropped.append(str(gdir.relative_to(paths.store)))
+        referenced |= {
+            (Path(i["venv"]).parent.name, Path(i["venv"]).name) for i in doc["groups"].values()
+        }
+        if doc.get("browsers"):
+            registries.add(doc["browsers"]["key"])
+    broot = paths.store / "browsers"
+    if plain_dir(broot):
+        for reg in broot.iterdir():
+            if reg.name.startswith(".bad-") or (
+                not reg.name.startswith(".") and reg.name not in registries
+            ):
+                _remove(reg)
+                dropped.append(str(reg.relative_to(paths.store)))
+    for gdir in groups:
+        for venv in gdir.iterdir():
+            if venv.name.startswith(".") or not (plain_dir(venv) or venv.is_symlink()):
+                continue
+            if (gdir.name, venv.name) not in referenced:
+                _remove(venv)
+                dropped.append(str(venv.relative_to(paths.store)))
     return dropped

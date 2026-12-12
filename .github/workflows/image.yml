@@ -1,0 +1,70 @@
+name: image
+
+# Builds deploy/Containerfile and runs the tests marked `container` against it:
+# the op uid gate, the token canary, and browser launches (headless, in the
+# container only). Not a required check.
+
+on:
+  pull_request:
+    paths:
+      - "deploy/**"
+      - "src/**"
+      - "tests/test_container*.py"
+      - "engines.toml"
+      - "engines.lock"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/image.yml"
+  push:
+    branches: [main]
+    paths:
+      - "deploy/**"
+      - "src/**"
+      - "tests/test_container*.py"
+      - "engines.toml"
+      - "engines.lock"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: frankenweb image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      FW_CONTAINER_RT: podman
+      FW_TEST_IMAGE: localhost/frankenweb:ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - name: uv sync --locked
+        run: uv sync --locked
+      - name: podman version
+        run: podman version
+      - name: build
+        run: podman build -t "$FW_TEST_IMAGE" -f deploy/Containerfile .
+      - name: container tests
+        # test_container_admin.py needs `podman compose`, which the runner lacks:
+        # scripts/host-check.sh runs it.
+        run: |
+          uv run pytest -m container -n auto --dist loadfile -v -rs -s \
+            tests/test_container.py tests/test_container_opuid.py tests/test_container_browsers.py \
+            -p no:cacheprovider | tee "$RUNNER_TEMP/container-tests.txt"
+          if grep -q "SKIPPED" "$RUNNER_TEMP/container-tests.txt"; then exit 1; fi
+          echo "container tests: $(tail -1 "$RUNNER_TEMP/container-tests.txt")" >> "$GITHUB_STEP_SUMMARY"

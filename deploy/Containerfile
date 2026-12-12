@@ -49,6 +49,37 @@ RUN uv pip install --python /opt/fw/bin/python --no-deps /usr/share/frankenweb/d
 # could chown the volume to the settings uid, and the launcher refuses a socket
 # directory that is not its own or root's.
 
+# System libraries for the browsers in the store (fw engines sync installs those):
+# Playwright's list for Chromium on debian13 (tests/test_containerfile.py checks it
+# against the playwright in uv.lock), libatomic1 for the driver's node, and fonts.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      libatomic1 \
+      libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 \
+      libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 \
+      libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 \
+      libxkbcommon0 libxrandr2 \
+      libfontconfig1 libfreetype6 fonts-liberation fonts-noto-color-emoji \
+ && rm -rf /var/lib/apt/lists/*
+
+# Users. The launcher and the core run as root with the container's default
+# capabilities (no CAP_SYS_PTRACE): they hold the token and switch the uid of what
+# they start. op runs as fwop (frankenweb.opreap), so the token in op's environment
+# is out of reach of every other non-root uid during a call. A root process can
+# still setuid to fwop, so nothing else may run as root (the S2 merge condition
+# in frankenweb.secrets). Browsers run as fw with no capabilities and
+# no_new_privs: Playwright and Patchright start their driver through browser-node
+# (PLAYWRIGHT_NODEJS_PATH, set by frankenweb.kinds.browsers). fwop's home holds
+# op's config and temporary dirs, private to fwop; op refuses a user that shares
+# fw's uid, group or home.
+RUN groupadd --system --gid 10001 fw \
+ && useradd --system --uid 10001 --gid fw --home-dir /home/fw --create-home --shell /usr/sbin/nologin fw \
+ && groupadd --system --gid 10002 fwop \
+ && useradd --system --uid 10002 --gid fwop --home-dir /home/fwop --create-home --shell /usr/sbin/nologin fwop \
+ && install -d -o fwop -g fwop -m 0700 /home/fwop/tmp \
+ && chmod 0700 /home/fwop /home/fw
+COPY --chmod=0755 deploy/browser-node /usr/local/libexec/frankenweb/browser-node
+
 ENV FW_DEFAULTS=/usr/share/frankenweb \
     FW_STORE=/var/lib/frankenweb \
     FW_CACHE=/var/cache/frankenweb \
