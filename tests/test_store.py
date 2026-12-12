@@ -577,3 +577,46 @@ def test_a_symlinked_interpreter_pycache_is_removed_and_hashed(tmp_path, monkeyp
     assert not link.exists() and not link.is_symlink()
     assert (outside / "platform.cpython-314.pyc").exists()  # the target is left alone
     assert pypi.python_tree(py) == clean
+
+
+def _purge_tree(tmp_path: Path) -> Path:
+    py = tmp_path / "py"
+    (py / "lib" / "__pycache__").mkdir(parents=True)
+    (py / "lib" / "__pycache__" / "os.cpython-314.pyc").write_bytes(b"pyc")
+    return py
+
+
+def test_purge_unlinks_a_symlinked_pycache_itself(tmp_path):
+    """G2b: the purge alone removes the link (not only the reinstall after it)."""
+    py = _purge_tree(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "platform.cpython-314.pyc").write_bytes(b"planted")
+    (py / "lib" / "sub").mkdir()
+    (py / "lib" / "sub" / "__pycache__").symlink_to(outside, target_is_directory=True)
+    pypi.purge_bytecode(py)
+    assert not (py / "lib" / "sub" / "__pycache__").is_symlink()
+    assert not (py / "lib" / "__pycache__").exists()
+    assert (outside / "platform.cpython-314.pyc").exists()  # never followed
+
+
+def test_purge_removes_a_pycache_that_is_a_file(tmp_path):
+    """G2c, G2f: a plain file named __pycache__ must not stop the sync."""
+    py = _purge_tree(tmp_path)
+    (py / "lib" / "x").mkdir()
+    (py / "lib" / "x" / "__pycache__").write_text("not a dir")
+    pypi.purge_bytecode(py)
+    assert not (py / "lib" / "x" / "__pycache__").exists()
+
+
+def test_purge_never_follows_a_symlinked_directory(tmp_path):
+    """G2d: a link inside the interpreter tree to a directory outside it is not walked,
+    so caches out there are left alone."""
+    py = _purge_tree(tmp_path)
+    outside = tmp_path / "elsewhere"
+    (outside / "__pycache__").mkdir(parents=True)
+    (outside / "__pycache__" / "keep.pyc").write_bytes(b"keep")
+    (py / "lib" / "linked").symlink_to(outside, target_is_directory=True)
+    pypi.purge_bytecode(py)
+    assert (outside / "__pycache__" / "keep.pyc").exists()
+    assert not (py / "lib" / "__pycache__").exists()
