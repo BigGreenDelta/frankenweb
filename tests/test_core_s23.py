@@ -939,6 +939,50 @@ def test_route_fallback_reuse_veto_and_signed_in_recovery(
         logs.REDACTOR.clear()
 
 
+@pytest.mark.parametrize("kind", ["raw", "document", "adapter", "converted", "metered"])
+def test_core_stops_on_size_limits_and_records_only_actual_spend(
+    paths, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    url = ITEM + ".pdf" if kind == "document" else ITEM
+    reply = EngineReply("too_large", 200, url)
+    if kind in {"raw", "document"}:
+        monkeypatch.setattr(chains.budget, "MAX_BYTES", 8)
+        reply = replace(DOC, final_url=url)
+    elif kind == "converted":
+        reply = ok()
+
+        def limit(*args: object) -> None:
+            raise chains.budget.LimitExceeded
+
+        monkeypatch.setattr(chains.budget, "run", limit)
+    elif kind == "metered":
+        reply = replace(reply, credits=2.5)
+    http = fakes.FakeFetcher("http", reply=reply)
+    parser, paid = fakes.FakeDocParser("parser"), fakes.FakeFetcher("cloud", reply=ok())
+    c, rec = make_core(paths, http)
+    guard = Ledgered({"http": True, "parser": True, "cloud": True})
+    c.guard = guard
+    assert c.chains is not None
+    c.chains.steps["docs"] = chains.Step("docs", ("parser",))
+    c.chains.steps["paid"] = chains.Step("paid", ("cloud",))
+    c.chains.chains["default"] = chains.Chain("default", ("http", "paid"), 0)
+    c.slots["parser"] = chains.Slot(parser, "metered")
+    c.slots["cloud"] = chains.Slot(paid, "paid")
+    if kind == "metered":
+        c.slots["http"].cost = "metered"
+    result = post(TestClient(core.make_app(c, admin=False)), url=url)
+    assert http.calls == [url] and not parser.calls and not paid.calls and not guard.open
+    assert result["status"] == "error" and len(result["tiers_tried"]) == 1
+    assert "limit" in result["warnings"][0] and not result["next_cursor"] and not c.cache.size()
+    (row,) = rows(paths, rec)
+    (attempt,) = row["engines_tried"]
+    assert attempt["engine"] == "http" and attempt["outcome"] == "error"
+    assert row["credits"] == result["cost"]["credits"] == (2.5 if kind == "metered" else 0)
+    assert [(action, eid) for action, eid, _ in guard.log] == (
+        [("allow", "http"), ("spent", "http")] if kind == "metered" else []
+    )
+
+
 def test_cached_sections_rejoin_across_formats_and_ttl_grace(paths) -> None:
     import jsonschema
 
