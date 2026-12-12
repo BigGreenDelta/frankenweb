@@ -511,11 +511,21 @@ def test_large_outline_and_unmatched_brackets():
         assert not missing and selected.count("# h") == count
 
 
-def test_shop_identifiers_and_price_context_survive_cache_and_field_selection():
+@pytest.mark.parametrize(
+    ("count", "source"), [(1, "regular prices only"), (7, "your own, logged in")]
+)
+def test_shop_identifiers_and_price_context_survive_cache_and_field_selection(count, source):
     variants = Variants(
-        ["Size"],
-        [VariantRow({"Size": "M"}, sku="00123", price=Price(12, "GBP"))],
-        prices="regular prices only",
+        ["Size"] if count > 1 else [],
+        [
+            VariantRow(
+                {"Size": str(i)} if count > 1 else {},
+                sku=f"{123 + i:05}",
+                price=Price(12 + i, "GBP"),
+            )
+            for i in range(count)
+        ],
+        prices=source,
     )
     facts = ProductFacts(prices="logged out")
     stored = r.to_json(envelope(blocks=[facts, variants]))
@@ -528,5 +538,9 @@ def test_shop_identifiers_and_price_context_survive_cache_and_field_selection():
         (selected,) = doc["blocks"]
         assert selected["prices"] == block.prices and block.prices in out.texts[0]
         if block.type == "variants":
-            assert selected["rows"][0]["sku"] == "00123"
-            assert "| M | 00123 |" in out.texts[0]
+            md = r.render(env, opts(format="markdown", fields=["blocks.variants"])).texts[0]
+            assert md == out.texts[0] and md.count(source) == 1
+            assert len(selected["rows"]) == count
+            for i, row in enumerate(selected["rows"]):
+                assert row["sku"] == f"{123 + i:05}"
+                assert f"| {row['sku']} | {12 + i} GBP |" in md
