@@ -53,3 +53,13 @@ def test_read_refuses_non_op_refs():
     h.set(b"ops_x")
     with pytest.raises(secrets.OpError):
         h.read("file:///etc/passwd")
+
+
+def test_locked_wins_over_missing_op(monkeypatch):
+    monkeypatch.setattr(secrets.shutil, "which", lambda _name: None)
+    h = secrets.TokenHolder()
+    with pytest.raises(secrets.SessionLocked):
+        h.whoami()
+    h.set(b"ops_x")
+    with pytest.raises(secrets.OpError, match="not installed"):
+        h.whoami()

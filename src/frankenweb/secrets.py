@@ -107,6 +107,7 @@ class TokenHolder:
         return env
 
     def run_op(self, args: list[str]) -> bytes:
+        env = self.op_env()  # locked comes first: no token, no op call
         if not shutil.which("op"):
             raise OpError("the 1Password CLI (op) is not installed here")
         try:
@@ -115,7 +116,7 @@ class TokenHolder:
                 capture_output=True,
                 timeout=OP_TIMEOUT_S,
                 stdin=subprocess.DEVNULL,
-                env=self.op_env(),
+                env=env,
             )
         except subprocess.TimeoutExpired:
             raise OpError(f"op {args[0]} timed out") from None
