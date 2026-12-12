@@ -436,6 +436,24 @@ def test_a_text_html_template_is_not_code_j13():
     assert judge.script_app(script_app_page("j13")) is None
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"<p>{TEXT}</p><template><div id=root></div></template>{JS}",
+        f"<p>{TEXT}</p><div id=root></div><template>{JS}</template>",
+        f"<p>{TEXT}</p><template><template>{CODE}</template>{CODE}</template>",
+        f"<div id=root><template><div></div></template>{TEXT}</div>{JS}",
+    ],
+)
+def test_inert_templates_neither_create_nor_close_mounts(body: str) -> None:
+    assert judge.script_app(app(body)) is None
+
+
+def test_template_content_does_not_fill_an_active_mount() -> None:
+    html = app(f"<p>{TEXT}</p><div id=root><template><div>{TEXT}</div></template></div>{JS}")
+    assert judge.script_app(html) == "script app (empty mount #root, 60 chars shown in <body>)"
+
+
 def test_a_data_script_after_a_runnable_one_is_not_code_m18():
     html = app(
         f'<script src="/a.js"></script><p>{TEXT}</p>'

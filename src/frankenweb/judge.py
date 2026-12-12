@@ -321,12 +321,16 @@ class _AppPage(HTMLParser):
         return page
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.skip:
+            if tag in _Visible.SKIP:
+                self.skip += 1
+            return
         if tag == "script":
             kind = (dict(attrs).get("type") or "").strip().lower()
             if not kind or kind == "module" or any(t in kind for t in RUNNABLE_SCRIPT_TYPES):
                 self.count += 1
                 self.inside = True
-        elif tag == "meta" and not self.skip:
+        elif tag == "meta":
             meta = dict(attrs)
             if (meta.get("http-equiv") or "").strip().lower() == "refresh":
                 delay, _, target = (meta.get("content") or "").partition(";")
@@ -334,6 +338,7 @@ class _AppPage(HTMLParser):
                     self.redirect = True
         if tag in _Visible.SKIP:
             self.skip += 1
+            return
         body_child = self.body_depth is not None and self.depth == self.body_depth + 1
         if tag == "body":
             self.body_depth = self.depth
@@ -357,8 +362,10 @@ class _AppPage(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if tag == "script":
             self.inside = False
-        if tag in _Visible.SKIP and self.skip:
-            self.skip -= 1
+        if self.skip:
+            if tag in _Visible.SKIP:
+                self.skip -= 1
+            return
         if tag not in VOID_TAGS and self.depth:
             self.depth -= 1
         if tag == "body":

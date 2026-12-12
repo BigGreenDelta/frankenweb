@@ -1103,6 +1103,21 @@ def test_a_short_page_after_a_browser_shell_stays_partial():
     assert res.warnings[-1] == "short page: no step returned more than this"
 
 
+def test_inert_template_cannot_trigger_payment() -> None:
+    page = (
+        "<html><body><p>Welcome to our office. Our new opening hours are Monday to Friday "
+        "from 9 am to 6 pm.</p>"
+        "<template><script src=/unused.js></script><div id=app></div></template></body></html>"
+    )
+    http, paid = FakeFetcher("h", reply=ok(page)), FakeFetcher("p", reply=ok())
+    guard = Ledger()
+    res = run(
+        full(http=["h"], paid=["p"]), {**slots(http), **slots(paid, cost="paid")}, guard=guard
+    )
+    assert guard.asked == [] and paid.calls == []
+    assert res.status == "ok" and res.step == "http"
+
+
 def test_clean_short_http_then_browser_shell_stays_partial_c7() -> None:
     http = FakeFetcher("h", reply=ok(SHORT))
     br = FakeBrowser("b", reply=ok("<body><p>Loading...</p><p>Please wait</p></body>"))
