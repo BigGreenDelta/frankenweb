@@ -797,7 +797,7 @@ def test_login_expiry_denies_a_private_cache_hit(paths, monkeypatch: pytest.Monk
 
 
 @pytest.mark.parametrize("over", [0, 1], ids=["exact", "past"])
-@pytest.mark.parametrize("form", ["literal", "entities", "inline"])
+@pytest.mark.parametrize("form", ["literal", "entities", "inline", "bdi", "custom"])
 def test_session_echo_is_masked_before_clipping(
     paths, monkeypatch: pytest.MonkeyPatch, over: int, form: str
 ) -> None:
@@ -812,7 +812,8 @@ def test_session_echo_is_masked_before_clipping(
     title = "T" * (TITLE_MAX + over - len(CANARY))
     label = "L" * (TEXT_MAX + over - len(CANARY))
     control = "Unrelated label " + "x" * (TEXT_MAX - len("Unrelated label "))
-    reflected = marker.replace("session", "<b>session</b>") if form == "inline" else marker
+    tag = {"inline": "b", "bdi": "bdi", "custom": "demo-text"}.get(form)
+    reflected = marker.replace("session", f"<{tag}>session</{tag}>") if tag else marker
     echo = label + reflected
     article = (
         f'<p><a href="/item?echo={marker}">{echo}</a>'
@@ -908,6 +909,31 @@ def test_mask_preserves_unrelated_markup_and_field_caps() -> None:
     assert page_title(cleaned) == long_title[:-1]
     (links,) = generic_blocks(cleaned, ITEM)
     assert isinstance(links, Links) and links.items[0].text == long_text[:-2] + "…"
+
+
+def test_visible_mask_handles_nested_tags_and_bounds_its_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mask = logs.CookieMask(STATE["cookies"])
+    source = (
+        '<a title="one > two">left &amp; '
+        + CANARY[:6]
+        + '<bdi><demo-item lang="en">'
+        + CANARY[6:17]
+        + "</demo-item><!--join--></bdi>"
+        + CANARY[17:]
+        + " &lt;right&gt;</a>"
+    )
+    control = source.replace(CANARY[:6], "unrelated")
+    assert mask.for_conversion(control) == control
+    cleaned = mask(mask.for_conversion(source))
+    assert cleaned == (
+        '<a title="one > two">left &amp; <secret><bdi><demo-item lang="en">'
+        "</demo-item><!--join--></bdi> &lt;right&gt;</a>"
+    )
+    monkeypatch.setattr(logs, "_TEXT_NODES_MAX", 2)
+    with pytest.raises(chains.budget.LimitExceeded):
+        mask.for_conversion(source)
 
 
 def test_masking_cannot_bypass_the_byte_budget(monkeypatch: pytest.MonkeyPatch) -> None:

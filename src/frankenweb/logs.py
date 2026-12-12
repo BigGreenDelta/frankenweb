@@ -26,10 +26,12 @@ import sys
 import threading
 from collections.abc import Generator, Iterable
 from contextlib import contextmanager
+from html.parser import HTMLParser
 from typing import Any, TextIO
 from urllib.parse import quote, quote_plus
 
 from .engines.base import Cookies
+from .envelope import budget
 
 FETCH_FIELDS = (
     "tool",
@@ -88,15 +90,87 @@ _RECORD_TOKEN = re.compile(
 
 # Literal HTML delimiters stay in place when masking entity-encoded reflections.
 _HTML_RUN = re.compile(r"""(?<![^<>"'])[^<>"'&]*+&[^<>"']*+""")
-_INLINE = re.compile(
-    r"</?(?:b|i|em|strong|span|u|s|small|mark|code|wbr|sub|sup)\b[^<>]*+>|<!--[^<>]*+-->",
-    re.I,
-)
-# Only examine runs that contain inline formatting. Possessive matches keep
-# repeated or unclosed tags from causing backtracking.
-_INLINE_RUN = re.compile(
-    rf"(?<![^<>])[^<>]*+(?:{_INLINE.pattern})(?:[^<>]++|{_INLINE.pattern})*+", re.I
-)
+_TEXT_NODES_MAX = 100_000
+
+
+class _Visible(HTMLParser):
+    """Map decoded data back to its source, including entities and arbitrary tags.
+
+    Use the same data events as the title and block scanners. Bound the extra
+    bookkeeping independently of the page byte budget. Never use a partial scan.
+    """
+
+    def __init__(self, source: str, *, nested: bool = False) -> None:
+        super().__init__(convert_charrefs=True)
+        self.nested = nested
+        self.nodes: list[tuple[int, int, str]] = []
+        self._offset = 0
+        self._data = ""
+        self.feed(source)
+        self.close()
+
+    def handle_data(self, data: str) -> None:
+        # Title data can itself contain literal markup. Also check the text a
+        # second HTML pass would see, without recursively parsing nested input.
+        if not self.nested and self.lasttag in self.RCDATA_CONTENT_ELEMENTS and "<" in data:
+            data = "".join(node[2] for node in _Visible(data, nested=True).nodes)
+        self._data = data
+
+    def updatepos(self, i: int, j: int) -> int:
+        # HTMLParser advances over the original characters of markup or data after
+        # dispatching the event. An entity's raw length can differ from its text.
+        end = self._offset + j - i
+        if self._data:
+            if len(self.nodes) >= _TEXT_NODES_MAX:
+                raise budget.LimitExceeded
+            self.nodes.append((self._offset, end, self._data))
+            self._data = ""
+        self._offset = end
+        return super().updatepos(i, j)
+
+    def redact(self, source: str, mask: CookieMask) -> str:
+        text = "".join(node[2] for node in self.nodes)
+        spans: list[tuple[int, int]] = []
+        for value in mask.values:
+            start = text.find(value)
+            while start >= 0:
+                if len(spans) >= _TEXT_NODES_MAX:
+                    raise budget.LimitExceeded
+                end = start + len(value)
+                spans.append((start, end))
+                start = text.find(value, end)
+        for pattern in mask.patterns:
+            for match in pattern.finditer(text):
+                if len(spans) >= _TEXT_NODES_MAX:
+                    raise budget.LimitExceeded
+                spans.append((match.end(1), match.end()))
+        if not spans:
+            return source
+        # Only rewrite affected text nodes. Keep tags, attributes and other
+        # data verbatim, and emit one placeholder where each match starts.
+        spans.sort(reverse=True)
+        out: list[str] = []
+        raw = pos = 0
+        for left, right, data in self.nodes:
+            end = pos + len(data)
+            cut = 0
+            while spans and spans[-1][0] < end:
+                start, stop = spans[-1]
+                if not cut:
+                    out.append(source[raw:left])
+                    raw = right
+                if start >= pos + cut:
+                    out.extend((html.escape(data[cut : start - pos]), mask._marker))
+                cut = max(cut, stop - pos)
+                if stop > end:
+                    break
+                spans.pop()
+            if cut:
+                out.append(html.escape(data[cut:]))
+            if not spans:
+                break
+            pos = end
+        return "".join(out) + source[raw:]
 
 
 def _forms(value: str) -> set[str]:
@@ -190,10 +264,8 @@ class CookieMask:
 
         def scrub(match: re.Match[str]) -> str:
             raw = match[0]
-            # A block scanner joins data across inline tags before clipping.
-            visible = _INLINE.sub("", raw) if "<" in raw else raw
             try:
-                decoded = html.unescape(visible)
+                decoded = html.unescape(raw)
             except ValueError:
                 # An excessively long numeric reference cannot be decoded safely.
                 return self._marker
@@ -203,8 +275,8 @@ class CookieMask:
 
         if "&" in masked:
             masked = _HTML_RUN.sub(scrub, masked)
-        if _INLINE.search(masked):
-            masked = _INLINE_RUN.sub(scrub, masked)
+        if "<" in masked:
+            masked = _Visible(masked).redact(masked, self)
         return masked
 
     def __call__(self, text: str) -> str:
