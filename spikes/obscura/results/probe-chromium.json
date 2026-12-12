@@ -1,0 +1,240 @@
+{
+ "engine": "chromium",
+ "version": "160.0.8195.19",
+ "checks": [
+  {
+   "check": "CDP token required (401 without it)",
+   "status": "n/a",
+   "detail": "launched browser, no CDP server",
+   "s": 0
+  },
+  {
+   "check": "default context",
+   "status": "missing",
+   "detail": "browser.contexts is empty",
+   "s": 0.0
+  },
+  {
+   "check": "new_context",
+   "status": "works",
+   "detail": "",
+   "s": 0.07
+  },
+  {
+   "check": "goto, wait for load",
+   "status": "works",
+   "detail": "0.01s",
+   "s": 0.03
+  },
+  {
+   "check": "goto, wait for networkidle",
+   "status": "works",
+   "detail": "returned after 2.31s with XHR content",
+   "s": 2.34
+  },
+  {
+   "check": "wait_for_function / selector",
+   "status": "works",
+   "detail": "wait_for_function and locator.wait_for",
+   "s": 1.85
+  },
+  {
+   "check": "evaluate JS",
+   "status": "works",
+   "detail": "",
+   "s": 0.09
+  },
+  {
+   "check": "page.content() HTML",
+   "status": "works",
+   "detail": "617 chars, live DOM=True, inner_text=52",
+   "s": 1.85
+  },
+  {
+   "check": "cookies: add_cookies sent",
+   "status": "works",
+   "detail": "sent on fetch and on navigation",
+   "s": 0.04
+  },
+  {
+   "check": "cookies: read back",
+   "status": "works",
+   "detail": "Set-Cookie and document.cookie both visible",
+   "s": 0.04
+  },
+  {
+   "check": "storage_state save (cookies + localStorage)",
+   "status": "works",
+   "detail": "cookies and localStorage saved",
+   "s": 0.04
+  },
+  {
+   "check": "storage_state restore with localStorage",
+   "status": "works",
+   "detail": "",
+   "s": 0.08
+  },
+  {
+   "check": "storage_state restore, cookies only",
+   "status": "works",
+   "detail": "",
+   "s": 0.03
+  },
+  {
+   "check": "cookies: clear",
+   "status": "works",
+   "detail": "",
+   "s": 0.0
+  },
+  {
+   "check": "extra request headers",
+   "status": "works",
+   "detail": "on navigation and on fetch",
+   "s": 0.03
+  },
+  {
+   "check": "user agent override",
+   "status": "works",
+   "detail": "header and navigator.userAgent",
+   "s": 0.02
+  },
+  {
+   "check": "response status and headers",
+   "status": "works",
+   "detail": "status=200 content-type='application/json' set-cookie in all_headers=True",
+   "s": 0.02
+  },
+  {
+   "check": "request headers in network events",
+   "status": "works",
+   "detail": "13 headers",
+   "s": 0.02
+  },
+  {
+   "check": "screenshot (viewport, full, element)",
+   "status": "works",
+   "detail": "800x600 red=0.05; 800x600 red=0.05; 200x121 red=0.99",
+   "s": 0.38
+  },
+  {
+   "check": "route: fulfill XHR",
+   "status": "works",
+   "detail": "",
+   "s": 1.35
+  },
+  {
+   "check": "route: fulfill document",
+   "status": "works",
+   "detail": "",
+   "s": 0.04
+  },
+  {
+   "check": "route: abort",
+   "status": "works",
+   "detail": "naturalWidth=0 png requestfailed=True",
+   "s": 0.03
+  },
+  {
+   "check": "route: continue with headers",
+   "status": "works",
+   "detail": "",
+   "s": 0.02
+  },
+  {
+   "check": "response events and body",
+   "status": "works",
+   "detail": "expect_response json={'msg': 'late text arrived'} events=['{\"msg\": \"late text arrived\"}']",
+   "s": 2.13
+  },
+  {
+   "check": "multiple pages, one context",
+   "status": "works",
+   "detail": "titles=['probe index', 'probe second', '']",
+   "s": 0.06
+  },
+  {
+   "check": "two contexts, cookie isolation",
+   "status": "works",
+   "detail": "",
+   "s": 0.05
+  },
+  {
+   "check": "click a block element",
+   "status": "works",
+   "detail": "",
+   "s": 0.09
+  },
+  {
+   "check": "click a link inside text (<p>)",
+   "status": "works",
+   "detail": "link box=[36, 17]",
+   "s": 0.08
+  },
+  {
+   "check": "click a bare link in <body>",
+   "status": "works",
+   "detail": "link box=[36, 17]",
+   "s": 0.07
+  },
+  {
+   "check": "click a link beside an <img> (same parent)",
+   "status": "works",
+   "detail": "link box=[36, 17]",
+   "s": 0.07
+  },
+  {
+   "check": "click a link beside an <input> (same parent)",
+   "status": "works",
+   "detail": "link box=[36, 17]",
+   "s": 0.06
+  },
+  {
+   "check": "click a link beside a <button> (same parent)",
+   "status": "works",
+   "detail": "link box=[36, 17]",
+   "s": 0.07
+  },
+  {
+   "check": "click a link after an <img> in its own block",
+   "status": "works",
+   "detail": "link box=[36, 17]",
+   "s": 0.07
+  },
+  {
+   "check": "go_back / go_forward",
+   "status": "works",
+   "detail": "",
+   "s": 0.04
+  },
+  {
+   "check": "fill, press, keyboard.type",
+   "status": "works",
+   "detail": "",
+   "s": 0.04
+  },
+  {
+   "check": "add_init_script",
+   "status": "works",
+   "detail": "",
+   "s": 0.02
+  },
+  {
+   "check": "viewport size",
+   "status": "works",
+   "detail": "",
+   "s": 0.02
+  },
+  {
+   "check": "console events",
+   "status": "works",
+   "detail": "",
+   "s": 0.23
+  },
+  {
+   "check": "iframes",
+   "status": "works",
+   "detail": "frames=['', 'probe second']",
+   "s": 0.33
+  }
+ ]
+}

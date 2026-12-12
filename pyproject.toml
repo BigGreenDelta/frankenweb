@@ -13,6 +13,7 @@ dev = [
     "curl-cffi>=0.7",
     "jsonschema>=4.23",
     "markdown-it-py>=4.0",
+    "playwright>=1.66.0",
     "pytest>=8.4",
     "pytest-xdist>=3.8",
     "ruff>=0.14",
@@ -47,7 +48,7 @@ python-version = "3.14"
 extra-paths = ["bench/convert"]
 
 [tool.ty.src]
-include = ["src", "tests", "scripts", "tools", "corpus", "bench"]
+include = ["src", "tests", "scripts", "tools", "corpus", "bench", "spikes"]
 
 [tool.ty.analysis]
 # The bake-off candidates live in bench/convert's own uv project, not in this
