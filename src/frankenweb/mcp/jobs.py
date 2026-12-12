@@ -60,7 +60,9 @@ def identity(ctx: Context) -> tuple[str, str]:
     sid = headers.get("mcp-session-id", "")
     # Modern calls are stateless. A random capability is also required to
     # retrieve or answer any job, even with the same client and bearer.
-    return client, session_label(json.dumps([sid, client, headers.get("authorization", "")]))
+    # One principal per launcher. Replacing the bearer restarts the
+    # process and discards every pending request and task.
+    return client, session_label(json.dumps([sid, client]))
 
 
 def result(texts: list[str], *, error: bool = False) -> Object:

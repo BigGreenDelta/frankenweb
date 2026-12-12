@@ -308,7 +308,7 @@ def test_auth(router: Core, monkeypatch: pytest.MonkeyPatch) -> None:
         headers=HEAD,
         client=("192.0.2.1", 12),
     ) as client:
-        for path in ("/mcp", "/v0/fetch", "/health"):
+        for path in ("/mcp", "/v0/fetch", "/health", "/v0/corpus/case"):
             assert client.post(path).status_code == 401
         client.headers["authorization"] = "Bearer wrong"
         assert client.post("/mcp").status_code == 401
@@ -318,6 +318,7 @@ def test_auth(router: Core, monkeypatch: pytest.MonkeyPatch) -> None:
         assert client.post("/mcp", headers=duplicate).status_code == 401
         assert client.post("/mcp", headers={"Host": "unlisted.test"}, json={}).status_code == 421
         assert client.get("/v0/secrets").status_code == 404
+        assert client.post("/v0/corpus/case").status_code == 404
     with TestClient(
         make_app(router, False), base_url="http://localhost", client=("192.0.2.1", 12)
     ) as client:
@@ -442,6 +443,7 @@ def test_search_from_generation(
         assert spec.enabled
         resolved[key] = dict(
             run_mode=spec.run_mode,
+            cost=spec.get("cost"),
             entry=spec.get("entry"),
             base_url=spec.get("base_url"),
             resolved=spec.get("version", "remote"),

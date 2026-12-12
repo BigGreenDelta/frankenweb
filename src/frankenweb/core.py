@@ -1,7 +1,7 @@
 """The core child: engines of the live generation behind a small HTTP API.
 
 Public port: GET /health, POST /v0/fetch and MCP at /mcp.
-core.sock (unix, inside the container only): the same plus /v0/status,
+core.sock (unix, inside the container only): health, fetch, /v0/status,
 /v0/secrets and /v0/sessions.
 
 Every call is rendered in the format the caller names and recorded as one
@@ -133,13 +133,17 @@ class Core:
         core.browser_problem = browsers.prepare_environ(doc)
         if core.browser_problem:
             LOG.warning("browser engines off: %s", core.browser_problem)
-        # The cost class is not in resolved.json yet: read it from the config. An
-        # engine the config does not know counts as paid, so only the guard runs it.
+        # Check the current config even for older generations. Only start
+        # remote search and worker adapters known free at build and load time.
         cfg = config.load(paths)
         costs = {s.id: config.effective_cost(cfg.merged, s.id) or "paid" for s in cfg.specs()}
         mains: dict[str, Any] = {}
         converters: dict[str, Any] = {}
         for eid, e in sorted(doc["engines"].items()):
+            if e.get("run_mode") in ("worker", "remote"):
+                expected = "free" if e["run_mode"] == "worker" else "free-remote"
+                if e.get("cost") != expected or costs.get(eid) != expected:
+                    continue
             if e.get("run_mode") == "remote":
                 if e.get("entry") != "frankenweb.engines.searxng:Remote":
                     continue

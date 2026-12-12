@@ -33,6 +33,7 @@ def test_generation_worker(paths: Paths, make_gen: Any, monkeypatch: pytest.Monk
                 "searxncrawl": {
                     "entry": "frankenweb.engines.searxncrawl:Engine",
                     "run_mode": "worker",
+                    "cost": "free",
                     "resolved": "searxncrawl==0.33.2",
                     "group": "searxncrawl",
                 }
@@ -75,3 +76,38 @@ def test_generation_worker(paths: Paths, make_gen: Any, monkeypatch: pytest.Monk
             await engine.stop()
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("mode", ["remote", "worker"])
+@pytest.mark.parametrize("paid", ["configuration", "generation", "missing"])
+def test_cost_before_import(
+    paths: Paths, make_gen: Any, mode: str, paid: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib
+
+    from frankenweb import config
+
+    root = Path(__file__).resolve().parents[1]
+    (paths.defaults / "engines.toml").write_bytes((root / "engines.toml").read_bytes())
+    (paths.defaults / "chains.toml").write_text(
+        (root / "chains.toml").read_text().replace('converter = "html-to-markdown"', "")
+    )
+    name = "searxng" if mode == "remote" else "searxncrawl"
+    spec = config.load(paths).spec(name)
+    row = dict(entry=spec.get("entry"), run_mode=mode, resolved="test")
+    if paid != "missing":
+        row["cost"] = "metered" if paid == "generation" else spec.get("cost")
+    if paid == "configuration":
+        (paths.local / "engines.local.toml").write_text(f'[engines.{name}]\ncost="paid"\n')
+    make_gen("test", dict(engines={name: row}))
+    original = importlib.import_module
+
+    def check(module: str, *args: Any) -> Any:
+        assert module != row["entry"].partition(":")[0]
+        return original(module, *args)
+
+    monkeypatch.setattr(importlib, "import_module", check)
+    core = Core.load(paths, "test", TokenHolder(), None)
+    assert name not in core.slots
+    if core.cache:
+        core.cache.close()

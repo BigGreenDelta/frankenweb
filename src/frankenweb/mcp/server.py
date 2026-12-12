@@ -40,6 +40,11 @@ class Access:
                     scope, receive, send
                 )
                 return
+            # Never retain the raw bearer in SDK request contexts or tasks.
+            scope = dict(
+                scope,
+                headers=[(k, v) for k, v in scope["headers"] if k.lower() != b"authorization"],
+            )
         await self.app(scope, receive, send)
 
 
