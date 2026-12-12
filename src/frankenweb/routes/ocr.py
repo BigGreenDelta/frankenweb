@@ -125,26 +125,27 @@ async def read_images(
                 raise _OverBudget from None
 
     async def one(index: int, url: str) -> None:
+        data = None
         try:
             try:
                 data = await fetch(url)
             except _OverBudget:
                 skipped[url] = over
-                return
             except Exception as exc:  # noqa: BLE001 - one bad image is not the page
                 skipped[url] = f"download failed: {type(exc).__name__}"
-                return
-            if not data:
-                skipped[url] = "download failed or image too large"
-                return
+            # Even a failed download must wait its turn before unblocking
+            # the next image, or a later success can overtake a slow first one.
             if index:
                 await handed[index - 1].wait()
+            if not data:
+                skipped.setdefault(url, "download failed or image too large")
+                return
             # A parser slot, taken in page order: recognition starts when one is free.
             await slots.acquire()
         finally:
             handed[index].set()
         try:
-            if clock() > deadline:
+            if clock() >= deadline:
                 skipped[url] = over
                 return
             try:

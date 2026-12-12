@@ -100,6 +100,24 @@ def test_images_go_to_the_parser_in_page_order_whatever_downloads_first():
     assert {mime for _, mime in parser.seen} == {"image/png"}
 
 
+@pytest.mark.parametrize("raises", [False, True])
+def test_failed_download_does_not_break_recognition_order(raises: bool) -> None:
+    urls = images(3)
+
+    async def download(url: str) -> bytes | None:
+        if url == urls[0]:
+            await asyncio.sleep(0.02)
+        if url == urls[1]:
+            if raises:
+                raise OSError
+            return None
+        return b"image"
+
+    parser = Parser()
+    result = asyncio.run(ocr.read_images(urls, download, parser))
+    assert parser.calls == [urls[0], urls[2]] and list(result.skipped) == [urls[1]]
+
+
 def test_failures_cap_and_budget():
     urls = images(6)
 
