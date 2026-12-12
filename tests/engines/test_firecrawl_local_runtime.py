@@ -188,6 +188,7 @@ def test_local_override_cannot_change_the_server(runtime: Paths, override: str) 
 def test_real_documents_through_core(
     runtime: Paths,
     documents: Any,
+    forms: Any,
     markers: dict[str, str],
     cloud_stub: Any,
     serve_routes: Any,
@@ -285,6 +286,22 @@ def test_real_documents_through_core(
             assert cloud_stub.hits == []
             assert server.client
             client = server.client
+            for form, words in {
+                "heading": ["Signed form"],
+                "date": ["Signed form", "Date: 1 May"],
+                "small": ["Signed form", "Date: 1 May"],
+                "fields": ["Name", "Address", "Signature"],
+                "empty": [],
+                "fragment": [],
+                "number": [],
+                "raster": [],
+                "cut": [],
+            }.items():
+                env, result = await core.fetch_envelope(f"{forms.base}/{form}.pdf")
+                assert env.status == ("ok" if words else "error"), form
+                assert all(word in env.markdown for word in words)
+                assert env.cost.cost_class == "free" and env.cost.credits == 0
+                assert [a.step for a in result.attempts] == ["docs"]
             for case, (path, phrase, minimum) in cases.items():
                 env, result = await core.fetch_envelope(f"{corpus.base}/{path}")
                 assert env.status == "ok" and len(env.markdown) >= minimum, case

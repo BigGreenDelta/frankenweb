@@ -316,6 +316,28 @@ def _visible(text: str) -> int:
     return sum(1 for c in text if not c.isspace())
 
 
+def _short_pdf_text(markdown: str) -> bool:
+    """0.1.1 also flags sparse text-only pages as scans, sometimes joining lines.
+
+    Look for a short form with several words or a two-word heading. This
+    evidence is weaker than a complete text layer. Reject visible signs of
+    omitted content and page labels even when they have enough words.
+    """
+    text = markdown.strip()
+    if any(marker in text for marker in ("![", "<", ">", "[", "]", "\ufffd", "…", "...")):
+        return False
+    if re.search(r"(?i)\b(?:page|p\.)\s*\d", text):
+        return False
+    words = re.findall(r"[^\W\d_]+", text)
+    if sum(len(word) >= 3 for word in words) >= 3:
+        return True
+    return (
+        len(words) == 2
+        and all(len(word) >= 3 for word in words)
+        and re.fullmatch(r"#{1,6} +[^\n]+", text) is not None
+    )
+
+
 def document_problem(data: dict[str, Any], meta: dict[str, Any], markdown: str) -> str | None:
     """None when Firecrawl Local read a document with text, else why not.
 
@@ -332,17 +354,7 @@ def document_problem(data: dict[str, Any], meta: dict[str, Any], markdown: str) 
     if chars == 0:
         return "no text in the document"
     if engine == "local-pdf" and pages and scanned * 2 >= pages:
-        # 0.1.1 also flags a single short typeset heading as a scan. Accept a
-        # standalone heading with several words, not page numbers, an image
-        # placeholder or a stray fragment. No exception for multi-page scans.
-        heading = re.fullmatch(r"#{1,6} +([^\n]+)", markdown.strip())
-        if not (
-            pages == scanned == 1
-            and heading
-            and len(re.findall(r"[^\W\d_]{2,}", heading[1])) >= 3
-            and "![" not in heading[1]
-            and "\ufffd" not in heading[1]
-        ):
+        if not (pages == scanned == 1 and _short_pdf_text(markdown)):
             return f"scanned PDF ({scanned} of {pages} pages are images, no OCR here)"
     if engine == "local-pdf" and pages and pages > 1 and chars < MIN_PDF_CHARS_PER_PAGE * pages:
         return f"little text ({chars} chars over {pages} pages), probably scanned"

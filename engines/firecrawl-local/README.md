@@ -137,6 +137,13 @@ Private targets stay disabled. The standalone image is for independent
 testing. Set the port with `FIRECRAWL_LOCAL_PORT` in the container so
 its health check uses the same port.
 
+There is no OCR. Version 0.1.1 can flag a text-only page as scanned and
+join its lines. The adapter accepts a flagged single page with several
+readable words or a two-word heading. It rejects empty output, page numbers
+and signs of missing text. This is a heuristic. A heading can survive when
+the rest of a scan is missing, and very short fragments may be genuine.
+The default document chain ends locally in either case.
+
 ## Measured
 
 Container numbers come from the `containers` workflow (`.github/workflows/containers.yml`)

@@ -80,9 +80,9 @@ def make_docx(lines: tuple[str, ...] = DOCX_LINES) -> bytes:
     )
 
 
-def make_pdf(lines: tuple[str, ...] = PDF_LINES, *, image: bool = False) -> bytes:
+def make_pdf(lines: tuple[str, ...] = PDF_LINES, *, image: bool = False, size: int = 16) -> bytes:
     """A one-page PDF 1.4 with a text layer in Helvetica (WinAnsi)."""
-    ops = ["BT", "/F1 16 Tf", "72 720 Td", "20 TL"]
+    ops = ["BT", f"/F1 {size} Tf", "72 720 Td", "20 TL"]
     for line in lines:
         escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
         ops.append(f"({escaped}) Tj T*")
@@ -193,6 +193,24 @@ def documents(serve_routes: Serve) -> Served:
                 make_pdf(("Document summary",), image=True),
             ),
         }
+    )
+
+
+@pytest.fixture
+def forms(serve_routes: Serve) -> Served:
+    forms = {
+        "heading": make_pdf(("Signed form",)),
+        "date": make_pdf(("Signed form", "Date: 1 May")),
+        "small": make_pdf(("Signed form", "Date: 1 May"), size=10),
+        "fields": make_pdf(("Name", "Address", "Signature")),
+        "empty": make_pdf(()),
+        "fragment": make_pdf(("Summary",)),
+        "number": make_pdf(("Page 1 of 1",)),
+        "raster": make_pdf((), image=True),
+        "cut": make_pdf()[: len(make_pdf()) * 3 // 5],
+    }
+    return serve_routes(
+        {("GET", f"/{key}.pdf"): (200, "application/pdf", body) for key, body in forms.items()}
     )
 
 
