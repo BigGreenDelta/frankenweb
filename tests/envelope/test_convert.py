@@ -218,3 +218,19 @@ def test_real_engines_end_to_end():
     got = convert.html_to_markdown(html, URL, MAIN, CONV)
     assert got.title == "Guide" and "## Part 3" in got.markdown and not got.whole_page
     assert f"({URL}#part-2)" in got.markdown
+
+
+def test_anchors_scan_quotes_tags_entities_and_cap():
+    html = (
+        '<a href="/d">double</a><A HREF=\'/s\'>single</A><a class=x href=/u>unquoted</a>'
+        '<a href="/e?a=1&amp;b=2">A &amp; <b>B</b></a><a name="n">none</a>'
+    )
+    assert convert.anchors(html) == [
+        ("/d", "double"),
+        ("/s", "single"),
+        ("/u", "unquoted"),
+        ("/e?a=1&b=2", "A & B"),
+        ("", "none"),
+    ]
+    many = '<a href="/x">t</a>' * (convert.ANCHORS_MAX + 3)
+    assert len(convert.anchors(many)) == convert.ANCHORS_MAX
