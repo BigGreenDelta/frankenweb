@@ -175,3 +175,6 @@ def test_token_leaves_no_trace(stack):
     )
     leaks += [f"file {f}" for f in found]
     assert leaks == []
+    # op calls and core starts write no bytecode into the store: verify still passes
+    done = stack.exec("fw", "engines", "verify", check=False)
+    assert done.returncode == 0, done.stderr.decode()

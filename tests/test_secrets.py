@@ -242,3 +242,22 @@ def test_op_runs_with_cache_off(tmp_path, monkeypatch):
     h.set(b"ops_x")
     assert h.run_op(["whoami"]) == b"ok\n"
     assert seen.read_text().split() == ["false", "--cache=false", "whoami"]
+
+
+def test_opreap_never_touches_bytecode_in_the_store(tmp_path, monkeypatch):
+    """opreap runs with -I, which ignores PYTHONPYCACHEPREFIX: the prefix goes in -X and
+    -B stops writes, so the generation's tree hash stays valid."""
+    import subprocess
+
+    prefix = tmp_path / "pycache"
+    monkeypatch.setattr(sys, "pycache_prefix", str(prefix))
+    argv = secrets.opreap_python()
+    assert argv[:3] == [sys.executable, "-I", "-B"]
+    assert argv[3:] == ["-X", f"pycache_prefix={prefix}"]
+    out = subprocess.run(
+        [*argv, "-c", "import sys; print(sys.pycache_prefix, sys.dont_write_bytecode)"],
+        capture_output=True,
+        check=True,
+        timeout=30,
+    ).stdout.split()
+    assert out == [str(prefix).encode(), b"True"]

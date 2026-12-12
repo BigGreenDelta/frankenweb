@@ -83,6 +83,16 @@ def clean_token(raw: bytes) -> bytes:
     return token
 
 
+def opreap_python() -> list[str]:
+    """Our interpreter, isolated (-I), writing no bytecode (-B). -I drops PYTHON*
+    variables, so the core's private bytecode cache is passed with -X: bytecode in
+    the store is never read or written."""
+    argv = [sys.executable, "-I", "-B"]
+    if sys.pycache_prefix:
+        argv += ["-X", f"pycache_prefix={sys.pycache_prefix}"]
+    return argv
+
+
 def wipe(buf: bytearray | None) -> None:
     """Overwrite a token buffer in place (best effort: str copies made for op's
     environment are not reachable)."""
@@ -145,7 +155,7 @@ class TokenHolder:
         # its own session, so a signal to our process group cannot cut it short; it
         # reaps on SIGTERM and when we die (PDEATHSIG).
         proc = subprocess.Popen(
-            [sys.executable, "-I", "-m", "frankenweb.opreap", str(os.getpid()), str(OP_TIMEOUT_S)]
+            [*opreap_python(), "-m", "frankenweb.opreap", str(os.getpid()), str(OP_TIMEOUT_S)]
             + ["op", "--cache=false", *args],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
