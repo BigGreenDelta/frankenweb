@@ -137,12 +137,29 @@ def test_cursor_entry_lives_an_hour_past_the_ttl_then_is_gone(cache, now):
         cache.entry(stored.ref, stored.cached_at)
 
 
+def test_writes_do_not_extend_ttl_or_cursor_grace(cache, now):
+    url = "https://both.example/"
+    key = make_key(url)
+    now[0] += 0.5
+    hits = [cache.put(key, env(url)) for _ in range(11)]
+    assert len({hit.ref for hit in hits}) == 11
+    last = hits[-1]
+    now[0] += 59.75
+    assert cache.get(key).age_s == 59.75
+    now[0] += 0.25
+    assert cache.get(key) is None
+    assert cache.entry(last.ref, last.cached_at).age_s == 60
+    now[0] += cache.grace_s
+    with pytest.raises(EntryGone):
+        cache.entry(last.ref, last.cached_at)
+
+
 def test_a_replaced_entry_breaks_the_old_cursor(cache, now):
     k = make_key("https://example.com/")
     first = cache.put(k, env(body="one"))
-    second = cache.put(k, env(body="two"))  # same second: cached_at still moves on
+    second = cache.put(k, env(body="two"))
     assert first is not None and second is not None
-    assert first.cached_at != second.cached_at and first.ref != second.ref
+    assert first.cached_at == second.cached_at and first.ref != second.ref
     with pytest.raises(EntryGone):
         cache.entry(first.ref, first.cached_at)
     assert cache.entry(second.ref, second.cached_at).envelope["markdown"] == "two"

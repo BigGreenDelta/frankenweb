@@ -247,13 +247,8 @@ class Cache:
         self, key: str, envelope: dict[str, Any], host: str, ctype: str, ttl: int
     ) -> Hit | None:
         version = secrets.token_hex(8)
-        with self._lock:  # the check and the write in one step
-            now = float(int(self.clock()))
-            old = self._conn.execute(
-                "SELECT cached_at FROM entries WHERE key = ?", (key,)
-            ).fetchone()
-            if old is not None and now <= old[0]:
-                now = old[0] + 1  # readable in the answer too: a new entry is later
+        with self._lock:
+            now = self.clock()
             stored = dict(envelope, from_cache=False, cached_at=iso(now), expires_at=iso(now + ttl))
             body = zlib.compress(json.dumps(stored, ensure_ascii=False).encode())
             if len(body) > self.max_bytes:
