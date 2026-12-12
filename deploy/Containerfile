@@ -42,7 +42,12 @@ COPY pyproject.toml uv.lock engines.toml engines.lock README.md LICENSE /usr/sha
 COPY engines/ /usr/share/frankenweb/engines/
 RUN uv pip install --python /opt/fw/bin/python --no-deps /usr/share/frankenweb/dist/*.whl \
  && ln -s /opt/fw/bin/fw /usr/local/bin/fw \
- && ln -s /opt/fw/bin/fw-launcher /usr/local/bin/fw-launcher
+ && ln -s /opt/fw/bin/fw-launcher /usr/local/bin/fw-launcher \
+ && install -d -m 0755 -o root -g root /run/frankenweb-admin
+# The admin socket's directory exists in the image, root:root 0755, so a fresh admin
+# volume takes this owner and mode whichever service mounts it first. Without it podman
+# could chown the volume to the settings uid, and the launcher refuses a socket
+# directory that is not its own or root's.
 
 ENV FW_DEFAULTS=/usr/share/frankenweb \
     FW_STORE=/var/lib/frankenweb \

@@ -186,3 +186,20 @@ def test_the_fetcher_side_cannot_reach_the_admin_api(project):
     # 3. The router's own fetcher, asked for the old address, gets nothing from it.
     done = project.exec("web", "fw", "fetch", "http://127.0.0.1:9556/v0/status", "--format", "json")
     assert '"generation"' not in done.stdout and "live_verify" not in done.stdout
+
+
+def test_the_socket_directory_stays_roots_across_a_web_restart(project):
+    """Whichever service mounted the fresh volume first, the launcher must find a
+    directory it accepts after a restart."""
+    for service in ("web", "settings"):
+        done = project.exec(service, "stat", "-c", "%u %a", "/run/frankenweb-admin")
+        assert done.stdout.split() == ["0", "755"], (service, done.stdout + done.stderr)
+    project.compose("restart", "web")
+    deadline = time.monotonic() + 120
+    code, body = 0, ""
+    while time.monotonic() < deadline:
+        code, body = project.page("/engines")
+        if code == 200 and "did not answer" not in body and "running" in body:
+            break
+        time.sleep(2)
+    assert code == 200 and "did not answer" not in body, body[-2000:]

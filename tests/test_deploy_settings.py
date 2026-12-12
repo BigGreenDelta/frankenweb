@@ -199,3 +199,12 @@ def test_the_admin_api_and_the_site_import_the_standard_library_only():
 def test_fw_settings_entry_point_exists():
     text = (ROOT / "pyproject.toml").read_text()
     assert 'fw-settings = "frankenweb.settings.server:main"' in text
+
+
+def test_the_image_owns_the_admin_socket_directory():
+    """A fresh volume copies the image directory's owner and mode. Without it, podman
+    may chown the volume to the uid of the first container that mounts it: settings,
+    whose uid the launcher refuses as owner of the socket directory."""
+    text = (ROOT / "deploy" / "Containerfile").read_text()
+    final = text.rsplit("\nFROM ", 1)[1]
+    assert "install -d -m 0755 -o root -g root /run/frankenweb-admin" in final
