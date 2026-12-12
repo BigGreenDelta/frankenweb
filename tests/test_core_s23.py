@@ -231,6 +231,11 @@ def test_an_unreadable_session_is_a_warning_and_logged_out(paths):
     rec.close()
     assert env["warnings"] == ["session aliexpress: not a storage_state JSON"]
     assert http.opts[0].cookies is None and CANARY not in json.dumps(env)
+    # Stored as what it is: a logged-out page, never under the session's key.
+    assert c.chains is not None
+    store = cache_mod.Cache(paths.cache, c.chains)
+    assert store.get(cache_mod.make_key(ITEM)) is not None
+    assert store.get(cache_mod.make_key(ITEM, "aliexpress")) is None
 
 
 @pytest.mark.parametrize(
@@ -535,3 +540,26 @@ def test_log_lines_carry_the_domain_only(paths):
     assert [x["status"] for x in lines] == ["ok", "bad_request"]
     assert lines[0]["domain"] == "www.aliexpress.com" and lines[0]["engine"] == "http"
     assert "abc123" not in buf.getvalue() and "/item/" not in buf.getvalue()
+
+
+def test_a_hit_on_a_paid_page_costs_nothing(paths):
+    """The cached envelope says what the first fetch cost; the hit costs nothing."""
+    http = fakes.FakeFetcher("http", reply=EngineReply("blocked", 403, ITEM, "text/html"))
+    paid = fakes.FakeFetcher(
+        "cloud", reply=EngineReply("ok", 200, ITEM, "text/html", html=PAGE, credits=2.5)
+    )
+    c, rec = make_core(paths, http)
+    assert c.chains is not None
+    c.chains.steps["paid"] = chains.Step("paid", ("cloud",))
+    c.chains.chains["default"] = chains.Chain("default", ("http", "paid"), 0)
+    c.slots["cloud"] = chains.Slot(paid, "paid")
+    c.guard = BudgetGuard(Budget(10, 5), Ledger(paths.data / "spend.sqlite"))
+    client = TestClient(core.make_app(c, admin=False))
+    first = post(client, url=ITEM)
+    second = post(client, url=ITEM)
+    assert first["cost"] == {"class": "paid", "wall_s": first["cost"]["wall_s"], "credits": 2.5}
+    assert second["from_cache"] and second["cost"]["credits"] == 0
+    assert second["cost"]["class"] == "free" and len(paid.calls) == 1
+    r1, r2 = rows(paths, rec)
+    assert (r1["credits"], r1["cost_class"]) == (2.5, "paid")
+    assert (r2["credits"], r2["cost_class"]) == (0, "free")
