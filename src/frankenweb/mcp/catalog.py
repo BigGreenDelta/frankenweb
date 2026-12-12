@@ -79,7 +79,7 @@ register(
         concurrency=number(3, 1, 16),
         timeout=number(15, 1),
         wait_for=OPTIONAL,
-        wait_ms=number(0, 0, 120000),
+        wait_ms=number(0, 0, 30000),
         ocr=dict(type="boolean", default=True),
         images=FLAG,
     ),
@@ -147,12 +147,12 @@ register("site_sessions", "Show configured session references and in-memory stat
 register(
     "aliexpress_fetch_log",
     "Summarise recent AliExpress reads by outcome.",
-    dict(days=number(7, 1, 365)),
+    dict(days=number(7, 1, 90)),
 )
 register(
     "firecrawl_local_log",
     "Summarise recent local document attempts by outcome.",
-    dict(days=number(7, 1, 365)),
+    dict(days=number(7, 1, 90)),
 )
 
 

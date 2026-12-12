@@ -579,6 +579,11 @@ def test_crawl_compatibility(web: TestClient, router: Core) -> None:
         assert call(web, name, **TOOLS[name], format="json", timeout=0)["isError"]
         assert call(web, name, **TOOLS[name], format="json", dedup_mode="none")["isError"]
     assert "maximum" not in tools["crawl_site"]["max_pages"]
+    assert tools["crawl"]["wait_ms"]["maximum"] == 30000
+    assert call(web, "crawl", urls=[URL], format="json", wait_ms=30001)["isError"]
+    for tool in ("aliexpress_fetch_log", "firecrawl_local_log"):
+        assert tools[tool]["days"]["maximum"] == 90
+        assert call(web, tool, days=91)["isError"]
     for mode in ("exact", "off"):
         result = call(web, "crawl", urls=[URL, URL], timeout=300, format="json", dedup_mode=mode)
         pages = json.loads(result["content"][0]["text"])["results"]
