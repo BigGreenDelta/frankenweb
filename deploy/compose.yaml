@@ -27,7 +27,18 @@ services:
 
   web:
     image: *image
-    command: ["fw-launcher", "--port", "9555"]
+    # The admin API is a unix socket in the admin volume, shared with the settings
+    # sidecar only: no TCP port exists for it, so the router's own fetchers cannot
+    # reach it by URL. Only the settings uid may connect (SO_PEERCRED); the launcher,
+    # the core and every engine run as root here and are refused.
+    command:
+      - fw-launcher
+      - --port
+      - "9555"
+      - --admin-socket
+      - /run/frankenweb-admin/admin.sock
+      - --admin-peer-uid
+      - "${FW_SETTINGS_UID:-61561}"
     init: true            # reaps orphaned browser children
     restart: unless-stopped
     depends_on:
@@ -42,14 +53,51 @@ services:
       - cache:/var/cache/frankenweb
       - data:/var/lib/frankenweb-data
       - run:/run/frankenweb
+      - admin:/run/frankenweb-admin
       - ./local:/etc/frankenweb/local:ro
     shm_size: "1gb"
     ulimits:
       core: 0             # second layer: the processes that hold the token also set
                           # PR_SET_DUMPABLE 0 and RLIMIT_CORE 0 themselves
 
+  settings:
+    # The settings and stats site (S3). No login in this iteration, so it must be
+    # reachable from the LAN only: loopback by default; deploy sets FW_SETTINGS_BIND
+    # to widen it, behind a host firewall rule for the local subnet only, and never
+    # routes it through a tunnel. FW_SETTINGS_ORIGINS lists the origins a browser
+    # uses for it (scheme://host:port, comma separated); without it only
+    # http://127.0.0.1:<port> and http://localhost:<port> are accepted.
+    # FW_SETTINGS_PORT moves it on both sides at once: the default allowlist is built
+    # from the port the site binds, so the published port must be the same number.
+    # Never 9555 or the staging FW_PORT (9560): one compose project, one host port each.
+    # Careful: under network_mode: host, --host 0.0.0.0 below would put the site on
+    # every host address whatever FW_SETTINGS_BIND says; bind it to the LAN address there.
+    # It runs as its own uid, the one the admin API lets in, and mounts only the
+    # admin volume: never the run volume, where control.sock takes the token and flips.
+    image: *image
+    user: "${FW_SETTINGS_UID:-61561}:${FW_SETTINGS_UID:-61561}"
+    command:
+      - /opt/fw/bin/fw-settings
+      - --host
+      - 0.0.0.0
+      - --port
+      - "${FW_SETTINGS_PORT:-9561}"
+      - --admin-socket
+      - /run/frankenweb-admin/admin.sock
+    init: true
+    restart: unless-stopped
+    depends_on:
+      - web
+    environment:
+      FW_SETTINGS_ORIGINS: "${FW_SETTINGS_ORIGINS:-}"
+    ports:
+      - "${FW_SETTINGS_BIND:-127.0.0.1}:${FW_SETTINGS_PORT:-9561}:${FW_SETTINGS_PORT:-9561}"
+    volumes:
+      - admin:/run/frankenweb-admin
+
 volumes:
   store: {}
   cache: {}
   data: {}
   run: {}
+  admin: {}               # the admin API socket only
