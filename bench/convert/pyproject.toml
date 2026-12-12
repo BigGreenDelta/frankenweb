@@ -8,6 +8,7 @@ dependencies = [
     "html-to-markdown==4.0.3",
     "html2text==2025.4.15",
     "htomd==0.1.1",
+    "markdown-it-py==4.3.0",
     "markdownify==1.2.4",
     "readability-lxml==0.9",
     "resiliparse==2.1.0",

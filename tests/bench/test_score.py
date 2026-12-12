@@ -1,6 +1,7 @@
 """The bake-off scorer on hand-made Markdown and HTML."""
 
 import math
+from urllib.parse import unquote
 
 import pytest
 from fixtures import Page
@@ -41,17 +42,20 @@ def test_link_targets_kinds() -> None:
         "See [a](https://a.example/x) and [b](<https://b.example/y z>) "
         "and [c](https://en.wikipedia.org/wiki/String_(computer_science)) "
         '[d](/rel "title") ![img](https://img.example/i.png) <https://auto.example/> '
-        "[![logo](l.png)](https://wrapped.example/)\n\n[ref]: https://ref.example/\n"
+        "[![logo](l.png)](https://wrapped.example/) [r][ref]\n\n[ref]: https://ref.example/\n"
     )
-    got = link_targets(md)
+    got = [unquote(t) for t in link_targets(md)]
     assert "https://a.example/x" in got
     assert "https://b.example/y z" in got
     assert "https://en.wikipedia.org/wiki/String_(computer_science)" in got
     assert "/rel" in got
     assert "https://auto.example/" in got
+    assert "https://wrapped.example/" in got
     assert "https://ref.example/" in got
     assert "https://img.example/i.png" not in got
     assert "l.png" not in got
+    # Link syntax inside code is not a link.
+    assert link_targets("```\n[x](https://code.example/)\n```\n`[y](https://y.example/)`\n") == []
 
 
 def test_plain_strips_inline_markup() -> None:
@@ -61,14 +65,29 @@ def test_plain_strips_inline_markup() -> None:
 
 
 def test_table_rows_and_lists() -> None:
-    md = "| a | b |\n|---|---|\n| x or y | 1 |\n\ntext | not a row\n"
-    assert len(table_rows(md)) == 3
+    md = "| a | b |\n|---|---|\n| `x or y` | 1 |\n\ntext | not a row\n"
+    assert table_rows(md) == ["a | b", "x or y | 1"]
     # GFM without outer pipes (html2text writes this form).
     bare = "intro\n\nUPC| a897\n---|---\nTax| 0.00\n\nafter | not a row\n"
-    assert table_rows(bare) == ["UPC| a897", "---|---", "Tax| 0.00"]
-    assert table_rows("| --- |\n") == ["| --- |"]
+    assert table_rows(bare) == ["UPC | a897", "Tax | 0.00"]
     md = "- first item\n  continues here\n- second\n\n1. numbered\n\npara\n"
     assert list_items(md) == ["first item continues here", "second", "numbered"]
+    # A nested item is its own item; the outer item keeps only its own text.
+    assert list_items("- outer\n  - inner\n") == ["inner", "outer"]
+
+
+def test_structure_inside_code_does_not_count() -> None:
+    fenced = "```\n| a | b |\n|---|---|\n| x or y | 1 |\n- not an item\n```\n"
+    assert table_rows(fenced) == []
+    assert list_items(fenced) == []
+    indented = "para\n\n    | a | b |\n    |---|---|\n    - not an item\n"
+    assert table_rows(indented) == []
+    assert list_items(indented) == []
+
+
+def test_lists_and_tables_inside_block_quotes_count() -> None:
+    assert list_items("> - a coroutine object\n> - second\n") == ["a coroutine object", "second"]
+    assert table_rows("> | a | b |\n> |---|---|\n> | UPC | 1 |\n") == ["a | b", "UPC | 1"]
 
 
 def test_code_blocks_fenced_and_indented() -> None:
@@ -76,6 +95,8 @@ def test_code_blocks_fenced_and_indented() -> None:
     blocks = code_blocks(md)
     assert any("async def main():" in b for b in blocks)
     assert any("indented code" in b for b in blocks)
+    # An unclosed fence runs to the end of the document.
+    assert code_blocks("text\n\n```\nprint(1)\n") == ["print(1)"]
     # A longer fence holds a shorter one; the closing fence needs at least the same length.
     nested = code_blocks("````\n```\nGET / HTTP/1.1\n```\n````\n")
     assert nested == ["```\nGET / HTTP/1.1\n```"]

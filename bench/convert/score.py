@@ -1,6 +1,8 @@
 """Score converter output against the corpus assertions and the bench expectations.
 
-Standard library only. The corpus assertions are judged the way the gate
+Standard library plus markdown-it-py, which parses the Markdown as CommonMark
+with GFM tables, so structure inside code blocks never counts and lists in
+block quotes do. The corpus assertions are judged the way the gate
 judges the Markdown body (corpus/README.md); assertions about the envelope
 rather than the Markdown (status, winners, cost, typed blocks other than
 links, pagination) are not a converter's job and count as not applicable.
@@ -9,11 +11,14 @@ links, pagination) are not a converter's job and count as not applicable.
 import re
 import statistics
 from dataclasses import dataclass, field
+from functools import lru_cache
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import unquote, urljoin, urlsplit
 
 from fixtures import Page
+from markdown_it import MarkdownIt
+from markdown_it.token import Token
 
 VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
 SKIP_TEXT = frozenset(("script", "style", "noscript", "template"))
@@ -125,25 +130,87 @@ def norm_url(base: str, href: str) -> str | None:
 # ---------------------------------------------------------------- Markdown side
 
 IMAGE = re.compile(r"!\[[^\]]*\]\((?:<[^>]*>|[^)]*)\)")
-# The URL of an inline link: <...>, or a run that may hold balanced parentheses.
-INLINE_LINK = re.compile(r"\]\(\s*(?:<([^>]+)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+[\"'(][^)]*)?\)")
-REF_LINK = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s|$)", re.M)
-AUTO_LINK = re.compile(r"<((?:https?|mailto):[^>\s]+)>")
-TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
-LIST_ITEM = re.compile(r"^(\s*)(?:[-*+•]|\d{1,3}[.)])\s+(.*)$")
-FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+MD = MarkdownIt("commonmark").enable("table")
+
+
+@dataclass(frozen=True)
+class Parsed:
+    """What the scorer needs from one Markdown document, parsed as CommonMark."""
+
+    links: tuple[str, ...]  # link destinations, images left out
+    table_rows: tuple[str, ...]  # each row's cell texts joined with " | "
+    list_items: tuple[str, ...]  # each item's own text, nested lists apart
+    code: tuple[str, ...]  # fenced and indented code blocks
+
+
+def inline_text(tok: Token) -> str:
+    """The visible text of an inline token: no link targets, emphasis or code marks."""
+    parts: list[str] = []
+    for child in tok.children or []:
+        if child.type in ("text", "code_inline"):
+            parts.append(child.content)
+        elif child.type in ("softbreak", "hardbreak"):
+            parts.append(" ")
+    return squash("".join(parts))
+
+
+@lru_cache(maxsize=16)
+def parse(md: str) -> Parsed:
+    links: list[str] = []
+    rows: list[str] = []
+    items: list[str] = []
+    code: list[str] = []
+    row: list[str] | None = None
+    open_items: list[list[str]] = []
+    for tok in MD.parse(md):
+        match tok.type:
+            case "tr_open":
+                row = []
+            case "tr_close":
+                if row is not None:
+                    rows.append(" | ".join(row))
+                row = None
+            case "list_item_open":
+                open_items.append([])
+            case "list_item_close":
+                items.append(" ".join(open_items.pop()))
+            case "fence" | "code_block":
+                code.append(tok.content.rstrip("\n"))
+            case "inline":
+                text = inline_text(tok)
+                if row is not None:
+                    row.append(text)
+                elif open_items:
+                    open_items[-1].append(text)
+                for child in tok.children or []:
+                    if child.type == "link_open":
+                        href = child.attrGet("href")
+                        if isinstance(href, str):
+                            links.append(href)
+    return Parsed(tuple(links), tuple(rows), tuple(items), tuple(code))
 
 
 def link_targets(md: str) -> list[str]:
-    body = IMAGE.sub("", md)
-    out = [a or b for a, b in INLINE_LINK.findall(body)]
-    out += REF_LINK.findall(body)
-    out += AUTO_LINK.findall(body)
-    return out
+    return list(parse(md).links)
+
+
+def table_rows(md: str) -> list[str]:
+    return list(parse(md).table_rows)
+
+
+def list_items(md: str) -> list[str]:
+    return list(parse(md).list_items)
+
+
+def code_blocks(md: str) -> list[str]:
+    return list(parse(md).code)
 
 
 def plain(text: str) -> str:
-    """Markdown inline syntax removed: links become their text, no emphasis or code marks."""
+    """Markdown inline syntax removed from raw text, for the boilerplate check.
+
+    It reads the whole output, code and raw HTML included: chrome anywhere counts.
+    """
     text = IMAGE.sub("", text)
     text = re.sub(
         r"\[([^\]]*)\]\((?:<[^>]*>|(?:[^\s()]|\([^\s()]*\))*)(?:\s+[\"'(][^)]*)?\)", r"\1", text
@@ -152,104 +219,6 @@ def plain(text: str) -> str:
     text = re.sub(r"[*`]+", "", text)
     text = re.sub(r"(?<!\w)_+|_+(?!\w)", "", text)  # emphasis, not snake_case
     return squash(text)
-
-
-# A GFM delimiter row: cells of dashes with optional colons, at least one pipe.
-DELIMITER = re.compile(
-    r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$|^\s*\|\s*:?-{3,}:?\s*\|\s*$"
-)
-
-
-def table_rows(md: str) -> list[str]:
-    """Rows of GFM tables, with or without outer pipes, plus any line framed by pipes.
-
-    A table without outer pipes is a header line, a delimiter row and the
-    following lines that hold a pipe.
-    """
-    lines = md.splitlines()
-    rows: set[int] = {i for i, line in enumerate(lines) if TABLE_ROW.match(line)}
-    for i, line in enumerate(lines):
-        if not DELIMITER.match(line):
-            continue
-        if i and "|" in lines[i - 1]:
-            rows.add(i - 1)
-        rows.add(i)
-        j = i + 1
-        while j < len(lines) and "|" in lines[j] and lines[j].strip():
-            rows.add(j)
-            j += 1
-    return [lines[i] for i in sorted(rows)]
-
-
-def list_items(md: str) -> list[str]:
-    """Each list item with its continuation lines, up to a blank line or the next item."""
-    items: list[str] = []
-    current: list[str] | None = None
-    for line in md.splitlines():
-        m = LIST_ITEM.match(line)
-        if m:
-            if current is not None:
-                items.append(" ".join(current))
-            current = [m.group(2)]
-        elif current is not None and line.strip() and not TABLE_ROW.match(line):
-            current.append(line.strip())
-        else:
-            if current is not None:
-                items.append(" ".join(current))
-            current = None
-    if current is not None:
-        items.append(" ".join(current))
-    return items
-
-
-def code_blocks(md: str) -> list[str]:
-    """Fenced blocks, and runs of lines indented by four spaces or a tab outside lists."""
-    blocks: list[str] = []
-    lines = md.splitlines()
-    fence: str | None = None
-    buf: list[str] = []
-    indented: list[str] = []
-    prev_blank = True
-    in_list = False
-    for line in lines:
-        m = FENCE.match(line)
-        if fence is not None:
-            # CommonMark: the closing fence uses the same character, at least as many times.
-            if (
-                m
-                and m.group(1)[0] == fence[0]
-                and len(m.group(1)) >= len(fence)
-                and not line.strip()[len(m.group(1)) :]
-            ):
-                blocks.append("\n".join(buf))
-                fence, buf = None, []
-            else:
-                buf.append(line)
-            continue
-        if m:
-            fence = m.group(1)
-            continue
-        if LIST_ITEM.match(line):
-            in_list = True
-        elif not line.strip():
-            pass
-        elif not line.startswith((" ", "\t")):
-            in_list = False
-        if (
-            (line.startswith("    ") or line.startswith("\t"))
-            and (indented or prev_blank)
-            and not in_list
-        ):
-            indented.append(line.strip())
-        elif indented and line.strip():
-            blocks.append("\n".join(indented))
-            indented = []
-        prev_blank = not line.strip()
-    if indented:
-        blocks.append("\n".join(indented))
-    if fence is not None and buf:
-        blocks.append("\n".join(buf))
-    return blocks
 
 
 # ---------------------------------------------------------------- assertions
@@ -326,10 +295,10 @@ def fragment_links_keep_path(url: str, targets: list[str]) -> tuple[bool, str]:
 def bench_checks(page: Page, md: str) -> list[Check]:
     spec = page.bench
     out: list[Check] = []
-    rows = [plain(r) for r in table_rows(md)]
+    rows = table_rows(md)
     for s in spec.get("tables", []):
         out.append(Check(f"table {s!r}", "tables", any(s in r for r in rows)))
-    items = [plain(i) for i in list_items(md)]
+    items = list_items(md)
     for s in spec.get("lists", []):
         out.append(Check(f"list {s!r}", "lists", any(s in i for i in items)))
     blocks = code_blocks(md)
