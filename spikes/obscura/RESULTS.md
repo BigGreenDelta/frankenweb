@@ -16,7 +16,7 @@ Chromium step, because of these five gaps:
    `Network.setBypassServiceWorker` (-32601).
 3. **Header and UA overrides do nothing on the stealth build.**
 4. **Some links cannot be clicked.** A link that shares its parent element with an
-   `<img>` or `<input>` gets no layout box.
+   `<img>`, `<input>` or `<button>` gets no layout box.
 5. **Network events carry no request headers.**
 
 On Thingiverse the stealth build got past Cloudflare, but the site's app never
@@ -49,7 +49,8 @@ The pin is in `pin.toml`, in the same shape as the planned
 - The CDP token is made in memory (`secrets.token_urlsafe(32)`). It is passed as
   `OBSCURA_CDP_TOKEN` in the child's environment.
   Playwright connects with `headers={"Authorization": "Bearer ..."}`.
-- `probe.py` runs 39 checks against a loopback test site (`fixture_server.py`).
+- `probe.py` runs 38 Playwright checks plus a CDP token check against a loopback
+  test site (`fixture_server.py`).
   A check is "works" only when its effect is seen at the server or in the page.
   It is "missing" when the call fails or returns with no effect at all.
   It is "partial" when only part of the effect shows.
@@ -106,6 +107,7 @@ from `DEBUG=pw:protocol` logs. The probe does not record anything marked "(by ha
 | `click a bare link in <body>` | works | works | works |  |
 | `click a link beside an <img> (same parent)` | works | missing | missing | The link gets a zero box (`getBoundingClientRect()` all 0), so `click` waits for visible until the timeout. (by hand) `force=True` fails with "Element is outside of the viewport" and `dispatch_event("click")` does not follow the link. Use `goto(href)` |
 | `click a link beside an <input> (same parent)` | works | missing | missing | As beside an `<img>` |
+| `click a link beside a <button> (same parent)` | works | missing | missing | As beside an `<img>` |
 | `click a link after an <img> in its own block` | works | works | works | With the `<img>` in its own block, the link has a box again |
 | `go_back / go_forward` | works | works | works |  |
 | `fill, press, keyboard.type` | works | works | works | `Input.insertText`, `Input.dispatchKeyEvent` |
@@ -119,8 +121,9 @@ The default context shows "missing" for Chromium only because a launched browser
 has none.
 
 The click rows show the real trigger of gap 4: a link fails when it shares its
-parent with an `<img>` or `<input>`. A link in text, a bare link in `<body>` and a
-link after an `<img>` that sits in its own block all work.
+parent with an `<img>`, `<input>` or `<button>`. A link in text, a bare link in
+`<body>` and a link after an `<img>` that sits in its own block all work. Other
+inline-block elements were not tried.
 
 ## Live numbers
 
@@ -192,14 +195,16 @@ What the numbers say:
   that come from the site:
   - Wikipedia showed Chromium a fundraising banner (about 9 000 chars) that it
     shows at random. Without it, the text is the same.
-  - Amazon pages differ from request to request. The variant data matched exactly.
+  - Amazon served the two engines different extras: other product carousels
+    (sponsored products against "customers also viewed"), and a cookie banner
+    for Chromium on the 2d page. The variant data matched exactly.
 - **example.com** names itself only in its `<title>` now, so "Example Domain" is
   missing from the body text on all three engines. That is the site, not an engine.
 - **Script shells render.** `quotes-js` and `quotes-js-delayed` gave all 10 quotes
   on both builds. The wait was a selector, not `networkidle`.
 - **Amazon variants read fully.** The stealth build got 2 rows (1d) and 36 rows (2d),
   the same as Chromium and the recorded fixtures. There was no soft block on either
-  engine. The stealth build's `load` came about 3 to 5 times later (7.5 s and
+  engine. The stealth build's `load` came about 3 to 6 times later (7.5 s and
   11.4 s, against about 2.1 s for Chromium). Its total time was still lower or the
   same, because Chromium hit the 15 s `networkidle` cap.
 - **PMC:** all three got the article text (51472 chars). Chromium and the stealth
@@ -265,7 +270,7 @@ with "(host value, not recorded)".
 - **Gaps a careful site could see:**
   - no WebGL;
   - a fixed timezone that need not match the exit IP;
-  - links with no layout box next to images and inputs.
+  - links with no layout box next to images, inputs and buttons.
 - **It passed Cloudflare on Thingiverse** where headless Chromium and the plain
   build got a challenge.
 
@@ -308,7 +313,7 @@ For the supervisor (S1):
 1. Add `obscura-stealth` as an optional `BrowserProvider` with `enabled = false`, pinned as in `pin.toml`.
 2. Give it its own wait strategy, without `networkidle`.
 3. Keep these out of any route action that targets it:
-   - clicks on links that share a parent with an `<img>` or `<input>` (use `goto(href)` instead);
+   - clicks on links that share a parent with an `<img>`, `<input>` or `<button>` (use `goto(href)` instead);
    - header and UA options;
    - localStorage restore.
 4. Do not move the Thingiverse or AliExpress routes to it.

@@ -486,6 +486,11 @@ async def c_click_link_beside_input(browser: Browser, base: str) -> Result:
     return await _click_case(browser, base, '<p><input> <a id="t" href="/echo">a link</a></p>')
 
 
+async def c_click_link_beside_button(browser: Browser, base: str) -> Result:
+    markup = '<p><button>x</button> <a id="t" href="/echo">a link</a></p>'
+    return await _click_case(browser, base, markup)
+
+
 async def c_click_link_img_in_own_block(browser: Browser, base: str) -> Result:
     markup = '<div><p><img src="/blank.png" alt=""></p> <a id="t" href="/echo">a link</a></div>'
     return await _click_case(browser, base, markup)
@@ -625,6 +630,7 @@ CHECKS: dict[str, Check] = {
     "click a bare link in <body>": c_click_link_bare,
     "click a link beside an <img> (same parent)": c_click_link_beside_img,
     "click a link beside an <input> (same parent)": c_click_link_beside_input,
+    "click a link beside a <button> (same parent)": c_click_link_beside_button,
     "click a link after an <img> in its own block": c_click_link_img_in_own_block,
     "go_back / go_forward": c_go_back,
     "fill, press, keyboard.type": c_fill_type,

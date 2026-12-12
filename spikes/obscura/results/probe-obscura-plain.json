@@ -30,7 +30,7 @@
    "check": "goto, wait for networkidle",
    "status": "partial",
    "detail": "returned after 0.51s, #late='waiting'",
-   "s": 0.54
+   "s": 0.53
   },
   {
    "check": "wait_for_function / selector",
@@ -54,7 +54,7 @@
    "check": "cookies: add_cookies sent",
    "status": "works",
    "detail": "sent on fetch and on navigation",
-   "s": 0.03
+   "s": 0.02
   },
   {
    "check": "cookies: read back",
@@ -72,7 +72,7 @@
    "check": "storage_state restore with localStorage",
    "status": "missing",
    "detail": "new_context(storage_state=...) failed: Browser.new_context: Error setting storage state: | Protocol error (Network.setBypassServiceWorker): Unknown Network method: setBypassServiceWorker",
-   "s": 0.03
+   "s": 0.04
   },
   {
    "check": "storage_state restore, cookies only",
@@ -90,7 +90,7 @@
    "check": "extra request headers",
    "status": "partial",
    "detail": "navigation='ctx' fetch=None",
-   "s": 0.01
+   "s": 0.02
   },
   {
    "check": "user agent override",
@@ -138,7 +138,7 @@
    "check": "route: continue with headers",
    "status": "works",
    "detail": "",
-   "s": 0.02
+   "s": 0.01
   },
   {
    "check": "response events and body",
@@ -156,13 +156,13 @@
    "check": "two contexts, cookie isolation",
    "status": "works",
    "detail": "",
-   "s": 0.04
+   "s": 0.03
   },
   {
    "check": "click a block element",
    "status": "works",
    "detail": "",
-   "s": 0.09
+   "s": 0.07
   },
   {
    "check": "click a link inside text (<p>)",
@@ -189,10 +189,16 @@
    "s": 5.02
   },
   {
+   "check": "click a link beside a <button> (same parent)",
+   "status": "missing",
+   "detail": "Page.click: Timeout 5000ms exceeded.; link box=[0, 0]",
+   "s": 5.02
+  },
+  {
    "check": "click a link after an <img> in its own block",
    "status": "works",
    "detail": "link box=[37.3515625, 17]",
-   "s": 0.07
+   "s": 0.08
   },
   {
    "check": "go_back / go_forward",
@@ -210,7 +216,7 @@
    "check": "add_init_script",
    "status": "works",
    "detail": "",
-   "s": 0.02
+   "s": 0.01
   },
   {
    "check": "viewport size",

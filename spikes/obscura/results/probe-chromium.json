@@ -30,13 +30,13 @@
    "check": "goto, wait for networkidle",
    "status": "works",
    "detail": "returned after 2.31s with XHR content",
-   "s": 2.35
+   "s": 2.34
   },
   {
    "check": "wait_for_function / selector",
    "status": "works",
    "detail": "wait_for_function and locator.wait_for",
-   "s": 1.86
+   "s": 1.85
   },
   {
    "check": "evaluate JS",
@@ -48,7 +48,7 @@
    "check": "page.content() HTML",
    "status": "works",
    "detail": "617 chars, live DOM=True, inner_text=52",
-   "s": 1.84
+   "s": 1.85
   },
   {
    "check": "cookies: add_cookies sent",
@@ -72,7 +72,7 @@
    "check": "storage_state restore with localStorage",
    "status": "works",
    "detail": "",
-   "s": 0.09
+   "s": 0.08
   },
   {
    "check": "storage_state restore, cookies only",
@@ -96,7 +96,7 @@
    "check": "user agent override",
    "status": "works",
    "detail": "header and navigator.userAgent",
-   "s": 0.03
+   "s": 0.02
   },
   {
    "check": "response status and headers",
@@ -138,7 +138,7 @@
    "check": "route: continue with headers",
    "status": "works",
    "detail": "",
-   "s": 0.03
+   "s": 0.02
   },
   {
    "check": "response events and body",
@@ -162,7 +162,7 @@
    "check": "click a block element",
    "status": "works",
    "detail": "",
-   "s": 0.08
+   "s": 0.09
   },
   {
    "check": "click a link inside text (<p>)",
@@ -174,16 +174,22 @@
    "check": "click a bare link in <body>",
    "status": "works",
    "detail": "link box=[36, 17]",
-   "s": 0.06
+   "s": 0.07
   },
   {
    "check": "click a link beside an <img> (same parent)",
    "status": "works",
    "detail": "link box=[36, 17]",
-   "s": 0.08
+   "s": 0.07
   },
   {
    "check": "click a link beside an <input> (same parent)",
+   "status": "works",
+   "detail": "link box=[36, 17]",
+   "s": 0.06
+  },
+  {
+   "check": "click a link beside a <button> (same parent)",
    "status": "works",
    "detail": "link box=[36, 17]",
    "s": 0.07
@@ -204,19 +210,19 @@
    "check": "fill, press, keyboard.type",
    "status": "works",
    "detail": "",
-   "s": 0.05
+   "s": 0.04
   },
   {
    "check": "add_init_script",
    "status": "works",
    "detail": "",
-   "s": 0.03
+   "s": 0.02
   },
   {
    "check": "viewport size",
    "status": "works",
    "detail": "",
-   "s": 0.03
+   "s": 0.02
   },
   {
    "check": "console events",

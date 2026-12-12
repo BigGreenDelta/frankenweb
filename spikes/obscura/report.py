@@ -57,6 +57,7 @@ NOTES = {
     '(by hand) `force=True` fails with "Element is outside of the viewport" and '
     '`dispatch_event("click")` does not follow the link. Use `goto(href)`',
     "click a link beside an <input> (same parent)": "As beside an `<img>`",
+    "click a link beside a <button> (same parent)": "As beside an `<img>`",
     "click a link after an <img> in its own block": "With the `<img>` in its own block, the "
     "link has a box again",
     "fill, press, keyboard.type": "`Input.insertText`, `Input.dispatchKeyEvent`",
