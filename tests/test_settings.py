@@ -3,6 +3,7 @@
 import http.client
 import re
 import socket
+import time
 from typing import Any
 
 import pytest
@@ -31,7 +32,7 @@ class View:
         }
 
 
-ENGINES = {
+ENGINES: dict[str, Any] = {
     "lock": "engines.lock",
     "core": "running",
     "engines": [
@@ -70,7 +71,7 @@ ENGINES = {
 def stack(paths, monkeypatch):
     """A real admin API (with the engines view stubbed) and the site in front of it."""
     monkeypatch.setattr(api_mod, "engines_view", lambda _p: ENGINES)
-    admin = api_mod.AdminAPI(View(paths), "127.0.0.1", 0)
+    admin = api_mod.AdminAPI(View(paths), paths.run / "admin.sock")
     posts: list[str] = []
     real_post = admin.post
 
@@ -80,7 +81,7 @@ def stack(paths, monkeypatch):
 
     admin.post = post
     admin.start()
-    site = srv.SettingsSite(srv.AdminClient(f"http://127.0.0.1:{admin.port}"), "127.0.0.1", 0)
+    site = srv.SettingsSite(srv.AdminClient(paths.run / "admin.sock"), "127.0.0.1", 0)
     site.start()
     yield site, posts
     site.stop()
@@ -141,6 +142,7 @@ def test_bind_is_loopback_unless_deploy_widens_it(monkeypatch):
 
     class Fake:
         def __init__(self, admin, host, port, origins):
+            seen.update(socket=admin.path)
             seen.update(host=host, port=port, origins=origins)
             raise srv.ConfigError("stop here")
 
@@ -148,16 +150,26 @@ def test_bind_is_loopback_unless_deploy_widens_it(monkeypatch):
     monkeypatch.delenv("FW_SETTINGS_BIND", raising=False)
     monkeypatch.delenv("FW_SETTINGS_ORIGINS", raising=False)
     assert srv.main([]) == 2
-    assert seen == {"host": "127.0.0.1", "port": 9560, "origins": ()}
+    assert seen == {
+        "host": "127.0.0.1",
+        "port": 9561,
+        "origins": (),
+        "socket": srv.resolve().run / "admin.sock",
+    }
     monkeypatch.setenv("FW_SETTINGS_BIND", "0.0.0.0")
-    monkeypatch.setenv("FW_SETTINGS_ORIGINS", "http://192.0.2.10:9560, http://fw.example:9560")
+    monkeypatch.setenv("FW_SETTINGS_ORIGINS", " http://192.0.2.10:9561 , http://fw.example:9561,")
     srv.main([])
     assert seen["host"] == "0.0.0.0"
-    assert seen["origins"] == ("http://192.0.2.10:9560", " http://fw.example:9560")
+    assert seen["origins"] == ("http://192.0.2.10:9561", "http://fw.example:9561")
+
+
+def test_a_bad_bind_is_a_clean_error(capsys):
+    assert srv.main(["--host", "no such host.invalid", "--port", "0"]) == 2
+    assert capsys.readouterr().err.startswith("error: cannot listen on")
 
 
 def test_the_site_listens_on_loopback_by_default(paths):
-    site = srv.SettingsSite(srv.AdminClient("http://127.0.0.1:9"), port=0)
+    site = srv.SettingsSite(srv.AdminClient("/nonexistent/admin.sock"), port=0)
     try:
         assert site.address[0] == "127.0.0.1"
         assert site.hosts == {f"127.0.0.1:{site.port}", f"localhost:{site.port}"}
@@ -169,7 +181,7 @@ def test_a_bad_origin_fails_startup_before_binding(monkeypatch):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    admin = srv.AdminClient("http://127.0.0.1:9")
+    admin = srv.AdminClient("/nonexistent/admin.sock")
     with pytest.raises(srv.ConfigError):
         srv.SettingsSite(admin, "127.0.0.1", port, ("http://x.example:9560/path",))
     with socket.socket() as s:  # nothing bound the port
@@ -183,11 +195,37 @@ def test_a_bad_origin_fails_startup_before_binding(monkeypatch):
         "http://*.example",
         "ftp://x.example",
         "http://",
-        "x.example:9560",
-        "http://x.example:9560/p",
+        "x.example:9561",
+        "//x.example:9561",
+        "http://x.example:9561/p",
+        "http://x.example:9561/",
         "http://u@x.example",
+        "http://u:p@x.example",
         "http://x.example?q",
+        "http://x.example#f",
         "http://x.example:99999",
+        "http://a:",
+        "http://a:0",
+        "http://a:09561",
+        "http://a:+9561",
+        "http://a b:9561",
+        " http://a:9561",
+        "http://a:9561 ",
+        "http://a\\b:9561",
+        "http://a%2e:9561",
+        "http://\u00e4:9561",
+        "http://a\nb:9561",
+        "http://a\tb:9561",
+        "http://a\x00:9561",
+        "http://-a.example",
+        "http://a-.example",
+        "http://a..example",
+        "http://999.1.1.1",
+        "http://1.2.3",
+        "http://[::g]",
+        "http://[::1",
+        "http://x.example:80",
+        "https://x.example:443",
     ],
 )
 def test_parse_origin_rejects(raw):
@@ -195,12 +233,20 @@ def test_parse_origin_rejects(raw):
         srv.parse_origin(raw)
 
 
-def test_parse_origin_normalises():
-    assert srv.parse_origin("HTTP://Fw.Example:9560/") == "http://fw.example:9560"
-    assert srv.parse_origin("https://fw.example:443") == "https://fw.example"
-    assert srv.parse_origin("http://[::1]:9560") == "http://[::1]:9560"
+def test_parse_origin_keeps_what_browsers_send():
+    assert srv.parse_origin("http://fw.example:9561") == "http://fw.example:9561"
+    assert srv.parse_origin("HTTP://Fw.Example:9561") == "http://fw.example:9561"  # case only
+    assert srv.parse_origin("https://fw.example") == "https://fw.example"
+    assert srv.parse_origin("http://192.0.2.10:9561") == "http://192.0.2.10:9561"
+    assert srv.parse_origin("http://[::1]:9561") == "http://[::1]:9561"
+    assert srv.parse_origin("http://a:1") == "http://a:1"
+    assert srv.parse_origin("http://a:65535") == "http://a:65535"
+
+
+@pytest.mark.parametrize("raw", ["admin.sock", "relative/admin.sock", "/x/\x00", "/" + "a" * 120])
+def test_admin_socket_path_must_be_absolute_and_short(raw):
     with pytest.raises(srv.ConfigError):
-        srv.parse_admin_api("https://web:9556")
+        srv.socket_path(raw)
 
 
 # --- Host and Origin -------------------------------------------------------------
@@ -289,7 +335,7 @@ def test_csrf_token_is_required_and_bound_to_the_cookie(stack):
 def test_tokens_from_another_process_do_not_work(stack, paths):
     site, posts = stack
     cookie, _ = session(site)
-    other = srv.SettingsSite(srv.AdminClient("http://127.0.0.1:9"), port=0)
+    other = srv.SettingsSite(srv.AdminClient("/nonexistent/admin.sock"), port=0)
     try:
         forged = other.token_for(cookie)
     finally:
@@ -401,53 +447,8 @@ def test_dark_by_default(stack):
     assert '<meta name="color-scheme" content="dark">' in page
 
 
-def test_environment_proxies_are_ignored(stack, monkeypatch):
-    """The admin API is on the stack network: an http_proxy must not see its traffic."""
-    site, _ = stack
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        dead = s.getsockname()[1]
-    for var in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
-        monkeypatch.setenv(var, f"http://127.0.0.1:{dead}")
-    monkeypatch.delenv("no_proxy", raising=False)
-    monkeypatch.delenv("NO_PROXY", raising=False)
-    code, _, page = req(site, "GET", "/engines")
-    assert code == 200 and "did not answer" not in page and "BSD-3-Clause" in page
-
-
-def test_admin_redirects_are_not_followed():
-    import http.server
-    import threading
-
-    hits = []
-
-    class H(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802
-            hits.append(self.path)
-            self.send_response(302)
-            self.send_header("location", "/elsewhere")
-            self.send_header("content-length", "0")
-            self.end_headers()
-
-        def log_message(self, format, *args):  # noqa: A002
-            pass
-
-    s = http.server.HTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=s.serve_forever, daemon=True).start()
-    try:
-        body, err = srv.AdminClient(f"http://127.0.0.1:{s.server_address[1]}").get("/v0/status")
-        assert body is None and err and err.startswith("HTTP 302")
-        assert hits == ["/v0/status"]
-    finally:
-        s.shutdown()
-        s.server_close()
-
-
 def test_admin_api_down_is_a_banner_not_a_crash(paths):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        dead = s.getsockname()[1]
-    site = srv.SettingsSite(srv.AdminClient(f"http://127.0.0.1:{dead}", timeout=2), port=0)
+    site = srv.SettingsSite(srv.AdminClient(paths.run / "none.sock", timeout=2), port=0)
     site.start()
     try:
         for path in ("/", "/engines", "/usage", "/calls"):
@@ -541,7 +542,7 @@ def test_token_compare_is_constant_time(monkeypatch):
         return real(a, b)
 
     monkeypatch.setattr(srv.hmac, "compare_digest", spy)
-    site = srv.SettingsSite(srv.AdminClient("http://127.0.0.1:9"), port=0)
+    site = srv.SettingsSite(srv.AdminClient("/nonexistent/admin.sock"), port=0)
     try:
         cookie = "0" * 32
         assert site.check_token(cookie, site.token_for(cookie))
@@ -549,3 +550,180 @@ def test_token_compare_is_constant_time(monkeypatch):
     finally:
         site.server.server_close()
     assert len(calls) == 2
+
+
+# --- review round 1: test gaps ----------------------------------------------------
+def raw_site(site: srv.SettingsSite, data: bytes, wait: float = 10) -> bytes:
+    with socket.create_connection(("127.0.0.1", site.port), timeout=wait) as s:
+        s.sendall(data)
+        out = b""
+        try:
+            while chunk := s.recv(65536):
+                out += chunk
+        except ConnectionResetError:
+            pass
+        return out
+
+
+def _headers(reply: bytes) -> dict[str, str]:
+    lines = reply.split(b"\r\n\r\n", 1)[0].decode("latin-1").split("\r\n")[1:]
+    return {k.lower(): v.strip() for k, _, v in (line.partition(":") for line in lines)}
+
+
+EXPECTED_HEADERS = {
+    "content-security-policy": (
+        "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; "
+        "frame-ancestors 'none'; base-uri 'none'"
+    ),
+    "x-frame-options": "DENY",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "same-origin",
+    "cross-origin-opener-policy": "same-origin",
+    "cross-origin-resource-policy": "same-origin",
+    "cache-control": "no-store",
+}
+
+
+def test_every_reply_carries_every_security_header(stack):
+    site, _ = stack
+    host = f"127.0.0.1:{site.port}"
+    replies = {
+        "page": raw_site(site, f"GET / HTTP/1.0\r\nHost: {host}\r\n\r\n".encode()),
+        "css": raw_site(site, f"GET /style.css HTTP/1.0\r\nHost: {host}\r\n\r\n".encode()),
+        "403": raw_site(site, b"GET / HTTP/1.0\r\nHost: evil.example\r\n\r\n"),
+        "404": raw_site(site, f"GET /nope HTTP/1.0\r\nHost: {host}\r\n\r\n".encode()),
+        # the stdlib's own error replies, before any handler code runs
+        "431": raw_site(
+            site, f"GET / HTTP/1.0\r\nHost: {host}\r\nX: {'a' * 70000}\r\n\r\n".encode()
+        ),
+        "400": raw_site(site, b"NOT A REQUEST LINE AT ALL\r\n\r\n"),
+    }
+    assert replies["431"].startswith(b"HTTP/1.0 431")
+    assert replies["400"].startswith(b"HTTP/1.0 400")
+    for name, reply in replies.items():
+        hdrs = _headers(reply)
+        for k, v in EXPECTED_HEADERS.items():
+            assert hdrs.get(k) == v, (name, k)
+
+
+def test_head_sends_no_body(stack):
+    site, _ = stack
+    reply = raw_site(site, f"HEAD / HTTP/1.0\r\nHost: 127.0.0.1:{site.port}\r\n\r\n".encode())
+    head, _, body = reply.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.0 200") and int(_headers(reply)["content-length"]) > 0
+    assert body == b""
+
+
+def test_stalled_clients_are_cut_off(paths):
+    assert 0 < srv.HANDLER_TIMEOUT_S <= 30
+    site = srv.SettingsSite(srv.AdminClient(paths.run / "none.sock"), port=0, handler_timeout=1)
+    site.start()
+    try:
+        started = time.monotonic()
+        assert raw_site(site, b"GET / HTT") == b""
+        assert time.monotonic() - started < 5
+    finally:
+        site.stop()
+
+
+def test_a_short_body_and_odd_lengths_are_400_and_a_missing_one_411(stack, paths):
+    site, posts = stack
+    cookie, token = session(site)
+    host = f"127.0.0.1:{site.port}"
+    base = (
+        f"POST /actions/rollback HTTP/1.0\r\nHost: {host}\r\nOrigin: http://{host}\r\n"
+        f"Cookie: fw_csrf={cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+    )
+    form = f"csrf={token}"
+    assert raw_site(site, (base + "\r\n" + form).encode()).startswith(b"HTTP/1.0 411")
+    for length in (f"+{len(form)}", "7_0", "-1", "\u0667\u0660"):
+        reply = raw_site(site, (base + f"Content-Length: {length}\r\n\r\n" + form).encode())
+        assert reply.startswith(b"HTTP/1.0 400"), length
+    assert posts == []
+    slow = srv.SettingsSite(site.admin, port=0, handler_timeout=1)
+    slow.start()
+    try:
+        h2 = f"127.0.0.1:{slow.port}"
+        short = (
+            f"POST /actions/rollback HTTP/1.0\r\nHost: {h2}\r\nOrigin: http://{h2}\r\n"
+            "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 100\r\n\r\nab"
+        )
+        assert raw_site(slow, short.encode()).startswith(b"HTTP/1.0 400")
+    finally:
+        slow.stop()
+
+
+def test_a_non_hex_cookie_is_refused_even_with_its_own_valid_hmac(stack):
+    site, posts = stack
+    cookie = "x" * 32
+    code, _, _ = post(site, "/actions/rollback", f"csrf={site.token_for(cookie)}", cookie)
+    assert code == 403 and posts == []
+
+
+def test_attribute_values_escape_quotes(paths, monkeypatch):
+    evil = 'a"><x'
+    engines = {**ENGINES, "engines": [{**ENGINES["engines"][0], "id": evil}]}
+    monkeypatch.setattr(api_mod, "engines_view", lambda _p: engines)
+    admin = api_mod.AdminAPI(View(paths), paths.run / "admin.sock")
+    admin.start()
+    site = srv.SettingsSite(srv.AdminClient(paths.run / "admin.sock"), "127.0.0.1", 0)
+    site.start()
+    try:
+        page = req(site, "GET", "/engines")[2]
+    finally:
+        site.stop()
+        admin.stop()
+    assert 'value="a&quot;&gt;&lt;x"' in page
+    assert '"><x' not in page
+
+
+def _attempt_rows(paths, *rows: list[dict]) -> None:
+    conn = stats.connect(paths.stats_db)
+    for tried_ in rows:
+        stats.insert(conn, _row(engines_tried=tried_))
+    conn.close()
+
+
+def test_engines_tried_as_the_core_writes_it_today(stack, paths):
+    """Today's core: {engine, outcome}, no wall_s."""
+    site, _ = stack
+    _attempt_rows(paths, [{"engine": "http", "outcome": "ok"}])
+    calls = req(site, "GET", "/calls")[2]
+    usage = req(site, "GET", "/usage")[2]
+    assert "<li>http: ok</li>" in calls
+    assert "( s)" not in calls and "None" not in calls
+    assert "ok: 1</td>" in usage
+    assert "avg None" not in usage and "( s)" not in usage
+
+
+def test_engines_tried_as_the_fetch_chain_writes_it(stack, paths):
+    """The S2.1 chain: {step, engine, outcome, wall_s}; engine is empty when none ran."""
+    site, _ = stack
+    _attempt_rows(
+        paths,
+        [
+            {"step": "http", "engine": "scrapling-http", "outcome": "blocked", "wall_s": 0.25},
+            {"step": "paid", "engine": "", "outcome": "skipped", "wall_s": 0.0},
+        ],
+        [{"step": "http", "engine": "scrapling-http", "outcome": "ok", "wall_s": 0.75}],
+    )
+    calls = req(site, "GET", "/calls")[2]
+    assert "<li>http / scrapling-http: blocked (0.25 s)</li>" in calls
+    assert "<li>paid: skipped (0 s)</li>" in calls
+    assert calls.index("blocked (0.25 s)") < calls.index("paid: skipped")
+    usage = req(site, "GET", "/usage")[2]
+    assert "blocked: 1 (avg 0.25 s), ok: 1 (avg 0.75 s)" in usage or (
+        "ok: 1 (avg 0.75 s), blocked: 1 (avg 0.25 s)" in usage
+    )
+    assert "<td>(no engine)</td>" in usage
+    assert "<h2>Chain steps</h2>" in usage and "<td>paid</td>" in usage
+    assert "None" not in usage
+
+
+def test_attempt_labels():
+    assert pages.attempt({"engine": "http", "outcome": "ok"}) == "http: ok"
+    assert pages.attempt({"engine": "http", "outcome": "ok", "wall_s": 1.5}) == "http: ok (1.5 s)"
+    assert pages.attempt({"step": "s", "engine": "s", "outcome": "ok"}) == "s: ok"
+    assert pages.attempt({"step": "s", "engine": "", "outcome": "x", "wall_s": None}) == "s: x"
+    assert pages.attempt({"outcome": "x", "wall_s": True}) == "?: x"
+    assert pages.seconds("1") == "" and pages.seconds(None) == ""

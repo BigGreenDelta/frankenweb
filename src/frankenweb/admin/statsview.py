@@ -62,6 +62,30 @@ def _grouped(conn: sqlite3.Connection, cols: str, since: float, limit: int = TOP
     return rows
 
 
+def _per(rows: list[dict], key: str, wins: dict) -> list[dict[str, Any]]:
+    """Attempts per engine (or per step) with each outcome's count and mean wall time."""
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        name = r[key] if r[key] is not None else ""
+        e = out.setdefault(name, {key: name, "attempts": 0, "outcomes": {}})
+        if wins:
+            e["wins"] = wins.get(name, 0) if name else 0
+        e["attempts"] += r["attempts"]
+        o = e["outcomes"].setdefault(str(r["outcome"]), {"attempts": 0, "avg_wall_s": None})
+        # Merge the per-step groups of one engine: a count-weighted mean of the means.
+        prev_n, prev_avg = o["attempts"], o["avg_wall_s"]
+        o["attempts"] += r["attempts"]
+        if r["avg_wall_s"] is not None:
+            o["avg_wall_s"] = (
+                r["avg_wall_s"]
+                if prev_avg is None
+                else round((prev_avg * prev_n + r["avg_wall_s"] * r["attempts"]) / o["attempts"], 3)
+            )
+    for e in out.values():
+        e["success_rate"] = _rate(e["outcomes"].get("ok", {}).get("attempts"), e["attempts"])
+    return list(out.values())
+
+
 def empty_summary(days: int) -> dict[str, Any]:
     return {
         "days": days,
@@ -79,6 +103,7 @@ def empty_summary(days: int) -> dict[str, Any]:
         "by_client": [],
         "by_session": [],
         "engines": [],
+        "steps": [],
         "cache": {},
         "cost": [],
     }
@@ -122,14 +147,18 @@ def summary(db: Path, days: int = 7, now: float | None = None) -> dict[str, Any]
             ("by_session", "session"),
         ):
             out[key] = _grouped(conn, cols, since)
-        engines = _rows(
+        # engines_tried entries: {step, engine, outcome, wall_s} from the fetch chain;
+        # older rows carry {engine, outcome} and sometimes wall_s. A missing value
+        # stays None: it is never shown as a number.
+        attempts = _rows(
             conn,
-            "SELECT json_extract(j.value, '$.engine') AS engine, "
+            "SELECT json_extract(j.value, '$.step') AS step, "
+            "json_extract(j.value, '$.engine') AS engine, "
             "json_extract(j.value, '$.outcome') AS outcome, COUNT(*) AS attempts, "
             "ROUND(AVG(json_extract(j.value, '$.wall_s')), 3) AS avg_wall_s "
             "FROM calls, json_each(calls.engines_tried) AS j "
             "WHERE calls.ts >= ? AND json_valid(calls.engines_tried) "
-            "GROUP BY engine, outcome ORDER BY engine, attempts DESC",
+            "GROUP BY step, engine, outcome ORDER BY step, engine, attempts DESC",
             (since,),
         )
         wins = {
@@ -140,20 +169,8 @@ def summary(db: Path, days: int = 7, now: float | None = None) -> dict[str, Any]
                 (since,),
             )
         }
-        per_engine: dict[str, dict[str, Any]] = {}
-        for r in engines:
-            name = r["engine"] if r["engine"] is not None else ""
-            e = per_engine.setdefault(
-                name, {"engine": name, "attempts": 0, "outcomes": {}, "wins": wins.get(name, 0)}
-            )
-            e["attempts"] += r["attempts"]
-            e["outcomes"][str(r["outcome"])] = {
-                "attempts": r["attempts"],
-                "avg_wall_s": r["avg_wall_s"],
-            }
-        for e in per_engine.values():
-            e["success_rate"] = _rate(e["outcomes"].get("ok", {}).get("attempts"), e["attempts"])
-        out["engines"] = list(per_engine.values())
+        out["engines"] = _per(attempts, "engine", wins)
+        out["steps"] = _per([r for r in attempts if r["step"] is not None], "step", {})
         c = conn.execute(
             "SELECT SUM(cache_hit) AS hits, SUM(1 - cache_hit) AS misses, "
             "ROUND(AVG(CASE WHEN cache_hit THEN cache_age_s END), 1) AS avg_age_s, "

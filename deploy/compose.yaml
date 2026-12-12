@@ -27,18 +27,18 @@ services:
 
   web:
     image: *image
-    # The admin API (9556) binds inside this container's own network namespace, so the
-    # settings sidecar reaches it as web:9556 over the stack network. It is never
-    # published: no ports entry names it. Careful: under network_mode: host the
-    # container's namespace is the host's, so drop --admin-host there (loopback).
+    # The admin API is a unix socket in the admin volume, shared with the settings
+    # sidecar only: no TCP port exists for it, so the router's own fetchers cannot
+    # reach it by URL. Only the settings uid may connect (SO_PEERCRED); the launcher,
+    # the core and every engine run as root here and are refused.
     command:
       - fw-launcher
       - --port
       - "9555"
-      - --admin-host
-      - 0.0.0.0
-      - --admin-allow-host
-      - web:9556
+      - --admin-socket
+      - /run/frankenweb-admin/admin.sock
+      - --admin-peer-uid
+      - "${FW_SETTINGS_UID:-61561}"
     init: true            # reaps orphaned browser children
     restart: unless-stopped
     depends_on:
@@ -53,6 +53,7 @@ services:
       - cache:/var/cache/frankenweb
       - data:/var/lib/frankenweb-data
       - run:/run/frankenweb
+      - admin:/run/frankenweb-admin
       - ./local:/etc/frankenweb/local:ro
     shm_size: "1gb"
     ulimits:
@@ -65,21 +66,24 @@ services:
     # to widen it, behind a host firewall rule for the local subnet only, and never
     # routes it through a tunnel. FW_SETTINGS_ORIGINS lists the origins a browser
     # uses for it (scheme://host:port, comma separated); without it only
-    # http://127.0.0.1:9560 and http://localhost:9560 are accepted.
+    # http://127.0.0.1:<port> and http://localhost:<port> are accepted.
+    # FW_SETTINGS_PORT moves it on both sides at once: the default allowlist is built
+    # from the port the site binds, so the published port must be the same number.
+    # Never 9555 or the staging FW_PORT (9560): one compose project, one host port each.
     # Careful: under network_mode: host, --host 0.0.0.0 below would put the site on
-    # every host address whatever FW_SETTINGS_BIND says; there, bind it to the LAN
-    # address and point --admin-api at http://127.0.0.1:9556.
-    # It mounts no volume: everything it shows comes from the admin API, and the
-    # run volume (control.sock takes the token and flips) stays out of its reach.
+    # every host address whatever FW_SETTINGS_BIND says; bind it to the LAN address there.
+    # It runs as its own uid, the one the admin API lets in, and mounts only the
+    # admin volume: never the run volume, where control.sock takes the token and flips.
     image: *image
+    user: "${FW_SETTINGS_UID:-61561}:${FW_SETTINGS_UID:-61561}"
     command:
       - /opt/fw/bin/fw-settings
       - --host
       - 0.0.0.0
       - --port
-      - "9560"
-      - --admin-api
-      - http://web:9556
+      - "${FW_SETTINGS_PORT:-9561}"
+      - --admin-socket
+      - /run/frankenweb-admin/admin.sock
     init: true
     restart: unless-stopped
     depends_on:
@@ -87,10 +91,13 @@ services:
     environment:
       FW_SETTINGS_ORIGINS: "${FW_SETTINGS_ORIGINS:-}"
     ports:
-      - "${FW_SETTINGS_BIND:-127.0.0.1}:9560:9560"
+      - "${FW_SETTINGS_BIND:-127.0.0.1}:${FW_SETTINGS_PORT:-9561}:${FW_SETTINGS_PORT:-9561}"
+    volumes:
+      - admin:/run/frankenweb-admin
 
 volumes:
   store: {}
   cache: {}
   data: {}
   run: {}
+  admin: {}               # the admin API socket only

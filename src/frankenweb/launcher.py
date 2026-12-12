@@ -19,7 +19,7 @@ import threading
 from pathlib import Path
 
 from . import control, hardening, opreap, store
-from .admin.api import DEFAULT_PORT as ADMIN_PORT
+from .admin.api import SOCKET_NAME as ADMIN_SOCKET
 from .admin.api import AdminAPI
 from .paths import Paths, resolve
 from .secrets import MAX_TOKEN, clean_token, frame, wipe
@@ -67,15 +67,14 @@ class Launcher:
         port: int,
         child_argv: list[str] | None = None,
         subreaper: bool = False,
-        admin: tuple[str, int] | None = None,
-        admin_allow_hosts: tuple[str, ...] = (),
+        admin: Path | None = None,
+        admin_peer_uid: int | None = None,
     ):
         self.paths = paths
-        # The internal admin API for the settings sidecar: (host, port), or None for
-        # none. Loopback unless the caller names a wider bind (compose does, inside
-        # the container's own network namespace, and never publishes the port).
+        # The internal admin API for the settings sidecar: a unix socket path, or
+        # None for none. Only admin_peer_uid (default: our own uid) may connect.
         self.admin = admin
-        self.admin_allow_hosts = admin_allow_hosts
+        self.admin_peer_uid = admin_peer_uid
         self.admin_api: AdminAPI | None = None
         self.subreaper = subreaper
         self.host = host
@@ -314,7 +313,7 @@ class Launcher:
                 signal.signal(sig, lambda *_: stop.set())
         srv = self.bind_control()
         if self.admin is not None:  # fails loudly, before the core starts
-            self.admin_api = AdminAPI(self, *self.admin, allow_hosts=self.admin_allow_hosts)
+            self.admin_api = AdminAPI(self, self.admin, self.admin_peer_uid)
             self.admin_api.start()
         threading.Thread(
             target=self.serve_control, args=(srv,), name="control", daemon=True
@@ -343,17 +342,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--host", default="0.0.0.0")  # noqa: S104 - the container's published port
     ap.add_argument("--port", type=int, default=9555)
     ap.add_argument(
-        "--admin-host",
-        default="127.0.0.1",
-        help="bind of the internal admin API (loopback unless named; never publish it)",
+        "--admin-socket",
+        type=Path,
+        help=f"unix socket of the internal admin API (default: <run dir>/{ADMIN_SOCKET})",
     )
-    ap.add_argument("--admin-port", type=int, default=ADMIN_PORT)
     ap.add_argument(
-        "--admin-allow-host",
-        action="append",
-        default=[],
-        metavar="HOST:PORT",
-        help="Host header the admin API accepts besides loopback, e.g. web:9556",
+        "--admin-peer-uid",
+        type=int,
+        help="the one uid allowed to connect to the admin API (default: our own)",
     )
     ap.add_argument(
         "--child",
@@ -365,14 +361,18 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(name)s %(message)s", stream=sys.stderr
     )
+    paths = resolve()
+    if args.admin_peer_uid is not None and args.admin_peer_uid in {0, os.getuid()}:
+        # The core and its engines run as our uid: they must never pass the check.
+        ap.error("--admin-peer-uid must be the settings site's own uid, not ours or root's")
     Launcher(
-        resolve(),
+        paths,
         args.host,
         args.port,
         args.child or None,
         subreaper=True,
-        admin=(args.admin_host, args.admin_port),
-        admin_allow_hosts=tuple(args.admin_allow_host),
+        admin=args.admin_socket or paths.run / ADMIN_SOCKET,
+        admin_peer_uid=args.admin_peer_uid,
     ).run()
     return 0
 

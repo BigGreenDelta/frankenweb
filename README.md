@@ -14,11 +14,13 @@ port 9555, published on 127.0.0.1 only (`FW_BIND` widens it; do that only behind
 something that authenticates callers, since `/v0/fetch` fetches any URL). Put one user's overrides in `deploy/local/` (`engines.local.toml`,
 `engines.local.lock`, `compose.override.yaml`); that folder is gitignored.
 
-`settings` serves the settings and stats site on port 9560, published on 127.0.0.1
-only. It has no login yet, so widen it (`FW_SETTINGS_BIND`) only to the local network,
-behind a firewall rule for the local subnet, and list the origins browsers use for it in
-`FW_SETTINGS_ORIGINS` (for example `http://192.0.2.10:9560`). It reads everything from
-the launcher's internal admin API on port 9556, which is never published.
+`settings` serves the settings and stats site on port 9561 (`FW_SETTINGS_PORT`),
+published on 127.0.0.1 only. It has no login yet, so widen it (`FW_SETTINGS_BIND`) only
+to the local network, behind a firewall rule for the local subnet, and list the origins
+browsers use for it in `FW_SETTINGS_ORIGINS` (for example `http://192.0.2.10:9561`). It
+runs as its own uid (`FW_SETTINGS_UID`, default 61561) and reads everything from the
+launcher's internal admin API, a unix socket in the `admin` volume that only that uid
+may connect to. The admin API has no TCP port.
 
 Logged-in sessions need a 1Password service account token. Pipe it in; it stays in
 memory and is gone after a restart:

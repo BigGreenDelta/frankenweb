@@ -1,4 +1,4 @@
-"""The launcher's internal admin API: JSON over HTTP on port 9556.
+"""The launcher's internal admin API: JSON over HTTP on a unix socket.
 
 Read-only calls (GET):
     /v0/health                  {"ok": true}
@@ -12,18 +12,33 @@ Read-only calls (GET):
 Write calls (POST) that S3.3 and S3.4 will implement. Until then each one is
 refused with 501 and does nothing: WRITE_CALLS lists them.
 
-Bound to loopback unless the launcher is told otherwise. Compose binds it inside
-the web container for the stack's own network and never publishes it. Every
-request must name an allowed Host (exact host:port), so a page in a browser that
-somehow reaches the port through a rebinding name is refused too.
+Who can reach it:
+- There is no TCP listener. The router's fetchers (and later its browsers) run in
+  the same network namespace as the launcher and fetch any URL a caller names, so
+  anything on a TCP port there is one redirect away from them. A unix socket is
+  not a URL.
+- The socket lives in its own directory: in compose a volume shared by the web
+  and settings services only, never the run volume with control.sock.
+- Every connection's peer uid (SO_PEERCRED) must be the one allowed uid: the
+  settings sidecar's in compose, which runs as its own user. The launcher, the
+  core and every engine run as another uid, so even a process inside the web
+  container that finds the socket is refused before a byte is read.
+- Requests that carry Origin or any Sec-Fetch-* header come from a browser and
+  are refused: nothing legitimate here is a browser.
 """
 
 import json
 import logging
+import os
+import socket
+import socketserver
+import stat
+import struct
 import threading
 from collections.abc import Callable
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import parse_qsl, urlsplit
 
@@ -33,8 +48,9 @@ from ..paths import Paths
 from . import statsview
 
 LOG = logging.getLogger("frankenweb.admin")
-DEFAULT_PORT = 9556
+SOCKET_NAME = "admin.sock"
 MAX_BODY = 64 * 1024
+HANDLER_TIMEOUT_S = 15.0  # per socket read: a stalled client cannot hold a thread for good
 # path -> the stage that brings it. Refused (501) until then. A write that changes
 # chains.toml or chains.local.toml must restart the core child: the core reads the
 # chains at start only.
@@ -59,6 +75,51 @@ class LauncherView(Protocol):
 
 class BadRequest(ValueError):
     pass
+
+
+def peer_uid(conn: socket.socket) -> int:
+    creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    return struct.unpack("3i", creds)[1]
+
+
+def content_length(raw: str | None) -> int:
+    """Plain ASCII digits only: no sign, spaces, underscores or other numerals."""
+    if raw is None or raw == "":
+        return 0
+    if not (raw.isascii() and raw.isdigit()):
+        raise BadRequest("bad content-length")
+    return int(raw)
+
+
+def secure_socket_dir(d: Path) -> None:
+    """The socket's directory: a plain directory, owned by us or root, that no one
+    else can write (or a planted socket could stand in for ours)."""
+    d.mkdir(parents=True, exist_ok=True)
+    st = d.lstat()
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise OSError(f"{d} is not a plain directory")
+    if st.st_uid not in {os.getuid(), 0}:
+        raise OSError(f"{d} is owned by uid {st.st_uid}; refusing to put the admin socket there")
+    if st.st_mode & 0o022:
+        raise OSError(f"{d} is writable by others; refusing to put the admin socket there")
+
+
+class _Server(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+    allowed_uid: int = -1
+    refused: int = 0
+
+    def verify_request(self, request: Any, client_address: Any) -> bool:
+        try:
+            uid = peer_uid(request)
+        except OSError:
+            return False
+        if uid != self.allowed_uid:
+            self.refused += 1
+            if self.refused <= 3 or self.refused % 100 == 0:
+                LOG.warning("admin API: refused a connection from uid %d", uid)
+            return False
+        return True
 
 
 def _int_arg(query: dict[str, str], name: str, default: int, lo: int, hi: int) -> int:
@@ -125,27 +186,26 @@ class AdminAPI:
     def __init__(
         self,
         view: LauncherView,
-        host: str = "127.0.0.1",
-        port: int = DEFAULT_PORT,
-        allow_hosts: tuple[str, ...] = (),
+        path: Path,
+        allowed_uid: int | None = None,
+        handler_timeout: float = HANDLER_TIMEOUT_S,
     ) -> None:
         self.view = view
+        self.handler_timeout = handler_timeout
         self.paths = view.paths
-        self.extra_hosts = {h.lower() for h in allow_hosts}
-        self.server = ThreadingHTTPServer((host, port), _make_handler(self), bind_and_activate=True)
-        self.server.daemon_threads = True
-        self.port = self.server.server_address[1]
-        self.allowed_hosts = self.extra_hosts | {
-            f"127.0.0.1:{self.port}",
-            f"localhost:{self.port}",
-            f"[::1]:{self.port}",
-        }
+        self.path = path
+        self.allowed_uid = os.getuid() if allowed_uid is None else allowed_uid
+        secure_socket_dir(path.parent)
+        path.unlink(missing_ok=True)
+        old = os.umask(0o177)
+        try:
+            self.server = _Server(str(path), _make_handler(self))
+        finally:
+            os.umask(old)
+        self.server.allowed_uid = self.allowed_uid
+        if self.allowed_uid != os.getuid():
+            os.chown(path, self.allowed_uid, -1)  # 0600: only that uid (and root) may connect
         self._thread: threading.Thread | None = None
-
-    @property
-    def address(self) -> tuple[str, int]:
-        host, port = self.server.server_address[:2]
-        return str(host), int(port)
 
     def start(self) -> None:
         self._thread = threading.Thread(
@@ -156,6 +216,7 @@ class AdminAPI:
     def stop(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+        self.path.unlink(missing_ok=True)
 
     # --- routing ------------------------------------------------------------
     def get(self, path: str, query: dict[str, str]) -> tuple[int, Any]:
@@ -215,7 +276,10 @@ def _make_handler(api: AdminAPI) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         server_version = "frankenweb-admin"
         sys_version = ""
-        timeout = 15  # per socket read: a stalled client cannot hold a thread for good
+        timeout = api.handler_timeout
+
+        def address_string(self) -> str:
+            return "admin.sock"  # a unix peer has no address
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib name
             pass  # no access log: page views are not calls, and paths carry no secrets anyway
@@ -227,12 +291,15 @@ def _make_handler(api: AdminAPI) -> type[BaseHTTPRequestHandler]:
             self.send_header("content-length", str(len(data)))
             self.send_header("cache-control", "no-store")
             self.end_headers()
-            self.wfile.write(data)
+            if self.command != "HEAD":
+                self.wfile.write(data)
 
         def _guard(self) -> bool:
-            host = (self.headers.get("host") or "").strip().lower()
-            if host not in api.allowed_hosts:
-                self._send(HTTPStatus.FORBIDDEN, {"ok": False, "error": "host not allowed"})
+            browser = "origin" in self.headers or any(
+                k.lower().startswith("sec-fetch-") for k in self.headers
+            )
+            if browser:
+                self._send(HTTPStatus.FORBIDDEN, {"ok": False, "error": "browser requests refused"})
                 return False
             return True
 
@@ -250,16 +317,16 @@ def _make_handler(api: AdminAPI) -> type[BaseHTTPRequestHandler]:
                 else:
                     if parts.query:
                         raise BadRequest("no query string on a write call")
-                    try:
-                        size = int(self.headers.get("content-length") or 0)
-                    except ValueError:
-                        raise BadRequest("bad content-length") from None
+                    size = content_length(self.headers.get("content-length"))
                     if not 0 <= size <= MAX_BODY:
                         self._send(
                             HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": "too big"}
                         )
                         return
-                    self.rfile.read(size)
+                    try:
+                        self.rfile.read(size)
+                    except TimeoutError:
+                        raise BadRequest("body shorter than content-length") from None
                     status, body = api.post(parts.path)
                 self._send(status, body)
             except BadRequest as exc:

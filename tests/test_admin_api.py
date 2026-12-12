@@ -2,8 +2,14 @@
 
 import http.client
 import json
+import os
+import socket
+import stat
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,17 +19,44 @@ from frankenweb import stats, store
 from frankenweb.admin import api as api_mod
 from frankenweb.admin import statsview
 from frankenweb.launcher import Launcher
+from frankenweb.settings import server as srv
 
 
-def ask(port: int, method: str, path: str, host: str | None = None, body: bytes = b""):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+def ask(path, method: str, url: str, body: bytes = b"", headers: dict | None = None):
+    conn = UnixConn(str(path))
     try:
-        conn.request(method, path, body=body or None, headers={"Host": host or f"127.0.0.1:{port}"})
+        conn.request(method, url, body=body or None, headers=headers or {})
         resp = conn.getresponse()
         raw = resp.read()
         return resp.status, (json.loads(raw) if raw else None)
     finally:
         conn.close()
+
+
+class UnixConn(http.client.HTTPConnection):
+    def __init__(self, path: str):
+        super().__init__("admin", timeout=10)
+        self.path_ = path
+
+    def connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(10)
+        s.connect(self.path_)
+        self.sock = s
+
+
+def raw_exchange(path, data: bytes, wait: float = 10) -> bytes:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(wait)
+        s.connect(str(path))
+        s.sendall(data)
+        out = b""
+        try:
+            while chunk := s.recv(65536):
+                out += chunk
+        except ConnectionResetError:
+            pass  # a refused peer: closed with our request unread
+        return out
 
 
 class View:
@@ -37,15 +70,51 @@ class View:
         return {"generation": "g1", "live_verify": {"ok": True, "problems": []}}
 
 
+def sock_of(paths) -> Path:
+    return paths.run / "admin.sock"
+
+
 @pytest.fixture
 def api(paths):
-    a = api_mod.AdminAPI(View(paths), "127.0.0.1", 0, allow_hosts=("web:9556",))
+    a = api_mod.AdminAPI(View(paths), sock_of(paths))
     a.start()
     yield a
     a.stop()
 
 
-def test_main_binds_the_admin_api_to_loopback_by_default(monkeypatch):
+def tcp_listeners() -> set[int]:
+    """Inodes of the TCP sockets this process listens on."""
+    listening = set()
+    for name in ("tcp", "tcp6"):
+        f = Path("/proc/net") / name
+        if f.exists():
+            for line in f.read_text().splitlines()[1:]:
+                cols = line.split()
+                if cols[3] == "0A":  # LISTEN
+                    listening.add(int(cols[9]))
+    ours = set()
+    for fd in Path("/proc/self/fd").iterdir():
+        try:
+            target = os.readlink(fd)
+        except OSError:
+            continue
+        if target.startswith("socket:["):
+            ours.add(int(target[8:-1]))
+    return listening & ours
+
+
+def _run(launcher):
+    stop = threading.Event()
+    t = threading.Thread(target=launcher.run, args=(stop,), daemon=True)
+    t.start()
+    deadline = time.time() + 10
+    while launcher.admin_api is None and time.time() < deadline:
+        time.sleep(0.05)
+    assert launcher.admin_api is not None
+    return stop, t
+
+
+def test_main_puts_the_admin_api_on_a_unix_socket(monkeypatch, tmp_path):
     seen = {}
 
     class Fake:
@@ -57,27 +126,29 @@ def test_main_binds_the_admin_api_to_loopback_by_default(monkeypatch):
 
     monkeypatch.setattr(launcher_mod, "Launcher", Fake)
     monkeypatch.setattr(launcher_mod.hardening, "no_dumps", lambda: None)
+    monkeypatch.setenv("FW_RUN", str(tmp_path / "run"))
     launcher_mod.main([])
-    assert seen["admin"] == ("127.0.0.1", 9556)
-    assert seen["admin_allow_hosts"] == ()
-    launcher_mod.main(["--admin-host", "0.0.0.0", "--admin-allow-host", "web:9556"])
-    assert seen["admin"] == ("0.0.0.0", 9556)
-    assert seen["admin_allow_hosts"] == ("web:9556",)
+    assert seen["admin"] == tmp_path / "run" / "admin.sock"
+    assert seen["admin_peer_uid"] is None
+    launcher_mod.main(["--admin-socket", "/x/admin.sock", "--admin-peer-uid", "61561"])
+    assert seen["admin"] == Path("/x/admin.sock") and seen["admin_peer_uid"] == 61561
+    for uid in ("0", str(os.getuid())):  # the core runs as us: it must never pass
+        with pytest.raises(SystemExit):
+            launcher_mod.main(["--admin-peer-uid", uid])
+    assert api_mod.SOCKET_NAME == srv.ADMIN_SOCKET
 
 
-def test_launcher_serves_the_admin_api_on_loopback(paths):
-    launcher = Launcher(paths, "127.0.0.1", 0, child_argv=["sleep", "30"], admin=("127.0.0.1", 0))
-    stop = threading.Event()
-    t = threading.Thread(target=launcher.run, args=(stop,), daemon=True)
-    t.start()
+def test_the_launcher_opens_no_tcp_port_for_the_admin_api(paths):
+    before = tcp_listeners()
+    launcher = Launcher(paths, "127.0.0.1", 0, child_argv=["sleep", "30"], admin=sock_of(paths))
+    stop, t = _run(launcher)
     try:
-        deadline = time.time() + 10
-        while launcher.admin_api is None and time.time() < deadline:
-            time.sleep(0.05)
         assert launcher.admin_api is not None
-        host, port = launcher.admin_api.address
-        assert host == "127.0.0.1"
-        code, body = ask(port, "GET", "/v0/status")
+        assert launcher.admin_api.server.socket.family == socket.AF_UNIX
+        assert tcp_listeners() == before
+        mode = sock_of(paths).stat().st_mode
+        assert stat.S_ISSOCK(mode) and (mode & 0o777) == 0o600
+        code, body = ask(sock_of(paths), "GET", "/v0/status")
         assert code == 200
         assert body["sessions"] == "locked" and "live_verify" in body
         assert "token" not in json.dumps(body).lower()
@@ -85,25 +156,70 @@ def test_launcher_serves_the_admin_api_on_loopback(paths):
         stop.set()
         t.join(timeout=20)
     assert not t.is_alive()
+    assert not sock_of(paths).exists()
 
 
-def test_host_header_must_be_allowed_exactly(api):
-    port = api.port
-    assert ask(port, "GET", "/v0/health")[0] == 200
-    assert ask(port, "GET", "/v0/health", host=f"localhost:{port}")[0] == 200
-    assert ask(port, "GET", "/v0/health", host="web:9556")[0] == 200
-    for bad in (
-        "evil.example",
-        f"evil.example:{port}",
-        "web:9556.evil",
-        "web",
-        f"127.0.0.1:{port}x",
+PEER = """
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(10)
+s.connect(sys.argv[1])
+s.sendall(b"GET /v0/stats/recent HTTP/1.0\\r\\n\\r\\n")
+try:
+    print(repr(s.recv(100)))
+except ConnectionResetError:
+    print(repr(b""))
+"""
+
+
+def test_only_the_allowed_uid_gets_in(paths, monkeypatch):
+    """In compose the core and its fetchers run as the launcher's uid, the settings
+    site as its own. A process with any other uid, like this test and a child it
+    starts, is refused before a byte is read."""
+    chowned = []
+    monkeypatch.setattr(api_mod.os, "chown", lambda p, u, g: chowned.append((str(p), u, g)))
+    other = os.getuid() + 1
+    a = api_mod.AdminAPI(View(paths), sock_of(paths), allowed_uid=other)
+    a.start()
+    try:
+        assert chowned == [(str(sock_of(paths)), other, -1)]
+        assert raw_exchange(sock_of(paths), b"GET /v0/status HTTP/1.0\r\n\r\n") == b""
+        done = subprocess.run(
+            [sys.executable, "-c", PEER, str(sock_of(paths))],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert done.stdout.strip() == "b''"
+        assert a.server.refused == 2
+    finally:
+        a.stop()
+
+
+def test_the_socket_directory_must_be_ours_and_closed(tmp_path):
+    d = tmp_path / "open"
+    d.mkdir()
+    d.chmod(0o777)
+    with pytest.raises(OSError, match="writable by others"):
+        api_mod.secure_socket_dir(d)
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path)
+    with pytest.raises(OSError, match="not a plain directory"):
+        api_mod.secure_socket_dir(link)
+    api_mod.secure_socket_dir(tmp_path / "fresh" / "dir")
+
+
+def test_browser_requests_are_refused(api, paths):
+    for hdrs in (
+        {"Origin": "http://evil.example"},
+        {"Origin": "null"},
+        {"Sec-Fetch-Site": "cross-site"},
+        {"Sec-Fetch-Mode": "no-cors"},
     ):
-        code, body = ask(port, "GET", "/v0/health", host=bad)
-        assert code == 403, bad
-        assert body["error"] == "host not allowed"
-    # a refused host never reaches a write stub either
-    assert ask(port, "POST", "/v0/use", host="evil.example")[0] == 403
+        code, body = ask(sock_of(paths), "POST", "/v0/rollback", headers=hdrs)
+        assert code == 403, hdrs
+        assert body["error"] == "browser requests refused"
+        assert ask(sock_of(paths), "GET", "/v0/status", headers=hdrs)[0] == 403
 
 
 def test_write_calls_are_refused_and_touch_nothing(paths, monkeypatch):
@@ -112,7 +228,7 @@ def test_write_calls_are_refused_and_touch_nothing(paths, monkeypatch):
     monkeypatch.setattr(store, "use", lambda *a, **k: touched.append("use"))
     monkeypatch.setattr(launcher.core, "restart", lambda: touched.append("restart"))
     monkeypatch.setattr(launcher.core, "stop", lambda: touched.append("stop"))
-    a = api_mod.AdminAPI(launcher, "127.0.0.1", 0)
+    a = api_mod.AdminAPI(launcher, sock_of(paths))
     a.start()
     try:
         assert set(api_mod.WRITE_CALLS) >= {
@@ -124,17 +240,17 @@ def test_write_calls_are_refused_and_touch_nothing(paths, monkeypatch):
             "/v0/config",
         }
         for path in api_mod.WRITE_CALLS:
-            code, body = ask(a.port, "POST", path, body=b'{"target": "previous"}')
+            code, body = ask(sock_of(paths), "POST", path, body=b'{"target": "previous"}')
             assert code == 501, path
             assert body["refused"] is True and body["ok"] is False
-            assert ask(a.port, "GET", path)[0] == 405
+            assert ask(sock_of(paths), "GET", path)[0] == 405
     finally:
         a.stop()
     assert touched == []
 
 
-def test_strict_requests(api):
-    p = api.port
+def test_strict_requests(api, paths):
+    p = sock_of(paths)
     assert ask(p, "GET", "/v0/nope")[0] == 404
     assert ask(p, "POST", "/v0/nope")[0] == 404
     assert ask(p, "POST", "/v0/status")[0] == 405
@@ -150,29 +266,34 @@ def test_strict_requests(api):
     assert ask(p, "GET", "/v0/stats/summary?days=366")[0] == 200
     assert ask(p, "POST", "/v0/use", body=b"x" * (api_mod.MAX_BODY + 1))[0] == 413
     assert ask(p, "POST", "/v0/use?x=1")[0] == 400
-    conn = http.client.HTTPConnection("127.0.0.1", p, timeout=10)
+    for length in ("abc", "+2", "2_0", "\u0662", "-1"):
+        head = f"POST /v0/use HTTP/1.0\r\nContent-Length: {length}\r\n\r\nxx"
+        reply = raw_exchange(p, head.encode())
+        assert reply.startswith(b"HTTP/1.0 400"), length
+    head = raw_exchange(p, b"HEAD /v0/status HTTP/1.0\r\n\r\n")
+    assert head.startswith(b"HTTP/1.0 405") and head.endswith(b"\r\n\r\n")
+
+
+def test_stalled_clients_are_cut_off(paths):
+    assert 0 < api_mod.HANDLER_TIMEOUT_S <= 30
+    a = api_mod.AdminAPI(View(paths), sock_of(paths), handler_timeout=1)
+    a.start()
     try:
-        conn.putrequest("POST", "/v0/use", skip_host=True)
-        conn.putheader("Host", f"127.0.0.1:{p}")
-        conn.putheader("Content-Length", "abc")
-        conn.endheaders()
-        assert conn.getresponse().status == 400
+        started = time.monotonic()
+        assert raw_exchange(sock_of(paths), b"GET /v0/stat", wait=10) == b""
+        assert time.monotonic() - started < 5
+        short = b"POST /v0/use HTTP/1.0\r\nContent-Length: 10\r\n\r\nab"
+        assert raw_exchange(sock_of(paths), short, wait=10).startswith(b"HTTP/1.0 400")
     finally:
-        conn.close()
+        a.stop()
 
 
 def test_admin_api_answers_before_any_generation_exists(paths):
     """The settings site must work while the launcher waits for a first sync."""
-    launcher = Launcher(paths, "127.0.0.1", 0, admin=("127.0.0.1", 0))
-    stop = threading.Event()
-    t = threading.Thread(target=launcher.run, args=(stop,), daemon=True)
-    t.start()
+    launcher = Launcher(paths, "127.0.0.1", 0, admin=sock_of(paths))
+    stop, t = _run(launcher)
     try:
-        deadline = time.time() + 10
-        while launcher.admin_api is None and time.time() < deadline:
-            time.sleep(0.05)
-        assert launcher.admin_api is not None
-        code, body = ask(launcher.admin_api.port, "GET", "/v0/status")
+        code, body = ask(sock_of(paths), "GET", "/v0/status")
         assert code == 200 and body["current"] is None
         assert launcher.core.status()["pid"] is None  # still waiting, core not started
     finally:
@@ -182,19 +303,19 @@ def test_admin_api_answers_before_any_generation_exists(paths):
 
 
 def test_a_failing_call_is_a_500_without_details_and_the_server_lives_on(paths):
-    a = api_mod.AdminAPI(View(paths, fail=True), "127.0.0.1", 0)
+    a = api_mod.AdminAPI(View(paths, fail=True), sock_of(paths))
     a.start()
     try:
-        code, body = ask(a.port, "GET", "/v0/status")
+        code, body = ask(sock_of(paths), "GET", "/v0/status")
         assert code == 500
         assert body == {"ok": False, "error": "internal error (RuntimeError)"}
-        assert ask(a.port, "GET", "/v0/health")[0] == 200
+        assert ask(sock_of(paths), "GET", "/v0/health")[0] == 200
     finally:
         a.stop()
 
 
-def test_engines_without_a_lock_or_core(api):
-    code, body = ask(api.port, "GET", "/v0/engines")
+def test_engines_without_a_lock_or_core(api, paths):
+    code, body = ask(sock_of(paths), "GET", "/v0/engines")
     assert code == 200
     assert body["engines"] == [] and "lock_error" in body
     assert body["core"] == "not running" and body["health"] is None
@@ -205,7 +326,7 @@ def test_generations_mark_current_and_previous(api, paths, make_gen):
     make_gen("g2")
     store.set_current(paths, "g1")
     store.set_current(paths, "g2")
-    code, body = ask(api.port, "GET", "/v0/generations")
+    code, body = ask(sock_of(paths), "GET", "/v0/generations")
     assert code == 200
     by_id = {g["id"]: g for g in body["generations"]}
     assert body["current"] == "g2" and by_id["g2"]["current"] and not by_id["g2"]["previous"]
@@ -241,7 +362,7 @@ def test_stats_fields_cover_every_column(api, paths):
     conn = stats.connect(paths.stats_db)
     stats.insert(conn, _row())
     conn.close()
-    code, body = ask(api.port, "GET", "/v0/stats/fields")
+    code, body = ask(sock_of(paths), "GET", "/v0/stats/fields")
     assert code == 200
     assert body["fields"] == body["columns"]
     assert set(body["fields"]) == {"id", *(f for f in stats.Call.__dataclass_fields__)}
@@ -267,7 +388,7 @@ def test_stats_summary_and_recent(api, paths):
         ),
     )
     conn.close()
-    code, s = ask(api.port, "GET", "/v0/stats/summary?days=7")
+    code, s = ask(sock_of(paths), "GET", "/v0/stats/summary?days=7")
     assert code == 200
     assert s["totals"]["calls"] == 2 and s["totals"]["success_rate"] == 0.5
     eng = {e["engine"]: e for e in s["engines"]}
@@ -280,22 +401,22 @@ def test_stats_summary_and_recent(api, paths):
         assert s[key], key
     for key in ("by_generation", "by_client", "by_session", "per_day"):
         assert s[key], key
-    code, r = ask(api.port, "GET", "/v0/stats/recent?n=5")
+    code, r = ask(sock_of(paths), "GET", "/v0/stats/recent?n=5")
     assert code == 200 and len(r["calls"]) == 2
     assert set(r["calls"][0]) == set(statsview.FIELDS)
     assert r["calls"][0]["engines_tried"][1]["engine"] == "browser"
 
 
 def test_stats_reads_never_create_or_write_the_database(api, paths):
-    code, s = ask(api.port, "GET", "/v0/stats/summary")
+    code, s = ask(sock_of(paths), "GET", "/v0/stats/summary")
     assert code == 200 and s["db"] == "missing" and s["totals"] == {}
-    assert ask(api.port, "GET", "/v0/stats/recent")[1]["calls"] == []
+    assert ask(sock_of(paths), "GET", "/v0/stats/recent")[1]["calls"] == []
     assert not paths.stats_db.exists()
     conn = stats.connect(paths.stats_db)
     stats.insert(conn, _row())
     conn.close()
     before = paths.stats_db.read_bytes()
-    ask(api.port, "GET", "/v0/stats/summary")
+    ask(sock_of(paths), "GET", "/v0/stats/summary")
     assert paths.stats_db.read_bytes() == before
     with pytest.raises(Exception, match="readonly"):
         c = statsview._open(paths.stats_db)
@@ -309,6 +430,8 @@ def test_malformed_engines_tried_does_not_break_the_summary(api, paths):
     conn.execute("UPDATE calls SET engines_tried = 'not json'")
     conn.commit()
     conn.close()
-    code, s = ask(api.port, "GET", "/v0/stats/summary")
+    code, s = ask(sock_of(paths), "GET", "/v0/stats/summary")
     assert code == 200 and s["engines"] == [] and s["totals"]["calls"] == 1
-    assert ask(api.port, "GET", "/v0/stats/recent")[1]["calls"][0]["engines_tried"] == "not json"
+    assert (
+        ask(sock_of(paths), "GET", "/v0/stats/recent")[1]["calls"][0]["engines_tried"] == "not json"
+    )

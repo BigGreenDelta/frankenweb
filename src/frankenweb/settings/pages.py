@@ -331,16 +331,23 @@ def usage(s: dict | None, days: int, errors: list[str]) -> Markup:
         )
     )
     parts.append(h("<h2>{}</h2>", "Engines tried (in-order attempts) and wins"))
-    erows = []
-    for e in s.get("engines") or []:
-        outs = e.get("outcomes") or {}
-        detail = ", ".join(
-            f"{k}: {v.get('attempts')} (avg {v.get('avg_wall_s')} s)" for k, v in outs.items()
-        )
-        erows.append(
-            [e.get("engine"), e.get("attempts"), e.get("wins"), pct(e.get("success_rate")), detail]
-        )
+    erows = [
+        [
+            e.get("engine") or "(no engine)",
+            e.get("attempts"),
+            e.get("wins"),
+            pct(e.get("success_rate")),
+            outcomes(e.get("outcomes")),
+        ]
+        for e in s.get("engines") or []
+    ]
     parts.append(table(["engine", "attempts", "wins", "success rate", "outcomes"], erows, wrap={4}))
+    parts.append(h("<h2>{}</h2>", "Chain steps"))
+    srows = [
+        [e.get("step"), e.get("attempts"), pct(e.get("success_rate")), outcomes(e.get("outcomes"))]
+        for e in s.get("steps") or []
+    ]
+    parts.append(table(["step", "attempts", "success rate", "outcomes"], srows, wrap={3}))
     c = s.get("cache") or {}
     parts.append(h("<h2>{}</h2>", "Cache"))
     parts.append(
@@ -384,17 +391,36 @@ def usage(s: dict | None, days: int, errors: list[str]) -> Markup:
     return join(parts)
 
 
+def seconds(value: Any) -> str:
+    """A duration only when there is one: never "( s)" or "None s"."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return ""
+    return f"{value:g} s"
+
+
+def outcomes(outs: Any) -> str:
+    if not isinstance(outs, dict):
+        return ""
+    parts = []
+    for k, v in outs.items():
+        v = v if isinstance(v, dict) else {}
+        avg = seconds(v.get("avg_wall_s"))
+        parts.append(f"{k}: {v.get('attempts')}" + (f" (avg {avg})" if avg else ""))
+    return ", ".join(parts)
+
+
+def attempt(t: dict) -> str:
+    """One engines_tried entry: "step / engine: outcome (1.2 s)"; each part only if set."""
+    step, engine = t.get("step") or "", t.get("engine") or ""
+    name = f"{step} / {engine}" if step and engine and step != engine else (step or engine)
+    took = seconds(t.get("wall_s"))
+    return f"{name or '?'}: {t.get('outcome')}" + (f" ({took})" if took else "")
+
+
 def tried(value: Any) -> Markup:
     if not isinstance(value, list):
         return esc(value)
-    items = []
-    for t in value:
-        if isinstance(t, dict):
-            items.append(
-                h("<li>{}: {} ({} s)</li>", t.get("engine"), t.get("outcome"), t.get("wall_s"))
-            )
-        else:
-            items.append(h("<li>{}</li>", t))
+    items = [h("<li>{}</li>", attempt(t) if isinstance(t, dict) else t) for t in value]
     return h('<ol class="tried">{}</ol>', join(items))
 
 

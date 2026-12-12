@@ -9,6 +9,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from frankenweb.settings import server as srv
+
 ROOT = Path(__file__).parent.parent
 COMPOSE = (ROOT / "deploy" / "compose.yaml").read_text()
 
@@ -47,50 +51,128 @@ def items(block: str, key: str) -> list[str]:
     return out
 
 
+VAR = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?::-([^}]*))?\}")
+
+
+def render(env: dict[str, str] | None = None, text: str = COMPOSE) -> str:
+    """Compose's own variable substitution: ${VAR:-default} and ${VAR}."""
+    env = env or {}
+
+    def sub(m: re.Match) -> str:
+        return env.get(m.group(1)) or (m.group(2) or "")
+
+    return VAR.sub(sub, text)
+
+
+def host_ports(env: dict[str, str] | None = None) -> list[tuple[str, str, str]]:
+    """(service, host address, host port) of every published port in the render."""
+    out = []
+    for name, block in services(render(env)).items():
+        for port in items(block, "ports"):
+            parts = port.split(":")
+            if len(parts) == 2:
+                parts = ["0.0.0.0", *parts]
+            out.append((name, parts[0], parts[1]))
+    return out
+
+
+# The env the deploys use: the default, the staging web port, a moved settings port.
+ENVS = [
+    {},
+    {"FW_PORT": "9560"},
+    {"FW_PORT": "9560", "FW_SETTINGS_PORT": "9570"},
+    {"FW_BIND": "0.0.0.0", "FW_SETTINGS_BIND": "0.0.0.0", "FW_PORT": "9560"},
+]
+
+
 def test_parser_reads_the_stack():
     s = services()
     assert set(s) == {"engines-sync", "web", "settings"}
     assert items(s["web"], "ports") == ["${FW_BIND:-127.0.0.1}:${FW_PORT:-9555}:9555"]
 
 
-def test_admin_api_is_never_published():
+@pytest.mark.parametrize("env", ENVS, ids=lambda e: ",".join(f"{k}={v}" for k, v in e.items()))
+def test_no_two_services_publish_one_host_port(env):
+    ports = host_ports(env)
+    assert {s for s, _, _ in ports} == {"web", "settings"}
+    seen: dict[str, str] = {}
+    for service, _addr, port in ports:
+        # Same port on any two addresses also clashes once one of them is 0.0.0.0.
+        assert port not in seen, f"{service} and {seen[port]} both publish host port {port}"
+        seen[port] = service
+
+
+def test_settings_port_moves_on_both_sides_together():
+    """The site builds its default allowlist from the port it binds: the published
+    port and the bound port must be one number, or every request gets a 403."""
+    for env in ({}, {"FW_SETTINGS_PORT": "9570"}):
+        block = services(render(env))["settings"]
+        (port,) = items(block, "ports")
+        _addr, host, container = port.split(":")
+        cmd = items(block, "command")
+        assert (
+            host
+            == container
+            == cmd[cmd.index("--port") + 1]
+            == env.get("FW_SETTINGS_PORT", str(srv.DEFAULT_PORT))
+        )
+    assert srv.DEFAULT_PORT not in (9555, 9560)  # the web port and the staging web port
+
+
+def test_no_tcp_port_for_the_admin_api():
     text = strip_comments(COMPOSE)
-    assert "network_mode" not in text, "host networking would put 9556 on the host"
+    assert "network_mode" not in text, "host networking would share the web netns with the host"
+    assert "9556" not in text
+    assert "--admin-host" not in text and "--admin-api" not in text
     for name, block in services().items():
-        for port in items(block, "ports"):
-            assert "9556" not in port, (name, port)
-        # long-syntax ports, expose ranges and published lists all stay off 9556
-        assert not re.search(r"(published|target)\s*:\s*\"?9556", block), name
-        assert not re.search(r"\b955[0-9]-95[6-9][0-9]\b", block), name
+        assert "expose:" not in block, name
 
 
 def test_every_published_port_is_loopback_by_default():
-    for name, block in services().items():
-        for port in items(block, "ports"):
-            assert re.match(r"\$\{FW_[A-Z_]*BIND:-127\.0\.0\.1\}:", port), (name, port)
+    for name, addr, port in host_ports():
+        assert addr == "127.0.0.1", (name, port)
 
 
 def test_settings_service_shape():
     s = services()["settings"]
-    assert items(s, "ports") == ["${FW_SETTINGS_BIND:-127.0.0.1}:9560:9560"]
     assert re.search(r"^    image: \*image$", s, re.M), "pinned like the other services"
     cmd = items(s, "command")
     assert cmd[0] == "/opt/fw/bin/fw-settings"
-    assert cmd[cmd.index("--admin-api") + 1] == "http://web:9556"
-    assert cmd[cmd.index("--port") + 1] == "9560"
-    # No volume: never the run volume (control.sock takes the token and flips),
-    # never the store.
-    assert "volumes:" not in s
-    assert "/run/frankenweb" not in s and "/var/lib/frankenweb" not in s
+    assert cmd[cmd.index("--admin-socket") + 1] == "/run/frankenweb-admin/admin.sock"
+    # Only the admin volume: never the run volume (control.sock takes the token and
+    # flips), never the store.
+    assert items(s, "volumes") == ["admin:/run/frankenweb-admin"]
     env = re.findall(r"^      ([A-Z_]+):", s, re.M)
     assert env == ["FW_SETTINGS_ORIGINS"]
 
 
-def test_web_serves_the_admin_api_for_the_stack_only():
-    cmd = items(services()["web"], "command")
-    assert cmd[cmd.index("--admin-host") + 1] == "0.0.0.0"
-    assert cmd[cmd.index("--admin-allow-host") + 1] == "web:9556"
-    assert items(services()["web"], "ports") == ["${FW_BIND:-127.0.0.1}:${FW_PORT:-9555}:9555"]
+def test_settings_runs_as_the_uid_the_admin_api_lets_in():
+    s, w = services()["settings"], services()["web"]
+    user = re.search(r'^    user: "([^"]+)"$', s, re.M)
+    assert user, "settings must run as its own uid"
+    cmd = items(w, "command")
+    peer = cmd[cmd.index("--admin-peer-uid") + 1]
+    assert user.group(1) == f"{peer}:{peer}"
+    for env in ({}, {"FW_SETTINGS_UID": "70000"}):
+        rendered = render(env)
+        uid = items(services(rendered)["web"], "command")
+        uid = uid[uid.index("--admin-peer-uid") + 1]
+        assert uid.isdigit() and int(uid) not in (0, 1000)
+        assert re.search(rf'^    user: "{uid}:{uid}"$', services(rendered)["settings"], re.M)
+
+
+def test_web_serves_the_admin_api_on_the_shared_socket_only():
+    w = services()["web"]
+    cmd = items(w, "command")
+    assert cmd[cmd.index("--admin-socket") + 1] == "/run/frankenweb-admin/admin.sock"
+    assert "admin:/run/frankenweb-admin" in items(w, "volumes")
+    assert "run:/run/frankenweb" in items(w, "volumes")
+    assert items(w, "ports") == ["${FW_BIND:-127.0.0.1}:${FW_PORT:-9555}:9555"]
+    # The admin volume holds the socket only; it is not the run volume.
+    for name, block in services().items():
+        if name not in ("web", "settings"):
+            assert "admin:" not in block, name
+    assert re.search(r"^  admin: \{\}", COMPOSE, re.M)
 
 
 def test_the_admin_api_and_the_site_import_the_standard_library_only():
