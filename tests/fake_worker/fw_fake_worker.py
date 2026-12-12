@@ -1,0 +1,97 @@
+"""A fake worker-side engine for tests/test_workers.py. No network.
+
+The core starts it exactly like a real worker (frankenweb.workers.host), with this
+directory on the code path. FAKE_MODE (passed through the worker's allowlist)
+picks a behaviour at import; the URL picks one per fetch.
+"""
+
+import asyncio
+import os
+import subprocess
+import sys
+import time
+from typing import Any
+
+from frankenweb.workers.host import EngineError
+
+NAME = "fake"
+MODE = os.environ.get("FAKE_MODE", "")
+STATE = {"cancelled": 0, "started": time.time()}
+
+if MODE == "crash_on_start":
+    raise SystemExit(5)
+if MODE == "print":
+    print("library noise on stdout at import")  # must not reach the protocol
+
+
+def info() -> dict[str, Any]:
+    """Everything a test needs to see about the process."""
+    fds = {}
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            fds[fd] = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            fds[fd] = "?"
+    return {
+        "pid": os.getpid(),
+        "pgid": os.getpgid(0),
+        "env": dict(os.environ),
+        "fds": fds,
+        "cwd": os.getcwd(),
+        "sys_path": sys.path,
+        "isolated": sys.flags.isolated,
+        "dont_write_bytecode": sys.flags.dont_write_bytecode,
+        "pycache_prefix": sys.pycache_prefix,
+        "cancelled": STATE["cancelled"],
+    }
+
+
+def health() -> dict[str, Any]:
+    """ok unless FAKE_MODE says otherwise."""
+    if MODE == "print":
+        print("noise during health")
+    return {"ok": MODE != "unhealthy", "detail": f"fake mode {MODE or 'normal'}"}
+
+
+async def fetch(args: dict[str, Any]) -> dict[str, Any]:
+    """Behaviour by URL."""
+    url = args["url"]
+    if MODE == "print":
+        print("noise during fetch")
+    if url == "fake://crash":
+        os._exit(9)
+    if url == "fake://slow":
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            STATE["cancelled"] += 1
+            raise
+    if url == "fake://grandchild":
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        return {"status": "ok", "http_status": 200, "final_url": url, "html": str(child.pid)}
+    if url == "fake://raise":
+        raise ValueError(f"leaky message with {args.get('cookies')}")
+    if url == "fake://engine-error":
+        raise EngineError("the engine says no")
+    if url == "fake://bad-status":
+        return {"status": "great", "http_status": 200, "final_url": url}
+    return {
+        "status": "ok",
+        "http_status": 200,
+        "final_url": url + "#final",
+        "content_type": "text/html",
+        "html": "<p>hello</p>",
+        "markdown": "hello",
+        "error": "",
+        "seen": {k: v for k, v in args.items() if k != "cookies"},
+        "cookies": len(args.get("cookies") or []),
+    }
+
+
+async def search(args: dict[str, Any]) -> dict[str, Any]:
+    """Two hits, or as many as the limit allows."""
+    hits = [
+        {"url": f"https://example.org/{i}", "title": f"t{i}", "snippet": "s", "rank": i}
+        for i in range(1, 3)
+    ]
+    return {"hits": hits, "query": args.get("query")}

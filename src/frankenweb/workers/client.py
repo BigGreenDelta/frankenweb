@@ -311,8 +311,10 @@ class Worker:
             d.chmod(0o700)
         no_pyc = s.state_dir / "no-pycache"
         shutil.rmtree(no_pyc, ignore_errors=True)
-        if any(":" in p for p in s.code_path):
-            raise OSError("a code path entry holds ':'")
+        if any(":" in p or not Path(p).is_absolute() for p in s.code_path):
+            raise OSError("code path entries must be absolute and hold no ':'")
+        if not Path(s.python).is_absolute():
+            raise OSError("the worker's python must be an absolute path")
         return [
             str(s.python),
             "-I",
@@ -340,9 +342,12 @@ class Worker:
         if rpc is None or rpc.closed:
             return False
         timeout = min(self.spec.call_timeout_s, 30.0)
-        if not rpc.initialized:
-            rpc.initialize(timeout)
-        answer = tool_answer(rpc.call_blocking("tools/call", _tool("engine_health"), timeout))
+        try:
+            if not rpc.initialized:
+                rpc.initialize(timeout)
+            answer = tool_answer(rpc.call_blocking("tools/call", _tool("engine_health"), timeout))
+        except WorkerGone:
+            return False  # it exited: the supervisor records the exit code, not this
         if not isinstance(answer, dict):
             raise WorkerError("engine_health answer is not an object")
         self.health_detail = str(answer.get("detail", ""))[:200]
