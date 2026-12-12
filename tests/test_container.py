@@ -10,11 +10,13 @@ volumes: a one-shot engines sync, then the launcher.
 
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
 import time
 import urllib.request
+from pathlib import Path
 
 import pytest
 
@@ -154,7 +156,41 @@ def test_fetch_answers_and_records_a_stats_row(stack):
             "failed to map segment",
             "panicked at",
         ]
-        pytest.fail(f"example fetch failed, diagnostic labels: {[s for s in labels if s in logs]}")
+        # Restrict frame names to checked-in modules and the interpreter's
+        # startup helpers. Never include the exception message or source.
+        names = {p.name for p in (Path(__file__).parents[1] / "src/frankenweb").rglob("*.py")}
+        names.update({"spawn.py", "process.py", "runpy.py", "synchronize.py", "connection.py"})
+        frames = [
+            (name, line)
+            for name, line in re.findall(r'File "[^"\n]*/([\w.]+)", line (\d+)', logs)
+            if name in names
+        ]
+        labels += [
+            "cannot import name",
+            "attempted relative import",
+            "partially initialized",
+            "undefined symbol",
+            "version mismatch",
+            "wrong ELF",
+            "cannot find",
+            "dynamic module",
+            "fixup_main_from_name",
+            "fixup_main_from_path",
+            "libcrypto",
+            "libssl",
+            "_ssl",
+            "_hashlib",
+            "libffi",
+            "libz.",
+            "libexpat",
+            "cannot allocate",
+            "bad magic",
+            "incompatible",
+            "not found",
+            "libstdc++",
+        ]
+        found = [s for s in labels if s in logs]
+        pytest.fail(f"example fetch failed, labels {found}, frames {frames[-15:]}")
 
     rows = []
     for _ in range(20):  # the recorder writes from a background thread
