@@ -94,7 +94,7 @@ class LocalDocs(FirecrawlLocal):
 
     async def _call(self, method: str, path: str, body: dict | None, timeout: float) -> Answer:
         if method == "GET":
-            return Answer(200, b'{"engine":"firecrawl-local"}')
+            return Answer(200, b'{"engine":"firecrawl-local","version":"0.1.1"}')
         if method == "OPTIONS":
             return Answer(501, b'{"code":"CLOUD_ONLY"}')
         assert path == "/v2/scrape" and body
@@ -110,10 +110,10 @@ class LocalDocs(FirecrawlLocal):
         }
         data = {"metadata": meta, "markdown": document(key)}
         if key == "w3c-dummy-pdf" and self.observed:
-            # The one-page response from 0.1.1 is rejected by the current adapter.
+            # 0.1.1 reports a scan despite extracting the entire short heading.
             meta["numPages"] = 1
             data.update(
-                markdown="# Dummy PDF file\n\n", warning="1 page(s) of this PDF are scanned images"
+                markdown="## Dummy PDF file\n", warning="1 page(s) of this PDF are scanned images"
             )
         return Answer(200, json.dumps({"success": True, "data": data}).encode())
 
@@ -186,7 +186,7 @@ def test_all_cases_through_both_producers(
             http = Replay(key)
         core = reader(paths, http)
         core.generation = body["generation"]
-        docs = LocalDocs(EngineContext("firecrawl-local", "1", {"run": {"port": 1234}}))
+        docs = LocalDocs(EngineContext("firecrawl-local", "0.1.1", {"run": {"port": 1234}}))
         docs.observed = observed
         for engine in (docs, browser):
             core.slots[engine.id] = chains.Slot(engine, "free")
@@ -213,9 +213,11 @@ def test_all_cases_through_both_producers(
     }
     assert report["complete"] and report["ok"]
     if observed:
-        assert set(failed) == {"example-domain", "w3c-dummy-pdf"}
+        assert set(failed) == {"example-domain"}
         assert "must_contain" in failed["example-domain"]
-        assert "parsed-locally" in failed["w3c-dummy-pdf"]
+        short = next(row for row in report["cases"] if row["id"] == "w3c-dummy-pdf")
+        for side in ("candidate", "live"):
+            assert short[side]["status"] == "ok" and not short[side]["failed"]
         assert not report["parity_ok"]
     else:
         assert failed == {} and report["parity_ok"]

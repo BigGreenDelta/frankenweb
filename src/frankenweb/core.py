@@ -40,14 +40,14 @@ from typing import Any
 
 from . import cache as cache_mod
 from . import chains as chains_mod
-from . import config, hardening, judge, logs, store
+from . import config, documents, hardening, judge, logs, store
 from . import guard as guard_mod
 from . import routes as routes_mod
 from .engines.base import EngineContext, PageWait, roles_of
 from .envelope import cursor as cursor_mod
 from .envelope.render import InputError, RenderOpts, parse_options, render, restore_cursor, to_json
 from .envelope.types import Cost, EngineRef, Envelope
-from .kinds import browsers
+from .kinds import browsers, cargo
 from .mcp.access import FD, AccessKey
 from .pacing import Pacer
 from .paths import Paths, resolve
@@ -124,6 +124,7 @@ class Core:
     sessions: OpSessionStore | None = None
     pacer: Pacer | None = None
     generation_free: frozenset[str] = frozenset()
+    _shutdown: AsyncExitStack = field(default_factory=AsyncExitStack, init=False)
 
     @classmethod
     def load(
@@ -144,8 +145,8 @@ class Core:
         if core.browser_problem:
             LOG.warning("browser engines off: %s", core.browser_problem)
         # A rollback can pair an older generation with a different current config.
-        # Keep both sides of a corpus comparison in-process. A stage must
-        # never launch a separate worker or contact a remote search service.
+        # Corpus comparisons allow free in-process engines and the validated
+        # local document server below. Keep workers and remote services out.
         core.generation_free = frozenset(
             eid
             for eid, e in doc["engines"].items()
@@ -156,6 +157,8 @@ class Core:
         mains: dict[str, Any] = {}
         converters: dict[str, Any] = {}
         for eid, e in sorted(doc["engines"].items()):
+            if eid == cargo.NAME or e.get("kind") == "cargo":
+                continue
             if staging and (costs.get(eid) != "free" or eid not in core.generation_free):
                 continue
             if e.get("run_mode") in ("worker", "remote"):
@@ -195,6 +198,26 @@ class Core:
             core.slots[eid] = chains_mod.Slot(engine, costs.get(eid, "paid"))
             if "fetcher" in roles:
                 core.fetchers.append(engine)
+        # The document service is optional and must be free in both sources.
+        eid = cargo.NAME
+        entry = doc["engines"].get(eid)
+        if (
+            entry
+            and costs.get(eid) == "free"
+            and cfg.spec(eid).enabled
+            and cfg.spec(eid).kind == "cargo"
+        ):
+            server = documents.load(paths.gen_dir / generation, entry)
+            if server is None:
+                core.health[eid] = {
+                    "ok": False,
+                    "detail": "local build missing or refused",
+                    "at": time.time(),
+                }
+            else:
+                core.generation_free |= {eid}
+                core.slots[eid] = chains_mod.Slot(server, "free")
+                core.fetchers.append(server)
         # Chains name [engines] ids only: a [browsers] entry is a binary, not a step.
         core.chains = chains_mod.load(
             paths,
@@ -224,6 +247,7 @@ class Core:
             core.guard = guard_mod.make_guard(core.chains.guard, paths.data / "spend.sqlite")
         try:
             core.cache = cache_mod.Cache(paths.cache, core.chains)
+            core._shutdown.callback(core.cache.close)
         except Exception as exc:  # noqa: BLE001 - no cache is slower, not broken
             LOG.error("fetch cache unusable, running without it: %s", type(exc).__name__)
         refs = refs_from(
@@ -243,16 +267,16 @@ class Core:
         return list(seen.values())
 
     async def start(self) -> None:
-        for e in self.engines():
-            await e.start()
+        # Unwind partial starts immediately, including a cancelled engine.
+        # On success transfer the cache and engine stops to the serving Core.
+        async with self._shutdown as pending:
+            for engine in self.engines():
+                pending.push_async_callback(engine.stop)
+                await engine.start()
+            self._shutdown = pending.pop_all()
 
     async def stop(self) -> None:
-        """Also unwind a partial start, even if an individual stop fails."""
-        async with AsyncExitStack() as cleanup:
-            if self.cache:
-                cleanup.callback(self.cache.close)
-            for engine in self.engines():
-                cleanup.push_async_callback(engine.stop)
+        await self._shutdown.aclose()
 
     def paid_ids(self) -> set[str]:
         return {eid for eid, s in self.slots.items() if s.cost in chains_mod.PAID_COSTS}

@@ -80,13 +80,22 @@ def make_docx(lines: tuple[str, ...] = DOCX_LINES) -> bytes:
     )
 
 
-def make_pdf(lines: tuple[str, ...] = PDF_LINES) -> bytes:
+def make_pdf(lines: tuple[str, ...] = PDF_LINES, *, image: bool = False, size: int = 16) -> bytes:
     """A one-page PDF 1.4 with a text layer in Helvetica (WinAnsi)."""
-    ops = ["BT", "/F1 16 Tf", "72 720 Td", "20 TL"]
+    ops = ["BT", f"/F1 {size} Tf", "72 720 Td", "20 TL"]
     for line in lines:
         escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
         ops.append(f"({escaped}) Tj T*")
     ops.append("ET")
+    if image:
+        # A large raster letter A. The text layer holds only a heading.
+        ops.extend(
+            [
+                "q 400 0 0 500 100 100 cm",
+                "BI /W 8 /H 7 /CS /G /BPC 1 /F /AHx ID",
+                "c399997e007e7e> EI Q",
+            ]
+        )
     stream = "\n".join(ops).encode()
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -178,7 +187,30 @@ def documents(serve_routes: Serve) -> Served:
         {
             ("GET", "/doc/fixture.docx"): (200, DOCX_TYPE, make_docx()),
             ("GET", "/doc/fixture.pdf"): (200, "application/pdf", make_pdf()),
+            ("GET", "/doc/scan.pdf"): (
+                200,
+                "application/pdf",
+                make_pdf(("Document summary",), image=True),
+            ),
         }
+    )
+
+
+@pytest.fixture
+def forms(serve_routes: Serve) -> Served:
+    forms = {
+        "heading": make_pdf(("Signed form",)),
+        "date": make_pdf(("Signed form", "Date: 1 May")),
+        "small": make_pdf(("Signed form", "Date: 1 May"), size=10),
+        "fields": make_pdf(("Name", "Address", "Signature")),
+        "empty": make_pdf(()),
+        "fragment": make_pdf(("Summary",)),
+        "number": make_pdf(("Page 1 of 1",)),
+        "raster": make_pdf((), image=True),
+        "cut": make_pdf()[: len(make_pdf()) * 3 // 5],
+    }
+    return serve_routes(
+        {("GET", f"/{key}.pdf"): (200, "application/pdf", body) for key, body in forms.items()}
     )
 
 

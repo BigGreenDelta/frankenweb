@@ -8,8 +8,7 @@ starts the binary, and talks to it over loopback HTTP only.
 Firecrawl Local reads documents by URL (its /v2/parse is a cloud route), so the
 adapter is a Fetcher: on the docs step it asks /v2/scrape for the URL and keeps the
 result only when Firecrawl Local parsed it as a document. It has no OCR: a PDF that
-is mostly scanned images is a failed step, so the chain goes on to the paid step
-behind the spending guard.
+is mostly scanned images is a failed step. The default document chain ends here.
 
 It must never reach Firecrawl cloud:
 
@@ -111,11 +110,18 @@ def judge_probe(health: Answer | None, options: Answer | None) -> tuple[str, str
 class FirecrawlLocal:
     caps = frozenset({"pdf", "office_docs"})
 
-    def __init__(self, ctx: EngineContext, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        ctx: EngineContext,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        current: Callable[[], bool] | None = None,
+    ) -> None:
         self.id = ctx.engine_id
         self.version = ctx.version
         self.base = loopback_base(ctx.spec)
         self.clock = clock
+        self.current = current
         self._state = ("unknown", "", 0.0)  # status, why, when
         self._probe_lock: asyncio.Lock | None = None
 
@@ -140,6 +146,9 @@ class FirecrawlLocal:
         watchdog: threading.Timer | None = None
         try:
             conn.connect()  # bounded by the socket timeout; the watchdog needs the socket
+            # A cached probe cannot authorize a replacement on a recycled port.
+            if self.current is not None and not self.current():
+                raise ConnectionRefusedError("document server stopped")
             # With Connection: close, getresponse() clears conn.sock and leaves
             # the response reading from the original socket.
             watchdog = threading.Timer(max(deadline - time.monotonic(), 0.0), _cut, (conn.sock,))
@@ -195,7 +204,10 @@ class FirecrawlLocal:
             options = await self._call("OPTIONS", "/v2/search", None, PROBE_TIMEOUT_S)
         except OSError, http.client.HTTPException:
             options = None
-        return judge_probe(health, options)
+        status, why = judge_probe(health, options)
+        if status == "up" and health.json().get("version") != self.version:
+            return "refused", "unexpected firecrawl-local version"
+        return status, why
 
     async def ready(self) -> str | None:
         """None when the service may be used, else why not."""
@@ -304,6 +316,28 @@ def _visible(text: str) -> int:
     return sum(1 for c in text if not c.isspace())
 
 
+def _short_pdf_text(markdown: str) -> bool:
+    """0.1.1 also flags sparse text-only pages as scans, sometimes joining lines.
+
+    Look for a short form with several words or a two-word heading. This
+    evidence is weaker than a complete text layer. Reject visible signs of
+    omitted content and page labels even when they have enough words.
+    """
+    text = markdown.strip()
+    if any(marker in text for marker in ("![", "<", ">", "[", "]", "\ufffd", "…", "...")):
+        return False
+    if re.search(r"(?i)\b(?:page|p\.)\s*\d", text):
+        return False
+    words = re.findall(r"[^\W\d_]+", text)
+    if sum(len(word) >= 3 for word in words) >= 3:
+        return True
+    return (
+        len(words) == 2
+        and all(len(word) >= 3 for word in words)
+        and re.fullmatch(r"#{1,6} +[^\n]+", text) is not None
+    )
+
+
 def document_problem(data: dict[str, Any], meta: dict[str, Any], markdown: str) -> str | None:
     """None when Firecrawl Local read a document with text, else why not.
 
@@ -317,10 +351,11 @@ def document_problem(data: dict[str, Any], meta: dict[str, Any], markdown: str) 
     found = _SCANNED.search(str(data.get("warning") or ""))
     scanned = int(found.group(1)) if found else 0
     chars = _visible(markdown)
-    if engine == "local-pdf" and pages and scanned * 2 >= pages:
-        return f"scanned PDF ({scanned} of {pages} pages are images, no OCR here)"
     if chars == 0:
         return "no text in the document"
-    if engine == "local-pdf" and pages and chars < MIN_PDF_CHARS_PER_PAGE * pages:
+    if engine == "local-pdf" and pages and scanned * 2 >= pages:
+        if not (pages == scanned == 1 and _short_pdf_text(markdown)):
+            return f"scanned PDF ({scanned} of {pages} pages are images, no OCR here)"
+    if engine == "local-pdf" and pages and pages > 1 and chars < MIN_PDF_CHARS_PER_PAGE * pages:
         return f"little text ({chars} chars over {pages} pages), probably scanned"
     return None

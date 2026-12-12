@@ -34,7 +34,7 @@ PDF = {
 
 class Fake:
     def __init__(self) -> None:
-        self.health: tuple[int, dict] = (200, {"engine": "firecrawl-local"})
+        self.health: tuple[int, dict] = (200, {"engine": "firecrawl-local", "version": "0.1.1"})
         self.options: tuple[int, dict] = (501, {"code": "CLOUD_ONLY"})
         self.scrape: tuple[int, dict] = (200, PDF)
         self.requests: list[tuple[str, str, dict[str, str], Any]] = []
@@ -139,6 +139,12 @@ def test_a_document_is_read_after_the_cloud_check(fake, monkeypatch):
         ((200, {"engine": "firecrawl-local"}), (403, {"code": "CROSS_SITE_REQUEST"}), "cloud"),
         ((200, {"engine": "firecrawl-local"}), (200, {}), "cloud"),
         ((200, {"engine": "something-else"}), (501, {"code": "CLOUD_ONLY"}), "not Firecrawl"),
+        ((200, {"engine": "firecrawl-local"}), (501, {"code": "CLOUD_ONLY"}), "version"),
+        (
+            (200, {"engine": "firecrawl-local", "version": "0.2"}),
+            (501, {"code": "CLOUD_ONLY"}),
+            "version",
+        ),
         ((500, {}), (501, {"code": "CLOUD_ONLY"}), "not Firecrawl"),
     ],
 )
@@ -201,6 +207,14 @@ def test_health_rechecks_even_a_recently_healthy_service(fake):
     assert fake.paths().count("OPTIONS /v2/search") == 2
 
 
+def test_cached_probe_cannot_authorize_a_reused_port(fake):
+    e = engine(fake)
+    assert run(e.health()).ok
+    e.current = lambda: False
+    assert run(e.fetch("https://papers.example/a.pdf", DOCS)).status == "failed"
+    assert "POST /v2/scrape" not in fake.paths()
+
+
 def test_a_passed_check_is_trusted_for_a_minute(fake):
     now = [0.0]
     e = engine(fake, clock=lambda: now[0])
@@ -253,12 +267,36 @@ def test_a_page_off_the_docs_step_is_kept(fake):
         ("1 page(s) of this PDF are scanned images", 3, "x" * 500, None),
         ("", 3, "x" * 299, "little text"),
         ("", 3, "x" * 300, None),
+        ("", 1, "short form", None),
+        ("1 page(s) of this PDF are scanned images", 1, "short form", "scanned PDF"),
+        ("1 page(s) of this PDF are scanned images", 1, "## Page 1 of 1", "scanned PDF"),
+        ("1 page(s) of this PDF are scanned images", 1, "## A lost fragment", "scanned PDF"),
+        ("1 page(s) of this PDF are scanned images", 1, "## Short PDF title\n", None),
+        ("1 page(s) of this PDF are scanned images", 1, "## Signed form\n", None),
+        ("1 page(s) of this PDF are scanned images", 1, "Name Address Signature", None),
+        ("1 page(s) of this PDF are scanned images", 1, "## Name\n\n## Date: 1 May", None),
+        ("1 page(s) of this PDF are scanned images", 1, "Signed form Date: 1 May", None),
+        ("1 page(s) of this PDF are scanned images", 1, "Name Address Sign…", "scanned PDF"),
+        ("1 page(s) of this PDF are scanned images", 1, "Name Address Sign\ufffd", "scanned PDF"),
+        ("1 page(s) of this PDF are scanned images", 1, "![Missing body text](x)", "scanned PDF"),
+        ("1 page(s) of this PDF are scanned images", 2, "## " + "long " * 50, "scanned PDF"),
+        ("1 page(s) of this PDF are scanned images", 1, "", "no text"),
         ("", 1, "  \n ", "no text"),
     ],
 )
 def test_document_problems(warning, pages, md, problem):
     got = document_problem({"warning": warning}, {"engine": "local-pdf", "numPages": pages}, md)
     assert (got is None) if problem is None else (problem in (got or ""))
+
+
+@pytest.mark.parametrize("label", ["Page 1 of 3", "p. 1"])
+def test_page_label_rejects_an_otherwise_readable_scan_heading(label: str) -> None:
+    data = {"warning": "1 page(s) of this PDF are scanned images"}
+    meta = {"engine": "local-pdf", "numPages": 1}
+    title = "## Annual Report Summary"
+    assert document_problem(data, meta, title) is None
+    problem = document_problem(data, meta, f"## {label}\n\n{title}")
+    assert problem and "scanned PDF" in problem
 
 
 def test_office_documents_have_no_per_page_minimum():
@@ -333,7 +371,7 @@ def test_the_engine_entry_passes_the_s1_shape_check():
     assert config._shape_problems(cfg) == []
     config.validate(cfg)
     spec = next(s for s in cfg.specs() if s.id == "firecrawl-local")
-    assert spec.run_mode == "server" and not spec.enabled
+    assert spec.run_mode == "server" and spec.enabled
     assert config.licence_problem(spec) is None
     # The PR 6 proposal's keys are what the check refuses.
     for key, value in (("crate", "x"), ("recipe", "x"), ("env_deny", ["K"])):
@@ -385,7 +423,7 @@ class Drip(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self) -> None:
-        self._answer(200, {"engine": "firecrawl-local"})
+        self._answer(200, {"engine": "firecrawl-local", "version": "0.1.1"})
 
     def do_OPTIONS(self) -> None:
         self._answer(501, {"code": "CLOUD_ONLY"})
@@ -404,7 +442,7 @@ def serve(handler: type[BaseHTTPRequestHandler]) -> ThreadingHTTPServer:
 
 def at(srv: ThreadingHTTPServer) -> FirecrawlLocal:
     port = srv.server_address[1]
-    return FirecrawlLocal(EngineContext("fcl", "0", {"base_url": f"http://127.0.0.1:{port}"}))
+    return FirecrawlLocal(EngineContext("fcl", "0.1.1", {"base_url": f"http://127.0.0.1:{port}"}))
 
 
 def test_a_dripping_scrape_ends_at_its_deadline(monkeypatch):

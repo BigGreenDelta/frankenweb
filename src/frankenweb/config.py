@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .kinds import cargo
 from .paths import Paths
 
 SCHEMA = 1
@@ -481,7 +482,10 @@ def validate(cfg: Config) -> None:
             problems.append(f"{s.id}: unknown run mode {s.run_mode!r}")
         if s.section == "engines" and s.get("cost") not in COSTS:
             problems.append(f"{s.id}: cost must be one of {sorted(COSTS)}")
-        if s.enabled and kind not in SUPPORTED:
+        if s.id == cargo.NAME:
+            if s.section != "engines" or not cargo.supported(s.table):
+                problems.append(f"{s.id}: expected the pinned free server and empty env_allow")
+        elif s.enabled and kind not in SUPPORTED:
             problems.append(f"{s.id}: kind {kind} is not supported yet; set enabled = false")
         if kind == "pypi" and not (s.table.get("package") and s.table.get("version")):
             problems.append(f"{s.id}: pypi needs package and version")

@@ -13,7 +13,7 @@ browser = []  # S2.2: crawl4ai or searxncrawl, the corpus decides
 stealth = "patchright-stealth"  # off where the browser gate says so (see core.py)
 # Through a VPN exit, only after a step was blocked; skipped while the proxy is unset.
 vpn = { engines = ["scrapling-http"], proxy = "env:FETCH_VPN_PROXY", when = "blocked_seen" }
-docs = "firecrawl-local"  # loopback server; skipped until a supervisor starts it
+docs = "firecrawl-local"  # supervised on loopback when a local build is present
 paid = []  # S2.3: firecrawl-cloud, behind the spending guard
 
 [convert]
@@ -26,7 +26,7 @@ min_chars = 400
 
 # .pdf and Office URLs, and any reply whose content type or bytes say document.
 [chain.documents]
-steps = ["docs", "paid"]
+steps = ["docs"]
 min_chars = 0  # a short form is still a real document
 
 # Keep times (plan 8.4, src/frankenweb/cache.py). A rule applies when every key it
