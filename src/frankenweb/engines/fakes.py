@@ -22,7 +22,9 @@ type Reply = EngineReply | Callable[[str], EngineReply] | Exception
 def _answer(reply: Reply, url: str) -> EngineReply:
     if isinstance(reply, Exception):
         raise reply
-    return reply(url) if callable(reply) else reply
+    if isinstance(reply, EngineReply):
+        return reply
+    return reply(url)
 
 
 @dataclass

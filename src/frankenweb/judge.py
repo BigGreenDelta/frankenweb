@@ -1,0 +1,439 @@
+"""The page judge: is what a chain step got the real page, or should the chain go on?
+
+Pure functions over what an engine returned (status, content type, HTML, the
+Markdown the core made of it). No I/O, no engine imports, no environment reads
+at import time. chains.py runs the steps and asks judge() after each one.
+
+Verdicts:
+
+- ok: a real page.
+- thin: shorter than the chain's min_chars, but not blocked. Kept as a fallback.
+- shell: readable, but probably not the real content: a script shell, a page whose
+  extracted text is a small share of what it shows, an empty app root that only
+  scripts fill, loading placeholders or unrendered templates. A browser step gets a
+  go; the text is kept as a fallback.
+- challenge: a bot wall, a login wall or an engine that said "blocked".
+- not_found: HTTP 404 or 410. An answer, not a block: the chain stops.
+- document: a PDF or Office file. Only the documents chain can read it (B1).
+- binary: an image, archive or other non-text body. Never passed as text (B1).
+- failed: the engine failed.
+"""
+
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from html.parser import HTMLParser
+from typing import Literal
+from urllib.parse import urlsplit
+
+from .engines.base import EngineReply
+
+type Kind = Literal["ok", "thin", "shell", "challenge", "not_found", "document", "binary", "failed"]
+type DocKind = Literal["pdf", "office"]
+
+DEFAULT_MIN_CHARS = 400
+DEFAULT_SHELL_RATIO = 0.01
+DEFAULT_MIN_COVERAGE = 0.25
+
+# Phrases seen only on bot walls, challenge pages and login walls. Checked on short
+# pages only, so an article that mentions Cloudflare is not mistaken for one.
+CHALLENGE_MARKERS = (
+    "just a moment...",
+    "checking your browser",
+    "cf-browser-verification",
+    "challenge-platform",
+    "attention required! | cloudflare",
+    "enable javascript and cookies to continue",
+    "please enable js and disable any ad blocker",
+    "verify you are human",
+    "are you a robot",
+    "px-captcha",
+    "captcha-delivery.com",
+    "access denied",
+    "request unsuccessful. incapsula",
+    "pardon our interruption",
+    # AliExpress and Alibaba slider CAPTCHA after a burst of searches.
+    "captcha verification",
+    "drag the slider to verify",
+    "slide to verify",
+    "_____tmd_____/punish",
+    # Amazon soft blocks: a "continue shopping" interstitial, a 503 page sent as 200.
+    "click the button below to continue shopping",
+    "an error occurred when we tried to process your request",
+    "503 - service unavailable error",
+    # Login walls: the page exists but is not readable without an account.
+    "log in to use old reddit",
+    "log in to continue",
+    "sign in to continue",
+    # Proof-of-work walls (PMC sends one as HTTP 203 to browser TLS fingerprints).
+    "cookies must be enabled",
+)
+CHALLENGE_SCAN = 6000
+# Statuses that end the chain: the page does not exist, another step will not help.
+FINAL_STATUSES = (404, 410)
+
+# Script shell: a big HTML document with a tiny share of readable text.
+SHELL_MIN_HTML = 100_000  # below this a low ratio is just a small page
+SHELL_MAX_TEXT = 4000  # this much text is a real page whatever the ratio
+# Coverage: pages with less visible text than this are too small to judge.
+COVERAGE_MIN_VISIBLE = 2000
+# Loading shell: this many placeholder lines or templates, with less real text than this.
+LOADING_MIN_MARKERS = 2
+LOADING_MIN_TEMPLATES = 3
+LOADING_MAX_REAL_TEXT = 1500
+# A rendered page with this little text in this much HTML has not shown its content.
+RENDERED_SHELL_RATIO = 0.005
+RENDERED_SHELL_MIN_HTML = 150_000
+# A <body> that shows less text than this has not rendered its content.
+EMPTY_BODY_CHARS = 200
+
+# Loading placeholders: "Loading...", "Checking the tracking number ...", rows of dots.
+PLACEHOLDER_PATTERNS = (
+    r"^[^\S\n]*(?:loading|please wait|one moment)[^\S\n]*(?:\.{1,3}|…)?[^\S\n]*$",
+    r"^[^\S\n]*(?:\d+\.[^\S\n]*)?(?:checking|looking up|locating|fetching|retrieving|searching"
+    r"|tracking|waiting|loading)\b[^\n]{0,40}?(?:\.\.\.|…)",
+    r"^[^\S\n]*[.…·]{3,}[^\S\n]*$",
+)
+# An unrendered template expression such as {{ item.track_number }}.
+TEMPLATE_PATTERN = r"\{\{[^{}\n]{1,80}\}\}"
+
+_PLACEHOLDERS = tuple(re.compile(p, re.IGNORECASE) for p in PLACEHOLDER_PATTERNS)
+_TEMPLATE = re.compile(TEMPLATE_PATTERN)
+_CODE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
+_MD_PREFIX = re.compile(r"^[\s>#*+\-|]*")
+_HASH_ROUTE = re.compile(r"#!?/")
+
+# B1: what a body is, by content type, then magic bytes, then URL extension.
+OFFICE_TYPES = (
+    "officedocument",
+    "msword",
+    "ms-excel",
+    "ms-powerpoint",
+    "opendocument",
+    "application/rtf",
+    "text/rtf",
+    "epub",
+)
+OFFICE_EXT = re.compile(r"\.(docx?|xlsx?|pptx?|odt|ods|odp|rtf|epub)$", re.IGNORECASE)
+TEXT_TYPES = ("text/", "html", "xml", "json", "javascript", "rss", "atom")
+BINARY_TYPES = (
+    "image/",
+    "audio/",
+    "video/",
+    "font/",
+    "zip",
+    "gzip",
+    "compress",
+    "x-tar",
+    "rar",
+    "7z",
+    "msdownload",
+    "executable",
+    "wasm",
+)
+SNIFF_BYTES = 2048
+
+
+class JudgeError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Thresholds:
+    min_chars: int = DEFAULT_MIN_CHARS
+    shell_ratio: float = DEFAULT_SHELL_RATIO  # 0 turns the script-shell check off
+    min_coverage: float = DEFAULT_MIN_COVERAGE  # 0 turns the coverage check off
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> Thresholds:
+        """FETCH_SHELL_RATIO and FETCH_MIN_COVERAGE, strict: a bad value is an error.
+
+        min_chars comes from the chain (chains.toml, FETCH_MIN_CHARS); see chains.py.
+        """
+        env = os.environ if env is None else env
+        out: dict[str, float] = {}
+        knobs = (("FETCH_SHELL_RATIO", "shell_ratio"), ("FETCH_MIN_COVERAGE", "min_coverage"))
+        for var, key in knobs:
+            raw = env.get(var, "").strip()
+            if not raw:
+                continue
+            try:
+                value = float(raw)
+            except ValueError:
+                raise JudgeError(f"{var} must be a number from 0 to 1, not {raw!r}") from None
+            if not 0 <= value <= 1:
+                raise JudgeError(f"{var} must be a number from 0 to 1, not {raw!r}")
+            out[key] = value
+        return cls(
+            shell_ratio=out.get("shell_ratio", DEFAULT_SHELL_RATIO),
+            min_coverage=out.get("min_coverage", DEFAULT_MIN_COVERAGE),
+        )
+
+
+@dataclass(frozen=True)
+class Verdict:
+    kind: Kind
+    reason: str = ""
+    document: DocKind | None = None
+
+    @property
+    def accepted(self) -> bool:
+        return self.kind == "ok"
+
+    @property
+    def outcome(self) -> str:
+        """The stats outcome word (plan 16)."""
+        return {"challenge": "blocked", "failed": "error", "binary": "error"}.get(
+            self.kind, self.kind
+        )
+
+
+# ---------------------------------------------------------------- text of an HTML page
+
+
+class _Visible(HTMLParser):
+    """Counts the text a visitor sees: no script, style, noscript, template or svg."""
+
+    SKIP = frozenset({"script", "style", "noscript", "template", "svg"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.skip = 0
+        self.in_body = False
+        self.has_body = False
+        self.all: list[str] = []
+        self.body: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self.SKIP:
+            self.skip += 1
+        elif tag == "body":
+            self.in_body = self.has_body = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self.SKIP and self.skip:
+            self.skip -= 1
+        elif tag == "body":
+            self.in_body = False
+
+    def handle_data(self, data: str) -> None:
+        if self.skip:
+            return
+        self.all.append(data)
+        if self.in_body:
+            self.body.append(data)
+
+
+def _squash(parts: list[str]) -> int:
+    return len(" ".join(" ".join(parts).split()))
+
+
+def visible_text(html: str) -> tuple[int, int | None]:
+    """(visible chars of the whole page, visible chars in <body> or None without one)."""
+    p = _Visible()
+    try:
+        p.feed(html)
+        p.close()
+    except Exception:  # noqa: BLE001 - broken markup counts as no text, as lxml did
+        return 0, None
+    return _squash(p.all), (_squash(p.body) if p.has_body else None)
+
+
+# ---------------------------------------------------------------- single checks
+
+
+def looks_blocked(text: str, html: str = "") -> bool:
+    """True for challenge, bot-wall and login-wall pages."""
+    if len(text) > CHALLENGE_SCAN:
+        return False
+    # The HTML head holds the <title>; the text holds what a visitor sees.
+    sample = f"{html[:CHALLENGE_SCAN]}\n{text}".lower()
+    return any(m in sample for m in CHALLENGE_MARKERS)
+
+
+def script_shell(markdown: str, html: str, ratio: float = DEFAULT_SHELL_RATIO) -> str | None:
+    """Why an http page looks like a JavaScript shell, or None."""
+    if ratio <= 0 or len(html) < SHELL_MIN_HTML:
+        return None
+    text = len(markdown.strip())
+    if text >= SHELL_MAX_TEXT or text / len(html) >= ratio:
+        return None
+    return f"script shell ({text} chars of text in {len(html) // 1024} KB of HTML)"
+
+
+def partial_text(markdown: str, visible: int, floor: float = DEFAULT_MIN_COVERAGE) -> str | None:
+    """Why the extracted text looks like a fraction of what the page shows.
+
+    Articles come out at 0.9 or more of the visible text, Amazon product pages at
+    0.5; category pages reduced to an intro paragraph at 0.03 to 0.10.
+    """
+    if floor <= 0 or visible < COVERAGE_MIN_VISIBLE:
+        return None
+    text = len(markdown.strip())
+    if text / visible >= floor:
+        return None
+    return f"partial text ({text} of {visible} visible chars)"
+
+
+def _placeholder(line: str) -> bool:
+    bare = _MD_PREFIX.sub("", line).strip().replace("\\", "")
+    return any(p.search(bare) for p in _PLACEHOLDERS)
+
+
+def loading_shell(markdown: str) -> str | None:
+    """Why markdown looks like a page whose content has not loaded yet.
+
+    Loading placeholders or unrendered {{ templates }}, on pages with little other
+    text. Code is left out, so documentation that shows template syntax is not a shell.
+    """
+    text = _CODE.sub(" ", markdown).replace("\\", "")
+    templates = len(_TEMPLATE.findall(text))
+    lines = [ln for ln in _TEMPLATE.sub(" ", text).splitlines() if ln.strip()]
+    markers = [ln for ln in lines if _placeholder(ln)]
+    real = sum(len(ln.strip()) for ln in lines if not _placeholder(ln))
+    if real >= LOADING_MAX_REAL_TEXT:
+        return None
+    if templates >= LOADING_MIN_TEMPLATES:
+        return f"unrendered templates ({templates} {{{{ }}}} expressions)"
+    if len(markers) >= LOADING_MIN_MARKERS:
+        return f"loading placeholders ({len(markers)} lines, {real} chars of other text)"
+    return None
+
+
+def rendered_shell(markdown: str, html: str) -> str | None:
+    """Why a browser-rendered page looks like it has not shown its content."""
+    reason = loading_shell(markdown)
+    if reason:
+        return reason
+    text = len(markdown.strip())
+    if (
+        len(html) >= RENDERED_SHELL_MIN_HTML
+        and text < LOADING_MAX_REAL_TEXT
+        and text / len(html) < RENDERED_SHELL_RATIO
+    ):
+        return f"script shell ({text} chars of text in {len(html) // 1024} KB of rendered HTML)"
+    return None
+
+
+def empty_app_root(body_chars: int | None) -> str | None:
+    """An app root that only scripts fill: the text came from metadata tags only."""
+    if body_chars is None or body_chars >= EMPTY_BODY_CHARS:
+        return None
+    return f"empty app root ({body_chars} chars shown in <body>, text only from page metadata)"
+
+
+def needs_browser(markdown: str, html: str, t: Thresholds) -> str | None:
+    """Why an accepted http page should still be rendered, or None."""
+    if reason := loading_shell(markdown) or script_shell(markdown, html, t.shell_ratio):
+        return reason
+    if not html:
+        return None
+    visible, body = visible_text(html)
+    return empty_app_root(body) or partial_text(markdown, visible, t.min_coverage)
+
+
+def hash_route(url: str) -> bool:
+    """True for single-page-app routes such as /track#/results/X: only a browser renders them."""
+    _, _, fragment = url.partition("#")
+    return bool(fragment) and _HASH_ROUTE.match("#" + fragment) is not None
+
+
+# ---------------------------------------------------------------- B1: what a body is
+
+
+def _looks_textual(head: bytes) -> bool:
+    if not head:
+        return True
+    if b"\x00" in head:
+        return False
+    decoded = head.decode("utf-8", errors="replace")
+    return decoded.count("�") <= len(decoded) * 0.05
+
+
+def body_kind(content_type: str, head: bytes, url: str) -> DocKind | Literal["binary"] | None:
+    """ "pdf" or "office" for a document, "binary" for other non-text, None for text.
+
+    Content type first, then magic bytes: a PDF sent as application/octet-stream, or
+    with no type, is still a PDF. A ZIP that the URL names .docx is an Office file.
+    """
+    ctype = content_type.lower()
+    if "pdf" in ctype or head.lstrip()[:5] == b"%PDF-":
+        return "pdf"
+    if any(t in ctype for t in OFFICE_TYPES) or head.startswith(b"{\\rtf"):
+        return "office"
+    try:
+        path = urlsplit(url).path
+    except ValueError:
+        path = ""
+    if head.startswith((b"PK\x03\x04", b"\xd0\xcf\x11\xe0")) and OFFICE_EXT.search(path):
+        return "office"
+    if any(t in ctype for t in TEXT_TYPES):
+        return None if _looks_textual(head) else "binary"
+    if any(t in ctype for t in BINARY_TYPES):
+        return "binary"
+    return None if _looks_textual(head) else "binary"
+
+
+def reply_kind(reply: EngineReply) -> DocKind | Literal["binary"] | None:
+    """body_kind of an engine reply, from its raw bytes or the start of its text."""
+    if reply.raw is not None:
+        head = reply.raw[:SNIFF_BYTES]
+    else:
+        head = (reply.html or reply.markdown)[:SNIFF_BYTES].encode("utf-8", errors="replace")
+    return body_kind(reply.content_type, head, reply.final_url)
+
+
+def document_url(url: str) -> DocKind | None:
+    """ "pdf" or "office" when the URL path names a document file."""
+    try:
+        path = urlsplit(url).path.lower()
+    except ValueError:
+        return None
+    if path.endswith(".pdf"):
+        return "pdf"
+    if OFFICE_EXT.search(path):
+        return "office"
+    return None
+
+
+# ---------------------------------------------------------------- the verdict
+
+type StepShape = Literal["http", "rendered", "document"]
+
+
+def judge(reply: EngineReply, markdown: str, html: str, shape: StepShape, t: Thresholds) -> Verdict:
+    """The verdict on one step's result.
+
+    shape: "http" for a plain fetch (may still need a browser), "rendered" for a
+    browser, "document" for a document reader (no length minimum: a one-page form
+    is all there is). markdown is what the core made of the reply.
+    """
+    if reply.http_status in FINAL_STATUSES or reply.status == "not_found":
+        return Verdict("not_found", f"HTTP {reply.http_status or 404}")
+    if reply.status == "blocked":
+        return Verdict("challenge", f"HTTP {reply.http_status}" if reply.http_status else "blocked")
+    if shape != "document":
+        kind = reply_kind(reply)
+        if kind == "binary":
+            return Verdict("binary", f"binary content ({reply.content_type or 'no content type'})")
+        if kind is not None:
+            return Verdict("document", f"document ({kind}): needs a document reader", kind)
+    if reply.status == "failed":
+        return Verdict("failed", f"HTTP {reply.http_status}" if reply.http_status else "failed")
+    if looks_blocked(markdown, html):
+        return Verdict("challenge", "challenge page")
+    text = len(markdown.strip())
+    if shape == "document":
+        return Verdict("ok") if text else Verdict("thin", "no text in the document")
+    if text < t.min_chars:
+        # A short loading skeleton is a shell, not a short page.
+        if reason := loading_shell(markdown):
+            return Verdict("shell", reason)
+        return Verdict("thin", f"thin page ({text} chars)")
+    if shape == "http":
+        if reason := needs_browser(markdown, html, t):
+            return Verdict("shell", reason)
+    elif reason := rendered_shell(markdown, html):
+        return Verdict("shell", reason)
+    return Verdict("ok")
