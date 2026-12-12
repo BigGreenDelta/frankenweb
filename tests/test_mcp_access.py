@@ -182,6 +182,21 @@ core.main(["--require-mcp-handoff","--port",sys.argv[1],"--generation",
         assert FD not in launcher._env()
         assert token not in str(launcher._live_env()).encode()
         assert launcher.core.proc and token not in str(launcher.core.proc.args).encode()
+        # The Core remains running while its live launcher channel goes away.
+        launcher.access.close()
+        deadline = time.monotonic() + 3
+        for route in ("/health", "/mcp", "/v0/fetch"):
+            while True:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                conn.request("GET", route, headers={"Authorization": "Bearer " + token.decode()})
+                status = conn.getresponse().status
+                conn.close()
+                if status == 401:
+                    break
+                if time.monotonic() > deadline:
+                    pytest.fail("Public port did not relock")
+                time.sleep(0.02)
+        assert launcher.core.proc.poll() is None
     finally:
         stop.set()
         thread.join(20)
@@ -245,3 +260,68 @@ def test_unusable_search_result(mutation: str) -> None:
             page["blocks"][0]["items"][0]["href"] = "file:///secret"
     with pytest.raises(ValueError):
         verify()
+
+
+def test_required_handoff_without_descriptor(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from frankenweb import core
+
+    monkeypatch.delenv(FD, raising=False)
+    monkeypatch.setattr(core.hardening, "no_dumps", lambda: True)
+    monkeypatch.setattr(core.logs, "setup", lambda *_: None)
+
+    async def forbidden(*args: Any) -> None:
+        pytest.fail("Started a public listener without a launcher descriptor")
+
+    monkeypatch.setattr(core, "serve", forbidden)
+    with pytest.raises(SystemExit) as exc:
+        core.main(["--generation", "test", "--require-mcp-handoff"])
+    assert exc.value.code == 2 and "Missing live launcher channel" in capsys.readouterr().err
+
+
+def test_readiness_rejects_flip_after_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    from frankenweb.mcp.catalog import TOOLS
+
+    health = []
+
+    class Server:
+        def request(self, method: str, path: str, body: str | None, headers: dict) -> None:
+            self.status = 200
+            if headers.get("Authorization") != "Bearer synthetic":
+                self.status = 401
+            elif path == "/health":
+                health.append("a" * 16 if not health else "b" * 16)
+                self.payload = dict(ok=True, generation=health[-1])
+            elif method == "DELETE":
+                pass
+            else:
+                assert body
+                rpc = json.loads(body)
+                if rpc["method"] == "notifications/initialized":
+                    self.status = 202
+                    return
+                result = (
+                    dict(serverInfo={"name": "web"}, protocolVersion=probe.VERSION)
+                    if rpc["method"] == "initialize"
+                    else dict(
+                        tools=[dict(name=k, inputSchema=t.input_schema) for k, t in TOOLS.items()]
+                    )
+                )
+                self.payload = dict(jsonrpc="2.0", id=rpc["id"], result=result)
+
+        def getresponse(self) -> Any:
+            return self
+
+        def read(self, _size: int) -> bytes:
+            return json.dumps(self.payload).encode()
+
+        def getheader(self, name: str, _default: str) -> str:
+            return "application/json" if name == "Content-Type" else "synthetic"
+
+        def close(self) -> None: ...
+
+    monkeypatch.setattr(probe, "connect", lambda *_: Server())
+    with pytest.raises(ValueError, match="probe failed"):
+        probe.check("http://127.0.0.1/mcp", b"synthetic")
+    assert len(health) == 2

@@ -594,3 +594,29 @@ def test_crawl_compatibility(web: TestClient, router: Core) -> None:
         assert json.loads(result["content"][0]["text"])["status"] == "ok"
         assert any(f"limit={n}" in url for url in router.fetchers[0].calls)
     assert call(web, "reddit_thread", post="abcd1", comment_limit=25001, format="json")["isError"]
+
+
+def test_sdk_context_strips_authorization(web: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from frankenweb.mcp import jobs
+
+    inspect = jobs.identity
+    seen = []
+
+    def capture(ctx: jobs.Context) -> tuple[str, str]:
+        request = ctx.request
+        assert request is not None
+        # Observe the actual SDK request for both tool calls and task polls.
+        seen.append((ctx.method, "authorization" in request.headers))
+        return inspect(ctx)
+
+    monkeypatch.setattr(jobs, "identity", capture)
+    new = rpc(
+        web,
+        "tools/call",
+        caps=CAPS,
+        name="crawl_site",
+        arguments={"url": URL, "format": "json", "max_pages": 1},
+    )[-1]["result"]
+    assert poll(web, new["taskId"])["status"] == "completed"
+    assert {method for method, _ in seen} == {"tools/call", "tasks/get"}
+    assert not any(present for _, present in seen)
