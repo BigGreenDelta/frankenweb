@@ -102,7 +102,7 @@ def test_session_cookies_go_out_on_the_login_domain_only():
     store = Store({"amazon": Session("amazon", "logged_in", COOKIES)})
     http = Page()
     res = run(http, sessions=store, session="amazon")
-    assert [[c["name"] for c in o.cookies or []] for o in http.opts] == [["at-acbuk"]] * 2
+    assert [[c["name"] for c in o.cookies or []] for o in http.opts] == [["at-acbuk"], []]
     # the page greeted a visitor: the cookies were not accepted
     assert "logged out (the Amazon session was not accepted)" in res.markdown
     assert res.no_cache and res.cache_variant == ""
@@ -142,8 +142,18 @@ def test_logged_in_page_is_cached_under_the_session_variant():
     ],
 )
 def test_session_problems_are_named(store, line):
-    res = run(Page(), sessions=store, session="amazon")
-    assert line in res.markdown and res.no_cache
+    http = Page(PAGE_1D.replace(">Hello, sign in<", ">Hello, Pat<"))
+    res = run(http, sessions=store, session="amazon")
+    assert line in res.markdown and res.no_cache and not res.cache_variant
+    assert all(o.cookies is None for o in http.opts)
+
+
+def test_expired_cookie_cannot_validate_a_greeting() -> None:
+    store = Store({"amazon": Session("amazon", "logged_in", [dict(COOKIES[0], expires=1)])})
+    http = Page(PAGE_1D.replace(">Hello, sign in<", ">Hello, Pat<"))
+    res = run(http, sessions=store, session="amazon")
+    assert all(o.cookies is None for o in http.opts)
+    assert "logged out" in res.markdown and res.no_cache and not res.cache_variant
 
 
 def test_price_calls_are_spaced_and_remembered(amazon_quiet, monkeypatch):
@@ -258,6 +268,30 @@ def test_enrich_leaves_other_pages_alone():
     ctx = context(URL_1D, fetcher=Page(), fetcher_id="http-replay")
     assert asyncio.run(route.enrich(ctx, "<html><p>other</p></html>", URL_1D)) is None
     assert asyncio.run(route.enrich(ctx, PAGE_1D, "https://www.amazon.com/dp/B0GC4RH7HT")) is None
+
+
+def test_signed_in_fallback_veto_and_recovery() -> None:
+    greeting = PAGE_1D.replace(">Hello, sign in<", ">Hello, Pat<")
+    http = Page(greeting)
+    browser = FakeBrowser(
+        "patchright-stealth", reply=EngineReply("ok", 200, URL_1D, "text/html", html=greeting)
+    )
+    r = runner(http, browser)
+    r.sessions = Store({"amazon": Session("amazon", "logged_in", COOKIES)})
+    first = asyncio.run(r.run(URL_1D, 5))
+    assert first.cache_variant == "session" and not first.no_cache
+    assert len(http.opts) == 2 and all(o.cookies for o in http.opts)
+    http.status = 503
+    fallback = asyncio.run(r.run(URL_1D, 5, opts=chains.RequestOpts(fresh=True)))
+    assert fallback.step == "stealth" and fallback.no_cache and not fallback.cache_variant
+    assert "logged out" in fallback.markdown and "your own" not in fallback.markdown
+    assert browser.opts[0].cookies is None and http.opts[-1].cookies is None
+    assert all("logged out" in b.prices for b in fallback.blocks if isinstance(b, Variants))
+    http.status = 200
+    restored = asyncio.run(r.run(URL_1D, 5))
+    assert restored.cache_variant == "session" and not restored.no_cache
+    assert "your own, logged in" in restored.markdown and http.opts[5].cookies
+    assert len(http.opts) == 6 and len(browser.calls) == 1
 
 
 def test_route_exception_hands_over_to_the_chain():

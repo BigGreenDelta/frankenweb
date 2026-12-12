@@ -207,6 +207,7 @@ def test_context_settings_cookies_and_close():
     api = Api({"final": URL + "?redirected=1"})
     cookies = [
         {"name": "a", "value": "1", "domain": ".shop.test", "sameSite": "lax", "expires": -1},
+        {"name": "stale", "value": "2", "domain": ".shop.test", "expires": 1},
         {
             "name": "b",
             "value": "2",

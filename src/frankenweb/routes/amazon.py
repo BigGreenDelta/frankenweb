@@ -16,7 +16,7 @@ just asked) and goes on; when another step returns the product page, enrich() ad
 the same facts and variants to it.
 
 The price calls go out one at a time across the process, a random 0.5 to 1.5 s
-apart, and their answers are kept in memory for five minutes. At most MAX_PRICED
+apart, and public answers are kept in memory for five minutes. At most MAX_PRICED
 variants are priced per page.
 
 Whose prices the sheet shows is read from the page itself (the account greeting),
@@ -36,7 +36,7 @@ from typing import Any
 from urllib.parse import quote, urlparse
 
 from .. import judge
-from ..engines.base import Cookies
+from ..engines.base import Cookies, request_cookies
 from ..envelope.types import Block, Price, ProductFacts, VariantRow, Variants
 from . import product_facts
 from .base import Need, RouteContext, RouteResult, SessionError
@@ -347,7 +347,7 @@ async def price_variants(
     now = _clock()
     todo = []
     for v in wanted:
-        kept = _answers.get((v.asin, login))
+        kept = None if cookies else _answers.get((v.asin, login))
         if kept and now - kept[0] < SLOT_TTL_S:
             v.price, v.was, v.priced = kept[1], kept[2], True
         else:
@@ -368,7 +368,7 @@ async def price_variants(
             v = by_asin.get(asin)
             if v is not None:
                 v.price, v.was, v.priced = price, was, True
-                if price:
+                if price and not cookies:
                     _answers[(asin, login)] = (_clock(), price, was)
         for asin in batch:
             by_asin[asin].priced = True  # asked and answered, priced or not
@@ -403,18 +403,15 @@ async def session_for(ctx: RouteContext) -> SessionInfo:
         return SessionInfo(None, True, f"session could not be read ({exc})")
     if session is None:
         return SessionInfo(None, True, "session could not be read")
-    scoped = store.cookies_for(session, ctx.url) or []
+    if session.state != "logged_in":
+        return SessionInfo(None, True, session.why or "the saved Amazon login has expired")
+    scoped = request_cookies(ctx.url, store.cookies_for(session, ctx.url))
     cookies = [c for c in scoped if on_domain(c, LOGIN_DOMAIN)]
     if not cookies:
         return SessionInfo(None, True, "the saved session has no amazon.co.uk cookies")
-    # The cookies go out either way and the page's own greeting decides; without a
-    # login, the reason is ready for a logged-out sheet.
-    why = (
-        ""
-        if session.state == "logged_in"
-        else (session.why or "the saved Amazon login has expired")
-    )
-    return SessionInfo(cookies, True, why)
+    if not store.logged_in(name, cookies):
+        return SessionInfo(None, True, "the saved Amazon login has expired")
+    return SessionInfo(cookies, True)
 
 
 def page_login(html: str) -> str | None:
@@ -423,7 +420,7 @@ def page_login(html: str) -> str | None:
     if not found:
         return None
     text = " ".join(found.group(1).split()).lower()
-    return LOGGED_OUT if "sign in" in text else LOGGED_IN
+    return LOGGED_IN if text.startswith("hello, ") and "sign in" not in text else LOGGED_OUT
 
 
 def session_line(login: str | None, prime: bool, info: SessionInfo | None) -> str:
@@ -530,15 +527,14 @@ async def sheet(
     tw = twister(html)
     if tw is None and not found:
         return None
-    login = page_login(html)
+    login = page_login(html) if info and info.cookies else LOGGED_OUT
     blocks: list[Block] = []
     warnings: list[str] = []
     if found:
         blocks.append(product_facts.block(found))
     table = ""
     if tw is not None:
-        # The price calls carry the cookies the page request carried.
-        cookies = info.cookies if info is not None else None
+        cookies = info.cookies if info and login == LOGGED_IN else None
         problems = await price_variants(url, tw, fetcher, cookies, login)
         avail = found.get("Availability", "")
         table = variants_markdown(tw, avail, problems)
@@ -568,7 +564,12 @@ class AmazonRoute:
     @staticmethod
     def _slot_fetcher(ctx: RouteContext) -> SlotFetcher:
         async def fetch(url: str, cookies: Cookies | None) -> tuple[int | None, str]:
-            reply = await ctx.get(url, raw=True, cookies=cookies, timeout_s=SLOT_TIMEOUT_S)
+            scoped = request_cookies(url, cookies)
+            if cookies and (
+                not scoped or not ctx.sessions or not ctx.sessions.logged_in(ctx.session, scoped)
+            ):
+                return None, ""
+            reply = await ctx.get(url, raw=True, cookies=scoped or None, timeout_s=SLOT_TIMEOUT_S)
             body = reply.raw if reply.raw is not None else reply.html.encode()
             return reply.http_status, body.decode("utf-8", "replace")
 
@@ -601,7 +602,7 @@ class AmazonRoute:
                 return RouteResult(
                     "failed", ctx.fetcher_id, reason="not a product page", tried=tried
                 )
-            out = Sheet(page_md, [], [], page_login(html))
+            out = Sheet(page_md, [], [], page_login(html) if info.cookies else LOGGED_OUT)
         logged_out = info.configured and out.login != LOGGED_IN
         return RouteResult(
             "ok",

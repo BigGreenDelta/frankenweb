@@ -30,6 +30,7 @@ from .base import (
     PageWait,
     ReplyStatus,
     ResponseMatch,
+    live_cookie,
 )
 
 LOAD_SETTLE_S = 5.0  # the load event, at most this long after domcontentloaded
@@ -60,7 +61,7 @@ def cookie_list(cookies: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     """Cookies in the shape add_cookies takes; a cookie without a domain is dropped."""
     out = []
     for c in cookies or []:
-        if not c.get("name") or not c.get("domain"):
+        if not c.get("name") or not c.get("domain") or not live_cookie(c):
             continue
         item = {k: c[k] for k in COOKIE_KEYS if k in c and c[k] is not None}
         item.setdefault("path", "/")

@@ -2,9 +2,8 @@
 
 import time
 from typing import Any
-from urllib.parse import urlsplit
 
-from .base import EngineContext, EngineReply, FetchOpts, Health, ReplyStatus
+from .base import EngineContext, EngineReply, FetchOpts, Health, ReplyStatus, request_cookies
 
 
 class HttpEngine:
@@ -88,13 +87,7 @@ class HttpEngine:
 def cookies_for(url: str, cookies: list[dict[str, Any]] | None) -> dict[str, str]:
     """name -> value of the cookies whose domain covers url's host (a request sends
     only those, as a browser would)."""
-    host = (urlsplit(url).hostname or "").lower()
-    out: dict[str, str] = {}
-    for c in cookies or []:
-        domain = str(c.get("domain", "")).strip().lstrip(".").lower()
-        if c.get("name") and domain and (host == domain or host.endswith("." + domain)):
-            out[str(c["name"])] = str(c.get("value", ""))
-    return out
+    return {str(c["name"]): str(c.get("value", "")) for c in request_cookies(url, cookies)}
 
 
 def reply_status(status: int) -> ReplyStatus:

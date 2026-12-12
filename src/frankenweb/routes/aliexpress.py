@@ -32,7 +32,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from ..engines.base import BrowserOpts, Cookies, EngineReply, ResponseMatch
+from ..engines.base import BrowserOpts, Cookies, EngineReply, ResponseMatch, live_cookie
 from ..envelope.types import (
     Block,
     ImageItem,
@@ -790,7 +790,8 @@ def _site_cookies(cookies: Cookies) -> Cookies:
     return [
         c
         for c in cookies
-        if re.fullmatch(
+        if live_cookie(c)
+        and re.fullmatch(
             r"\.?(?:[a-z0-9-]+\.)*aliexpress\.com", str(c.get("domain", "")), re.I | re.ASCII
         )
     ]

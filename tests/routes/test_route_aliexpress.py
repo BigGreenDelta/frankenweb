@@ -331,6 +331,14 @@ def test_expired_session_is_not_sent():
     assert "(login cookie gone)" in res.markdown and res.no_cache and store.checked == []
 
 
+def test_cookie_expiry_during_load_suppresses_welcome_deal() -> None:
+    store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)})
+    br = Browser(page(pdp_capture(WELCOME)), after=[dict(COOKIES[0], expires=1)])
+    res = run(br, pid=WELCOME, store=store)
+    assert res.no_cache and not res.cache_variant and "expired" in res.markdown
+    assert "4.89" not in res.markdown and 4.89 not in all_prices(res.blocks)
+
+
 def test_unreadable_session_loads_logged_out():
     br = Browser(page(pdp_capture(A)))
     res = run(br, store=broken_store())

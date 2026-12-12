@@ -265,6 +265,15 @@ def test_cookies_for_sends_only_the_hosts_cookies():
     assert scrapling.cookies_for("https://x.test/", None) == {}
 
 
+def test_request_cookies_respect_path_secure_expiry_and_host_only() -> None:
+    cookie = {"name": "a", "value": "1", "domain": "shop.test", "path": "/dp", "secure": True}
+    link = "https://shop.test/dp/abc"
+    assert scrapling.cookies_for(link, [dict(cookie, expires=-1)]) == {"a": "1"}
+    assert scrapling.cookies_for(link, [dict(cookie, expires=1)]) == {}
+    for other in ("https://shop.test/dp2", "http://shop.test/dp", "https://www.shop.test/dp"):
+        assert scrapling.cookies_for(other, [cookie]) == {}
+
+
 def test_a_parallel_parser_gets_that_many_images_at_once():
     now = [0.0]
     running = [0, 0]  # now, most at once
