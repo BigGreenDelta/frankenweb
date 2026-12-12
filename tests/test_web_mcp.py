@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from jsonschema import validate
@@ -131,6 +131,42 @@ def rpc(
 
 def call(web: TestClient, name: str, **args: Any) -> dict:
     return rpc(web, "tools/call", name=name, arguments=args)[-1]["result"]
+
+
+def test_reddit_dispatch(web: TestClient, router: Core) -> None:
+    posts = call(
+        web,
+        "reddit_posts",
+        format="json",
+        subreddit="testing",
+        author="reader",
+        query="archived notes",
+        limit=7,
+    )
+    thread = call(
+        web,
+        "reddit_thread",
+        format="json",
+        post="https://www.reddit.com/r/testing/comments/abcd1/",
+        comment_limit=531,
+        max_depth=9,
+    )
+    for result in (posts, thread):
+        assert not result.get("isError")
+        assert json.loads(result["content"][0]["text"])["status"] == "ok"
+    listing, post, comments = [parse_qs(urlsplit(url).query) for url in router.fetchers[0].calls]
+    assert (
+        listing.items()
+        >= {
+            "author": ["reader"],
+            "query": ["archived notes"],
+            "subreddit": ["testing"],
+            "limit": ["7"],
+        }.items()
+    )
+    assert post["ids"] == ["abcd1"]
+    assert comments["link_id"] == ["t3_abcd1"]
+    assert comments["limit"] == ["531"] and comments["start_depth"] == ["9"]
 
 
 def test_catalog(web: TestClient) -> None:

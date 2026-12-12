@@ -17,12 +17,15 @@ fw stats [--days N] [--recent N]
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from . import config as config_mod
 from . import control, hardening, lock, stats, store
+from .corpus import RUN_TIMEOUT
 from .kinds import browsers
 from .mcp import probe
 from .paths import Paths, resolve
@@ -228,9 +231,48 @@ def cmd_stats(paths: Paths, args) -> int:
     return 0
 
 
+def cmd_corpus(paths: Paths, args: argparse.Namespace) -> int:
+    """Weekly and host entry point. Only the host associates a status with a PR."""
+    if args.commit is not None and not re.fullmatch("[0-9a-f]{40}", args.commit):
+        print("expected a full commit SHA", file=sys.stderr)
+        return 2
+    try:
+        report: dict = control.call(paths.control_sock, {"cmd": "corpus"}, timeout=RUN_TIMEOUT)
+    except control.Unreachable, OSError, ValueError:
+        report = {"ok": False, "parity_ok": False, "complete": False, "error": "launcher"}
+    ok = report.get("ok") is True
+    if args.commit:
+        report["commit"] = args.commit
+        report["commit_status"] = {
+            "context": "frankenweb/corpus",
+            "state": "success" if ok else "failure",
+            "description": "No corpus regressions within budget"
+            if ok
+            else "Corpus update check failed",
+        }
+    if args.report:
+        try:
+            with NamedTemporaryFile(dir=args.report.parent, delete_on_close=False) as tmp:
+                tmp.write((json.dumps(report, indent=2) + "\n").encode())
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                os.replace(tmp.name, args.report)
+        except OSError:
+            print("could not write corpus report", file=sys.stderr)
+            return 1
+    _print(report)
+    return 0 if ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="fw", description="frankenweb")
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    corpus = sub.add_parser("corpus").add_subparsers(dest="sub", required=True)
+    p = corpus.add_parser("run", help="compare the locked candidate with current")
+    p.add_argument("--report", type=Path, help="write the JSON report here")
+    p.add_argument("--commit", help="include a commit status payload for this full SHA")
+    p.set_defaults(fn=cmd_corpus)
 
     eng = sub.add_parser("engines").add_subparsers(dest="sub", required=True)
     p = eng.add_parser("config")

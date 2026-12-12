@@ -79,6 +79,7 @@ from .engines.base import (
     PageWait,
     ParseOpts,
 )
+from .envelope import blocks as blocks_mod
 from .envelope import budget, normalise
 from .envelope import convert as convert_mod
 from .envelope.convert import page_title as page_title  # re-exported (S2.1 interface)
@@ -668,13 +669,19 @@ def convert_blocks(
         got = convert_mod.html_to_markdown(reply.html, reply.final_url, main, converter)
         if warnings is not None:
             warnings.extend(got.warnings)
-        return got.title, got.markdown, reply.html, list(got.blocks)
+        blocks = list(got.blocks)
+        if "product_main" in reply.html:
+            from .routes.product_facts import detail_price
+
+            if product := detail_price(reply.html):
+                blocks.append(product)
+        return got.title, got.markdown, reply.html, blocks
     if reply.markdown and not reply.html:
         to_md = converter.convert if converter is not None else None
         md = normalise.normalise(
             reply.markdown, reply.final_url, to_md, warnings, dedup=not keep_duplicates
         )
-        return "", md, "", []
+        return "", md, "", blocks_mod.markdown_tables(md, warnings)
     text = reply.html
     if not text and reply.raw is not None:
         text = reply.raw.decode("utf-8", errors="replace")
@@ -703,6 +710,21 @@ def _conversion_page(reply: EngineReply, mask: logs.CookieMask | None) -> Engine
         markdown="" if reply.html else reply.markdown,
         raw=None if reply.html or reply.markdown else reply.raw,
     )
+    # Some object stores serve plain text under the generic binary MIME.
+    # Document and binary sniffing runs first. Verify the whole file too.
+    if (
+        page.raw
+        and page.content_type.partition(";")[0].strip().lower()
+        in ("binary/octet-stream", "application/octet-stream")
+        and urlsplit(page.final_url).path.lower().endswith(".txt")
+        and not re.search(rb"[\x00-\x08\x0b\x0e-\x1f\x7f]", page.raw)
+    ):
+        try:
+            page.raw.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+        else:
+            page.content_type = "text/plain; charset=utf-8"
     if mask is None:
         return page
     # Check the original bytes too. A replacement can shrink the page.
@@ -793,6 +815,8 @@ class RequestOpts:
     # Who answers a spending question for this request (S2.3). None: nobody can be
     # asked, the guard decides alone. Not compared, not in repr.
     approver: Approver | None = field(default=None, repr=False, compare=False)
+    # Internal corpus policy for sites where another attempt risks a longer block.
+    stop_on_block: bool = False
     # A client with selectable deduplication needs the complete Markdown in cache.
     keep_duplicates: bool = False
 
@@ -1152,7 +1176,9 @@ class Runner:
             return self._route_result(route, done, url, attempts)
         if done is not None and done.status == "final":
             return self._route_result(route, done, url, attempts)
-        if site.chain == ():
+        if site.chain == () or opts.stop_on_block:
+            # A corpus shop probe cannot retry an inconclusive load through
+            # generic fallback or enrichment, even when the route timed out.
             # chain = []: only the route may answer (AliExpress: any other step would
             # return the logged-out page, whose prices are new-shopper prices).
             return self._route_only(route.name, done, url, attempts)
@@ -1382,7 +1408,7 @@ class Runner:
         after_block = False  # the short page came after a step was blocked or failed
         doc_bytes: EngineReply | None = None  # a document's bytes, for a DocParser
         blocked_seen = blocked
-        challenged = False
+        challenge_url: str | None = None
         declined: str | None = None
         ran: set[str] = set()
 
@@ -1558,6 +1584,8 @@ class Runner:
                     raise
                 got = _Got(name, eid, reply, title, md, verdict, blocks)
                 attempt.outcome, attempt.reason = verdict.outcome, verdict.reason
+                if opts.stop_on_block and verdict.kind == "challenge":
+                    return finish("blocked", None, final_url=reply.final_url or url)
                 if verdict.kind == "ok":
                     return finish("ok", got)
                 if verdict.kind == "not_found":
@@ -1601,7 +1629,8 @@ class Runner:
                     break
                 if verdict.kind in ("challenge", "failed"):
                     blocked_seen = True
-                    challenged = challenged or verdict.kind == "challenge"
+                    if verdict.kind == "challenge" and challenge_url is None:
+                        challenge_url = reply.final_url or url
                     continue
                 # thin: a short page is a fallback, worth more than a loading skeleton.
                 # A render at least as long as the http shell replaces it too: the
@@ -1664,7 +1693,11 @@ class Runner:
             warnings.append(f"paid step not allowed: {declined}")
         if doc_kind:
             warnings.append(f"document ({doc_kind}): no document reader read it")
-        return finish("blocked" if challenged or declined else "error", None)
+        return finish(
+            "blocked" if challenge_url or declined else "error",
+            None,
+            final_url=challenge_url or url,
+        )
 
 
 def http_only(engine_ids: list[str], min_chars: int = judge.DEFAULT_MIN_CHARS) -> Chains:

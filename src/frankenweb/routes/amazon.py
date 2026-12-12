@@ -340,12 +340,18 @@ _answers: dict[tuple[str, str | None], tuple[float, str, str]] = {}
 type SlotFetcher = Callable[[str, Cookies | None], Awaitable[EngineReply | None]]
 
 
+class PriceBlocked(Exception):
+    """Stop a corpus request at the first blocked batch."""
+
+
 async def price_variants(
     page_url: str,
     tw: Twister,
     fetcher: SlotFetcher,
     cookies: Cookies | None = None,
     login: str | None = None,
+    *,
+    isolated: bool = False,
 ) -> list[str]:
     """Fill in price/was of the variants; returns the problems seen."""
     # The selected variant too, so every row has a price from one source.
@@ -356,7 +362,7 @@ async def price_variants(
     now = _clock()
     todo = []
     for v in wanted:
-        kept = None if cookies else _answers.get((v.asin, login))
+        kept = None if cookies or isolated else _answers.get((v.asin, login))
         if kept and now - kept[0] < SLOT_TTL_S:
             v.price, v.was, v.priced = kept[1], kept[2], True
         else:
@@ -367,6 +373,8 @@ async def price_variants(
         url = slot_url(page_url, batch, landing, tw.ajax_params)
         try:
             reply = await fetcher(url, cookies)
+        except PriceBlocked:
+            raise
         except Exception as exc:  # noqa: BLE001 - the table stands without prices
             problems.append(f"price call failed ({type(exc).__name__})")
             continue
@@ -388,7 +396,7 @@ async def price_variants(
             v = by_asin[asin]
             v.price, v.was = prices.get(asin, ("", ""))
             v.priced = True  # asked and answered, priced or not
-            if v.price and not cookies:
+            if v.price and not cookies and not isolated:
                 _answers[(asin, login)] = (_clock(), v.price, v.was)
     return problems
 
@@ -549,6 +557,8 @@ async def sheet(
     fetcher: SlotFetcher,
     info: SessionInfo | None,
     mask: Callable[[str], str] | None = None,
+    *,
+    isolated: bool = False,
 ) -> Sheet | None:
     """Facts, whose-prices line and variants above the page text, or None when the page
     is not a product page (an interstitial, a CAPTCHA)."""
@@ -570,7 +580,7 @@ async def sheet(
         if info and info.configured and greeting == LOGGED_IN and not cookies:
             problems = ["session unavailable for the price call"]
         else:
-            problems = await price_variants(url, tw, fetcher, cookies, login)
+            problems = await price_variants(url, tw, fetcher, cookies, login, isolated=isolated)
         avail = found.get("Availability", "")
         table = variants_markdown(tw, avail, problems)
         currency = (product_facts.parse_price(found.get("Price", "")) or Price(0, "GBP")).currency
@@ -586,6 +596,16 @@ async def sheet(
     head = product_facts.markdown(found, [line]) if found else product_facts.HEAD + line + "\n"
     md = head + ("\n" + table if table else "") + "\n" + page_markdown
     return Sheet(md, blocks, warnings, login)
+
+
+def _challenge(reply: EngineReply) -> bool:
+    body = reply.raw[: judge.CHALLENGE_SCAN].decode("utf-8", "replace") if reply.raw else reply.html
+    return (
+        reply.status == "blocked"
+        or reply.http_status in (403, 429, 503)
+        or "validatecaptcha" in reply.final_url.lower()
+        or judge.looks_blocked(body[: judge.CHALLENGE_SCAN], body)
+    )
 
 
 class AmazonRoute:
@@ -604,13 +624,16 @@ class AmazonRoute:
             scoped = request_cookies(url, cookies)
             if cookies and not _verified_login(ctx, scoped):
                 return None
-            return await ctx.get(
+            reply = await ctx.get(
                 url,
                 raw=True,
                 cookies=scoped or None,
                 timeout_s=SLOT_TIMEOUT_S,
                 follow_redirects=False,
             )
+            if ctx.opts.stop_on_block and _challenge(reply):
+                raise PriceBlocked
+            return reply
 
         return fetch
 
@@ -618,6 +641,8 @@ class AmazonRoute:
         info = await session_for(ctx)
         tried = frozenset({"http"})
         reply = await ctx.get(ctx.url, cookies=info.cookies)
+        if ctx.opts.stop_on_block and _challenge(reply):
+            return RouteResult("blocked", ctx.fetcher_id, reason="product blocked", tried=tried)
         if not _same_product(ctx.url, reply.final_url):
             return RouteResult(
                 "final", ctx.fetcher_id, reason="unexpected product destination", no_cache=True
@@ -643,7 +668,18 @@ class AmazonRoute:
             return RouteResult("blocked", ctx.fetcher_id, reason="a challenge page", tried=tried)
         page = await ctx.convert(html, reply.final_url or ctx.url) if ctx.convert else None
         page_md = page.markdown if page else ""
-        out = await sheet(html, ctx.url, page_md, self._slot_fetcher(ctx), info, ctx.mask)
+        try:
+            out = await sheet(
+                html,
+                ctx.url,
+                page_md,
+                self._slot_fetcher(ctx),
+                info,
+                ctx.mask,
+                isolated=ctx.opts.stop_on_block,
+            )
+        except PriceBlocked:
+            return RouteResult("blocked", ctx.fetcher_id, reason="prices blocked", tried=tried)
         if out is None:
             # An unavailable product may still have a useful description.
             if not judge.judge(reply, page_md, html, "http", ctx.thresholds).accepted:

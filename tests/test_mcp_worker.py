@@ -59,6 +59,7 @@ def test_generation_worker(paths: Paths, make_gen: Any, monkeypatch: pytest.Monk
     monkeypatch.setenv("SEARXNG_URL", "https://search.test")
     core = Core.load(paths, "test", TokenHolder(), None)
     engine = core.slots["searxncrawl"].engine
+    assert engine.id not in core.generation_free
     core.chains = chains.http_only([engine.id], min_chars=0)
     core.main_content = MainContent(EngineContext("trafilatura", "test"))
     core.converter = Converter(EngineContext("html-to-markdown", "test"))
@@ -73,15 +74,24 @@ def test_generation_worker(paths: Paths, make_gen: Any, monkeypatch: pytest.Monk
             env, _ = await core.fetch_envelope("https://page.test/item")
             assert "Fake page" in env.markdown
         finally:
-            await engine.stop()
+            await core.stop()
+        assert engine.worker.managed.proc.poll() is not None
 
     asyncio.run(check())
 
 
 @pytest.mark.parametrize("mode", ["remote", "worker"])
-@pytest.mark.parametrize("paid", ["configuration", "generation", "missing"])
+@pytest.mark.parametrize(
+    ("paid", "staging"),
+    [("configuration", False), ("generation", False), ("missing", False), ("neither", True)],
+)
 def test_cost_before_import(
-    paths: Paths, make_gen: Any, mode: str, paid: str, monkeypatch: pytest.MonkeyPatch
+    paths: Paths,
+    make_gen: Any,
+    mode: str,
+    paid: str,
+    staging: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import importlib
 
@@ -107,7 +117,6 @@ def test_cost_before_import(
         return original(module, *args)
 
     monkeypatch.setattr(importlib, "import_module", check)
-    core = Core.load(paths, "test", TokenHolder(), None)
+    core = Core.load(paths, "test", TokenHolder(), None, staging=staging)
     assert name not in core.slots
-    if core.cache:
-        core.cache.close()
+    asyncio.run(core.stop())

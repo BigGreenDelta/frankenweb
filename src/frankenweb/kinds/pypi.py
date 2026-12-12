@@ -241,7 +241,14 @@ def venv_key(project: Path, wheel: Path | None) -> str:
     return sha256_bytes(parts.encode())[:16]
 
 
-def sync_group(store: Path, group: str, project: Path, wheel: Path | None) -> tuple[Path, str]:
+def sync_group(
+    store: Path,
+    group: str,
+    project: Path,
+    wheel: Path | None,
+    *,
+    verified_python: Path | None = None,
+) -> tuple[Path, str]:
     """Build (or reuse) the group's venv. Returns its path and tree hash.
 
     A reused venv is rehashed: one that changed since it was built, or that still
@@ -249,14 +256,15 @@ def sync_group(store: Path, group: str, project: Path, wheel: Path | None) -> tu
     quarantined and built again."""
     key = venv_key(project, wheel)
     dest = store / "engines" / f"group-{group}" / key
-    py = python_dir(store)
+    py = verified_python or python_dir(store)
     if (dest / ".fw-complete").is_file():
         recorded = (dest / ".fw-tree").read_text().strip()
         if tree_sha256(dest) == recorded and link_ok(dest, py) and not shares_inodes(dest):
             return dest, recorded
+    if dest.exists():
+        if verified_python is not None:
+            raise ToolError("staging cannot repair a virtual environment")
         quarantine(dest)
-    elif dest.exists():
-        quarantine(dest)  # half-built by a crashed sync
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{key}.tmp-{os.getpid()}")
     if tmp.exists():

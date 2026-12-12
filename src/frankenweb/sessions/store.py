@@ -163,8 +163,22 @@ class OpSessionStore:
         # lets a verified reread of the same jar reuse its pages after keep_s.
         self._key = secrets.token_bytes(32)
         self._identities: dict[str, tuple[SessionRef, bytes, str]] = {}
-        if isinstance(reader, TokenHolder):
-            reader.on_change(self.forget)
+        self._owner = ""
+        self._unsubscribe = (
+            reader.on_change(self.forget) if isinstance(reader, TokenHolder) else None
+        )
+
+    def isolated(self) -> OpSessionStore:
+        """A fresh store with independent jars, cache scopes and redaction ownership."""
+        other = OpSessionStore(self.refs, self.reader, self.keep_s, self.clock, self.watch)
+        other._owner = f"probe:{secrets.token_hex(16)}:"
+        return other
+
+    def close(self) -> None:
+        if self._unsubscribe:
+            self._unsubscribe()
+            self._unsubscribe = None
+        self.forget()
 
     def configured(self, name: str) -> bool:
         return name in self.refs
@@ -193,7 +207,7 @@ class OpSessionStore:
 
     def _unwatch(self, name: str) -> None:
         if self.watch is not None:
-            self.watch.drop(name)
+            self.watch.drop(self._owner + name)
 
     def _bind(self, entry: SessionRef, session: Session) -> Session:
         fingerprint = hmac.digest(
@@ -203,7 +217,7 @@ class OpSessionStore:
         scope = old[2] if old and old[:2] == (entry, fingerprint) else secrets.token_hex(16)
         self._identities[entry.name] = (entry, fingerprint, scope)
         if self.watch is not None:
-            self.watch.hold(entry.name, [str(c["value"]) for c in session.cookies])
+            self.watch.hold(self._owner + entry.name, [str(c["value"]) for c in session.cookies])
         return replace(session, cache_scope=scope)
 
     def current(self, session: Session) -> bool:

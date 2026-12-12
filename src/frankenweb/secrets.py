@@ -325,10 +325,16 @@ class TokenHolder:
         self._lock = threading.Lock()
         self._on_change: list[Callable[[], None]] = []
 
-    def on_change(self, callback: Callable[[], None]) -> None:
+    def on_change(self, callback: Callable[[], None]) -> Callable[[], None]:
         """Invalidate data read with the previous token, including on replacement."""
         with self._lock:
             self._on_change.append(callback)
+
+        def unsubscribe() -> None:
+            with self._lock:
+                self._on_change.remove(callback)
+
+        return unsubscribe
 
     def set(self, token: bytes | bytearray | None) -> None:
         new = bytearray(token) if token else None

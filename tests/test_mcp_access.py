@@ -14,8 +14,9 @@ from typing import Any
 from urllib.parse import parse_qs
 
 import pytest
+from test_corpus_runner import POLICY
 
-from frankenweb import control, store, supervisor
+from frankenweb import control, corpus, store, supervisor
 from frankenweb.launcher import Launcher
 from frankenweb.mcp import probe
 from frankenweb.mcp.access import FD, AccessKey, Handoff, verifier
@@ -63,6 +64,8 @@ def test_public_lifecycle(
 ) -> None:
     one, two = "a" * 16, "b" * 16
     make_gen(one)
+    (paths.defaults / "corpus").mkdir()
+    (paths.defaults / "corpus/corpus.toml").write_text(POLICY)
     entry = "frankenweb.engines.searxng:Remote"
     with (paths.defaults / "engines.toml").open("a") as file:
         file.write(f"""
@@ -145,6 +148,9 @@ core.main(["--require-mcp-handoff","--port",sys.argv[1],"--generation",
 
     try:
         wait(one)
+        case = {"id": "empty", "digest": corpus.load(paths.defaults).digest, "generation": one}
+        status, result = control.core_request(paths.core_sock, "POST", "/v0/corpus/case", case)
+        assert status == 200 and result["id"] == "empty" and result["failed"] == []
         for endpoint in ("/health", "/v0/fetch", "/mcp"):
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
             conn.request("GET", endpoint, headers={"X-Forwarded-For": "127.0.0.1"})

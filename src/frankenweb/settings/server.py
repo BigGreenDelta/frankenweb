@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
+from ..corpus import RUN_TIMEOUT
 from ..paths import resolve
 from ..readdeadline import REQUEST_DEADLINE_S, deadline_reader
 from . import pages
@@ -149,7 +150,9 @@ class AdminClient:
         self.timeout = timeout
 
     def call(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
-        conn = _UnixConnection(self.path, self.timeout)
+        # A corpus run waits for sync and up to two paced requests per case.
+        timeout = RUN_TIMEOUT if (method, path) == ("POST", "/v0/corpus/run") else self.timeout
+        conn = _UnixConnection(self.path, timeout)
         try:
             data = json.dumps(body or {}).encode() if method == "POST" else None
             headers = {"content-type": "application/json"} if data is not None else {}

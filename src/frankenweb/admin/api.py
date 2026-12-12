@@ -9,8 +9,8 @@ Read-only calls (GET):
     /v0/stats/summary?days=N    aggregates over N days (1..366)
     /v0/stats/recent?n=N        the last N calls with every field (1..500)
 
-Write calls (POST) that S3.3 and S3.4 will implement. Until then each one is
-refused with 501 and does nothing: WRITE_CALLS lists them.
+POST /v0/corpus/run compares the locked candidate with current. Other writes
+in WRITE_CALLS are refused with 501 until S3.3 and S3.4.
 
 Who can reach it:
 - There is no TCP listener. The router's fetchers (and later its browsers) run in
@@ -66,7 +66,6 @@ WRITE_CALLS: dict[str, str] = {
     "/v0/apply": "S3.4",
     "/v0/use": "S3.3",
     "/v0/rollback": "S3.3",
-    "/v0/corpus/run": "S5.2",
     "/v0/config": "S3.4",
 }
 
@@ -205,7 +204,9 @@ class AdminAPI:
         allowed_uid: int | None = None,
         handler_timeout: float = HANDLER_TIMEOUT_S,
         request_deadline: float = REQUEST_DEADLINE_S,
+        corpus: Callable[[], dict] | None = None,
     ) -> None:
+        self.corpus = corpus
         self.view = view
         self.handler_timeout = handler_timeout
         self.request_deadline = request_deadline
@@ -265,7 +266,7 @@ class AdminAPI:
                 },
             ),
         }
-        if path in WRITE_CALLS:
+        if path in WRITE_CALLS or path == "/v0/corpus/run":
             return HTTPStatus.METHOD_NOT_ALLOWED, {"ok": False, "error": "use POST"}
         if path not in routes:
             return HTTPStatus.NOT_FOUND, {"ok": False, "error": "no such call"}
@@ -276,6 +277,12 @@ class AdminAPI:
         return HTTPStatus.OK, fn()
 
     def post(self, path: str) -> tuple[int, Any]:
+        if path == "/v0/corpus/run":
+            if not self.corpus:
+                return HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False}
+            report = self.corpus()
+            code = {"busy": 409, "daily-limit": 429}.get(report.get("error", ""), 200)
+            return code, report
         stage = WRITE_CALLS.get(path)
         if stage is None:
             known = path in {"/v0/health", "/v0/status", "/v0/engines", "/v0/generations"}
@@ -341,6 +348,11 @@ def _make_handler(api: AdminAPI) -> type[BaseHTTPRequestHandler]:
                 else:
                     if parts.query:
                         raise BadRequest("no query string on a write call")
+                    if (
+                        "transfer-encoding" in self.headers
+                        or len(self.headers.get_all("content-length", [])) > 1
+                    ):
+                        raise BadRequest("ambiguous body length")
                     size = content_length(self.headers.get("content-length"))
                     if not 0 <= size <= MAX_BODY:
                         self._send(
@@ -348,9 +360,13 @@ def _make_handler(api: AdminAPI) -> type[BaseHTTPRequestHandler]:
                         )
                         return
                     try:
-                        self.rfile.read(size)
+                        data = self.rfile.read(size)
+                        if len(data) != size:
+                            raise BadRequest("body shorter than content-length")
                     except TimeoutError:
                         raise BadRequest("body shorter than content-length") from None
+                    if parts.path == "/v0/corpus/run" and data.strip() not in (b"", b"{}"):
+                        raise BadRequest("corpus takes no arguments")
                     status, body = api.post(parts.path)
                 self._send(status, body)
             except BadRequest as exc:

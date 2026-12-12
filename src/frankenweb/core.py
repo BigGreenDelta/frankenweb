@@ -32,6 +32,7 @@ import secrets as secrets_mod
 import sys
 import time
 import traceback
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any
 
@@ -120,10 +121,17 @@ class Core:
     cache: cache_mod.Cache | None = None
     sessions: OpSessionStore | None = None
     pacer: Pacer | None = None
+    generation_free: frozenset[str] = frozenset()
 
     @classmethod
     def load(
-        cls, paths: Paths, generation: str, tokens: TokenHolder, recorder: Recorder | None
+        cls,
+        paths: Paths,
+        generation: str,
+        tokens: TokenHolder,
+        recorder: Recorder | None,
+        *,
+        staging: bool = False,
     ) -> Core:
         core = cls(paths, generation, tokens, recorder)
         doc = store.resolved(paths, generation)
@@ -133,13 +141,21 @@ class Core:
         core.browser_problem = browsers.prepare_environ(doc)
         if core.browser_problem:
             LOG.warning("browser engines off: %s", core.browser_problem)
-        # Check the current config even for older generations. Only start
-        # remote search and worker adapters known free at build and load time.
+        # A rollback can pair an older generation with a different current config.
+        # Keep both sides of a corpus comparison in-process. A stage must
+        # never launch a separate worker or contact a remote search service.
+        core.generation_free = frozenset(
+            eid
+            for eid, e in doc["engines"].items()
+            if e.get("cost") == "free" and e.get("run_mode") == "inproc"
+        )
         cfg = config.load(paths)
         costs = {s.id: config.effective_cost(cfg.merged, s.id) or "paid" for s in cfg.specs()}
         mains: dict[str, Any] = {}
         converters: dict[str, Any] = {}
         for eid, e in sorted(doc["engines"].items()):
+            if staging and (costs.get(eid) != "free" or eid not in core.generation_free):
+                continue
             if e.get("run_mode") in ("worker", "remote"):
                 expected = "free" if e["run_mode"] == "worker" else "free-remote"
                 if e.get("cost") != expected or costs.get(eid) != expected:
@@ -202,7 +218,8 @@ class Core:
         )
         if core.main_content is not None and core.converter is None:
             LOG.warning("no converter loaded: pages are served as selected HTML")
-        core.guard = guard_mod.make_guard(core.chains.guard, paths.data / "spend.sqlite")
+        if not staging:
+            core.guard = guard_mod.make_guard(core.chains.guard, paths.data / "spend.sqlite")
         try:
             core.cache = cache_mod.Cache(paths.cache, core.chains)
         except Exception as exc:  # noqa: BLE001 - no cache is slower, not broken
@@ -226,6 +243,14 @@ class Core:
     async def start(self) -> None:
         for e in self.engines():
             await e.start()
+
+    async def stop(self) -> None:
+        """Also unwind a partial start, even if an individual stop fails."""
+        async with AsyncExitStack() as cleanup:
+            if self.cache:
+                cleanup.callback(self.cache.close)
+            for engine in self.engines():
+                cleanup.push_async_callback(engine.stop)
 
     def paid_ids(self) -> set[str]:
         return {eid for eid, s in self.slots.items() if s.cost in chains_mod.PAID_COSTS}
@@ -593,6 +618,9 @@ def make_app(core: Core, admin: bool, *, bearer: AccessKey | None = None):
     routes = [Route("/health", health), Route("/v0/fetch", fetch, methods=["POST"])]
 
     if admin:
+        from .corpus.probe import case_route
+
+        routes.append(case_route(core))
 
         async def status(_req: Request) -> JSONResponse:
             return JSONResponse(
@@ -728,40 +756,42 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
         tokens.follow(int(fd))
     retention = int(os.environ.get("FW_STATS_RETENTION_DAYS", "180"))
     recorder = Recorder(paths.stats_db, retention)
-    core = Core.load(paths, generation, tokens, recorder)
-    await core.start()
-    health_task = asyncio.get_running_loop().create_task(core.health_loop())
-    sweep_task = asyncio.get_running_loop().create_task(core.sweep_loop())
-    paths.run.mkdir(parents=True, exist_ok=True)
-    paths.core_sock.unlink(missing_ok=True)
-    public = uvicorn.Server(
-        uvicorn.Config(
-            make_app(core, admin=False, bearer=bearer),
-            proxy_headers=False,
-            host=host,
-            port=port,
-            log_level="warning",
-            access_log=False,
-            log_config=None,  # uvicorn's records go through logs.setup()'s handler
+    async with AsyncExitStack() as cleanup:
+        cleanup.callback(recorder.close)
+        core = Core.load(paths, generation, tokens, recorder)
+        cleanup.push_async_callback(core.stop)
+        await core.start()
+        paths.run.mkdir(parents=True, exist_ok=True)
+        paths.core_sock.unlink(missing_ok=True)
+        public = uvicorn.Server(
+            uvicorn.Config(
+                make_app(core, admin=False, bearer=bearer),
+                proxy_headers=False,
+                host=host,
+                port=port,
+                log_level="warning",
+                access_log=False,
+                log_config=None,  # uvicorn's records go through logs.setup()'s handler
+            )
         )
-    )
-    admin = uvicorn.Server(
-        uvicorn.Config(
-            make_app(core, admin=True),
-            uds=str(paths.core_sock),
-            log_level="warning",
-            access_log=False,
-            log_config=None,
+        admin = uvicorn.Server(
+            uvicorn.Config(
+                make_app(core, admin=True),
+                uds=str(paths.core_sock),
+                log_level="warning",
+                access_log=False,
+                log_config=None,
+            )
         )
-    )
-    LOG.info("core of generation %s on %s:%s", generation, host, port)
-    try:
-        await asyncio.gather(public.serve(), admin.serve())
-    finally:
-        health_task.cancel()
-        sweep_task.cancel()
-        await asyncio.gather(*(e.stop() for e in core.engines()), return_exceptions=True)
-        recorder.close()
+        LOG.info("core of generation %s on %s:%s", generation, host, port)
+        health_task = asyncio.create_task(core.health_loop())
+        sweep_task = asyncio.create_task(core.sweep_loop())
+        try:
+            await asyncio.gather(public.serve(), admin.serve())
+        finally:
+            health_task.cancel()
+            sweep_task.cancel()
+            await asyncio.gather(health_task, sweep_task, return_exceptions=True)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -8,5 +8,6 @@ build
 local
 deploy/local
 tests
-corpus
+corpus/*
+!corpus/corpus.toml
 docs
