@@ -1,9 +1,10 @@
 """Scrapling's AsyncFetcher as the plain HTTP engine (curl_cffi with TLS impersonation)."""
 
+import math
 import time
+from http.cookiejar import Cookie
 from typing import Any
 
-from ..sessions.sites import live_cookies
 from .base import Cookies, EngineContext, EngineReply, FetchOpts, Health, ReplyStatus
 
 
@@ -90,16 +91,56 @@ def cookie_jar(cookies: Cookies) -> Any:
     from curl_cffi.requests import Cookies as Jar
 
     jar = Jar()
-    for c in live_cookies(cookies):
+    now = time.time()
+    for c in cookies:
         name, value = c.get("name"), c.get("value")
-        if isinstance(name, str) and isinstance(value, str) and name:
-            jar.set(
-                name,
-                value,
-                domain=str(c.get("domain", "")),
-                path=str(c.get("path", "/") or "/"),
-                secure=bool(c.get("secure", False)),
+        domain, path = c.get("domain"), c.get("path", "/")
+        secure = c.get("secure", False)
+        expires = c.get("expires", -1)
+        # curl imports tab-separated cookie records. Never let a malformed
+        # field inject another record, or a blank domain pick the request host.
+        if not all(
+            isinstance(s, str) and not any(ch in s for ch in "\r\n\t\0")
+            for s in (name, value, domain, path)
+        ):
+            continue
+        if not name or not domain or not path.startswith("/") or type(secure) is not bool:
+            continue
+        if (
+            type(expires) not in (int, float)
+            or not math.isfinite(expires)
+            or (expires != -1 and expires <= now)
+        ):
+            continue
+        dotted = domain.startswith(".")
+        if name.startswith(("__Secure-", "__Host-")) and not secure:
+            continue
+        if name.startswith("__Host-") and (dotted or path != "/"):
+            continue
+        # Cookies.set broadens every domain and clears __Host- domains.
+        # Preserve the original origin and expiry for curl's redirect checks.
+        jar.jar.set_cookie(
+            Cookie(
+                version=0,
+                name=name,
+                value=value,
+                port=None,
+                port_specified=False,
+                domain=domain,
+                domain_specified=dotted,
+                domain_initial_dot=dotted,
+                path=path,
+                path_specified=True,
+                secure=secure,
+                # curl treats this field as the last valid whole second.
+                # Round down so it cannot send a cookie after its deadline.
+                expires=None if expires == -1 else int(expires) - 1,
+                discard=expires == -1,
+                comment=None,
+                comment_url=None,
+                rest={"HttpOnly": ""} if c.get("httpOnly") else {},
             )
+        )
     return jar
 
 
