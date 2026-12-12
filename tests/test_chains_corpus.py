@@ -257,3 +257,263 @@ def test_a_shell_with_no_rendering_step_is_partial_and_says_so_d2():
     assert res.warnings[-1].startswith("Incomplete page: ")
     assert res.warnings[-1].endswith("; this chain has no step that renders pages")
     assert "browser" not in res.warnings[-1]
+
+
+APP_SHELL = (REPO / "tests" / "fixtures" / "app-shell.html").read_text()
+SHOP_URL = "https://shop.test/"
+
+
+def shipped(http: FakeFetcher) -> chains.Runner:
+    """The repo chains.toml as it deploys: only the http step has an engine."""
+    d = copy.deepcopy(BASE)
+    d["steps"]["http"] = http.id
+    return chains.Runner(
+        chains.parse(d), {http.id: chains.Slot(http, "free")}, MAIN, env={}, converter=CONV
+    )
+
+
+def test_example_com_is_ok_on_the_shipped_chains():
+    """Item 459: a short, complete static page is ok, with a short-page warning."""
+    res = asyncio.run(shipped(Replay("example-domain")).run("https://example.com/", 5))
+    assert res.status == "ok" and res.step == "http", res.tiers_tried
+    assert res.tiers_tried[0] == "http: thin (thin page (156 chars))"
+    assert res.warnings == ["short page: no step returned more than this"]
+    assert "Example Domain" in f"{res.title}\n{res.markdown}"
+    # With browser, stealth and paid fakes in the chain it is still the http page, ok.
+    res, fakes = replay("example-domain", Recording())
+    assert res.status == "ok" and res.step == "http", res.tiers_tried
+    assert fakes["paid"].calls == []  # the browser fakes fail, so stealth does run
+
+
+def test_a_short_app_shell_stays_partial_without_a_browser():
+    http = FakeFetcher(
+        "shell-http", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=APP_SHELL)
+    )
+    res = asyncio.run(shipped(http).run(SHOP_URL, 5))
+    assert res.status == "partial" and res.step == "http", res.tiers_tried
+    assert res.tiers_tried[0] == "http: shell (script app (0 chars shown in <body>, 2 scripts))"
+    assert res.warnings[-1].startswith("Incomplete page: script app")
+    assert res.warnings[-1].endswith("; this chain has no step that renders pages")
+
+
+def test_a_short_app_shell_gets_a_browser():
+    d = copy.deepcopy(BASE)
+    d["steps"].update(http=["shell-http"], browser=["fake-browser"])
+    http = FakeFetcher(
+        "shell-http", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=APP_SHELL)
+    )
+    article = (
+        "<html><body><article>" + "<p>Rendered item text.</p>" * 40 + "</article></body></html>"
+    )
+    browser = FakeBrowser(
+        "fake-browser", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=article)
+    )
+    engines = {e.id: chains.Slot(e, "free") for e in (http, browser)}
+    res = asyncio.run(
+        chains.Runner(chains.parse(d), engines, MAIN, env={}, converter=CONV).run(SHOP_URL, 5)
+    )
+    assert browser.calls == [SHOP_URL]
+    assert res.status == "ok" and res.step == "browser", res.tiers_tried
+
+
+def test_a_short_render_after_a_shell_stays_partial():
+    """The browser rendered before the content came: short, but not known to be whole."""
+    d = copy.deepcopy(BASE)
+    d["steps"].update(http=["shell-http"], browser=["fake-browser"])
+    http = FakeFetcher(
+        "shell-http", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=APP_SHELL)
+    )
+    early = "<html><body><h1>Shop</h1><p>" + "Welcome to the shop. " * 8 + "</p></body></html>"
+    browser = FakeBrowser(
+        "fake-browser", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=early)
+    )
+    engines = {e.id: chains.Slot(e, "free") for e in (http, browser)}
+    res = asyncio.run(
+        chains.Runner(chains.parse(d), engines, MAIN, env={}, converter=CONV).run(SHOP_URL, 5)
+    )
+    assert browser.calls == [SHOP_URL] and res.tiers_tried[1].startswith("browser: thin")
+    assert res.status == "partial" and res.step == "browser", res.tiers_tried
+    assert res.warnings[-1] == "short page: no step returned more than this"
+
+
+SCRIPT_APP_PAGES = REPO / "tests" / "fixtures" / "script-app"
+
+
+def fixture_fetcher(key: str) -> FakeFetcher:
+    html = (SCRIPT_APP_PAGES / f"{key}.html").read_text()
+    return FakeFetcher(
+        "fixture-http", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=html)
+    )
+
+
+@pytest.mark.parametrize("key", ["n1", "n2", "n3", "n4", "n5", "n7", "n8"])
+def test_common_shells_stay_partial_on_the_shipped_chains(key):
+    """Empty mounts among server-rendered chrome: partial, as before PR 17, never ok."""
+    res = asyncio.run(shipped(fixture_fetcher(key)).run(SHOP_URL, 5))
+    assert res.status == "partial", res.tiers_tried
+    assert res.tiers_tried[0].startswith("http: shell (script app (empty mount ")
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_widget_text_does_not_fill_the_empty_root(before: bool) -> None:
+    html = (SCRIPT_APP_PAGES / "n1.html").read_text()
+    if before:
+        html = html.replace("<body>", "<body><site-header>Store</site-header>")
+    else:
+        html = html.replace("</body>", "<site-footer>Store</site-footer></body>")
+    http = FakeFetcher("h", reply=EngineReply("ok", 200, SHOP_URL, "text/html", html=html))
+    res = asyncio.run(shipped(http).run(SHOP_URL, 5))
+    assert res.status == "partial" and "empty mount #root" in res.tiers_tried[0]
+
+
+def test_immediate_meta_redirect_stays_partial_on_the_shipped_chains() -> None:
+    res = asyncio.run(shipped(fixture_fetcher("n6")).run(SHOP_URL, 5))
+    assert res.status == "partial", res.tiers_tried
+    assert res.tiers_tried[0] == "http: shell (meta refresh redirect)"
+
+
+class AllowAll:
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    async def allow(self, req: chains.GuardRequest) -> chains.Decision:
+        self.asked.append(req.engine_id)
+        return chains.Decision(True)
+
+    async def spent(self, req: chains.GuardRequest, credits: float | None) -> None:
+        return None
+
+
+def http_browser_paid(key: str, rendered: str | None = None):
+    """http and browser get the fixture (or the browser gets rendered); a guard says yes."""
+    html = (SCRIPT_APP_PAGES / f"{key}.html").read_text()
+    d = copy.deepcopy(BASE)
+    d["steps"].update(http=["fixture-http"], browser=["fake-browser"], paid=["fake-paid"])
+    http = fixture_fetcher(key)
+    page = html if rendered is None else rendered
+    browser = FakeBrowser(
+        "fake-browser", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=page)
+    )
+    paid = FakeFetcher(
+        "fake-paid", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=html)
+    )
+    engines = {e.id: chains.Slot(e, "free") for e in (http, browser)}
+    engines["fake-paid"] = chains.Slot(paid, "paid")
+    guard = AllowAll()
+    res = asyncio.run(
+        chains.Runner(chains.parse(d), engines, MAIN, guard, env={}, converter=CONV).run(
+            SHOP_URL, 5
+        )
+    )
+    return res, paid, guard
+
+
+@pytest.mark.parametrize("key", ["j2", "j3", "j8"])
+def test_a_browser_that_renders_the_same_short_page_keeps_paid_away(key):
+    """F4: the http judge may call a whole short page a shell (J3, J8). When the browser
+    renders the same page, it replaces the http shell, and paid is never asked."""
+    res, paid, guard = http_browser_paid(key)
+    assert res.tiers_tried[0].startswith("http: shell (script app ("), res.tiers_tried
+    assert paid.calls == [] and guard.asked == []
+    assert "paid: skipped (a free step returned the page)" in res.tiers_tried
+    # Still partial: a shell was seen, so the short render is not known to be whole.
+    assert res.status == "partial" and res.step == "browser"
+
+
+def test_a_shorter_render_does_not_replace_the_http_shell():
+    """The browser did no better than a real empty root: paid gets its go."""
+    res, paid, guard = http_browser_paid("n7", rendered="<html><body><p>Hi.</p></body></html>")
+    assert guard.asked == ["fake-paid"] and len(paid.calls) == 1
+    assert res.tiers_tried[-1].startswith("paid: ") and res.status == "partial"
+
+
+@pytest.mark.parametrize("key", ["n7", "j3", "j8"])
+def test_only_a_rendered_page_replaces_the_http_shell_at_equal_length(key: str) -> None:
+    """The vpn step is plain http: the same text without the script is not a render, so
+    the http shell stays the fallback. Only the empty root warrants a paid call."""
+    html = (SCRIPT_APP_PAGES / f"{key}.html").read_text()
+    static = html.split("<script")[0] + "</body></html>"
+    d = copy.deepcopy(BASE)
+    d["steps"].update(
+        http=["fixture-http"],
+        browser=["fake-browser"],
+        vpn={"engines": ["vpn-http"], "proxy": "env:VPN", "when": "blocked_seen"},
+        paid=["fake-paid"],
+    )
+    vpn = FakeFetcher(
+        "vpn-http", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=static)
+    )
+    browser = FakeBrowser("fake-browser", reply=EngineReply("blocked", 403, SHOP_URL, "text/html"))
+    paid = FakeFetcher(
+        "fake-paid", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=static)
+    )
+    engines = {e.id: chains.Slot(e, "free") for e in (fixture_fetcher(key), browser, vpn)}
+    engines["fake-paid"] = chains.Slot(paid, "paid")
+    guard = AllowAll()
+    runner = chains.Runner(
+        chains.parse(d), engines, MAIN, guard, env={"VPN": "http://127.0.0.1:1"}, converter=CONV
+    )
+    res = asyncio.run(runner.run(SHOP_URL, 5))
+    vpn_try = [a for a in res.attempts if a.step == "vpn"]
+    assert vpn_try and vpn_try[0].outcome == "thin", res.tiers_tried
+    assert res.step == "http" and res.status == "partial"
+    if key == "n7":
+        assert guard.asked == ["fake-paid"] and len(paid.calls) == 1, res.tiers_tried
+    else:
+        assert guard.asked == [] and paid.calls == []
+
+
+@pytest.mark.parametrize("key", ["j3", "j8", "other"])
+@pytest.mark.parametrize(
+    "mode", ["missing", "error", "failed", "shorter", "tiny", "metered", "full"]
+)
+def test_inline_code_alone_only_warrants_free_recovery(key: str, mode: str) -> None:
+    if key == "other":
+        html = (
+            "<html><body><p>The office is open weekdays from nine until five. "
+            "Visitors can come to the front desk.</p><script>"
+            + "track();" * 200
+            + "</script></body></html>"
+        )
+    else:
+        html = (SCRIPT_APP_PAGES / f"{key}.html").read_text()
+    http = FakeFetcher("h", reply=EngineReply("ok", 200, SHOP_URL, "text/html", html=html))
+    rendered = html.replace(".</p>", "</p>")
+    if mode == "tiny":
+        rendered = "<html><body><p>Hi.</p></body></html>"
+    if mode == "full":
+        rendered = "<html><body><p>" + "New content. " * 80 + "</p></body></html>"
+    browser = FakeBrowser("b", reply=EngineReply("ok", 200, SHOP_URL, "text/html", html=rendered))
+    if mode == "error":
+        browser.reply = RuntimeError()
+    if mode == "failed":
+        browser.reply = EngineReply("failed", 500, SHOP_URL)
+    paid = FakeFetcher("p")
+    d = copy.deepcopy(BASE)
+    d["steps"].update(http=["h"], browser=[] if mode == "missing" else ["b"], paid=["p"])
+    engines = {
+        "h": chains.Slot(http, "free"),
+        "b": chains.Slot(browser, "metered" if mode == "metered" else "free"),
+        "p": chains.Slot(paid, "paid"),
+    }
+    guard = AllowAll()
+    runner = chains.Runner(chains.parse(d), engines, MAIN, guard, env={}, converter=CONV)
+    res = asyncio.run(runner.run(SHOP_URL, 5))
+    assert "inline script" in res.tiers_tried[0]
+    assert guard.asked == [] and paid.calls == []
+    assert browser.calls == ([] if mode in {"missing", "metered"} else [SHOP_URL])
+    if mode == "full":
+        assert res.step == "browser" and res.status == "ok" and "New content" in res.markdown
+    else:
+        assert res.step == "http" and res.markdown.rstrip("\n").endswith(".")
+        if mode == "shorter":
+            assert res.attempts[1].reason == f"thin page ({len(res.markdown.strip()) - 1} chars)"
+
+
+@pytest.mark.parametrize("key", ["f1", "f2", "g1", "g2", "g3"])
+def test_complete_pages_with_empty_widgets_are_ok_on_the_shipped_chains(key: str) -> None:
+    """A portal root, an icon, a video player or a toast root is no app mount (R2)."""
+    res = asyncio.run(shipped(fixture_fetcher(key)).run(SHOP_URL, 5))
+    assert res.status == "ok" and res.step == "http", res.tiers_tried
+    assert res.tiers_tried[0].startswith("http: thin (")
+    assert res.warnings == ["short page: no step returned more than this"]
