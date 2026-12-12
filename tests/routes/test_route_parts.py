@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from frankenweb.engines import rapidocr, scrapling
-from frankenweb.engines.base import EngineContext, EngineReply
+from frankenweb.engines.base import Cookies, EngineContext, EngineReply, request_cookies
 from frankenweb.engines.fakes import FakeDocParser
 from frankenweb.routes import _html, ocr
 
@@ -250,6 +250,10 @@ def test_real_recognition_on_a_drawn_image():
 # ---------------------------------------------------------------- http cookies
 
 
+def cookie_values(url: str, cookies: Cookies | None) -> dict[str, str]:
+    return {c["name"]: c["value"] for c in request_cookies(url, cookies)}
+
+
 def test_cookies_for_sends_only_the_hosts_cookies():
     jar = [
         {"name": "a", "value": "1", "domain": ".amazon.co.uk"},
@@ -259,19 +263,19 @@ def test_cookies_for_sends_only_the_hosts_cookies():
         {"name": "", "value": "5", "domain": "amazon.co.uk"},
         {"name": "e", "value": "6"},
     ]
-    assert scrapling.cookies_for("https://www.amazon.co.uk/dp/X", jar) == {"a": "1", "b": "2"}
-    assert scrapling.cookies_for("https://amazon.co.uk/", jar) == {"a": "1"}
-    assert scrapling.cookies_for("https://evilamazon.co.uk/", jar) == {"d": "4"}
-    assert scrapling.cookies_for("https://x.test/", None) == {}
+    assert cookie_values("https://www.amazon.co.uk/dp/X", jar) == {"a": "1", "b": "2"}
+    assert cookie_values("https://amazon.co.uk/", jar) == {"a": "1"}
+    assert cookie_values("https://evilamazon.co.uk/", jar) == {"d": "4"}
+    assert cookie_values("https://x.test/", None) == {}
 
 
 def test_request_cookies_respect_path_secure_expiry_and_host_only() -> None:
     cookie = {"name": "a", "value": "1", "domain": "shop.test", "path": "/dp", "secure": True}
     link = "https://shop.test/dp/abc"
-    assert scrapling.cookies_for(link, [dict(cookie, expires=-1)]) == {"a": "1"}
-    assert scrapling.cookies_for(link, [dict(cookie, expires=1)]) == {}
+    assert cookie_values(link, [dict(cookie, expires=-1)]) == {"a": "1"}
+    assert cookie_values(link, [dict(cookie, expires=1)]) == {}
     for other in ("https://shop.test/dp2", "http://shop.test/dp", "https://www.shop.test/dp"):
-        assert scrapling.cookies_for(other, [cookie]) == {}
+        assert cookie_values(other, [cookie]) == {}
 
 
 def test_a_parallel_parser_gets_that_many_images_at_once():

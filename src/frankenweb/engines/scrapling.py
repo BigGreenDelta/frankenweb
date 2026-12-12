@@ -1,10 +1,20 @@
 """Scrapling's AsyncFetcher as the plain HTTP engine (curl_cffi with TLS impersonation)."""
 
 import logging
+import math
 import time
+from http.cookiejar import Cookie
 from typing import Any
 
-from .base import EngineContext, EngineReply, FetchOpts, Health, ReplyStatus, request_cookies
+from .base import (
+    Cookies,
+    EngineContext,
+    EngineReply,
+    FetchOpts,
+    Health,
+    ReplyStatus,
+    request_cookies,
+)
 
 # Scrapling logs complete URLs, including signed seller queries. Override its
 # context-local logger for this call without changing other tasks' log levels.
@@ -41,9 +51,9 @@ class HttpEngine:
 
         start = time.monotonic()
         extra: dict[str, Any] = {"proxy": opts.proxy} if opts.proxy else {}
-        jar = cookies_for(url, opts.cookies)
-        if jar:
-            extra["cookies"] = jar  # in memory only; never logged or returned
+        scoped = request_cookies(url, opts.cookies)
+        if scoped:
+            extra["cookies"] = cookie_jar(scoped)  # in memory only; never logged or returned
         token = set_logger(_QUIET)
         try:
             resp = await AsyncFetcher.get(
@@ -94,10 +104,63 @@ class HttpEngine:
         )
 
 
-def cookies_for(url: str, cookies: list[dict[str, Any]] | None) -> dict[str, str]:
-    """name -> value of the cookies whose domain covers url's host (a request sends
-    only those, as a browser would)."""
-    return {str(c["name"]): str(c.get("value", "")) for c in request_cookies(url, cookies)}
+def cookie_jar(cookies: Cookies) -> Any:
+    """A session's cookies as a curl_cffi jar, each bound to its own domain and path, so
+    curl sends a cookie only to the hosts it belongs to (redirects included)."""
+    from curl_cffi.requests import Cookies as Jar
+
+    jar = Jar()
+    now = time.time()
+    for c in cookies:
+        name, value = c.get("name"), c.get("value")
+        domain, path = c.get("domain"), c.get("path", "/")
+        secure = c.get("secure", False)
+        expires = c.get("expires", -1)
+        # curl imports tab-separated cookie records. Never let a malformed
+        # field inject another record, or a blank domain pick the request host.
+        if not all(
+            isinstance(s, str) and not any(ch in s for ch in "\r\n\t\0")
+            for s in (name, value, domain, path)
+        ):
+            continue
+        if not name or not domain or not path.startswith("/") or type(secure) is not bool:
+            continue
+        if (
+            type(expires) not in (int, float)
+            or not math.isfinite(expires)
+            or (expires != -1 and expires <= now)
+        ):
+            continue
+        dotted = domain.startswith(".")
+        if name.startswith(("__Secure-", "__Host-")) and not secure:
+            continue
+        if name.startswith("__Host-") and (dotted or path != "/"):
+            continue
+        # Cookies.set broadens every domain and clears __Host- domains.
+        # Preserve the original origin and expiry for curl's redirect checks.
+        jar.jar.set_cookie(
+            Cookie(
+                version=0,
+                name=name,
+                value=value,
+                port=None,
+                port_specified=False,
+                domain=domain,
+                domain_specified=dotted,
+                domain_initial_dot=dotted,
+                path=path,
+                path_specified=True,
+                secure=secure,
+                # curl treats this field as the last valid whole second.
+                # Round down so it cannot send a cookie after its deadline.
+                expires=None if expires == -1 else int(expires) - 1,
+                discard=expires == -1,
+                comment=None,
+                comment_url=None,
+                rest={"HttpOnly": ""} if c.get("httpOnly") else {},
+            )
+        )
+    return jar
 
 
 def reply_status(status: int) -> ReplyStatus:
