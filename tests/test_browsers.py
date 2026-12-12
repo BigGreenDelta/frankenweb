@@ -428,3 +428,111 @@ def test_browser_lock_check_names_other_install_arguments(bpaths, fake_engines, 
     cfg, lk = lock.choose(bpaths)
     with pytest.raises(store.StoreError, match="other install arguments"):
         store._check_native_locks(bpaths, cfg, lk)
+
+
+# --- links under the store (review F1) and other store spellings (F4) -----------------
+
+
+def _outside(tmp_path: Path) -> Path:
+    """A directory that is not the store's: a shared Playwright cache, another disk."""
+    out = tmp_path / "outside"
+    (out / "chromium-1111" / "bin").mkdir(parents=True)
+    (out / "chromium-1111" / "bin" / "chrome").write_text("someone else's browser")
+    (out / "victim.txt").write_text("keep me")
+    (out / ".old.tmp-999999999").mkdir()
+    return out
+
+
+def _snapshot(root: Path) -> dict[str, str]:
+    return {
+        str(p.relative_to(root)): (p.read_text() if p.is_file() else "dir")
+        for p in sorted(root.rglob("*"))
+    }
+
+
+@pytest.mark.parametrize("what", ["symlink", "file"])
+def test_sync_refuses_a_browsers_dir_that_is_not_a_plain_directory(
+    bpaths, fake_engines, fake_installer, tmp_path, what
+):
+    _lock(bpaths, fake_engines, fake_installer)
+    out = _outside(tmp_path)
+    before = _snapshot(out)
+    broot = bpaths.store / "browsers"
+    bpaths.store.mkdir(parents=True, exist_ok=True)
+    if what == "symlink":
+        broot.symlink_to(out, target_is_directory=True)
+    else:
+        broot.write_text("not a directory")
+    with pytest.raises(store.StoreError, match="browsers is (a symlink|not a directory)"):
+        store.sync(bpaths)
+    with pytest.raises(store.StoreError, match="browsers is"):
+        store.gc(bpaths, keep=0)
+    assert _snapshot(out) == before
+    assert not [c for c in fake_installer["calls"] if c[2].parent == out]
+
+
+def test_a_browsers_dir_linked_after_sync_is_never_walked(
+    bpaths, fake_engines, fake_installer, tmp_path
+):
+    """Linked later (moved to a bigger disk): gc refuses and touches nothing, verify
+    reports it, and the outside files stay byte for byte."""
+    res, _doc = _synced(bpaths, fake_engines, fake_installer)
+    out = _outside(tmp_path)
+    broot = bpaths.store / "browsers"
+    for reg in broot.iterdir():
+        reg.rename(out / reg.name)  # the operator moved the registry with the link
+    broot.rmdir()
+    broot.symlink_to(out, target_is_directory=True)
+    before = _snapshot(out)
+    with pytest.raises(store.StoreError, match="symlink"):
+        store.gc(bpaths, keep=0)
+    assert any("symlink" in p for p in store.verify(bpaths, res.genid))
+    assert _snapshot(out) == before
+
+
+@pytest.mark.parametrize("op", ["sync", "gc"])
+def test_a_link_inside_a_revision_folder_is_never_followed(
+    bpaths, fake_engines, fake_installer, tmp_path, op
+):
+    """A symlink planted inside a registry: sync refuses the registry and moves it
+    aside, gc of an unused registry deletes the link only. The target stays."""
+    res, doc = _synced(bpaths, fake_engines, fake_installer)
+    out = _outside(tmp_path)
+    before = _snapshot(out)
+    reg = Path(doc["browsers"]["path"])
+    (reg / "chromium-1248" / "escape").symlink_to(out, target_is_directory=True)
+    assert store.verify(bpaths, res.genid) == ["browsers: chromium-1248 changed since sync"]
+    if op == "sync":
+        (bpaths.store / "current").unlink()
+        store.sync(bpaths)
+        assert store.verify(bpaths, res.genid) == []
+        assert any(p.name.startswith(".bad-") for p in reg.parent.iterdir())
+    else:
+        stale = reg.parent / "0123456789abcdef"
+        reg.rename(stale)  # no generation names it any more
+        linked = reg.parent / "fedcba9876543210"  # a registry-like name that is a link
+        linked.symlink_to(out, target_is_directory=True)
+        dropped = store.gc(bpaths, keep=5)
+        assert "browsers/0123456789abcdef" in dropped and not stale.exists()
+        assert "browsers/fedcba9876543210" in dropped and not linked.is_symlink()
+    assert _snapshot(out) == before
+
+
+@pytest.mark.parametrize("spelling", ["link", "relative", "trailing-slash"])
+def test_gc_through_another_spelling_of_the_store_keeps_the_live_trees(
+    bpaths, fake_engines, fake_installer, tmp_path, monkeypatch, spelling
+):
+    import dataclasses
+
+    res, doc = _synced(bpaths, fake_engines, fake_installer)
+    if spelling == "link":
+        alias = tmp_path / "store-alias"
+        alias.symlink_to(bpaths.store, target_is_directory=True)
+    elif spelling == "relative":
+        monkeypatch.chdir(bpaths.store.parent)
+        alias = Path(bpaths.store.name)
+    else:
+        alias = Path(str(bpaths.store) + "/")
+    other = dataclasses.replace(bpaths, store=alias)
+    assert store.gc(other, keep=0) == []
+    assert store.verify(bpaths, res.genid) == []

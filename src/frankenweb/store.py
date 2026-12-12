@@ -68,6 +68,47 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def plain_dir(p: Path) -> bool:
+    """A real directory, not a symlink to one. Nothing under the store is walked
+    through a link: sync, gc and clean-up would write or delete in its target."""
+    return not p.is_symlink() and p.is_dir()
+
+
+# Directories the store writes into or deletes from. <store>/tmp is handled by
+# pypi.store_tmp (a link there is removed and the directory made again).
+STORE_DIRS = (
+    "gen",
+    "engines",
+    "browsers",
+    "python",
+    "mise",
+    "mise-cache",
+    "mise-state",
+    "uv-cache",
+    "cas",
+    "build",
+)
+
+
+def check_dirs(paths: Paths) -> None:
+    """Refuse a store whose working directories are links (or files).
+
+    sync and gc write into and delete from these directories. Through a link they
+    would act on its target: another disk, or a shared Playwright cache whose
+    browsers gc would delete. To keep the store elsewhere, point FW_STORE (or the
+    volume) at it; the store root itself may be a link."""
+    dirs = [paths.store / name for name in STORE_DIRS]
+    if plain_dir(paths.engines_dir):
+        dirs += list(paths.engines_dir.glob("group-*"))
+    for d in dirs:
+        if d.is_symlink() or (d.exists() and not d.is_dir()):
+            kind = "a symlink" if d.is_symlink() else "not a directory"
+            raise StoreError(
+                f"{d} is {kind}; the store never follows links under it. Move it out of "
+                "the way, or point FW_STORE at the other disk instead"
+            )
+
+
 def clean_stale_tmp(paths: Paths) -> list[str]:
     """Remove .<name>.tmp-<pid> and .<name>.old-<pid> directories left by a sync that died."""
     removed = []
@@ -83,11 +124,11 @@ def clean_stale_tmp(paths: Paths) -> list[str]:
                 d.unlink(missing_ok=True)
             removed.append(str(d.relative_to(paths.store)))
     roots = [paths.gen_dir, paths.store / "browsers"]
-    if paths.engines_dir.is_dir():
+    if plain_dir(paths.engines_dir):
         roots += list(paths.engines_dir.glob("group-*"))
     for root in roots:
-        if not root.is_dir():
-            continue
+        if not plain_dir(root):
+            continue  # a link is never walked: its target is not ours to clean
         for d in [*root.glob(".*.tmp-*"), *root.glob(".*.old-*")]:
             pid = d.name.rsplit("-", 1)[-1]
             if pid.isdigit() and not _pid_alive(int(pid)):
@@ -232,6 +273,7 @@ def sync(paths: Paths, activate: str = "if-none") -> SyncResult:
 
 
 def _sync(paths: Paths, activate: str) -> SyncResult:
+    check_dirs(paths)
     clean_stale_tmp(paths)
     cfg, lk = lock_mod.choose(paths)
     wheel = core_wheel(paths)
@@ -404,6 +446,10 @@ def verify(paths: Paths, genid: str | None = None) -> list[str]:
     except (OSError, ValueError) as exc:
         return [f"resolved.json unreadable: {type(exc).__name__}"]
     problems = []
+    try:
+        check_dirs(paths)  # a tree reached through a link is not the store's
+    except StoreError as exc:
+        problems.append(str(exc))
     py = doc.get("python")
     if py is None:
         problems.append("no pinned interpreter recorded (built by an older fw); sync again")
@@ -438,6 +484,14 @@ def verify(paths: Paths, genid: str | None = None) -> list[str]:
     return problems
 
 
+def _remove(p: Path) -> None:
+    """Delete a store entry; a link goes, its target stays."""
+    if plain_dir(p):
+        shutil.rmtree(p)  # rmtree never follows links inside the tree
+    else:
+        p.unlink(missing_ok=True)
+
+
 def gc(paths: Paths, keep: int = 5) -> list[str]:
     """Drop generations beyond the newest `keep` (live and previous always stay)."""
     if keep < 0:
@@ -447,10 +501,16 @@ def gc(paths: Paths, keep: int = 5) -> list[str]:
 
 
 def _gc(paths: Paths, keep: int) -> list[str]:
+    check_dirs(paths)
     dropped = clean_stale_tmp(paths)
-    if paths.engines_dir.is_dir():
-        for bad in paths.engines_dir.glob("group-*/.bad-*"):
-            shutil.rmtree(bad, ignore_errors=True)
+    groups = (
+        [g for g in paths.engines_dir.glob("group-*") if plain_dir(g)]
+        if plain_dir(paths.engines_dir)
+        else []
+    )
+    for gdir in groups:
+        for bad in gdir.glob(".bad-*"):
+            _remove(bad)
             dropped.append(str(bad.relative_to(paths.store)))
     gens = generations(paths)
     pinned = {read_pointer(paths, "current"), read_pointer(paths, "previous")}
@@ -460,29 +520,30 @@ def _gc(paths: Paths, keep: int) -> list[str]:
         if g.name not in keep_set:
             shutil.rmtree(g)
             dropped.append(g.name)
-    referenced: set[str] = set()
+    # Kept entries are matched by name, never by path: the store may be reached
+    # through another spelling (a link, a relative path) than the one in resolved.json.
+    referenced: set[tuple[str, str]] = set()
+    registries: set[str] = set()
     for g in generations(paths):
         doc = json.loads((g / "resolved.json").read_text())
-        referenced |= {str(Path(i["venv"])) for i in doc["groups"].values()}
-    registries = {
-        str(Path(json.loads((g / "resolved.json").read_text()).get("browsers", {}).get("path", "")))
-        for g in generations(paths)
-    }
+        referenced |= {
+            (Path(i["venv"]).parent.name, Path(i["venv"]).name) for i in doc["groups"].values()
+        }
+        if doc.get("browsers"):
+            registries.add(doc["browsers"]["key"])
     broot = paths.store / "browsers"
-    if broot.is_dir():
+    if plain_dir(broot):
         for reg in broot.iterdir():
             if reg.name.startswith(".bad-") or (
-                not reg.name.startswith(".") and str(reg) not in registries
+                not reg.name.startswith(".") and reg.name not in registries
             ):
-                if reg.is_dir() and not reg.is_symlink():
-                    shutil.rmtree(reg)
-                else:
-                    reg.unlink()
+                _remove(reg)
                 dropped.append(str(reg.relative_to(paths.store)))
-    groups_root = paths.engines_dir
-    if groups_root.is_dir():
-        for gdir in groups_root.glob("group-*/*"):
-            if gdir.is_dir() and not gdir.name.startswith(".") and str(gdir) not in referenced:
-                shutil.rmtree(gdir)
-                dropped.append(str(gdir.relative_to(paths.store)))
+    for gdir in groups:
+        for venv in gdir.iterdir():
+            if venv.name.startswith(".") or not (plain_dir(venv) or venv.is_symlink()):
+                continue
+            if (gdir.name, venv.name) not in referenced:
+                _remove(venv)
+                dropped.append(str(venv.relative_to(paths.store)))
     return dropped

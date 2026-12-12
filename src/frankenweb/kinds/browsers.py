@@ -232,6 +232,10 @@ def sync(
             dest.unlink()
         else:
             quarantine(dest)
+    if root.is_symlink() or (root.exists() and not root.is_dir()):
+        # store.check_dirs refuses this first; a link here would put the registry,
+        # and later gc, in its target.
+        raise BrowserError(f"{root} is not a plain directory")
     root.mkdir(parents=True, exist_ok=True)
     tmp = root / f".{key}.tmp-{os.getpid()}"
     if tmp.exists():
