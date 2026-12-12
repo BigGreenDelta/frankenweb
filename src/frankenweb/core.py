@@ -27,8 +27,10 @@ from typing import Any
 
 from . import chains as chains_mod
 from . import config, hardening, judge, store
+from . import routes as routes_mod
 from .engines.base import EngineContext, roles_of
 from .envelope.types import Cost, EngineRef, Envelope
+from .kinds import browsers
 from .paths import Paths, resolve
 from .secrets import OpError, SessionLocked, TokenHolder
 from .stats import Call, Recorder, domain_of, tokens_est
@@ -118,6 +120,10 @@ class Core:
     slots: dict[str, chains_mod.Slot] = field(default_factory=dict)
     guard: chains_mod.Guard = field(default_factory=chains_mod.DenyAll)
     thresholds: judge.Thresholds = field(default_factory=judge.Thresholds)
+    # ---- S2.2 site routes (frankenweb.routes) and the browser gate (PR 14) ----
+    routes: dict[str, Any] = field(default_factory=dict)
+    sessions: Any = None  # S2.3: the SessionStore routes read sessions from
+    browser_problem: str | None = None  # why browser engines stay off, or None
 
     @classmethod
     def load(
@@ -125,6 +131,12 @@ class Core:
     ) -> Core:
         core = cls(paths, generation, tokens, recorder)
         doc = store.resolved(paths, generation)
+        # S2.2: before any engine module is imported, point Playwright and Patchright
+        # at this generation's browsers (as root: through browser-node, as fw). A
+        # problem keeps every browser engine unloaded.
+        core.browser_problem = browsers.prepare_environ(doc)
+        if core.browser_problem:
+            LOG.warning("browser engines off: %s", core.browser_problem)
         # The cost class is not in resolved.json yet: read it from the config. An
         # engine the config does not know counts as paid, so only the guard runs it.
         cfg = config.load(paths)
@@ -138,6 +150,9 @@ class Core:
             version = e["resolved"].split("==")[-1]
             engine = engine_cls(EngineContext(eid, version, e))
             roles = roles_of(engine)
+            if "browser" in roles and core.browser_problem:
+                core.health[eid] = {"ok": False, "detail": core.browser_problem, "at": time.time()}
+                continue
             if "main_content" in roles:
                 mains[eid] = engine
             if set(roles) - {"main_content"}:
@@ -153,6 +168,7 @@ class Core:
         core.thresholds = judge.Thresholds.from_env()
         wanted = core.chains.main_content
         core.main_content = mains.get(wanted) or next(iter(mains.values()), None)
+        core.routes = routes_mod.load()
         return core
 
     def engines(self) -> list[Any]:
@@ -188,7 +204,14 @@ class Core:
             slots.setdefault(f.id, chains_mod.Slot(f))
         plan = self.chains or chains_mod.http_only([f.id for f in self.fetchers])
         return chains_mod.Runner(
-            plan, slots, self.main_content, self.guard, self.health, self.thresholds
+            plan,
+            slots,
+            self.main_content,
+            self.guard,
+            self.health,
+            self.thresholds,
+            routes=self.routes,
+            sessions=self.sessions,
         )
 
     async def fetch(
@@ -218,6 +241,7 @@ class Core:
         if res.engine_id:
             env.engine = EngineRef(res.engine_id, res.engine_version, self.generation, res.step)
         env.chars_total = env.chars = len(env.markdown)
+        env.blocks = list(res.blocks)  # S2.2: typed blocks from a site route
         out = asdict(env)
         out["cost"] = {
             "class": env.cost.cost_class,

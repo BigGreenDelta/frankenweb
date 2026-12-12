@@ -2,6 +2,7 @@
 
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from .base import EngineContext, EngineReply, FetchOpts, Health, ReplyStatus
 
@@ -34,6 +35,9 @@ class HttpEngine:
 
         start = time.monotonic()
         extra: dict[str, Any] = {"proxy": opts.proxy} if opts.proxy else {}
+        jar = cookies_for(url, opts.cookies)
+        if jar:
+            extra["cookies"] = jar  # in memory only; never logged or returned
         try:
             resp = await AsyncFetcher.get(
                 url,
@@ -79,6 +83,18 @@ class HttpEngine:
         return EngineReply(
             reply_status(status), status, final, ctype or "text/html", html=html, wall_s=wall
         )
+
+
+def cookies_for(url: str, cookies: list[dict[str, Any]] | None) -> dict[str, str]:
+    """name -> value of the cookies whose domain covers url's host (a request sends
+    only those, as a browser would)."""
+    host = (urlsplit(url).hostname or "").lower()
+    out: dict[str, str] = {}
+    for c in cookies or []:
+        domain = str(c.get("domain", "")).strip().lstrip(".").lower()
+        if c.get("name") and domain and (host == domain or host.endswith("." + domain)):
+            out[str(c["name"])] = str(c.get("value", ""))
+    return out
 
 
 def reply_status(status: int) -> ReplyStatus:

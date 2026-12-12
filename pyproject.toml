@@ -12,6 +12,10 @@ requires-python = ">=3.14"
 dependencies = [
     "scrapling[fetchers]==0.5.1",
     "trafilatura==2.3.1",
+    "patchright==1.64.4",
+    "playwright==1.66.0",
+    "rapidocr-onnxruntime==1.4.4",
+    "lxml>=6.0",
     "starlette>=0.47",
     "uvicorn>=0.35",
 ]
@@ -25,6 +29,9 @@ fw-settings = "frankenweb.settings.server:main"
 [project.entry-points."frankenweb.engines"]
 scrapling-http = "frankenweb.engines.scrapling:HttpEngine"
 trafilatura = "frankenweb.engines.trafilatura:MainContent"
+patchright-stealth = "frankenweb.engines.patchright:PatchrightBrowser"
+playwright-page = "frankenweb.engines.playwright:PlaywrightBrowser"
+rapidocr = "frankenweb.engines.rapidocr:RapidOcr"
 
 [dependency-groups]
 dev = [
