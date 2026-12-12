@@ -129,3 +129,15 @@ def test_every_documented_route_starts_the_entrypoint() -> None:
     for line in README.splitlines():
         if line.lstrip().startswith(("{bin}/firecrawl-local ", '"{bin}/firecrawl-local"')):
             raise AssertionError(f"README starts the binary directly: {line}")
+
+
+def test_readme_lock_proposal_pins_inputs_not_the_binary() -> None:
+    proposal = README.split("## Proposal for S1", 1)[1].split("\n## ", 1)[0]
+    assert "PROPOSAL ONLY" in proposal
+    lock = proposal.split("```toml", 2)[2].split("```", 1)[0]
+    for field in ("kind", "resolved", "update", "builder_image", "runtime_image"):
+        assert re.search(rf"^{field} = ", lock, re.M), field
+    assert "binary_sha256" not in lock
+    args = build_args()
+    assert args["RUST_IMAGE"] in lock
+    assert args["RUNTIME_IMAGE"] in lock
