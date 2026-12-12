@@ -254,8 +254,67 @@ def test_from_json_is_strict(change, msg):
 def test_cursor_restore_requires_the_full_cache_shape():
     from frankenweb.envelope.render import restore_cursor
 
-    for key in ("schema_version", "markdown", "blocks"):
+    for key in to_json(full_envelope()):
         doc = to_json(full_envelope())
         del doc[key]
         with pytest.raises(c.CursorExpired):
             restore_cursor(doc)
+
+
+@pytest.mark.parametrize("count", [1, 7])
+def test_cursor_requires_variant_attribution_and_every_sku(count: int) -> None:
+    from frankenweb.envelope.render import restore_cursor
+
+    env = full_envelope()
+    env.blocks = [
+        t.Variants(
+            dimensions=["Size"] if count > 1 else [],
+            rows=[
+                t.VariantRow(
+                    options={"Size": str(i)} if count > 1 else {},
+                    price=t.Price(12.5, "GBP"),
+                    sku=f"00{i}",
+                )
+                for i in range(count)
+            ],
+            prices="logged in",
+        )
+    ]
+    validator = jsonschema.Draft202012Validator(schema.envelope_schema())
+    doc = to_json(env)
+    validator.validate(doc)
+    assert restore_cursor(doc) == env
+    for target, key in [
+        (doc["blocks"][0], "prices"),
+        *((row, "sku") for row in doc["blocks"][0]["rows"]),
+    ]:
+        value = target.pop(key)
+        assert not validator.is_valid(doc)
+        with pytest.raises(c.CursorExpired):
+            restore_cursor(doc)
+        target[key] = value
+
+
+def test_cursor_requires_all_nested_schema_fields() -> None:
+    from frankenweb.envelope.render import restore_cursor
+
+    doc = to_json(full_envelope())
+    variants = doc["blocks"][2]
+    validator = jsonschema.Draft202012Validator(schema.envelope_schema())
+    for obj in (
+        doc["engine"],
+        doc["cost"],
+        *doc["blocks"],
+        doc["blocks"][0]["price"],
+        variants["rows"][0],
+        variants["rows"][0]["price"],
+        doc["blocks"][4]["items"][0],
+        doc["blocks"][5]["items"][0],
+    ):
+        for key in list(obj):
+            value = obj.pop(key)
+            assert not validator.is_valid(doc)
+            with pytest.raises(c.CursorExpired):
+                restore_cursor(doc)
+            obj[key] = value
+    assert restore_cursor(doc) == full_envelope()

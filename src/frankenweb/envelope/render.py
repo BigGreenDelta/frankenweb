@@ -175,18 +175,18 @@ def to_json(env: Envelope) -> dict[str, Any]:
     return out
 
 
-def _value(tp: Any, raw: Any, where: str) -> Any:
+def _value(tp: Any, raw: Any, where: str, complete: bool) -> Any:
     """raw (parsed JSON) as the type tp of a types.py field. Strict: a wrong shape
     is a ValueError naming where."""
     if isinstance(tp, typing.TypeAliasType):
-        return _value(tp.__value__, raw, where)
+        return _value(tp.__value__, raw, where, complete)
     origin, args = typing.get_origin(tp), typing.get_args(tp)
     if origin in (types.UnionType, typing.Union):
         if raw is None and type(None) in args:
             return None
         members = [a for a in args if a is not type(None)]
         if len(members) == 1:
-            return _value(members[0], raw, where)
+            return _value(members[0], raw, where, complete)
         kinds = {_literal_type(m): m for m in members}
         if (
             not isinstance(raw, dict)
@@ -194,23 +194,24 @@ def _value(tp: Any, raw: Any, where: str) -> Any:
             or raw["type"] not in kinds
         ):
             raise ValueError(f"{where}: not one of {sorted(k for k in kinds if k)}")
-        return _value(kinds[raw["type"]], raw, where)
+        return _value(kinds[raw["type"]], raw, where, complete)
     if origin is list:
         if not isinstance(raw, list):
             raise ValueError(f"{where}: a list expected")
-        return [_value(args[0], v, f"{where}[{i}]") for i, v in enumerate(raw)]
+        return [_value(args[0], v, f"{where}[{i}]", complete) for i, v in enumerate(raw)]
     if origin is dict:
         if not isinstance(raw, dict):
             raise ValueError(f"{where}: an object expected")
         return {
-            _value(args[0], k, where): _value(args[1], v, f"{where}.{k}") for k, v in raw.items()
+            _value(args[0], k, where, complete): _value(args[1], v, f"{where}.{k}", complete)
+            for k, v in raw.items()
         }
     if origin is Literal:
         if raw not in args:
             raise ValueError(f"{where}: {raw!r} is not one of {list(args)}")
         return raw
     if dataclasses.is_dataclass(tp) and isinstance(tp, type):
-        return _object(tp, raw, where)
+        return _object(tp, raw, where, complete)
     if tp is float and isinstance(raw, int | float) and not isinstance(raw, bool):
         if isinstance(raw, float) and not math.isfinite(raw):
             raise ValueError(f"{where}: finite number expected")
@@ -227,8 +228,8 @@ def _literal_type(cls: Any) -> str:
     return typing.get_args(hint)[0] if typing.get_origin(hint) is Literal else ""
 
 
-def _object(cls: type, raw: Any, where: str) -> Any:
-    if not isinstance(raw, dict):
+def _object(cls: type, raw: Any, where: str, complete: bool) -> Any:
+    if not isinstance(raw, dict) or not all(isinstance(k, str) for k in raw):
         raise ValueError(f"{where}: an object expected")
     hints = typing.get_type_hints(cls)
     names = {f.name: f for f in dataclasses.fields(typing.cast(Any, cls))}
@@ -236,31 +237,36 @@ def _object(cls: type, raw: Any, where: str) -> Any:
     unknown = sorted(set(raw) - set(json_names))
     if unknown:
         raise ValueError(f"{where}: unknown keys {unknown}")
-    kw = {json_names[k]: _value(hints[json_names[k]], v, f"{where}.{k}") for k, v in raw.items()}
+    # Validate before construction. Defaults would hide missing data such
+    # as the price source or a variant's identifier on a cached page.
+    if complete and (missing := json_names.keys() - raw.keys()):
+        raise ValueError(f"{where}: missing keys {sorted(missing)}")
+    kw = {
+        json_names[k]: _value(hints[json_names[k]], v, f"{where}.{k}", complete)
+        for k, v in raw.items()
+    }
     try:
         return cls(**kw)
     except TypeError as exc:  # a required field is missing
         raise ValueError(f"{where}: {exc}") from None
 
 
-def from_json(doc: dict[str, Any]) -> Envelope:
+def from_json(doc: dict[str, Any], *, complete: bool = False) -> Envelope:
     """The Envelope of a full JSON envelope (to_json output): the cache's way back.
-    from_json(to_json(env)) == env. Keys left out take their defaults; unknown keys
-    and wrong types are a ValueError."""
+    from_json(to_json(env)) == env. With complete=True every object must contain all its
+    fields. Otherwise omitted fields take defaults. Unknown keys and wrong types fail."""
     if (
         not isinstance(doc, dict)
         or doc.get("schema_version", ENVELOPE_SCHEMA_VERSION) != ENVELOPE_SCHEMA_VERSION
     ):
         raise ValueError("unsupported envelope schema_version")
-    return _object(Envelope, doc, "envelope")
+    return _object(Envelope, doc, "envelope", complete)
 
 
 def restore_cursor(doc: dict[str, Any]) -> Envelope:
     """Decode a cursor hit. A corrupt entry expires without falling back to a fetch."""
     try:
-        if not isinstance(doc, dict) or not {"schema_version", "markdown", "blocks"} <= doc.keys():
-            raise ValueError("incomplete cached envelope")
-        return from_json(doc)
+        return from_json(doc, complete=True)
     except ValueError:
         raise cursor_mod.CursorExpired("invalid cached envelope") from None
 
