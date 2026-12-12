@@ -27,7 +27,18 @@ services:
 
   web:
     image: *image
-    command: ["fw-launcher", "--port", "9555"]
+    # The admin API (9556) binds inside this container's own network namespace, so the
+    # settings sidecar reaches it as web:9556 over the stack network. It is never
+    # published: no ports entry names it. Careful: under network_mode: host the
+    # container's namespace is the host's, so drop --admin-host there (loopback).
+    command:
+      - fw-launcher
+      - --port
+      - "9555"
+      - --admin-host
+      - 0.0.0.0
+      - --admin-allow-host
+      - web:9556
     init: true            # reaps orphaned browser children
     restart: unless-stopped
     depends_on:
@@ -47,6 +58,33 @@ services:
     ulimits:
       core: 0             # second layer: the processes that hold the token also set
                           # PR_SET_DUMPABLE 0 and RLIMIT_CORE 0 themselves
+
+  settings:
+    # The settings and stats site (S3). No login in this iteration, so it must be
+    # reachable from the LAN only: loopback by default; deploy sets FW_SETTINGS_BIND
+    # to widen it, behind a host firewall rule for the local subnet only, and never
+    # routes it through a tunnel. FW_SETTINGS_ORIGINS lists the origins a browser
+    # uses for it (scheme://host:port, comma separated); without it only
+    # http://127.0.0.1:9560 and http://localhost:9560 are accepted.
+    # It mounts no volume: everything it shows comes from the admin API, and the
+    # run volume (control.sock takes the token and flips) stays out of its reach.
+    image: *image
+    command:
+      - /opt/fw/bin/fw-settings
+      - --host
+      - 0.0.0.0
+      - --port
+      - "9560"
+      - --admin-api
+      - http://web:9556
+    init: true
+    restart: unless-stopped
+    depends_on:
+      - web
+    environment:
+      FW_SETTINGS_ORIGINS: "${FW_SETTINGS_ORIGINS:-}"
+    ports:
+      - "${FW_SETTINGS_BIND:-127.0.0.1}:9560:9560"
 
 volumes:
   store: {}
