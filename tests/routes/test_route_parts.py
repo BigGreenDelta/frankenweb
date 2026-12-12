@@ -220,6 +220,39 @@ def engine(**env: str) -> rapidocr.RapidOcr:
     return rapidocr.RapidOcr(EngineContext("rapidocr", "1.4.4"), env=env)
 
 
+def test_failed_ocr_import_cannot_shadow_typing_in_spawned_converters(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import builtins
+    import sys
+    from importlib.machinery import PathFinder
+
+    # A failed native OpenCV import can leave its package directory first on
+    # sys.path. A new parser would then import cv2/typing as the standard library.
+    path = list(sys.path)
+    monkeypatch.setattr(sys, "path", path.copy())
+    (tmp_path / "typing.py").touch()
+    original = builtins.__import__
+    attempts = []
+
+    def load(name, *args, **kwargs):
+        if name == "rapidocr_onnxruntime":
+            attempts.append(name)
+            sys.path.insert(0, str(tmp_path))
+            raise ImportError("missing native dependency")
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", load)
+    e = engine()
+    asyncio.run(e.start())
+    assert not asyncio.run(e.health()).ok
+    result = asyncio.run(e.parse(b"image", "image/png", "https://img.test/"))
+    assert result.status == "failed" and len(attempts) == 1
+    assert sys.path == path
+    spec = PathFinder.find_spec("typing")
+    assert spec and spec.origin == sys.modules["typing"].__file__
+
+
 def test_parse_runs_in_the_pool_and_reports_type_names_only():
     e = engine(OCR_WORKERS="2")
     seen: list[bytes] = []

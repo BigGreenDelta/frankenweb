@@ -77,4 +77,5 @@ def test_the_image_has_playwrights_chromium_libraries_for_its_distro():
     have = set(apt.replace("\\\n", " ").split())
     assert wanted <= have, sorted(wanted - have)
     assert "libatomic1" in have  # the driver's node
+    assert "libgl1" in have  # native OpenCV import for OCR
     assert "trixie" in TEXT  # debian13
