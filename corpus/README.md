@@ -36,8 +36,9 @@ rest of `tests/`.
    core with the network off. A replay serves each recorded exchange for its
    URL and nothing else.
 2. **Live, on the host (S5.2).** The launcher starts the candidate core on a
-   staging port and runs every case through it with free steps only, then
-   the same against the live generation. Green means no case regresses on
+   staging port and runs every case through it, then against the live generation.
+   Both sides allow free in-process steps and the pinned local document server.
+   Both exclude worker and remote engines. Green means no case regresses on
    status, required text or blocks, and time stays within budget.
 3. **After a flip (plan 11.4).** Deploy runs the cases marked `smoke = true`
    (the 3 fastest) and flips back on a failure.

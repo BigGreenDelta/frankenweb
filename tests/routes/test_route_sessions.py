@@ -9,6 +9,7 @@ from contextlib import contextmanager
 import pytest
 import test_route_aliexpress as ali
 import test_route_amazon as uk
+from public_app import authenticated
 from starlette.testclient import TestClient
 
 from frankenweb import cache, chains, core, routes, stats
@@ -173,7 +174,7 @@ def test_private_sheet_fresh_fallback_and_recovery(
             return session
 
         monkeypatch.setattr(store, "get", counted)
-        with TestClient(core.make_app(app, admin=False)) as client:
+        with TestClient(authenticated(app)) as client:
 
             def post(fresh: bool = False) -> dict:
                 before = len(lookups)
@@ -509,7 +510,7 @@ def test_private_route_masks_before_page_and_product_clipping(
     with combined(paths, runner, reader) as (app, entries, _, pace):
         app.main_content = None
         app.converter = Converter(EngineContext("html-to-markdown", "4.0.3"))
-        with TestClient(core.make_app(app, admin=False)) as client:
+        with TestClient(authenticated(app)) as client:
             opts = {
                 "url": uk.URL_1D,
                 "format": ["markdown", "json"],

@@ -41,7 +41,7 @@ match = ["www.amazon.co.uk", "*.aliexpress.com"]
 ttl_s = 1800
 
 [[cache.rule]]
-match = ["*.reddit.com"]
+match = ["*.reddit.com", "search"]  # search results use frankenweb://search/results
 ttl_s = 3600
 
 [[cache.rule]]

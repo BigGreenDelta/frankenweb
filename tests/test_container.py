@@ -55,6 +55,8 @@ class Stack:
         self.tag = f"fwtest-{secrets.token_hex(4)}"
         self.volumes = {k: f"{self.tag}-{k}" for k in MOUNTS}
         self.url = ""
+        self.bearer = secrets.token_hex(32)
+        self.auth = {"Authorization": "Bearer " + self.bearer}
 
     def vol_args(self) -> list[str]:
         return [a for k, dest in MOUNTS.items() for a in ("-v", f"{self.volumes[k]}:{dest}")]
@@ -90,9 +92,16 @@ class Stack:
         candidates = [f"http://{ip}:9555" for ip in ips] + [f"http://{published}"]
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
+            if self.exec(
+                "fw", "secrets", "load-mcp", stdin=self.bearer.encode(), check=False
+            ).returncode:
+                time.sleep(1)
+                continue
             for url in candidates:
                 try:
-                    with urllib.request.urlopen(f"{url}/health", timeout=2) as r:  # noqa: S310
+                    with urllib.request.urlopen(
+                        urllib.request.Request(f"{url}/health", headers=self.auth), timeout=2
+                    ) as r:  # noqa: S310
                         if r.status == 200:
                             self.url = url
                             return
@@ -127,10 +136,19 @@ def stack():
         s.down()
 
 
+def test_private_readiness_command(stack):
+    args = ("fw", "mcp-check", "--server", "http://127.0.0.1:9555/mcp")
+    assert stack.exec(*args, stdin=b"wrong", check=False).returncode != 0
+    generation = stack.exec(*args, stdin=stack.bearer.encode()).stdout.strip()
+    assert len(generation) == 16 and int(generation, 16) >= 0
+
+
 def test_fetch_answers_and_records_a_stats_row(stack):
     body = json.dumps({"url": "https://example.com/", "format": "markdown"}).encode()
     req = urllib.request.Request(  # noqa: S310 - local test stack
-        f"{stack.url}/v0/fetch", data=body, headers={"Content-Type": "application/json"}
+        f"{stack.url}/v0/fetch",
+        data=body,
+        headers={**stack.auth, "Content-Type": "application/json"},
     )
     with urllib.request.urlopen(req, timeout=60) as r:  # noqa: S310
         text = r.read().decode()
@@ -143,7 +161,11 @@ def test_fetch_answers_and_records_a_stats_row(stack):
         time.sleep(0.5)
     assert rows[0]["domain"] == "example.com"
     assert rows[0]["status"] == "ok"
-    health = json.loads(urllib.request.urlopen(f"{stack.url}/health", timeout=5).read())  # noqa: S310
+    health = json.loads(
+        urllib.request.urlopen(
+            urllib.request.Request(f"{stack.url}/health", headers=stack.auth), timeout=5
+        ).read()
+    )  # noqa: S310
     assert rows[0]["generation"] == health["generation"]
 
 
@@ -159,6 +181,7 @@ def test_token_leaves_no_trace(stack):
     ).stdout
     # FW_TOKEN_FD is only in the core's environment, and the core is non-dumpable.
     assert b"FW_TOKEN_FD=" in procs, "the scan could not read the core's environment"
+    assert stack.bearer.encode() not in procs
     assert canary.encode() not in procs, "a process holds the token in its environment or argv"
     stack.exec("fw", "secrets", "lock")
     assert (
@@ -167,7 +190,7 @@ def test_token_leaves_no_trace(stack):
     )
 
     leaks = []
-    if canary in stack.logs():
+    if canary in stack.logs() or stack.bearer in stack.logs():
         leaks.append("container log")
     if canary.encode() in rt_run("inspect", stack.tag).stdout:
         leaks.append("inspect output")
@@ -175,7 +198,8 @@ def test_token_leaves_no_trace(stack):
         stack.exec(
             "sh",
             "-c",
-            f"grep -rl --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev {canary} / || true",
+            "grep -rlF --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev -f - / || true",
+            stdin=f"{canary}\n{stack.bearer}\n".encode(),
         )
         .stdout.decode()
         .split()

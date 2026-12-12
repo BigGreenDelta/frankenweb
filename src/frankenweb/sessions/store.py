@@ -334,6 +334,11 @@ class OpSessionStore:
         live = live_cookies(session.cookies)
         return live if self.logged_in(session.name, live) else None
 
+    def current_scope(self, name: str, scope: str) -> bool:
+        """Check a deferred answer without keeping its cookies alive."""
+        session = self._kept_session(name)
+        return bool(session and scope and session.cache_scope == scope and self.current(session))
+
     def status(self) -> list[dict[str, object]]:
         """Non-secret: every configured session, its reference and what memory holds
         (counts and dates only)."""

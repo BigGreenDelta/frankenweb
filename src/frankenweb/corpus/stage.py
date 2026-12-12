@@ -31,10 +31,6 @@ async def serve(generation: str, listener: socket.socket, channel: socket.socket
         cleanup.callback(recorder.close)
         cleanup.callback(tokens.set, None)
         core = Core.load(paths, generation, tokens, recorder, staging=True)
-        if core.cache:
-            cleanup.callback(core.cache.close)
-        # The lifespan drains this stack before uvicorn re-raises SIGTERM.
-        # Its outer exit also covers startup failure and cancellation.
         cleanup.push_async_callback(core.stop)
         await core.start()
 

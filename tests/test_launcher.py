@@ -157,6 +157,7 @@ def test_core_never_starts_from_a_changed_generation(paths, make_gen):
 
     launcher, venv = _live_gen_with_venv(paths, make_gen)
     argv = launcher._argv()
+    assert "--require-mcp-handoff" in argv
     assert argv[0] == str(venv / "bin" / "python") and "-P" in argv
     assert launcher.live_verify == {"generation": "g1", "ok": True, "problems": []}
     (venv / "bin" / "planted.py").write_text("x")

@@ -653,6 +653,8 @@ def convert_blocks(
     main: MainContent | None,
     converter: Converter | None = None,
     warnings: list[str] | None = None,
+    *,
+    keep_duplicates: bool = False,
 ) -> tuple[str, str, str, list[Block]]:
     """(title, markdown, html the judge should look at, generic blocks) for a text reply.
 
@@ -676,7 +678,9 @@ def convert_blocks(
         return got.title, got.markdown, reply.html, blocks
     if reply.markdown and not reply.html:
         to_md = converter.convert if converter is not None else None
-        md = normalise.normalise(reply.markdown, reply.final_url, to_md, warnings)
+        md = normalise.normalise(
+            reply.markdown, reply.final_url, to_md, warnings, dedup=not keep_duplicates
+        )
         return "", md, "", blocks_mod.markdown_tables(md, warnings)
     text = reply.html
     if not text and reply.raw is not None:
@@ -749,11 +753,14 @@ def _read_page(
     converter: Converter | None,
     shape: judge.StepShape,
     thresholds: judge.Thresholds,
+    keep_duplicates: bool,
 ) -> tuple[str, str, list[Block], list[str], judge.Verdict]:
     warnings: list[str] = []
     try:
         budget.check_size(reply.html or reply.markdown)
-        title, md, html, blocks = convert_blocks(reply, main, converter, warnings)
+        title, md, html, blocks = convert_blocks(
+            reply, main, converter, warnings, keep_duplicates=keep_duplicates
+        )
         budget.check_size(md)
         return title, md, blocks, warnings, judge.judge(reply, md, html, shape, thresholds)
     except budget.LimitExceeded, MemoryError:
@@ -810,6 +817,8 @@ class RequestOpts:
     approver: Approver | None = field(default=None, repr=False, compare=False)
     # Internal corpus policy for sites where another attempt risks a longer block.
     stop_on_block: bool = False
+    # A client with selectable deduplication needs the complete Markdown in cache.
+    keep_duplicates: bool = False
 
 
 @dataclass(frozen=True)
@@ -1549,7 +1558,15 @@ class Runner:
                         verdict = judge.judge(reply, "", "", shape, t)
                     else:
                         reply = await asyncio.to_thread(_conversion_page, reply, mask)
-                        job = bind(_read_page, reply, self.main, self.converter, shape, t)
+                        job = bind(
+                            _read_page,
+                            reply,
+                            self.main,
+                            self.converter,
+                            shape,
+                            t,
+                            opts.keep_duplicates,
+                        )
                         title, md, blocks, notes, verdict = await asyncio.to_thread(
                             budget.run, job, timeout_s
                         )

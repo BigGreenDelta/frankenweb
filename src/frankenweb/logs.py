@@ -49,7 +49,7 @@ FETCH_FIELDS = (
 )
 # Engine libraries that log every URL they fetch at INFO, through a handler of their
 # own: only WARNING and up, and only through ours.
-QUIET_LIBRARIES = ("scrapling",)
+QUIET_LIBRARIES = ("scrapling", "mcp")
 _URL = re.compile(r"\b([a-z][a-z0-9+.-]*)://([^\s/?#<>\"\\]*)[^\s<>\"\\]*", re.IGNORECASE)
 
 
@@ -392,6 +392,8 @@ def setup(level: int = logging.INFO) -> logging.StreamHandler[TextIO]:
         logger.propagate = True
     for name in QUIET_LIBRARIES:
         quiet(name)
+    # Transport diagnostics can include untrusted headers or request bodies.
+    logging.getLogger("mcp").propagate = False
     return handler
 
 

@@ -10,21 +10,23 @@ import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from frankenweb import config, documents, stats, supervisor
+from frankenweb import cache, chains, config, documents, stats, supervisor
 from frankenweb.core import Core
 from frankenweb.corpus import load, runner
 from frankenweb.corpus.probe import probe
 from frankenweb.documents import DocumentServer
-from frankenweb.engines.base import FetchOpts, Health
+from frankenweb.engines.base import EngineContext, FetchOpts, Health
 from frankenweb.envelope.types import EngineRef, Table
 from frankenweb.kinds import cargo
 from frankenweb.paths import Paths
 from frankenweb.secrets import TokenHolder
 from frankenweb.util import sha256_file, tree_sha256
+from frankenweb.workers.client import WorkerSpec
+from frankenweb.workers.engine import WorkerEngine
 
 ROOT = Path(__file__).parents[2]
 BIN = os.environ.get("FIRECRAWL_LOCAL_TEST_BIN", "")
@@ -184,13 +186,26 @@ def test_timeout_and_stop(runtime: Paths, monkeypatch: pytest.MonkeyPatch) -> No
 
 
 @pytest.mark.parametrize("cancel", [False, True])
-def test_interrupted_start_reaps_server_once(
+def test_interrupted_start_reaps_worker_and_server_once(
     runtime: Paths, monkeypatch: pytest.MonkeyPatch, cancel: bool
 ) -> None:
     sleeper = runtime.local / "sleeper"
     sleeper.write_text("#!/bin/sh\nexec /bin/sleep 60\n")
-    monkeypatch.setattr(documents, "START_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(documents, "START_TIMEOUT_S", 10 if cancel else 0.5)
+    close = Mock(wraps=cache.Cache.close)
+    monkeypatch.setattr(cache.Cache, "close", lambda self: close(self))
     core = load_core(runtime, sleeper)
+    spec = WorkerSpec(
+        name="fake",
+        python=Path(sys.executable),
+        module="fw_fake_worker",
+        code_path=(str(ROOT / "src"), str(ROOT / "tests/fake_worker")),
+        state_dir=runtime.local / "worker",
+    )
+    worker = WorkerEngine(EngineContext("fake", "test"), spec)
+    core.slots = {"fake": chains.Slot(worker, "free"), **core.slots}
+    worker_stop = AsyncMock(wraps=worker.stop)
+    monkeypatch.setattr(worker, "stop", worker_stop)
     server = core.slots[cargo.NAME].engine
     stop = AsyncMock(wraps=server.stop)
     monkeypatch.setattr(server, "stop", stop)
@@ -201,16 +216,19 @@ def test_interrupted_start_reaps_server_once(
     async def check() -> None:
         async with asyncio.timeout(5):
             task = asyncio.create_task(core.start())
-            while server.child.proc is None:
+            while server.child.proc is None or worker.worker.managed.proc is None:
                 await asyncio.sleep(0.01)
             proc = server.child.proc
+            worker_proc = worker.worker.managed.proc
             if cancel:
                 task.cancel()
             with pytest.raises(asyncio.CancelledError if cancel else RuntimeError):
                 await task
+            assert worker_proc.poll() is not None and proc.poll() is not None
             await core.stop()
             stop.assert_awaited_once()
-            assert proc.poll() is not None
+            worker_stop.assert_awaited_once()
+            close.assert_called_once_with(core.cache)
 
     asyncio.run(check())
 

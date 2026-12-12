@@ -96,6 +96,8 @@ def make_key(
     ocr: bool = False,
     wait: PageWait | None = None,
     cache_variant: str = "",
+    *,
+    keep_duplicates: bool = False,
 ) -> str:
     """Opaque: nothing in it can be read back, and nothing secret goes into it."""
     parts = {
@@ -105,6 +107,9 @@ def make_key(
         "ocr": ocr,
         "wait": [wait.selector, wait.text, wait.ms] if wait and wait.explicit else None,
     }
+    if keep_duplicates:
+        # Older entries have already lost repeated paragraphs.
+        parts["keep_duplicates"] = True
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 

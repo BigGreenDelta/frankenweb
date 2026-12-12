@@ -189,7 +189,6 @@ class EngineSpec:
 
     @property
     def enabled(self) -> bool:
-        # engines.toml explicitly keeps searxncrawl off pending core integration.
         return bool(self.table.get("enabled", True))
 
     @property

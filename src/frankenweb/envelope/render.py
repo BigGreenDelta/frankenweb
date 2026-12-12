@@ -84,6 +84,7 @@ class RenderOpts:
     cursor: str | None = None
     fields: tuple[str, ...] | None = None  # None: everything
     sections: tuple[str, ...] | None = None
+    cursor_variant: str = ""
 
 
 @dataclass(frozen=True)
@@ -412,7 +413,7 @@ def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendere
             heads = sections_mod.outline(full)
             known = "; headings: " + " | ".join(heads) if heads else "; the page has no headings"
             warnings.append(f"no section matches {names}{known}"[:WARNING_MAX])
-    skey = cursor_mod.sections_key(opts.sections)
+    skey = opts.cursor_variant + cursor_mod.sections_key(opts.sections)
     start = 0
     if opts.cursor is not None:
         c = cursor_mod.decode(opts.cursor)

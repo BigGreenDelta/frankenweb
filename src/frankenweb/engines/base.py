@@ -168,6 +168,11 @@ class SearchQuery:
     language: str = ""
     time_range: str = ""  # "", day, week, month, year
     categories: tuple[str, ...] = ()
+    engines: tuple[str, ...] = ()
+    safesearch: int = 1
+    pageno: int = 1
+    max_retries: int = 3
+    providers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -147,6 +147,13 @@ async def search(args: dict[str, Any]) -> dict[str, Any]:
         raise EngineError("no SearXNG configured (SEARXNG_URL)")
     limit = args.get("limit") or 10
     kwargs: dict[str, Any] = {"max_results": int(limit), "providers": ["searxng"]}
+    if args.get("providers") and args["providers"] != ["searxng"]:
+        raise EngineError("only SearXNG is available")
+    if args.get("engines"):
+        kwargs["engines"] = list(args["engines"])
+    for key in ("safesearch", "pageno", "max_retries"):
+        if key in args:
+            kwargs[key] = args[key]
     if args.get("language"):
         kwargs["language"] = str(args["language"])
     if args.get("time_range"):
