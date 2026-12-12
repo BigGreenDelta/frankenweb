@@ -523,3 +523,20 @@ def test_a_huge_description_is_cut_before_parsing():
     assert res.warnings == [
         f"the seller's description was cut at {ae.DESC_PARSE_CHARS:,} characters"
     ]
+
+
+@pytest.mark.parametrize("single", [True, False])
+def test_bulk_prices_require_verified_login(single: bool) -> None:
+    result = ae.pdp_result(recorded(A)["pdp"]) or {}
+    sku = ae.item_data(result, A)["variants"][0]["sku_id"]
+    result["LADDER_PRICE"] = {
+        "ladderPriceViewMap": {sku: [{"bulkQuantity": 2, "bulkPrice": {"value": 0.5}}]}
+    }
+    item = ae.item_data(result, A)
+    if single:
+        item["variants"] = item["variants"][:1]
+        item["option_groups"] = []
+    assert "£0.50 each" in ae.item_markdown(item, url(A), session=ae.LOGGED_IN)
+    for state in (ae.NO_SESSION, ae.EXPIRED, ae.SESSION_ERROR):
+        md = ae.item_markdown(item, url(A), session=state)
+        assert "£0.50 each" not in md and "Bulk" not in md

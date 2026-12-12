@@ -544,7 +544,7 @@ def item_markdown(
         lines.append(shipping_line(ship))
     if len(variants) == 1:
         only = variants[0]
-        if only.get("bulk"):
+        if logged_in and only.get("bulk"):
             lines.append(f"- **Bulk:** {bulk_text(only['bulk'], only.get('currency') or '')}")
         if not only.get("available"):
             lines.append("- **Stock:** sold out")
@@ -570,12 +570,12 @@ def item_markdown(
                 lines.append(f"- {value['name']}{image}")
     if variants and (groups or len(variants) > 1):
         names = [g["name"] for g in groups]
-        has_bulk = any(v.get("bulk") for v in variants)
+        has_bulk = logged_in and any(v.get("bulk") for v in variants)
         heads = [*names, "Your price (logged in)" if logged_in else "Price (regular)"]
         if logged_in:
             heads.append("Was")
         if has_bulk:
-            heads.append("Bulk (logged in)" if logged_in else "Bulk")
+            heads.append("Bulk (logged in)")
         heads += ["Discount"] if logged_in else []
         heads += ["Stock", "SKU"]
         lines += [
