@@ -1,0 +1,208 @@
+import asyncio
+import json
+import time
+
+import pytest
+
+from frankenweb.secrets import OpError, SessionLocked
+from frankenweb.sessions import (
+    SITES,
+    OpSessionStore,
+    Session,
+    SessionError,
+    SessionStore,
+    refs_from,
+    site_cookies,
+)
+from frankenweb.sessions.sites import StorageStateError, has_login_cookie
+
+CANARY = "canary-cookie-value-7f3a9c"
+
+
+def state(login: bool = True, expires: float = -1) -> dict:
+    cookies = [
+        {"name": "xman_t", "value": CANARY, "domain": ".aliexpress.com", "path": "/"},
+        {"name": "other", "value": "x" + CANARY, "domain": ".tracker.example", "path": "/"},
+    ]
+    if login:
+        cookies.append(
+            {"name": "_hvn_login", "value": "13", "domain": ".aliexpress.com", "expires": expires}
+        )
+    return {"cookies": cookies, "origins": [{"origin": "https://www.aliexpress.com"}]}
+
+
+class Reader:
+    def __init__(self, answer: bytes | Exception = b"", loaded: bool = True) -> None:
+        self.answer = answer
+        self._loaded = loaded
+        self.reads: list[str] = []
+
+    @property
+    def loaded(self) -> bool:
+        return self._loaded
+
+    def read(self, ref: str) -> bytes:
+        self.reads.append(ref)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def store(reader: Reader, clock=time.monotonic) -> OpSessionStore:
+    refs = refs_from({"aliexpress": ("op://web-sessions/aliexpress/state", ())})
+    return OpSessionStore(refs, reader, keep_s=300, clock=clock)
+
+
+def test_get_keeps_only_the_sites_own_cookies_and_hides_them_in_repr():
+    s = store(Reader(json.dumps(state()).encode()))
+    assert isinstance(s, SessionStore)
+    got = asyncio.run(s.get("aliexpress"))
+    assert got is not None and got.state == "logged_in"
+    assert {c["domain"] for c in got.cookies} == {".aliexpress.com"}
+    assert CANARY not in repr(got) and CANARY not in str(got)
+    assert CANARY not in json.dumps(s.status())
+
+
+def test_an_unconfigured_session_is_none():
+    s = store(Reader(json.dumps(state()).encode()))
+    assert asyncio.run(s.get("amazon")) is None
+    assert not s.configured("amazon") and s.configured("aliexpress")
+
+
+def test_no_token_is_locked_and_forgets_what_memory_held():
+    r = Reader(json.dumps(state()).encode())
+    s = store(r)
+    assert asyncio.run(s.get("aliexpress")) is not None
+    r._loaded = False
+    with pytest.raises(SessionError) as err:
+        asyncio.run(s.get("aliexpress"))
+    assert err.value.locked
+    assert s._kept == {}
+    r._loaded = True
+    asyncio.run(s.get("aliexpress"))
+    assert len(r.reads) == 2  # read again after the lock, not served from memory
+
+
+def test_reader_locked_mid_call_is_locked():
+    s = store(Reader(SessionLocked("session locked")))
+    with pytest.raises(SessionError) as err:
+        asyncio.run(s.get("aliexpress"))
+    assert err.value.locked
+
+
+def test_a_session_is_kept_for_keep_s_then_read_again():
+    now = [100.0]
+    r = Reader(json.dumps(state()).encode())
+    s = store(r, clock=lambda: now[0])
+    asyncio.run(s.get("aliexpress"))
+    now[0] += 299
+    asyncio.run(s.get("aliexpress"))
+    assert len(r.reads) == 1
+    now[0] += 1
+    asyncio.run(s.get("aliexpress"))
+    assert len(r.reads) == 2
+
+
+def test_parallel_gets_read_once():
+    r = Reader(json.dumps(state()).encode())
+    s = store(r)
+
+    async def both():
+        return await asyncio.gather(s.get("aliexpress"), s.get("aliexpress"))
+
+    a, b = asyncio.run(both())
+    assert a is b and len(r.reads) == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "says"),
+    [
+        (OpError("op read failed: item not found"), "item not found"),
+        (b"not json " + CANARY.encode(), "not a storage_state JSON"),
+        (
+            json.dumps(
+                {"cookies": [{"name": "a", "value": CANARY, "domain": ".x.example"}]}
+            ).encode(),
+            "no AliExpress cookies",
+        ),
+        (
+            json.dumps(
+                {"cookies": [{"name": "a", "value": 5, "domain": ".aliexpress.com"}]}
+            ).encode(),
+            "cookie 0 has no name or value",
+        ),
+        (RuntimeError(CANARY), "RuntimeError"),
+    ],
+)
+def test_errors_name_the_reason_never_the_value(answer, says):
+    s = store(Reader(answer))
+    with pytest.raises(SessionError) as err:
+        asyncio.run(s.get("aliexpress"))
+    assert says in str(err.value)
+    assert CANARY not in str(err.value) and not err.value.locked
+
+
+def test_a_session_without_a_live_login_is_expired():
+    s = store(Reader(json.dumps(state(login=True, expires=1000)).encode()))
+    got = asyncio.run(s.get("aliexpress"))
+    assert got is not None and got.state == "expired" and "login cookie" in got.why
+    s2 = store(Reader(json.dumps(state(login=False)).encode()))
+    assert asyncio.run(s2.get("aliexpress")).state == "expired"
+
+
+def test_logged_in_counts_the_main_domain_only():
+    s = store(Reader(b""))
+    on_us = [{"name": "_hvn_login", "value": "1", "domain": ".aliexpress.us", "expires": -1}]
+    on_com = [{"name": "_hvn_login", "value": "1", "domain": ".aliexpress.com", "expires": -1}]
+    assert not s.logged_in("aliexpress", on_us)
+    assert s.logged_in("aliexpress", on_com)
+    assert has_login_cookie(on_us, SITES["aliexpress"], any_domain=True)
+    assert not s.logged_in("amazon", on_com)
+
+
+@pytest.mark.parametrize(
+    ("url", "sent"),
+    [
+        ("https://www.aliexpress.com/item/1.html", True),
+        ("https://aliexpress.com/", True),
+        ("https://de.aliexpress.us/x", True),
+        ("https://evil-aliexpress.com/", False),
+        ("https://aliexpress.com.evil.example/", False),
+        ("https://www.amazon.co.uk/", False),
+        ("not a url", False),
+    ],
+)
+def test_cookies_go_only_to_the_sites_own_hosts(url, sent):
+    s = store(Reader(b""))
+    sess = Session("aliexpress", "logged_in", [{"name": "a", "value": CANARY}])
+    assert (s.cookies_for(sess, url) is not None) is sent
+
+
+def test_refs_from_config_then_s1_env():
+    refs = refs_from(
+        {"shop": ("op://web-sessions/shop/state", ("shop.example",))},
+        "aliexpress=op://v/a/f; amazon=https://not-op ; nosuch=op://v/n/f",
+    )
+    assert set(refs) == {"shop", "aliexpress"}
+    assert refs["shop"].spec.covers("www.shop.example")
+    assert refs["aliexpress"].spec is SITES["aliexpress"]
+    # config wins over the env for the same name
+    refs = refs_from({"aliexpress": ("op://v/cfg/f", ())}, "aliexpress=op://v/env/f")
+    assert refs["aliexpress"].ref == "op://v/cfg/f"
+
+
+def test_refs_from_rejects_bad_entries():
+    with pytest.raises(ValueError, match="op://"):
+        refs_from({"aliexpress": ("https://x", ())})
+    with pytest.raises(ValueError, match="give domains"):
+        refs_from({"shop": ("op://v/i/f", ())})
+
+
+def test_site_cookies_drops_local_storage_and_keeps_fields():
+    got = site_cookies(state(), SITES["aliexpress"])
+    assert all(
+        set(c) <= {"name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite"}
+        for c in got
+    )
+    with pytest.raises(StorageStateError):
+        site_cookies([], SITES["aliexpress"])

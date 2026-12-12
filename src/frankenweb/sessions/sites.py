@@ -1,0 +1,171 @@
+"""Which sites have logged-in sessions, and how to tell a login from its cookies.
+
+A site session is the cookie part of a Playwright storage_state for one site. It is
+a secret: it never goes to a file, a log, the cache, a command line or an
+environment variable. Only cookies of the site's own domains are kept; local
+storage and every other domain are dropped on the way in, so a session can never
+reach another site. Errors name what was wrong, never a value.
+"""
+
+import time
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class SiteSpec:
+    """What the core needs to know about one site's session."""
+
+    name: str
+    title: str
+    login_url: str
+    # Registrable domains. A cookie belongs to the site when its domain is one of
+    # these or a subdomain of one.
+    domains: tuple[str, ...]
+    # Cookie names that only a signed-in browser holds, with an optional text the
+    # value must contain. Unverified per site until a real login shows it.
+    login_cookies: tuple[tuple[str, str], ...] = ()
+    # The domain pages are loaded from (default: the first of domains). A login
+    # counts only when its cookie is on this domain: a site can sign in on a sister
+    # domain first (AliExpress sets the login on .aliexpress.us before
+    # .aliexpress.com), and those cookies are never sent.
+    main_domain: str = ""
+    # A page on the main domain. Opening it after a login on a sister domain lets
+    # the site carry the login over.
+    home_url: str = ""
+
+    @property
+    def login_domain(self) -> str:
+        return self.main_domain or self.domains[0]
+
+    def covers(self, host: str) -> bool:
+        """True when a request to host may carry this site's cookies."""
+        host = host.strip().lstrip(".").lower()
+        return any(host == d or host.endswith("." + d) for d in self.domains)
+
+
+SITES: dict[str, SiteSpec] = {
+    "aliexpress": SiteSpec(
+        name="aliexpress",
+        title="AliExpress",
+        login_url="https://login.aliexpress.com/",
+        domains=("aliexpress.com", "aliexpress.us"),
+        main_domain="aliexpress.com",
+        home_url="https://www.aliexpress.com/",
+        # Havana (Alibaba's login) sets _hvn_login after sign-in, and xman_us_t
+        # carries x_lid (the login id) only for a signed-in buyer.
+        login_cookies=(("_hvn_login", ""), ("xman_us_t", "x_lid=")),
+    ),
+    "amazon": SiteSpec(
+        name="amazon",
+        title="Amazon UK",
+        login_url="https://www.amazon.co.uk/gp/sign-in.html",
+        domains=("amazon.co.uk",),
+        home_url="https://www.amazon.co.uk/",
+        # at-acbuk / sess-at-acbuk are Amazon UK's sign-in tokens. Unverified here
+        # until a real login shows them.
+        login_cookies=(("at-acbuk", ""), ("sess-at-acbuk", "")),
+    ),
+}
+
+
+class StorageStateError(ValueError):
+    """The input is not a usable storage_state. The message holds no value."""
+
+
+_COOKIE_KEYS = ("name", "value", "domain", "path", "expires", "httpOnly", "secure")
+_SAME_SITE = ("Strict", "Lax", "None")
+
+
+def site_cookies(state: Any, spec: SiteSpec) -> list[dict[str, Any]]:
+    """The site's own cookies from a storage_state, checked field by field.
+
+    Raises StorageStateError (never echoing a value) when the input is not a
+    storage_state. Cookies of other domains and all local storage are dropped.
+    """
+    if not isinstance(state, dict) or not isinstance(state.get("cookies"), list):
+        raise StorageStateError("not a storage_state: expected an object with a cookies list")
+    out = []
+    for index, raw in enumerate(state["cookies"]):
+        if not isinstance(raw, dict):
+            raise StorageStateError(f"cookie {index} is not an object")
+        name, value, domain = raw.get("name"), raw.get("value"), raw.get("domain")
+        if not (isinstance(name, str) and name and isinstance(value, str)):
+            raise StorageStateError(f"cookie {index} has no name or value")
+        if not isinstance(domain, str) or not domain:
+            raise StorageStateError(f"cookie {index} has no domain")
+        if not spec.covers(domain):
+            continue
+        cookie: dict[str, Any] = {k: raw[k] for k in _COOKIE_KEYS if k in raw}
+        cookie.setdefault("path", "/")
+        expires = cookie.get("expires", -1)
+        if not isinstance(expires, int | float) or isinstance(expires, bool):
+            raise StorageStateError(f"cookie {index} has a bad expiry")
+        cookie["expires"] = expires
+        if raw.get("sameSite") in _SAME_SITE:
+            cookie["sameSite"] = raw["sameSite"]
+        out.append(cookie)
+    if not out:
+        raise StorageStateError(f"no {spec.title} cookies in this storage_state")
+    return out
+
+
+def _on_domain(cookie: dict[str, Any], domain: str) -> bool:
+    host = str(cookie.get("domain", "")).strip().lstrip(".").lower()
+    return host == domain or host.endswith("." + domain)
+
+
+def _login_cookies(
+    cookies: list[dict[str, Any]], spec: SiteSpec, domain: str | None
+) -> list[dict[str, Any]]:
+    out = []
+    for cookie in cookies:
+        if domain and not _on_domain(cookie, domain):
+            continue
+        for name, must in spec.login_cookies:
+            if cookie.get("name") == name and must in str(cookie.get("value", "")):
+                out.append(cookie)
+                break
+    return out
+
+
+def has_login_cookie(
+    cookies: list[dict[str, Any]],
+    spec: SiteSpec,
+    now: float | None = None,
+    *,
+    any_domain: bool = False,
+) -> bool:
+    """Whether the cookies include one that only a signed-in browser holds.
+
+    Only cookies on the site's main domain count, unless any_domain.
+    """
+    now = time.time() if now is None else now
+    domain = None if any_domain else spec.login_domain
+    for cookie in _login_cookies(cookies, spec, domain):
+        expires = cookie.get("expires", -1)
+        if expires is None or expires < 0 or expires > now:
+            return True
+    return False
+
+
+def login_expiry(cookies: list[dict[str, Any]], spec: SiteSpec) -> float | None:
+    """When the main domain's login cookies run out (Unix seconds); None for
+    browser-session cookies."""
+    times = [
+        c["expires"]
+        for c in _login_cookies(cookies, spec, spec.login_domain)
+        if isinstance(c.get("expires"), int | float) and c["expires"] > 0
+    ]
+    return max(times) if times else None
+
+
+def describe(cookies: list[dict[str, Any]], spec: SiteSpec) -> dict[str, Any]:
+    """Non-secret facts about a session: counts and dates only."""
+    expiry = login_expiry(cookies, spec)
+    return {
+        "site": spec.name,
+        "cookies": len(cookies),
+        "login_cookie": has_login_cookie(cookies, spec),
+        "expires": time.strftime("%Y-%m-%d", time.gmtime(expiry)) if expiry else None,
+    }

@@ -12,6 +12,7 @@ from .base import (
     FetchOpts,
     Health,
     PageAction,
+    ParseOpts,
     SearchHit,
     SearchQuery,
 )
@@ -75,10 +76,14 @@ class FakeBrowser(_Base):
 class FakeDocParser(_Base):
     markdown: str = "# Document\n\ntext"
     seen: list[tuple[int, str]] = field(default_factory=list)
+    opts: list[ParseOpts | None] = field(default_factory=list)
 
-    async def parse(self, raw: bytes, mime: str, url: str) -> EngineReply:
+    async def parse(
+        self, raw: bytes, mime: str, url: str, opts: ParseOpts | None = None
+    ) -> EngineReply:
         self.calls.append(url)
         self.seen.append((len(raw), mime))
+        self.opts.append(opts)
         return EngineReply("ok", 200, url, "text/markdown", markdown=self.markdown)
 
 
