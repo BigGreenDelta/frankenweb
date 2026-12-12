@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import store
+from . import hardening, store
 from .engines.base import EngineContext, EngineReply, Fetcher, FetchOpts, MainContent
 from .paths import Paths, resolve
 from .secrets import OpError, SessionLocked, TokenHolder
@@ -305,6 +305,7 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
     tokens = TokenHolder()
     fd = os.environ.get("FW_TOKEN_FD")
     if fd:
+        os.set_inheritable(int(fd), False)  # no child of the core may read later frames
         tokens.follow(int(fd))
     retention = int(os.environ.get("FW_STATS_RETENTION_DAYS", "180"))
     recorder = Recorder(paths.stats_db, retention)
@@ -339,6 +340,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--port", type=int, default=9555)
     ap.add_argument("--generation", required=True)
     args = ap.parse_args(argv)
+    hardening.no_dumps()  # the token lives in this process
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(name)s %(message)s", stream=sys.stderr
     )

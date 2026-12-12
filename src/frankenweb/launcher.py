@@ -16,9 +16,9 @@ import sys
 import threading
 from pathlib import Path
 
-from . import control, store
+from . import control, hardening, opreap, store
 from .paths import Paths, resolve
-from .secrets import clean_token, frame
+from .secrets import MAX_TOKEN, clean_token, frame, wipe
 from .supervisor import DEFAULT_ENV_ALLOW, Managed, least_env
 
 LOG = logging.getLogger("frankenweb.launcher")
@@ -29,15 +29,26 @@ CHILD_ENV_PASS = (
     "PLAYWRIGHT_BROWSERS_PATH",
     "FW_STATS_RETENTION_DAYS",
 )
+# Credentials never ride along with the FW_/UV_/MISE_ pass-through.
+SECRET_WORDS = ("PASSWORD", "TOKEN", "SECRET", "KEY", "AUTH", "CREDENTIAL")
+PR_SET_CHILD_SUBREAPER = 36
 
 
 class Launcher:
-    def __init__(self, paths: Paths, host: str, port: int, child_argv: list[str] | None = None):
+    def __init__(
+        self,
+        paths: Paths,
+        host: str,
+        port: int,
+        child_argv: list[str] | None = None,
+        subreaper: bool = False,
+    ):
         self.paths = paths
+        self.subreaper = subreaper
         self.host = host
         self.port = port
         self.child_argv = child_argv
-        self._token: bytes | None = None
+        self._token: bytearray | None = None
         self._lock = threading.Lock()
         self._wfd: int | None = None
         self._rfd: int | None = None
@@ -73,14 +84,20 @@ class Launcher:
         ]
 
     def _fds(self) -> list[int]:
-        if self._wfd is not None:
-            os.close(self._wfd)
-        self._rfd, self._wfd = os.pipe()
-        os.set_inheritable(self._rfd, True)
-        return [self._rfd]
+        rfd, wfd = os.pipe()
+        os.set_inheritable(rfd, True)
+        with self._lock:  # _push reads _wfd under the same lock
+            old, self._rfd, self._wfd = self._wfd, rfd, wfd
+            if old is not None:
+                os.close(old)
+        return [rfd]
 
     def _env(self) -> dict[str, str]:
-        extra = {k: v for k, v in os.environ.items() if k.startswith(("FW_", "UV_", "MISE_"))}
+        extra = {
+            k: v
+            for k, v in os.environ.items()
+            if k.startswith(("FW_", "UV_", "MISE_")) and not any(w in k for w in SECRET_WORDS)
+        }
         extra.update({k: os.environ[k] for k in CHILD_ENV_PASS if k in os.environ})
         extra["FW_TOKEN_FD"] = str(self._rfd)
         extra["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -97,14 +114,15 @@ class Launcher:
 
     def _push(self) -> None:
         with self._lock:
-            token = self._token
-            wfd = self._wfd
-        if wfd is None:
-            return
-        try:
-            os.write(wfd, frame(token or b""))
-        except OSError as exc:
-            LOG.warning("could not hand the token to the core: %s", type(exc).__name__)
+            if self._wfd is None:
+                return
+            data = bytearray(frame(bytes(self._token or b"")))
+            try:
+                os.write(self._wfd, data)
+            except OSError as exc:
+                LOG.warning("could not hand the token to the core: %s", type(exc).__name__)
+            finally:
+                wipe(data)
 
     # --- control socket -----------------------------------------------------
     def handle(self, conn: socket.socket) -> None:
@@ -128,20 +146,27 @@ class Launcher:
         cmd = req.get("cmd")
         if cmd == "token":
             size = int(req.get("len", 0))
+            if not 0 < size <= MAX_TOKEN:
+                raise ValueError("token length out of range")
             data = bytearray(rest)
             while len(data) < size:
                 chunk = conn.recv(size - len(data))
                 if not chunk:
                     break
                 data += chunk
-            token = clean_token(bytes(data[:size]))
+            try:
+                token = bytearray(clean_token(bytes(data[:size])))
+            finally:
+                wipe(data)
             with self._lock:
-                self._token = token
+                old, self._token = self._token, token
+            wipe(old)
             self._push()
             return {"ok": True, "sessions": "unlocked"}
         if cmd == "lock":
             with self._lock:
-                self._token = None
+                old, self._token = self._token, None
+            wipe(old)
             self._push()
             return {"ok": True, "sessions": "locked"}
         if cmd == "status":
@@ -186,8 +211,45 @@ class Launcher:
                 return
             threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
 
+    # --- orphans ------------------------------------------------------------
+    def reap_orphans(self) -> list[int]:
+        """Kill and reap every child of ours that is not the core.
+
+        The launcher is a child subreaper: whatever the core leaves behind when it
+        dies (an op daemon holding the token, a browser) is re-parented here."""
+        with self.core._lock:
+            proc = self.core.proc
+            known = {proc.pid} if proc is not None and proc.returncode is None else set()
+            killed = []
+            for pid in opreap.children(os.getpid()):
+                if pid in known:
+                    continue
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+                    killed.append(pid)
+                except ProcessLookupError, ChildProcessError:
+                    pass
+        if killed:
+            LOG.warning("killed %d orphaned process(es) left by the core", len(killed))
+        return killed
+
+    def _reaper(self, stop: threading.Event) -> None:
+        while not stop.wait(2):
+            try:
+                self.reap_orphans()
+            except Exception as exc:  # noqa: BLE001 - keep reaping
+                LOG.warning("orphan reaper: %s", type(exc).__name__)
+
     def run(self, stop: threading.Event | None = None) -> None:
         stop = stop or threading.Event()
+        lib = hardening.libc()
+        if (
+            self.subreaper
+            and lib is not None
+            and lib.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+        ):
+            threading.Thread(target=self._reaper, args=(stop,), name="reaper", daemon=True).start()
         if threading.current_thread() is threading.main_thread():
             for sig in (signal.SIGTERM, signal.SIGINT):
                 signal.signal(sig, lambda *_: stop.set())
@@ -219,10 +281,11 @@ def main(argv: list[str] | None = None) -> int:
         help="run this command as the token-holding child instead of the core",
     )
     args = ap.parse_args(argv)
+    hardening.no_dumps()  # the token lives in this process
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(name)s %(message)s", stream=sys.stderr
     )
-    Launcher(resolve(), args.host, args.port, args.child or None).run()
+    Launcher(resolve(), args.host, args.port, args.child or None, subreaper=True).run()
     return 0
 
 

@@ -190,3 +190,32 @@ def test_no_token_holder_survives_a_signalled_core(tmp_path, how):
     for pid in left:
         os.kill(pid, signal.SIGKILL)
     assert left == []
+
+
+def test_redact_drops_the_token_and_pieces_of_it():
+    token = "ops_" + "abcdefghijklmnopqrstuvwxyz0123456789"
+    msg = f"[ERROR] bad token {token} near ...mnopqrstuv..."
+    out = secrets.redact(msg, token)
+    assert token not in out and "mnopqrst" not in out and "<token>" in out
+    assert secrets.redact("op whoami: signin failed", token) == "op whoami: signin failed"
+
+
+def test_holder_wipes_the_old_token():
+    h = secrets.TokenHolder()
+    h.set(b"ops_first")
+    held = h._token
+    h.set(None)
+    assert held == bytearray(9)
+
+
+def test_no_dumps_in_a_child():
+    import subprocess
+
+    code = (
+        "import ctypes, resource; from frankenweb import hardening\n"
+        "assert hardening.no_dumps()\n"
+        "dumpable = ctypes.CDLL('libc.so.6').prctl(3, 0, 0, 0, 0)\n"
+        "print(resource.getrlimit(resource.RLIMIT_CORE), dumpable)"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, check=True, timeout=30)
+    assert out.stdout.split() == [b"(0,", b"0)", b"0"]

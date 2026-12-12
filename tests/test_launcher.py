@@ -62,3 +62,71 @@ def test_token_reaches_child_over_pipe_only(paths, tmp_path):
         stop.set()
         t.join(timeout=20)
     assert not t.is_alive()
+
+
+ORPHAN = """
+import ctypes, os, sys, time
+sys.path.insert(0, {src!r})
+from frankenweb.launcher import Launcher
+from frankenweb.paths import resolve
+ctypes.CDLL("libc.so.6").prctl(36, 1, 0, 0, 0)  # what run() does with subreaper=True
+if os.fork() == 0:  # a core-like child whose own child is orphaned
+    if os.fork() == 0:
+        os.setsid()
+        os.environ["CANARY"] = "1"
+        time.sleep(60)
+        os._exit(0)
+    os._exit(0)
+time.sleep(0.5)
+os.wait()
+launcher = Launcher(resolve(), "127.0.0.1", 0, subreaper=True)
+print(len(launcher.reap_orphans()), flush=True)
+print(len(launcher.reap_orphans()), flush=True)
+"""
+
+
+def test_launcher_kills_orphans_the_core_leaves(paths, tmp_path, monkeypatch):
+    import subprocess
+
+    src = str(Path(__file__).parent.parent / "src")
+    for k in ("store", "run", "data", "cache"):
+        monkeypatch.setenv(f"FW_{k.upper()}", str(getattr(paths, k)))
+    out = subprocess.run(
+        [sys.executable, "-c", ORPHAN.format(src=src)], capture_output=True, timeout=30, check=True
+    ).stdout.split()
+    assert out == [b"1", b"0"]
+
+
+def test_token_length_is_bounded(paths):
+    import socket
+
+    import pytest
+
+    launcher = Launcher(paths, "127.0.0.1", 0)
+    a, b = socket.socketpair()
+    with a, b, pytest.raises(ValueError, match="out of range"):
+        launcher._dispatch({"cmd": "token", "len": 10**9}, a, b"")
+
+
+def test_lock_wipes_the_token_buffer(paths):
+    import socket
+
+    launcher = Launcher(paths, "127.0.0.1", 0)
+    a, b = socket.socketpair()
+    with a, b:
+        launcher._dispatch({"cmd": "token", "len": 9}, a, b"ops_abcde")
+        held = launcher._token
+        assert held == bytearray(b"ops_abcde")
+        launcher._dispatch({"cmd": "lock"}, a, b"")
+    assert held == bytearray(9) and launcher._token is None
+
+
+def test_secret_like_variables_do_not_reach_the_core(paths, monkeypatch):
+    monkeypatch.setenv("UV_INDEX_PRIVATE_PASSWORD", "hunter2")
+    monkeypatch.setenv("MISE_GITHUB_TOKEN", "ghp_x")
+    monkeypatch.setenv("UV_NO_PROGRESS", "1")
+    launcher = Launcher(paths, "127.0.0.1", 0)
+    launcher._rfd = 99
+    env = launcher._env()
+    assert "UV_INDEX_PRIVATE_PASSWORD" not in env and "MISE_GITHUB_TOKEN" not in env
+    assert env["UV_NO_PROGRESS"] == "1"

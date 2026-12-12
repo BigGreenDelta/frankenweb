@@ -37,6 +37,9 @@ services:
       - run:/run/frankenweb
       - ./local:/etc/frankenweb/local:ro
     shm_size: "1gb"
+    ulimits:
+      core: 0             # second layer: the processes that hold the token also set
+                          # PR_SET_DUMPABLE 0 and RLIMIT_CORE 0 themselves
 
 volumes:
   store: {}
