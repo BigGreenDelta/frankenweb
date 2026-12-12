@@ -729,7 +729,12 @@ class Runner:
         raise TypeError(f"{type(eng).__name__} cannot play the {step.name} step")
 
     async def _bytes(
-        self, url: str, timeout_s: float, proxy: str | None, attempts: list[Attempt]
+        self,
+        url: str,
+        timeout_s: float,
+        proxy: str | None,
+        attempts: list[Attempt],
+        opts: RequestOpts | None = None,
     ) -> EngineReply | None:
         """A document's bytes for a DocParser, through a free fetcher of the http step.
 
@@ -737,14 +742,17 @@ class Runner:
         fetcher is never used for this: the guard is asked only for whole steps. A 404
         or 410 is returned as it is (status not_found): the caller stops the chain.
         """
+        wait = (opts or RequestOpts()).wait
         for eid in self.chains.steps["http"].engines:
             slot = self.engines.get(eid)
             if slot is None or slot.cost in PAID_COSTS or not isinstance(slot.engine, Fetcher):
                 continue
             started = time.monotonic()
-            opts = FetchOpts(timeout_s=timeout_s, proxy=proxy, want=frozenset({"raw"}))
+            fetch_opts = FetchOpts(
+                timeout_s=timeout_s, proxy=proxy, wait=wait, want=frozenset({"raw"})
+            )
             try:
-                reply = await slot.engine.fetch(url, opts)
+                reply = await slot.engine.fetch(url, fetch_opts)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - the parser step fails, the chain goes on
@@ -846,7 +854,7 @@ class Runner:
                 # The bytes come first, so the guard is asked only about a call that
                 # will happen (and a 404 document never reaches the guard).
                 if name == "docs" and isinstance(slot.engine, DocParser) and doc_bytes is None:
-                    doc_bytes = await self._bytes(url, timeout_s, proxy, attempts)
+                    doc_bytes = await self._bytes(url, timeout_s, proxy, attempts, opts)
                     if doc_bytes is not None and doc_bytes.status == "not_found":
                         # A 404 or 410 is an answer: no parser and no paid step (R1).
                         gone = attempts[-1].engine

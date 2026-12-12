@@ -1010,6 +1010,34 @@ def test_a_metered_parser_is_asked_only_once_the_bytes_are_there():
     assert [c for _, c in guard.spends] == [0.0]
 
 
+def test_request_opts_reach_the_document_bytes_fetch():
+    from frankenweb.engines.base import PageWait
+
+    pdf_url = "https://x.test/a.pdf"
+    pdf = EngineReply("ok", 200, pdf_url, "application/pdf", raw=b"%PDF-1.7 x")
+    http, parser = FakeFetcher("h", reply=pdf), FakeDocParser("d")
+    opts = chains.RequestOpts(wait=PageWait(ms=1))
+    runner = chains.Runner(full(http=["h"], docs=["d"]), slots(http, parser), MAIN, env={})
+    res = asyncio.run(runner.run(pdf_url, 5, None, opts))
+    assert res.step == "docs" and http.opts[0].want == {"raw"}
+    assert http.opts[0].wait == PageWait(ms=1)
+
+
+def test_a_cancelled_paid_call_still_reports_once():
+    """spent() sits in a finally: a cancelled call reports an unknown cost, then the
+    cancellation goes on."""
+
+    def cancelled(url: str) -> EngineReply:
+        raise asyncio.CancelledError
+
+    paid = FakeFetcher("p", reply=cancelled)
+    http = FakeFetcher("h", reply=BLOCKED)
+    guard = Ledger()
+    with pytest.raises(asyncio.CancelledError):
+        run(full(http=["h"], paid=["p"]), {**slots(http), **slots(paid, cost="paid")}, guard=guard)
+    assert [c for _, c in guard.spends] == [None] and len(guard.asked) == 1
+
+
 @pytest.mark.parametrize(
     ("ctype", "body"), [("image/png", b"\x89PNG\r\n\x1a\nxx"), ("text/html", b"%PDF-1.7 x")]
 )
