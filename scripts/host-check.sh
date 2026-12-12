@@ -39,7 +39,7 @@ PATH="$(dirname "$uvbin"):$PATH" FW_UV_TEST_DIR="$uvdir" \
 rm -rf "$uvdir"
 # One stack per test module: loadfile keeps a module's tests on one worker.
 FW_CONTAINER_RT="$rt" FW_TEST_IMAGE="$image" \
-  uv run pytest -m container -n auto --dist loadfile tests/test_container.py
+  uv run pytest -m container -n auto --dist loadfile tests/test_container.py tests/test_container_admin.py
 if [ -n "$host" ]; then
   FW_HOST_URL="$host" uv run pytest -m host -n auto tests/test_host.py
 fi

@@ -19,6 +19,8 @@ import threading
 from pathlib import Path
 
 from . import control, hardening, opreap, store
+from .admin.api import SOCKET_NAME as ADMIN_SOCKET
+from .admin.api import AdminAPI
 from .paths import Paths, resolve
 from .secrets import MAX_TOKEN, clean_token, frame, wipe
 from .supervisor import DEFAULT_ENV_ALLOW, Managed, least_env
@@ -65,8 +67,17 @@ class Launcher:
         port: int,
         child_argv: list[str] | None = None,
         subreaper: bool = False,
+        admin: Path | None = None,
+        admin_peer_uid: int | None = None,
     ):
         self.paths = paths
+        # The internal admin API for the settings sidecar: a unix socket path, or
+        # None for none. Only admin_peer_uid may connect. Its default is our own uid,
+        # which the core shares: the core is refused only when a separate uid is given,
+        # as compose does. The default is for development (one uid for launcher and site).
+        self.admin = admin
+        self.admin_peer_uid = admin_peer_uid
+        self.admin_api: AdminAPI | None = None
         self.subreaper = subreaper
         self.host = host
         self.port = port
@@ -168,6 +179,18 @@ class Launcher:
             finally:
                 wipe(data)
 
+    def status(self) -> dict:
+        """Read-only state for the control socket and the admin API."""
+        return {
+            "launcher_pid": os.getpid(),
+            "generation": self.genid,
+            "current": store.read_pointer(self.paths, "current"),
+            "previous": store.read_pointer(self.paths, "previous"),
+            "core": self.core.status(),
+            "live_verify": self.live_verify,
+            "sessions": "unlocked" if self._token else "locked",
+        }
+
     # --- control socket -----------------------------------------------------
     def handle(self, conn: socket.socket) -> None:
         with conn:
@@ -214,16 +237,7 @@ class Launcher:
             self._push()
             return {"ok": True, "sessions": "locked"}
         if cmd == "status":
-            return {
-                "ok": True,
-                "launcher_pid": os.getpid(),
-                "generation": self.genid,
-                "current": store.read_pointer(self.paths, "current"),
-                "previous": store.read_pointer(self.paths, "previous"),
-                "core": self.core.status(),
-                "live_verify": self.live_verify,
-                "sessions": "unlocked" if self._token else "locked",
-            }
+            return {"ok": True, **self.status()}
         if cmd == "use":
             genid = store.use(self.paths, str(req.get("target", "")))
             self.core.restart()
@@ -300,6 +314,9 @@ class Launcher:
             for sig in (signal.SIGTERM, signal.SIGINT):
                 signal.signal(sig, lambda *_: stop.set())
         srv = self.bind_control()
+        if self.admin is not None:  # fails loudly, before the core starts
+            self.admin_api = AdminAPI(self, self.admin, self.admin_peer_uid)
+            self.admin_api.start()
         threading.Thread(
             target=self.serve_control, args=(srv,), name="control", daemon=True
         ).start()
@@ -309,11 +326,16 @@ class Launcher:
                 LOG.warning("no live generation yet; waiting for fw engines sync")
                 waited = True
             if stop.wait(2):
-                srv.close()
+                self._close(srv)
                 return
         self.core.start()
         stop.wait()
         self.core.stop()
+        self._close(srv)
+
+    def _close(self, srv: socket.socket) -> None:
+        if self.admin_api is not None:
+            self.admin_api.stop()
         srv.close()
 
 
@@ -321,6 +343,17 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="fw-launcher")
     ap.add_argument("--host", default="0.0.0.0")  # noqa: S104 - the container's published port
     ap.add_argument("--port", type=int, default=9555)
+    ap.add_argument(
+        "--admin-socket",
+        type=Path,
+        help=f"unix socket of the internal admin API (default: <run dir>/{ADMIN_SOCKET})",
+    )
+    ap.add_argument(
+        "--admin-peer-uid",
+        type=int,
+        help="the one uid allowed to connect to the admin API (default: our own, which"
+        " the core shares; give the settings site's own uid to keep the core out)",
+    )
     ap.add_argument(
         "--child",
         nargs=argparse.REMAINDER,
@@ -331,7 +364,19 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(name)s %(message)s", stream=sys.stderr
     )
-    Launcher(resolve(), args.host, args.port, args.child or None, subreaper=True).run()
+    paths = resolve()
+    if args.admin_peer_uid is not None and args.admin_peer_uid in {0, os.getuid()}:
+        # The core and its engines run as our uid: they must never pass the check.
+        ap.error("--admin-peer-uid must be the settings site's own uid, not ours or root's")
+    Launcher(
+        paths,
+        args.host,
+        args.port,
+        args.child or None,
+        subreaper=True,
+        admin=args.admin_socket or paths.run / ADMIN_SOCKET,
+        admin_peer_uid=args.admin_peer_uid,
+    ).run()
     return 0
 
 
