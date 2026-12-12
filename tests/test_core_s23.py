@@ -1104,3 +1104,40 @@ def test_complete_short_page_records_one_charge_and_one_attempt(paths) -> None:
     charged, hit = rows(paths, rec)
     assert len(charged["engines_tried"]) == 1 and charged["credits"] == 1.5
     assert hit["credits"] == 0 and hit["engines_tried"] == []
+
+
+def test_cancelled_paid_fetch_records_settlement_and_propagates(paths) -> None:
+    import httpx
+
+    running = asyncio.Event()
+
+    class Waiting(fakes.FakeFetcher):
+        async def fetch(self, url, opts):
+            running.set()
+            await asyncio.Event().wait()
+            pytest.fail("unexpected completion")
+
+    http = Waiting("paid")
+    c, rec = make_core(paths, http)
+    c.slots["paid"].cost = "paid"
+    ledger = Ledger(paths.data / "spend.sqlite")
+    c.guard = BudgetGuard(Budget(10, 5), ledger, clock=lambda: 0)
+
+    async def cancel() -> None:
+        transport = httpx.ASGITransport(app=core.make_app(c, admin=False))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            task = asyncio.create_task(
+                client.post("/v0/fetch", json={"url": ITEM, "format": "json"})
+            )
+            await asyncio.wait_for(running.wait(), timeout=2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(cancel())
+    [row] = rows(paths, rec)
+    assert row["credits"] == ledger.total("1970-01-01") == 5
+    assert ledger.outstanding("1970-01-01") == 0
+    assert row["status"] == "cancelled" and row["cost_class"] == "paid"
+    [attempt] = row["engines_tried"]
+    assert attempt["engine"] == "paid" and attempt["outcome"] == "error"

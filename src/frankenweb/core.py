@@ -522,6 +522,12 @@ def make_app(core: Core, admin: bool):
         except InputError as exc:
             call.status = "bad_request"
             return JSONResponse({"error": str(exc)}, status_code=422)
+        except asyncio.CancelledError:
+            # The runner settled any outstanding reservation before unwinding.
+            call.status = "cancelled"
+            call.engines_tried = [a.stats() for a in attempts]
+            call.cost_class, call.credits = chains_mod.total_cost(attempts)
+            raise
         except Exception as exc:
             # No exception message: it may carry the full URL with its query. The frames
             # and the type are enough to debug; the domain is in the stats row.

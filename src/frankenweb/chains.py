@@ -1095,6 +1095,8 @@ class Runner:
                     )
                     credits = reply.credits
                 except asyncio.CancelledError:
+                    attempt.wall_s = time.monotonic() - started
+                    attempt.reason = "cancelled"
                     raise
                 except Exception as exc:  # noqa: BLE001 - one engine's bug is that engine's failure
                     attempt.wall_s = time.monotonic() - started
