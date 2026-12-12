@@ -175,3 +175,18 @@ def test_cookie_scope_on_every_redirect(monkeypatch: pytest.MonkeyPatch) -> None
     finally:
         listener.shutdown()
         listener.server_close()
+
+
+def test_route_may_disable_redirects_even_with_a_valid_cookie() -> None:
+    seen: list[str] = []
+    listener = server(seen, redirect_to="/other")
+    try:
+        engine = HttpEngine(EngineContext("http", "0.5.1"))
+        url = f"http://localhost:{listener.server_port}/go"
+        cookies = [{"name": "sid", "value": VALUE, "domain": "localhost", "path": "/go"}]
+        opts = FetchOpts(timeout_s=5, cookies=cookies, follow_redirects=False)
+        reply = asyncio.run(engine.fetch(url, opts))
+        assert reply.http_status == 302 and seen == [f"sid={VALUE}"]
+    finally:
+        listener.shutdown()
+        listener.server_close()

@@ -1,11 +1,25 @@
 """Scrapling's AsyncFetcher as the plain HTTP engine (curl_cffi with TLS impersonation)."""
 
+import logging
 import math
 import time
 from http.cookiejar import Cookie
 from typing import Any
 
-from .base import Cookies, EngineContext, EngineReply, FetchOpts, Health, ReplyStatus
+from .base import (
+    Cookies,
+    EngineContext,
+    EngineReply,
+    FetchOpts,
+    Health,
+    ReplyStatus,
+    request_cookies,
+)
+
+# Scrapling logs complete URLs, including signed seller queries. Override its
+# context-local logger for this call without changing other tasks' log levels.
+_QUIET = logging.Logger("frankenweb.scrapling")
+_QUIET.disabled = True
 
 
 class HttpEngine:
@@ -32,18 +46,37 @@ class HttpEngine:
         return Health(ok, f"HTTP {reply.http_status}" if not ok else "")
 
     async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+        from scrapling.core.utils import reset_logger, set_logger
         from scrapling.fetchers import AsyncFetcher
 
         start = time.monotonic()
         extra: dict[str, Any] = {"proxy": opts.proxy} if opts.proxy else {}
-        if opts.cookies:
-            extra["cookies"] = cookie_jar(opts.cookies)
+        scoped = request_cookies(url, opts.cookies)
+        if scoped:
+            extra["cookies"] = cookie_jar(scoped)  # in memory only; never logged or returned
+        # Single-response raw downloads (seller text and OCR images) can
+        # stop curl as soon as decoded chunks would exceed the byte budget.
+        # Headers and one in-flight chunk still reach curl. Ordinary HTML
+        # and redirect-following fetches use Scrapling's buffered response.
+        download = "raw" in opts.want and not opts.follow_redirects
+        buffer = bytearray()
+        if download:
+            from curl_cffi.curl import CURL_WRITEFUNC_ERROR
+
+            def receive(chunk: bytes) -> int:
+                if len(buffer) + len(chunk) > opts.max_bytes:
+                    return CURL_WRITEFUNC_ERROR
+                buffer.extend(chunk)
+                return len(chunk)
+
+            extra["content_callback"] = receive
+        token = set_logger(_QUIET)
         try:
             resp = await AsyncFetcher.get(
                 url,
                 impersonate="chrome",
                 stealthy_headers=True,
-                follow_redirects=True,
+                follow_redirects=opts.follow_redirects,
                 timeout=opts.timeout_s,
                 retries=1,
                 **extra,
@@ -53,13 +86,15 @@ class HttpEngine:
                 "failed",
                 None,
                 url,
-                error=f"{type(exc).__name__}: {exc}"[:300],
+                error=type(exc).__name__,
                 wall_s=time.monotonic() - start,
             )
+        finally:
+            reset_logger(token)
         status = int(getattr(resp, "status", 0) or 0)
         headers = getattr(resp, "headers", None) or {}
         ctype = str(headers.get("content-type", "") if hasattr(headers, "get") else "")
-        body = getattr(resp, "body", b"") or b""
+        body = bytes(buffer) if download else getattr(resp, "body", b"") or b""
         final = str(getattr(resp, "url", url) or url)
         wall = time.monotonic() - start
         # A truncated document could look like a parse failure and earn a paid retry.

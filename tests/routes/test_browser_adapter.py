@@ -1,0 +1,489 @@
+"""The Playwright and Patchright BrowserProviders against a fake driver: no browser starts."""
+
+import asyncio
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from frankenweb.engines import _browser
+from frankenweb.engines.base import BrowserOpts, EngineContext, PageWait, ResponseMatch
+from frankenweb.engines.patchright import PatchrightBrowser
+from frankenweb.engines.playwright import PlaywrightBrowser
+
+URL = "https://shop.test/item/1.html"
+
+
+class Response:
+    def __init__(
+        self,
+        url: str,
+        status: int = 200,
+        ctype: str = "application/json",
+        body: bytes = b"{}",
+        fail: bool = False,
+    ) -> None:
+        self.url, self.status, self.headers = url, status, {"content-type": ctype}
+        self._body, self._fail = body, fail
+
+    async def body(self) -> bytes:
+        if self._fail:
+            raise RuntimeError("no body for a redirect")
+        return self._body
+
+
+class Route:
+    def __init__(self, kind: str, log: list) -> None:
+        self.request = SimpleNamespace(resource_type=kind)
+        self.log = log
+
+    async def abort(self) -> None:
+        self.log.append(("abort", self.request.resource_type))
+
+    async def continue_(self) -> None:
+        self.log.append(("continue", self.request.resource_type))
+
+
+class Page:
+    def __init__(self, ctx: Context) -> None:
+        self.ctx = ctx
+        self.context = ctx
+        self.url = ""
+        self.handlers: list = []
+        self.waits: list = []
+
+    def on(self, event: str, cb) -> None:
+        assert event == "response"
+        self.handlers.append(cb)
+
+    async def goto(self, url, wait_until, timeout):
+        plan = self.ctx.browser.plan
+        if plan.get("goto_error"):
+            raise plan["goto_error"]
+        assert wait_until == "domcontentloaded"
+        self.url = plan.get("final", url)
+        for kind in plan.get("requests", []):
+            gate = self.ctx.gate
+            if gate is not None:
+                await gate(Route(kind, self.ctx.browser.log))
+        for delay, resp in plan.get("responses", []):
+            asyncio.get_running_loop().call_later(
+                delay, lambda r=resp: [h(r) for h in self.handlers]
+            )
+        status = plan.get("status", 200)
+        return SimpleNamespace(status=status, headers={"content-type": "text/html; charset=utf-8"})
+
+    async def wait_for_load_state(self, state, timeout):
+        self.waits.append(("load", state))
+
+    async def wait_for_selector(self, selector, timeout):
+        self.waits.append(("selector", selector))
+
+    async def wait_for_function(self, js, arg, timeout):
+        self.waits.append(("text", arg))
+
+    async def wait_for_timeout(self, ms):
+        self.waits.append(("ms", ms))
+
+    async def content(self) -> str:
+        return "<html><body>" + "x" * 100 + "</body></html>"
+
+
+class Context:
+    def __init__(self, browser: Browser, kw: dict) -> None:
+        self.browser, self.kw = browser, kw
+        self.jar: list[dict] = []
+        self.gate = None
+        self.closed = False
+        self.opened: Page | None = None
+
+    @property
+    def page(self) -> Page:
+        assert self.opened is not None
+        return self.opened
+
+    async def add_cookies(self, cookies) -> None:
+        self.jar = list(cookies)
+
+    async def cookies(self) -> list[dict]:
+        return self.jar
+
+    async def route(self, pattern, handler) -> None:
+        assert pattern == "**/*"
+        self.gate = handler
+
+    async def new_page(self) -> Page:
+        self.opened = Page(self)
+        return self.opened
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class Browser:
+    version = "141.0.7390.37"
+
+    def __init__(self, plan: dict) -> None:
+        self.plan = plan
+        self.contexts: list[Context] = []
+        self.log: list = []
+        self.closed = False
+
+    def is_connected(self) -> bool:
+        return not self.closed
+
+    async def new_context(self, **kw) -> Context:
+        ctx = Context(self, kw)
+        self.contexts.append(ctx)
+        return ctx
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class Driver:
+    def __init__(self, api: Api) -> None:
+        self.api = api
+        self.chromium = self
+        self.stopped = False
+
+    async def launch(self, **kw):
+        self.api.launches.append(kw)
+        if self.api.launch_error is not None:
+            raise self.api.launch_error
+        self.api.launched = Browser(self.api.plan)
+        return self.api.launched
+
+    async def stop(self) -> None:
+        self.stopped = True
+
+
+class Api:
+    def __init__(self, plan: dict | None = None) -> None:
+        self.plan = plan or {}
+        self.launches: list[dict] = []
+        self.launch_error: Exception | None = None
+        self.launched: Browser | None = None
+        self.started: Driver | None = None
+
+    @property
+    def browser(self) -> Browser:
+        assert self.launched is not None
+        return self.launched
+
+    @property
+    def driver(self) -> Driver:
+        assert self.started is not None
+        return self.started
+
+    def async_playwright(self):
+        api = self
+
+        class Starter:
+            async def start(self) -> Driver:
+                api.started = Driver(api)
+                return api.started
+
+        return Starter()
+
+
+def engine(api: Api, cls=PatchrightBrowser):
+    e = cls(EngineContext("patchright-stealth", "1.64.4"))
+    e._api = lambda: api  # type: ignore[method-assign]
+    return e
+
+
+def run(e, opts: BrowserOpts, action=None):
+    async def go():
+        try:
+            return await e.run_page(URL, opts, action)
+        finally:
+            await e.stop()
+
+    return asyncio.run(go())
+
+
+def test_context_settings_cookies_and_close():
+    api = Api({"final": URL + "?redirected=1"})
+    cookies = [
+        {"name": "a", "value": "1", "domain": ".shop.test", "sameSite": "lax", "expires": -1},
+        {"name": "stale", "value": "2", "domain": ".shop.test", "expires": 1},
+        {
+            "name": "b",
+            "value": "2",
+            "domain": ".shop.test",
+            "sameSite": "Lax",
+            "expires": 1e10,
+            "extra": "x",
+        },
+        {"name": "c", "value": "3"},
+    ]
+    opts = BrowserOpts(timeout_s=5, cookies=cookies, proxy="http://us%40er:p%3Ass@proxy.test:8080")
+    reply = run(engine(api), opts)
+    assert reply.status == "ok" and reply.http_status == 200
+    assert reply.final_url == URL + "?redirected=1" and reply.content_type.startswith("text/html")
+    assert api.launches == [{"headless": True}]
+    (ctx,) = api.browser.contexts
+    assert ctx.kw["user_agent"].endswith("Chrome/141.0.0.0 Safari/537.36")
+    assert ctx.kw["proxy"] == {
+        "server": "http://proxy.test:8080",
+        "username": "us@er",
+        "password": "p:ss",
+    }
+    assert ctx.jar == [
+        {"name": "a", "value": "1", "domain": ".shop.test", "path": "/"},
+        {
+            "name": "b",
+            "value": "2",
+            "domain": ".shop.test",
+            "sameSite": "Lax",
+            "expires": 1e10,
+            "path": "/",
+        },
+    ]
+    assert ctx.closed and api.browser.closed and api.driver.stopped
+    assert ctx.page.waits == [("load", "load")]
+
+
+def test_page_wait_is_followed():
+    api = Api()
+    run(engine(api), BrowserOpts(timeout_s=5, wait=PageWait(selector="#x", text="Ready", ms=50)))
+    assert api.browser.contexts[0].page.waits == [
+        ("load", "load"),
+        ("selector", "#x"),
+        ("text", "Ready"),
+        ("ms", 50.0),
+    ]
+
+
+def test_capture_waits_for_every_match_and_keeps_bodies():
+    api = Api(
+        {
+            "responses": [
+                (0.0, Response("https://shop.test/api/other", body=b"no")),
+                (0.0, Response("https://shop.test/api/a?x=1", body=b'{"a": 1}' * 10)),
+                (0.0, Response("https://shop.test/api/b", ctype="text/html", body=b"<p>")),
+                (0.2, Response("https://shop.test/api/b", body=b'{"b": 2}')),
+            ]
+        }
+    )
+    opts = BrowserOpts(
+        timeout_s=5,
+        max_bytes=20,
+        capture=(ResponseMatch("/api/a"), ResponseMatch("/api/b")),
+        capture_ms=3000,
+    )
+    reply = run(engine(api), opts)
+    assert [(c.url.rsplit("/", 1)[1], c.body) for c in reply.captured] == [
+        ("a?x=1", (b'{"a": 1}' * 10)[:20]),
+        ("b", b'{"b": 2}'),
+    ]
+
+
+@pytest.mark.parametrize(("count", "budget"), [(3, 100), (10, 8), (10, 7)])
+def test_capture_bounds_pending_reads_and_total_bytes(
+    monkeypatch: pytest.MonkeyPatch, count: int, budget: int
+) -> None:
+    monkeypatch.setattr(_browser, "MAX_CAPTURES", count)
+    monkeypatch.setattr(_browser, "MAX_CAPTURE_BYTES", budget)
+    reads: list[int] = []
+
+    class Tracked(Response):
+        async def body(self) -> bytes:
+            reads.append(int(self.url.rsplit("/", 1)[1]))
+            await asyncio.sleep(0)
+            return b"data"
+
+    responses = [Tracked(f"https://shop.test/api/{i}") for i in range(20)]
+    responses[0].headers["content-length"] = "101"
+    api = Api({"responses": [(0.0, r) for r in responses]})
+    opts = BrowserOpts(
+        timeout_s=2, capture=(ResponseMatch("/api/"), ResponseMatch("/missing")), capture_ms=5000
+    )
+    reply = run(engine(api), opts)
+    assert reply.status == "ok"
+    assert reads == [1, 2]
+    assert [c.body for c in reply.captured] == [b"data"] * min(2, budget // 4)
+
+
+def test_capture_any_returns_on_the_first_match():
+    api = Api(
+        {
+            "responses": [
+                (0.05, Response("https://shop.test/punish", ctype="text/html", body=b"slider"))
+            ]
+        }
+    )
+    opts = BrowserOpts(
+        timeout_s=10,
+        capture=(ResponseMatch("/pdp", ""), ResponseMatch("/punish", "")),
+        capture_ms=5000,
+        capture_any=True,
+    )
+    started = time.monotonic()
+    reply = run(engine(api), opts)
+    assert time.monotonic() - started < 2
+    assert [c.body for c in reply.captured] == [b"slider"]
+
+
+def test_capture_gives_up_after_capture_ms_and_keeps_failed_bodies_empty():
+    api = Api({"responses": [(0.0, Response("https://shop.test/api/a", fail=True))]})
+    opts = BrowserOpts(
+        timeout_s=5,
+        capture=(ResponseMatch("/api/a", ""), ResponseMatch("/api/b", "")),
+        capture_ms=300,
+    )
+    started = time.monotonic()
+    reply = run(engine(api), opts)
+    assert 0.25 < time.monotonic() - started < 2
+    assert [(c.status, c.body) for c in reply.captured] == [(200, b"")]
+
+
+def test_skip_resources_aborts_only_those_kinds():
+    api = Api({"requests": ["document", "image", "font", "xhr"]})
+    run(engine(api), BrowserOpts(timeout_s=5, skip_resources=frozenset({"image", "font"})))
+    assert api.browser.log == [
+        ("continue", "document"),
+        ("abort", "image"),
+        ("abort", "font"),
+        ("continue", "xhr"),
+    ]
+    api = Api({"requests": ["image"]})
+    run(engine(api), BrowserOpts(timeout_s=5))
+    assert api.browser.contexts[0].gate is None
+
+
+def test_action_runs_on_the_page():
+    api = Api()
+    seen = []
+
+    async def action(page):
+        seen.append(await page.context.cookies())
+
+    run(
+        engine(api),
+        BrowserOpts(timeout_s=5, cookies=[{"name": "a", "value": "1", "domain": "shop.test"}]),
+        action,
+    )
+    assert seen == [[{"name": "a", "value": "1", "domain": "shop.test", "path": "/"}]]
+
+
+@pytest.mark.parametrize(
+    ("code", "status"), [(404, "not_found"), (403, "blocked"), (500, "failed"), (204, "ok")]
+)
+def test_status_mapping(code, status):
+    reply = run(engine(Api({"status": code})), BrowserOpts(timeout_s=5))
+    assert (reply.status, reply.http_status) == (status, code)
+
+
+def test_errors_name_the_type_only_and_close_the_context():
+    api = Api(
+        {
+            "goto_error": TimeoutError(
+                "Timeout 30000ms exceeded navigating to https://shop.test/secret?token=x"
+            )
+        }
+    )
+    reply = run(engine(api), BrowserOpts(timeout_s=5))
+    assert (reply.status, reply.error) == ("failed", "TimeoutError")
+    assert "secret" not in repr(reply)
+    assert api.browser.contexts[0].closed
+
+
+def test_launch_failure_is_raised_and_shown_in_health_then_cleared():
+    api = Api()
+    api.launch_error = FileNotFoundError("/no/such/browser")
+    e = engine(api)
+
+    async def go():
+        with pytest.raises(FileNotFoundError):
+            await e.run_page(URL, BrowserOpts(timeout_s=5))
+        bad = await e.health()
+        api.launch_error = None
+        reply = await e.run_page(URL, BrowserOpts(timeout_s=5))
+        good = await e.health()
+        await e.stop()
+        return bad, reply, good
+
+    bad, reply, good = asyncio.run(go())
+    assert (bad.ok, bad.detail) == (False, "launch failed: FileNotFoundError")
+    assert reply.status == "ok" and good.ok and good.detail == "running"
+    assert len(api.launches) == 2
+
+
+def test_one_browser_for_many_pages_and_a_relaunch_after_a_crash():
+    api = Api()
+    e = engine(api)
+
+    async def go():
+        await asyncio.gather(*(e.run_page(URL, BrowserOpts(timeout_s=5)) for _ in range(4)))
+        first = api.browser
+        first.closed = True  # the browser process died
+        await e.run_page(URL, BrowserOpts(timeout_s=5))
+        await e.stop()
+        return first
+
+    first = asyncio.run(go())
+    assert len(first.contexts) == 4 and len(api.launches) == 2
+
+
+def test_health_before_the_first_page_and_the_two_drivers():
+    e = engine(Api())
+    assert asyncio.run(e.health()).detail == "starts on first page"
+    assert PlaywrightBrowser.module == "playwright" and PatchrightBrowser.module == "patchright"
+    assert "stealth" in PatchrightBrowser.caps and "stealth" not in PlaywrightBrowser.caps
+    for cls in (PlaywrightBrowser, PatchrightBrowser):
+        real = cls(EngineContext("x", "1"))
+        assert real._api().__name__ == f"{cls.module}.async_api"
+
+
+def test_proxy_settings():
+    assert _browser.proxy_settings(None) is None
+    assert _browser.proxy_settings("socks5://proxy.test:1080") == {
+        "server": "socks5://proxy.test:1080"
+    }
+
+
+def test_expired_deadline_never_disables_driver_timeouts() -> None:
+    page = Page(Context(Browser({}), {}))
+    with pytest.raises(TimeoutError):
+        asyncio.run(
+            engine(Api())._settle(page, PageWait(selector="#x", text="x"), time.monotonic() - 1)
+        )
+    assert not page.waits
+
+
+def test_page_deadline_includes_action_and_closes_context() -> None:
+    async def slow(page: Page) -> None:
+        await asyncio.sleep(1)
+
+    api = Api()
+    reply = run(engine(api), BrowserOpts(timeout_s=0.02), slow)
+    assert (reply.status, reply.error) == ("failed", "TimeoutError")
+    assert api.browser.contexts[0].closed
+
+
+def test_stalled_cleanup_cannot_extend_a_spent_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def stuck(*args: object) -> None:
+        await asyncio.Event().wait()
+
+    async def go() -> None:
+        monkeypatch.setattr(Context, "close", stuck)
+        async with asyncio.timeout(1):
+            reply = await engine(Api()).run_page(URL, BrowserOpts(timeout_s=0.01), stuck)
+        assert reply.error == "TimeoutError"
+
+    asyncio.run(go())
+
+
+def test_capture_loop_stops_at_page_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1.0]
+
+    async def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr(_browser, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(_browser.asyncio, "sleep", sleep)
+    opts = BrowserOpts(timeout_s=1, capture=(ResponseMatch("/missing"),), capture_ms=20000)
+    reply = run(engine(Api()), opts)
+    assert now[0] == pytest.approx(2) and reply.error == "TimeoutError"

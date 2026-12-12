@@ -110,6 +110,7 @@ def test_unknown_engine_ids_are_errors():
 
 
 def test_merge_rules():
+    before = copy.deepcopy(BASE)
     local = {
         "schema": 99,  # ignored
         "steps": {"browser": "my-browser", "vpn": ["a"]},
@@ -138,7 +139,7 @@ def test_merge_rules():
     assert c.cache_rules[0] == chains.CacheRule(1, ("x.test",))
     assert len(c.cache_rules) == len(BASE["cache"]["rule"]) + 1
     # The base document is not changed by a merge.
-    assert "site" not in BASE
+    assert BASE == before
 
 
 @pytest.mark.parametrize(

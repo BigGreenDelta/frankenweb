@@ -44,6 +44,43 @@ caps = ["converter"]
 cost = "free"
 update = "patch"
 
+# Browsers in-process (S2.2). The driver and the browsers they launch come from the
+# generation's store ([browsers] below); the core points them there before any
+# engine starts, and as root they run through browser-node as fw.
+[engines.patchright-stealth]
+kind = "pypi"
+group = "core"
+package = "patchright"
+version = "==1.64.4"
+entry = "frankenweb.engines.patchright:PatchrightBrowser"
+licence = "Apache-2.0"
+caps = ["js_render", "stealth", "browser_session", "response_capture"]
+cost = "free"
+update = "strict"
+
+[engines.playwright-page]
+kind = "pypi"
+group = "core"
+package = "playwright"
+version = "==1.66.0"
+entry = "frankenweb.engines.playwright:PlaywrightBrowser"
+licence = "Apache-2.0"
+caps = ["js_render", "browser_session", "response_capture"]
+cost = "free"
+update = "strict"
+
+# Text in images (AliExpress descriptions). Models ship inside the wheel.
+[engines.rapidocr]
+kind = "pypi"
+group = "core"
+package = "rapidocr-onnxruntime"
+version = "==1.4.4"
+entry = "frankenweb.engines.rapidocr:RapidOcr"
+licence = "Apache-2.0"
+caps = ["ocr"]
+cost = "free"
+update = "patch"
+
 # ---- release binary, server mode (off until the corpus says so) ----
 
 [engines.obscura-stealth]

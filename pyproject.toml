@@ -13,6 +13,10 @@ dependencies = [
     "scrapling[fetchers]==0.5.1",
     "trafilatura==2.4.0",
     "regex==2026.12.10",  # Unicode extended grapheme boundaries
+    "patchright==1.64.4",
+    "playwright==1.66.0",
+    "rapidocr-onnxruntime==1.4.4",
+    "lxml>=6.0",
     "starlette>=0.47",
     "uvicorn>=0.35",
     "html-to-markdown==4.0.3",
@@ -29,6 +33,9 @@ fw-settings = "frankenweb.settings.server:main"
 scrapling-http = "frankenweb.engines.scrapling:HttpEngine"
 trafilatura = "frankenweb.engines.trafilatura:MainContent"
 html-to-markdown = "frankenweb.engines.html_to_markdown:Converter"
+patchright-stealth = "frankenweb.engines.patchright:PatchrightBrowser"
+playwright-page = "frankenweb.engines.playwright:PlaywrightBrowser"
+rapidocr = "frankenweb.engines.rapidocr:RapidOcr"
 
 [dependency-groups]
 dev = [

@@ -739,3 +739,6 @@ def test_browser_node_drops_like_engine_drop_argv():
     # not pass as a string prefix of the other (review G1).
     assert tokens[: tokens.index("--") + 1] == secrets.engine_drop_argv()
     assert f"HOME=/home/{secrets.BROWSER_USER} " in node
+    assert "exec /usr/bin/env -i " in node
+    assert 'PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:?}"' in node
+    assert "FETCH_VPN_PROXY" not in node and "SITE_SESSIONS" not in node

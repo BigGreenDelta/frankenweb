@@ -39,14 +39,16 @@ from . import cache as cache_mod
 from . import chains as chains_mod
 from . import config, hardening, judge, logs, store
 from . import guard as guard_mod
+from . import routes as routes_mod
 from .engines.base import EngineContext, PageWait, roles_of
 from .envelope import cursor as cursor_mod
 from .envelope.render import InputError, RenderOpts, parse_options, render, restore_cursor, to_json
 from .envelope.types import Cost, EngineRef, Envelope
+from .kinds import browsers
 from .pacing import Pacer
 from .paths import Paths, resolve
 from .secrets import OpError, SessionLocked, TokenHolder
-from .sessions import OpSessionStore, SessionError, describe, refs_from
+from .sessions import OpSessionStore, Session, SessionError, describe, refs_from
 from .stats import Call, Recorder, domain_of
 
 LOG = logging.getLogger("frankenweb.core")
@@ -111,6 +113,9 @@ class Core:
     slots: dict[str, chains_mod.Slot] = field(default_factory=dict)
     guard: chains_mod.Guard = field(default_factory=chains_mod.DenyAll)
     thresholds: judge.Thresholds = field(default_factory=judge.Thresholds)
+    # ---- S2.2 site routes (frankenweb.routes) and the browser gate (PR 14) ----
+    routes: dict[str, Any] = field(default_factory=dict)
+    browser_problem: str | None = None  # why browser engines stay off, or None
     cache: cache_mod.Cache | None = None
     sessions: OpSessionStore | None = None
     pacer: Pacer | None = None
@@ -121,6 +126,12 @@ class Core:
     ) -> Core:
         core = cls(paths, generation, tokens, recorder)
         doc = store.resolved(paths, generation)
+        # S2.2: before any engine module is imported, point Playwright and Patchright
+        # at this generation's browsers (as root: through browser-node, as fw). A
+        # problem keeps every browser engine unloaded.
+        core.browser_problem = browsers.prepare_environ(doc)
+        if core.browser_problem:
+            LOG.warning("browser engines off: %s", core.browser_problem)
         # The cost class is not in resolved.json yet: read it from the config. An
         # engine the config does not know counts as paid, so only the guard runs it.
         cfg = config.load(paths)
@@ -135,6 +146,9 @@ class Core:
             version = e["resolved"].split("==")[-1]
             engine = engine_cls(EngineContext(eid, version, e))
             roles = roles_of(engine)
+            if "browser" in roles and core.browser_problem:
+                core.health[eid] = {"ok": False, "detail": core.browser_problem, "at": time.time()}
+                continue
             if "main_content" in roles:
                 mains[eid] = engine
             if "converter" in roles:
@@ -178,6 +192,7 @@ class Core:
         )
         core.sessions = OpSessionStore(refs, tokens, watch=logs.REDACTOR)
         core.pacer = Pacer.from_chains(core.chains)
+        core.routes = routes_mod.load()
         return core
 
     def engines(self) -> list[Any]:
@@ -220,7 +235,9 @@ class Core:
                 self.sessions.sweep()
             await asyncio.sleep(every_s)
 
-    def runner(self, mask: logs.CookieMask | None = None) -> chains_mod.Runner:
+    def runner(
+        self, resolved: Session | SessionError | None = None, mask: logs.CookieMask | None = None
+    ) -> chains_mod.Runner:
         slots = dict(self.slots)
         for f in self.fetchers:
             # Core.load registers every fetcher with its configured cost; one that
@@ -235,6 +252,9 @@ class Core:
             self.health,
             self.thresholds,
             converter=self.converter,
+            routes=self.routes,
+            sessions=self.sessions,
+            resolved=resolved,
             pacer=self.pacer,
             mask=mask,
         )
@@ -269,6 +289,7 @@ class Core:
         if self.sessions is not None:
             self.sessions.sweep()  # a cleared token: nothing read under it stays
         session = None
+        read_error = None
         cookies = None
         if wanted:
             if self.sessions is None or not self.sessions.configured(wanted):
@@ -279,6 +300,7 @@ class Core:
                         wanted, fresh=opts.fresh and opts.cursor is None
                     )
                 except SessionError as exc:
+                    read_error = exc
                     notes.append("session locked" if exc.locked else str(exc))
                 if session is not None:
                     if session.state != "logged_in":
@@ -302,23 +324,32 @@ class Core:
                 raise cache_mod.EntryGone
             variant = next(v for v, k in keys.items() if k == key)
             hit = await asyncio.to_thread(self.cache.entry, ref, opts.cursor.cached_at)
-            result = await asyncio.to_thread(self._from_cache, hit, notes, started, variant)
+            result = await asyncio.to_thread(self._from_cache, hit, notes, started, variant, url)
             if not eligible():
                 raise cache_mod.EntryGone
             return result
-        if self.cache is not None and not opts.fresh:
+        if self.cache is not None and not opts.fresh and eligible():
             for variant, key in keys.items():
                 hit = await asyncio.to_thread(self.cache.get, key)
                 if hit is None:
                     continue
                 try:
-                    result = await asyncio.to_thread(self._from_cache, hit, notes, started, variant)
+                    result = await asyncio.to_thread(
+                        self._from_cache, hit, notes, started, variant, url
+                    )
                 except cache_mod.EntryGone:
                     continue
                 if eligible():
                     return result
         with logs.REDACTOR.protect(cookies or []) as clean:
-            res = await self.runner(clean if cookies else None).run(
+            # Canonicalizing a product URL must never grant a route a session
+            # that was out of scope for the requested URL and its redactor.
+            resolved = session or read_error
+            if wanted and resolved is None:
+                resolved = SessionError("session unavailable for this request")
+            elif session and session.state == "logged_in" and not cookies:
+                resolved = SessionError("session outside the requested site")
+            res = await self.runner(resolved, clean if cookies else None).run(
                 url, timeout_s, attempts, opts, cookies
             )
             # Sanitize engine-controlled fields before both serialization paths.
@@ -367,7 +398,7 @@ class Core:
         return env, res
 
     def _from_cache(
-        self, hit: cache_mod.Hit, notes: list[str], started: float, variant: str
+        self, hit: cache_mod.Hit, notes: list[str], started: float, variant: str, requested_url: str
     ) -> tuple[Envelope, chains_mod.ChainResult]:
         try:
             env = restore_cursor(hit.envelope)
@@ -375,6 +406,17 @@ class Core:
             raise cache_mod.EntryGone from None
         if env.status not in cache_mod.CACHED_STATUSES:
             raise cache_mod.EntryGone
+        # A persistent entry may predate a route-only rule. Apply today's rule
+        # to both ends of a redirect before serving either a hit or a cursor.
+        step = env.engine.step if env.engine else ""
+        if self.chains:
+            for url in (requested_url, env.final_url):
+                try:
+                    site = self.chains.site_for(url)
+                except ValueError:
+                    raise cache_mod.EntryGone from None
+                if site and site.chain == () and (not site.route or step != f"route:{site.route}"):
+                    raise cache_mod.EntryGone
         env.from_cache = True
         env.cached_at, env.expires_at = hit.cached_at, hit.expires_at
         env.cost = Cost(wall_s=round(time.monotonic() - started, 3))
@@ -418,6 +460,11 @@ def make_app(core: Core, admin: bool):
             return await _fetch(req, call)
         finally:
             if core.recorder:
+                for attempt in call.engines_tried:
+                    step = attempt["step"]
+                    if step.startswith("route:") and attempt["outcome"] != "skipped":
+                        call.route = step.removeprefix("route:")
+                        break
                 core.recorder.record(call)
             logs.fetch_line(
                 LOG,
