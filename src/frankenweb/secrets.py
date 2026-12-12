@@ -59,6 +59,18 @@ def _read_exact(fd: int, n: int) -> bytes | None:
     return bytes(buf)
 
 
+def redact(text: str, token: str, piece: int = 8) -> str:
+    """Drop the token, and any run of `piece` or more of its characters, from a message."""
+    if not token:
+        return text
+    text = text.replace(token, "<token>")
+    for i in range(len(token) - piece + 1):
+        window = token[i : i + piece]
+        if window in text:
+            text = text.replace(window, "<token>")
+    return text
+
+
 def clean_token(raw: bytes) -> bytes:
     token = raw.strip().strip(b"\xef\xbb\xbf").strip()
     if not token or len(token) > MAX_TOKEN or any(c < 0x21 or c > 0x7E for c in token):
@@ -66,16 +78,25 @@ def clean_token(raw: bytes) -> bytes:
     return token
 
 
+def wipe(buf: bytearray | None) -> None:
+    """Overwrite a token buffer in place (best effort: str copies made for op's
+    environment are not reachable)."""
+    if buf is not None:
+        buf[:] = bytes(len(buf))
+
+
 class TokenHolder:
     """The core child's copy of the token, fed from the launcher's pipe."""
 
     def __init__(self) -> None:
-        self._token: bytes | None = None
+        self._token: bytearray | None = None
         self._lock = threading.Lock()
 
-    def set(self, token: bytes | None) -> None:
+    def set(self, token: bytes | bytearray | None) -> None:
+        new = bytearray(token) if token else None
         with self._lock:
-            self._token = token or None
+            old, self._token = self._token, new
+        wipe(old)
 
     @property
     def loaded(self) -> bool:
@@ -105,7 +126,7 @@ class TokenHolder:
             raise SessionLocked("session locked: no service account token loaded")
         env = {k: os.environ[k] for k in allow if k in os.environ}
         env.setdefault("HOME", "/tmp")  # noqa: S108 - op wants a home for its config dir
-        env[TOKEN_ENV] = token.decode()
+        env[TOKEN_ENV] = bytes(token).decode()
         # No cache: with caching on, op starts a background daemon that inherits this
         # environment, token included, and outlives the call and the lock.
         env["OP_CACHE"] = "false"
@@ -115,24 +136,34 @@ class TokenHolder:
         env = self.op_env()  # locked comes first: no token, no op call
         if not shutil.which("op"):
             raise OpError("the 1Password CLI (op) is not installed here")
+        # opreap kills the daemon op leaves behind, which holds the token. It runs in
+        # its own session, so a signal to our process group cannot cut it short; it
+        # reaps on SIGTERM and when we die (PDEATHSIG).
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "-m", "frankenweb.opreap", str(os.getpid()), str(OP_TIMEOUT_S)]
+            + ["op", "--cache=false", *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            start_new_session=True,
+        )
         try:
-            # opreap kills the daemon op leaves behind, which holds the token.
-            done = subprocess.run(
-                [sys.executable, "-I", "-m", "frankenweb.opreap", str(OP_TIMEOUT_S)]
-                + ["op", "--cache=false", *args],
-                capture_output=True,
-                timeout=OP_TIMEOUT_S + 10,
-                stdin=subprocess.DEVNULL,
-                env=env,
-            )
+            out, err = proc.communicate(timeout=OP_TIMEOUT_S + 10)
         except subprocess.TimeoutExpired:
+            proc.terminate()  # SIGTERM: opreap reaps before it exits; SIGKILL would not
+            try:
+                proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
             raise OpError(f"op {args[0]} timed out") from None
-        if done.returncode == 124:
+        if proc.returncode == 124:
             raise OpError(f"op {args[0]} timed out")
-        if done.returncode:
-            first = (done.stderr.decode(errors="replace").strip().splitlines() or [""])[0]
-            raise OpError(f"op {args[0]} failed: {first[:200]}")
-        return done.stdout
+        if proc.returncode:
+            first = (err.decode(errors="replace").strip().splitlines() or [""])[0]
+            raise OpError(f"op {args[0]} failed: {redact(first, env[TOKEN_ENV])[:200]}")
+        return out
 
     def whoami(self) -> dict:
         """Non-secret: which account and user type the token signs in as."""

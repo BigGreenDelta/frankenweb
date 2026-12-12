@@ -111,3 +111,82 @@ def test_locked_wins_over_missing_op(monkeypatch):
     h.set(b"ops_x")
     with pytest.raises(secrets.OpError, match="not installed"):
         h.whoami()
+
+
+CORE_SCRIPT = """
+import os, sys
+from frankenweb import secrets
+h = secrets.TokenHolder()
+h.set(sys.argv[1].encode())
+print("ready", flush=True)
+try:
+    h.run_op(["whoami"])
+except secrets.OpError:
+    pass
+"""
+
+
+def _holders(canary: str) -> list[int]:
+    found = []
+    for env in Path("/proc").glob("[0-9]*/environ"):
+        try:
+            if canary.encode() in env.read_bytes():
+                found.append(int(env.parent.name))
+        except OSError:
+            pass
+    return found
+
+
+@pytest.mark.parametrize("how", ["group-term", "core-kill", "normal"])
+def test_no_token_holder_survives_a_signalled_core(tmp_path, how):
+    """The core's process group is signalled mid-call (generation flip, restart,
+    health kill, OOM): op's setsid daemon must not keep the token."""
+    import signal
+    import subprocess
+    import time
+
+    fake = tmp_path / "op"
+    fake.write_text(
+        f"#!{sys.executable}\n"
+        "import os, time\n"
+        "if os.fork() == 0:\n"
+        "    os.setsid()\n"
+        "    time.sleep(120)\n"
+        "    os._exit(0)\n"
+        "time.sleep(3)\n"
+        "print('ok')\n"
+    )
+    fake.chmod(0o755)
+    canary = f"ops_{stdlib_secrets.token_hex(16)}"
+    core = subprocess.Popen(
+        [sys.executable, "-c", CORE_SCRIPT, canary],
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        stdout=subprocess.PIPE,
+        start_new_session=True,  # like supervisor.spawn
+    )
+    assert core.stdout is not None
+    core.stdout.readline()
+    deadline = time.monotonic() + 10
+    while len(_holders(canary)) < 3 and time.monotonic() < deadline:  # core, opreap, op
+        time.sleep(0.1)
+    time.sleep(0.5)  # the daemon has forked by now
+    if how == "group-term":  # supervisor.kill_group
+        os.killpg(core.pid, signal.SIGTERM)
+        try:
+            core.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(core.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    elif how == "core-kill":
+        core.kill()
+    core.wait(30)
+    deadline = time.monotonic() + 5
+    while _holders(canary) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    left = _holders(canary)
+    for pid in left:
+        os.kill(pid, signal.SIGKILL)
+    assert left == []
