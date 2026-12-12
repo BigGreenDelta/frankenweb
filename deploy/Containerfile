@@ -71,11 +71,14 @@ RUN apt-get update \
 # no_new_privs: Playwright and Patchright start their driver through browser-node
 # (PLAYWRIGHT_NODEJS_PATH, set by frankenweb.kinds.browsers). fwop's home holds
 # op's config and temporary dirs, private to fwop; op refuses a user that shares
-# fw's uid, group or home.
+# fw's or fwworker's uid, group or home. Workers and the browsers they start
+# use fwworker with a fresh private HOME for each start.
 RUN groupadd --system --gid 10001 fw \
  && useradd --system --uid 10001 --gid fw --home-dir /home/fw --create-home --shell /usr/sbin/nologin fw \
  && groupadd --system --gid 10002 fwop \
  && useradd --system --uid 10002 --gid fwop --home-dir /home/fwop --create-home --shell /usr/sbin/nologin fwop \
+ && groupadd --system --gid 10003 fwworker \
+ && useradd --system --uid 10003 --gid fwworker --home-dir /home/fwworker --no-create-home --shell /usr/sbin/nologin fwworker \
  && install -d -o fwop -g fwop -m 0700 /home/fwop/tmp \
  && chmod 0700 /home/fwop /home/fw
 COPY --chmod=0755 deploy/browser-node /usr/local/libexec/frankenweb/browser-node

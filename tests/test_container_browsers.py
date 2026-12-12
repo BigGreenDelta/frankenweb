@@ -14,6 +14,8 @@ from test_container import IMAGE, MOUNTS, Stack, rt_run
 pytestmark = pytest.mark.container
 
 FW_UID = "10001"
+ADMIN = "/run/frankenweb-admin/admin.sock"
+SETTINGS_UID = "61561"
 
 # Runs in the generation's core venv as root, like the core: launch, then list the
 # processes of the browser and its driver with their credentials.
@@ -87,7 +89,16 @@ print(json.dumps(out))
 def stack():
     s = Stack(caps=())
     try:
-        s.up()
+        # Exercise the separately reachable settings socket as in compose.
+        s.up(
+            "fw-launcher",
+            "--port",
+            "9555",
+            "--admin-socket",
+            ADMIN,
+            "--admin-peer-uid",
+            SETTINGS_UID,
+        )
         yield s
     finally:
         s.down()
@@ -198,7 +209,41 @@ def test_a_killed_core_leaves_no_browser_processes(stack):
         rt_run("rm", "-f", tag, check=False)
 
 
-def test_dropped_worker_home_and_chromium_fetch(stack):
+@pytest.mark.parametrize(("user", "reason"), [("fw", "expected fwworker"), ("fwop", "op user")])
+def test_worker_host_refuses_the_wrong_identity_before_import(stack, user, reason):
+    done = stack.exec(
+        "setpriv",
+        f"--reuid={user}",
+        f"--regid={user}",
+        "--clear-groups",
+        "--inh-caps=-all",
+        "--bounding-set=-all",
+        "--no-new-privs",
+        "--",
+        "/opt/fw/bin/python",
+        "-I",
+        "-B",
+        "-m",
+        "frankenweb.workers.host",
+        "never_import",
+        check=False,
+    )
+    assert done.returncode == 126
+    assert b"worker never_import: refusing to run engine code" in done.stderr
+    assert reason.encode() in done.stderr
+
+
+def test_dropped_worker_isolation_restart_and_chromium_fetch(stack):
+    # A missing listener must not count as a refusal.
+    stack.exec(
+        "/opt/fw/bin/python",
+        "-I",
+        "-c",
+        "import sys; from pathlib import Path; from frankenweb.control import core_request; "
+        "assert core_request(Path(sys.argv[1]), 'GET', '/v0/health') == (200, {'ok': True})",
+        ADMIN,
+        opts=("--user", f"{SETTINGS_UID}:{SETTINGS_UID}"),
+    )
     py = _resolved(stack)["groups"]["core"]["venv"] + "/bin/python"
     probe = Path(__file__).with_name("worker_container.py").read_bytes()
     done = stack.exec(py, "-I", "-B", "-", stdin=probe)

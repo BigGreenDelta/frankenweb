@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -137,7 +138,9 @@ def test_main_puts_the_admin_api_on_a_unix_socket(monkeypatch, tmp_path):
     assert seen["admin_peer_uid"] is None
     launcher_mod.main(["--admin-socket", "/x/admin.sock", "--admin-peer-uid", "61561"])
     assert seen["admin"] == Path("/x/admin.sock") and seen["admin_peer_uid"] == 61561
-    for uid in ("0", str(os.getuid())):  # the core runs as us: it must never pass
+    users = {"fwworker": SimpleNamespace(pw_uid=10003)}
+    monkeypatch.setattr(launcher_mod, "account", users.get)
+    for uid in ("0", str(os.getuid()), "10003"):
         with pytest.raises(SystemExit):
             launcher_mod.main(["--admin-peer-uid", uid])
     assert api_mod.SOCKET_NAME == srv.ADMIN_SOCKET

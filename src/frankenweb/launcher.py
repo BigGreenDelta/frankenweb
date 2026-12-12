@@ -22,7 +22,7 @@ from . import control, hardening, opreap, store
 from .admin.api import SOCKET_NAME as ADMIN_SOCKET
 from .admin.api import AdminAPI
 from .paths import Paths, resolve
-from .secrets import MAX_TOKEN, clean_token, frame, wipe
+from .secrets import MAX_TOKEN, WORKER_USER, account, clean_token, frame, wipe
 from .supervisor import DEFAULT_ENV_ALLOW, Managed, least_env
 
 LOG = logging.getLogger("frankenweb.launcher")
@@ -365,9 +365,12 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.INFO, format="%(asctime)s %(name)s %(message)s", stream=sys.stderr
     )
     paths = resolve()
-    if args.admin_peer_uid is not None and args.admin_peer_uid in {0, os.getuid()}:
-        # The core and its engines run as our uid: they must never pass the check.
-        ap.error("--admin-peer-uid must be the settings site's own uid, not ours or root's")
+    if args.admin_peer_uid is not None:
+        worker = account(WORKER_USER)
+        if args.admin_peer_uid in {0, os.getuid()} or (
+            worker and args.admin_peer_uid == worker.pw_uid
+        ):
+            ap.error("--admin-peer-uid must be separate from root, the core and the worker")
     Launcher(
         paths,
         args.host,

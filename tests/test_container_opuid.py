@@ -133,7 +133,7 @@ def test_the_core_has_no_ptrace_capability(stack):
         assert not int(caps, 16) & (1 << 19), (pid, caps)  # CAP_SYS_PTRACE
 
 
-def test_core_and_browser_uids_cannot_read_ops_environment_during_a_call(stack):
+def test_core_browser_and_worker_uids_cannot_read_ops_environment_during_a_call(stack):
     canary = f"ops_CANARY{secrets.token_hex(16)}"
     res = _probe(stack, canary, hold=20)
     assert res["self_uid"] == 0  # the core's uid
@@ -171,21 +171,35 @@ def test_core_and_browser_uids_cannot_read_ops_environment_during_a_call(stack):
     engine = (
         "import os, sys\n"
         "from frankenweb import secrets\n"
-        "print(secrets.privilege_problem())\n"
+        "print(os.geteuid(), secrets.privilege_problem())\n"
         "try:\n"
         "    os.setuid(int(sys.argv[2])); r = 'setuid'\n"
         "except OSError as exc:\n"
         "    r = type(exc).__name__\n"
         "try:\n"
-        "    e = open(f'/proc/{sys.argv[1]}/environ', 'rb').read()\n"
-        "    r += ' read ' + str(sys.argv[3].encode() in e)\n"
+        "    open(f'/proc/{sys.argv[1]}/environ', 'rb').read()\n"
+        "    r += ' read'\n"
         "except OSError as exc:\n"
         "    r += ' ' + type(exc).__name__\n"
         "print(r)"
     )
-    argv = ["/opt/fw/bin/python", "-I", "-c", engine, str(child), str(FWOP_UID), canary]
+    argv = ["/opt/fw/bin/python", "-I", "-c", engine, str(child), FWOP_UID]
     dropped = stack.exec(*secrets_mod.engine_drop_argv(), *argv).stdout.decode().splitlines()
-    assert dropped == ["None", "PermissionError PermissionError"], dropped
+    assert dropped == ["10001 None", "PermissionError PermissionError"], dropped
+    # Resolve the worker account inside the image, using the actual supervisor prefix.
+    worker = (
+        stack.exec(
+            "/opt/fw/bin/python",
+            "-I",
+            "-c",
+            "import os, sys; from frankenweb.workers.client import drop_argv; "
+            "prefix, _ = drop_argv(); os.execvp(prefix[0], prefix + sys.argv[1:])",
+            *argv,
+        )
+        .stdout.decode()
+        .splitlines()
+    )
+    assert worker == ["10003 None", "PermissionError PermissionError"], worker
     privileged = "from frankenweb import secrets; print(secrets.privilege_problem())"
     as_root = stack.exec("/opt/fw/bin/python", "-I", "-c", privileged).stdout.decode()
     assert as_root.strip() == "runs as root", as_root
