@@ -149,7 +149,10 @@ def test_token_leaves_no_trace(stack):
     ).stdout
     assert canary.encode() not in procs, "a process holds the token in its environment or argv"
     stack.exec("fw", "secrets", "lock")
-    assert json.loads(stack.exec("fw", "secrets", "status").stdout)["sessions"] == "locked"
+    assert (
+        json.loads(stack.exec("fw", "secrets", "status", check=False).stdout)["sessions"]
+        == "locked"
+    )
 
     leaks = []
     if canary in stack.logs():
