@@ -1,8 +1,11 @@
 import os
+import secrets as stdlib_secrets
+import sys
+from pathlib import Path
 
 import pytest
 
-from frankenweb import secrets
+from frankenweb import opreap, secrets
 
 
 def test_frames_over_a_pipe():
@@ -38,17 +41,49 @@ def test_holder_puts_token_only_into_op_env(monkeypatch):
     assert not h.loaded
 
 
-def test_op_runs_without_cache_daemon(tmp_path, monkeypatch):
-    """With caching on, op forks a daemon that keeps the token after the call."""
+def test_op_daemon_does_not_outlive_the_call(tmp_path, monkeypatch):
+    """op forks a daemon that inherits the token: run_op must not leave it running."""
     seen = tmp_path / "seen"
     fake = tmp_path / "op"
-    fake.write_text(f'#!/bin/sh\necho "$OP_CACHE $*" > {seen}\necho ok\n')
+    fake.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys, time\n"
+        "if os.fork() == 0:\n"
+        "    os.setsid()\n"
+        "    time.sleep(60)\n"
+        "    os._exit(0)\n"
+        f"open({str(seen)!r}, 'w').write(' '.join([os.environ['OP_CACHE'], *sys.argv[1:]]))\n"
+        "print('ok')\n"
+    )
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
+    before = set(opreap.children(os.getpid()))
+    canary = f"ops_{stdlib_secrets.token_hex(16)}"  # unique: other workers run op fakes too
     h = secrets.TokenHolder()
-    h.set(b"ops_canary")
+    h.set(canary.encode())
     assert h.run_op(["whoami"]) == b"ok\n"
     assert seen.read_text().split() == ["false", "--cache=false", "whoami"]
+    with_token = []
+    for env in Path("/proc").glob("[0-9]*/environ"):
+        try:
+            if canary.encode() in env.read_bytes():
+                with_token.append(env.parent.name)
+        except OSError:
+            pass
+    assert with_token == []
+    assert set(opreap.children(os.getpid())) == before
+
+
+def test_op_timeout_is_reported(tmp_path, monkeypatch):
+    fake = tmp_path / "op"
+    fake.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(secrets, "OP_TIMEOUT_S", 1)
+    h = secrets.TokenHolder()
+    h.set(b"ops_canary")
+    with pytest.raises(secrets.OpError, match="timed out"):
+        h.run_op(["whoami"])
 
 
 def test_holder_follows_pipe():

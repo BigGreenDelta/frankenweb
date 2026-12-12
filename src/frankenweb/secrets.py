@@ -15,6 +15,7 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import threading
 
 TOKEN_ENV = "OP_SERVICE_ACCOUNT_TOKEN"  # noqa: S105 - the variable name, not a secret
@@ -114,15 +115,19 @@ class TokenHolder:
         if not shutil.which("op"):
             raise OpError("the 1Password CLI (op) is not installed here")
         try:
-            done = subprocess.run(
-                ["op", "--cache=false", *args],
+            # opreap kills the daemon op leaves behind, which holds the token.
+            done = subprocess.run(  # noqa: S603 - fixed argv, args are op subcommands
+                [sys.executable, "-I", "-m", "frankenweb.opreap", str(OP_TIMEOUT_S)]
+                + ["op", "--cache=false", *args],
                 capture_output=True,
-                timeout=OP_TIMEOUT_S,
+                timeout=OP_TIMEOUT_S + 10,
                 stdin=subprocess.DEVNULL,
                 env=env,
             )
         except subprocess.TimeoutExpired:
             raise OpError(f"op {args[0]} timed out") from None
+        if done.returncode == 124:
+            raise OpError(f"op {args[0]} timed out")
         if done.returncode:
             first = (done.stderr.decode(errors="replace").strip().splitlines() or [""])[0]
             raise OpError(f"op {args[0]} failed: {first[:200]}")
