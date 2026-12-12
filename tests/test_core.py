@@ -306,9 +306,18 @@ TRAFILATURA_TOML = """
 kind = "pypi"
 group = "core"
 package = "trafilatura"
-version = "==2.3.1"
+version = "==2.4.0"
 entry = "frankenweb.engines.trafilatura:MainContent"
 licence = "Apache-2.0"
+cost = "free"
+
+[engines.html-to-markdown]
+kind = "pypi"
+group = "core"
+package = "html-to-markdown"
+version = "==4.0.3"
+entry = "frankenweb.engines.html_to_markdown:Converter"
+licence = "MIT"
 cost = "free"
 """
 
@@ -335,7 +344,9 @@ min_chars = 0
 def _loadable(paths, make_gen):
     engines_toml = paths.defaults / "engines.toml"
     engines_toml.write_text(engines_toml.read_text() + TRAFILATURA_TOML)
-    (paths.defaults / "chains.toml").write_text(CHAINS_TOML)
+    (paths.defaults / "chains.toml").write_text(
+        CHAINS_TOML.replace("[chain.default]", 'converter = "html-to-markdown"\n[chain.default]')
+    )
     entry = {"run_mode": "inproc", "kind": "pypi", "group": "core"}
     make_gen(
         "g1",
@@ -350,8 +361,13 @@ def _loadable(paths, make_gen):
                 },
                 "trafilatura": {
                     **entry,
-                    "resolved": "trafilatura==2.3.1",
+                    "resolved": "trafilatura==2.4.0",
                     "entry": "frankenweb.engines.trafilatura:MainContent",
+                },
+                "html-to-markdown": {
+                    **entry,
+                    "resolved": "html-to-markdown==4.0.3",
+                    "entry": "frankenweb.engines.html_to_markdown:Converter",
                 },
             },
         },
@@ -368,7 +384,10 @@ def test_load_wires_roles_chains_and_costs(paths, make_gen, monkeypatch):
     assert [f.id for f in c.fetchers] == ["http"] and c.main_content.id == "trafilatura"
     assert c.chains is not None and c.chains.chains["default"].steps == ("http", "browser", "paid")
     assert isinstance(c.guard, chains.DenyAll)
-    assert len(c.engines()) == 2
+    # S2.4: the converter is loaded by its role, is no chain slot, and reaches the runner.
+    assert c.converter.id == "html-to-markdown" and "html-to-markdown" not in c.slots
+    assert c.runner().converter is c.converter and c.runner().main is c.main_content
+    assert len(c.engines()) == 3
     # chains.local.toml merges in; a typo there stops the core at boot.
     (paths.local / "chains.local.toml").write_text("[chain.default]\nmin_chars = 50\n")
     merged = core.Core.load(paths, "g1", TokenHolder(), None).chains
@@ -433,7 +452,7 @@ def _paid_setup(
         'schema = 1\n[defaults]\nupdate = "patch"\n'
         + eng("cloud", http_e, "scrapling[fetchers]", "0.5.1", "BSD-3-Clause", "paid")
         + eng("scrapling-http", http_e, "scrapling[fetchers]", "0.5.1", "BSD-3-Clause", "free")
-        + eng("trafilatura", main_e, "trafilatura", "2.3.1", "Apache-2.0", "free")
+        + eng("trafilatura", main_e, "trafilatura", "2.4.0", "Apache-2.0", "free")
         + repo_extra
     )
     (paths.defaults / "chains.toml").write_text(
@@ -458,7 +477,7 @@ def _paid_setup(
                 "cloud": entry,
                 "scrapling-http": entry,
                 "brw": entry,
-                "trafilatura": {**entry, "resolved": "trafilatura==2.3.1", "entry": main_e},
+                "trafilatura": {**entry, "resolved": "trafilatura==2.4.0", "entry": main_e},
             },
         },
     )
