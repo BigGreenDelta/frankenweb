@@ -12,14 +12,30 @@ of any process but op.
 The launcher, the core and opreap are non-dumpable with RLIMIT_CORE 0 (see
 hardening), so a process of the same uid cannot read their memory. op is the
 one process with the token in its environment. In the container the core runs
-as root without CAP_SYS_PTRACE and opreap runs op as its own user (fwop): a
-process of the core's uid cannot read another uid's /proc/<pid>/environ, and the
+as root without CAP_SYS_PTRACE and opreap runs op as its own user (fwop): the
 browsers the core's engines launch run as fw with no capabilities
-(frankenweb.kinds.browsers), so they cannot either. `op_separation()` says
-whether that holds; browsers refuse to launch where it does not (a plain `uv
-run` on a desktop, where op runs under the caller's uid). Swap is the one way
-left to disk: the stack assumes a host without swap for the container, or
-encrypted swap.
+(frankenweb.kinds.browsers), and fw cannot read another uid's
+/proc/<pid>/environ. `op_separation()` says whether that holds; browsers refuse
+to launch where it does not (a plain `uv run` on a desktop, where op runs under
+the caller's uid, or an op user that shares the browser user's uid, group or
+home). Swap is the one way left to disk: the stack assumes a host without swap
+for the container, or encrypted swap.
+
+What the uid split does not cover: a root process keeps CAP_SETUID, so it can
+become fwop and read op's environment (and op is dumpable to fwop after exec).
+The guarantee is therefore "no other uid, and no root process but the launcher,
+the core and opreap". At this head nothing else runs as root: in-process engines
+run inside the core (which holds the token anyway), and the core starts no
+engine as a process of its own.
+
+Merge condition for S2 (worker, server and service engines): no process that
+runs engine code may run as root. Every engine process runs as an unprivileged
+uid (fw, or one of its own) with no capabilities, no supplementary groups and
+no_new_privs, started through `engine_drop_argv()` the way deploy/browser-node
+starts the browsers, and refuses to run otherwise: `assert_unprivileged()` is
+the first thing an engine process calls. The core itself joins this rule once op
+calls move to a process that keeps CAP_SETUID for that one job (the launcher):
+until then the core runs as root and loads only in-process engines.
 
 Pipe frames: 4-byte big-endian length, then the token. Length 0 clears it.
 """
@@ -96,6 +112,9 @@ def clean_token(raw: bytes) -> bytes:
 UNSAFE_SAME_UID_OP = "FW_UNSAFE_SAME_UID_OP"
 OP_USER_ENV = "FW_OP_USER"  # also read by opreap
 DEFAULT_OP_USER = "fwop"
+BROWSER_USER = "fw"  # deploy/browser-node drops the drivers and browsers to this user
+CAP_SETUID = 7
+CAP_SETGID = 6
 
 
 def op_binary() -> Path | None:
@@ -118,9 +137,73 @@ def op_separation() -> str | None:
         user = pwd.getpwnam(name)
     except KeyError:
         return f"there is no user {name!r} to run op as"
+    return op_user_problem(user)
+
+
+def op_user_problem(user: pwd.struct_passwd) -> str | None:
+    """Why op must not run as this user, or None. Not root, not our own uid, and
+    nothing shared with the browser user: a browser of the same uid could read op's
+    environment, one of the same group or home could read op's config."""
+    name = user.pw_name
     if user.pw_uid == 0 or user.pw_gid == 0:
         return f"user {name!r} is root"
+    if user.pw_uid in (os.getuid(), os.geteuid()):
+        return f"user {name!r} is our own uid"
+    try:
+        browser = pwd.getpwnam(BROWSER_USER)
+    except KeyError:
+        return None  # no browser user: browser-node cannot start a browser at all
+    same_home = os.path.realpath(user.pw_dir) == os.path.realpath(browser.pw_dir)
+    if user.pw_uid == browser.pw_uid or user.pw_gid == browser.pw_gid or same_home:
+        return f"user {name!r} shares its uid, group or home with the browser user {BROWSER_USER!r}"
     return None
+
+
+def engine_drop_argv(user: str = BROWSER_USER) -> list[str]:
+    """The prefix that starts an engine process unprivileged, as browser-node does:
+    another uid and gid, no supplementary groups, no capabilities (inheritable and
+    bounding), and no_new_privs, so it cannot regain root or switch to the op user."""
+    return [
+        "setpriv",
+        f"--reuid={user}",
+        f"--regid={user}",
+        "--clear-groups",
+        "--inh-caps=-all",
+        "--bounding-set=-all",
+        "--no-new-privs",
+        "--",
+    ]
+
+
+def privilege_problem(status: str | None = None, euid: int | None = None) -> str | None:
+    """Why this process is privileged, or None. Reads /proc/self/status."""
+    euid = os.geteuid() if euid is None else euid
+    if euid == 0:
+        return "runs as root"
+    if status is None:
+        status = Path("/proc/self/status").read_text()
+    fields = dict(line.split(":", 1) for line in status.splitlines() if ":" in line)
+    for key in ("CapEff", "CapPrm", "CapBnd"):
+        caps = int(fields.get(key, "0").strip() or "0", 16)
+        held = [
+            n
+            for n, bit in (("CAP_SETUID", CAP_SETUID), ("CAP_SETGID", CAP_SETGID))
+            if caps >> bit & 1
+        ]
+        if held:
+            return f"holds {', '.join(held)} ({key})"
+    if fields.get("NoNewPrivs", "0").strip() != "1":
+        return "may gain privileges (no_new_privs is off)"
+    return None
+
+
+def assert_unprivileged(what: str) -> None:
+    """The first call of every engine process (S2 merge condition): exit when it
+    could become the op user and read the token."""
+    problem = privilege_problem()
+    if problem is not None:
+        print(f"{what}: refusing to run engine code: this process {problem}", file=sys.stderr)
+        raise SystemExit(126)
 
 
 def browser_gate(environ: dict[str, str] | None = None) -> str | None:

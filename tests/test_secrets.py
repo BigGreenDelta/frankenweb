@@ -148,7 +148,11 @@ def test_opreap_switches_op_to_its_user_as_root(monkeypatch):
     monkeypatch.setattr(opreap.os, "geteuid", lambda: 1000)
     assert opreap.op_user() is None  # not root: no switch possible
     monkeypatch.setattr(opreap.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(opreap.pwd, "getpwnam", lambda name: _user(name, 10002))
+    monkeypatch.setattr(
+        opreap.pwd,
+        "getpwnam",
+        lambda name: _user(name, 10001 if name == "fw" else 10002, f"/home/{name}"),
+    )
     user = opreap.op_user()
     assert user is not None and user.pw_uid == 10002
     env, switch = opreap.child_setup(user, {"HOME": "/root", "PATH": "/bin"}, bytearray(b"ops_x"))
@@ -403,7 +407,8 @@ import os, pwd, subprocess, sys
 from frankenweb import opreap
 opreap.os.geteuid = lambda: 0
 opreap.pwd.getpwnam = lambda name: pwd.struct_passwd(
-    (name, "x", 10002, 10003, "", "/home/fwop", "/usr/sbin/nologin"))
+    (name, "x", 10002, 10003, "", "/home/fwop", "/usr/sbin/nologin") if name != "fw"
+    else (name, "x", 10001, 10001, "", "/home/fw", "/usr/sbin/nologin"))
 real = subprocess.Popen
 def popen(cmd, **kw):
     print("switch", kw.pop("user", None), kw.pop("group", None), kw.pop("extra_groups", None),
@@ -428,3 +433,103 @@ def test_opreap_as_root_starts_op_with_the_op_users_ids(tmp_path):
     out, err = proc.communicate(secrets.frame(b"ops_x"), timeout=30)
     assert proc.returncode == 0, err
     assert out.split() == [b"switch", b"10002", b"10003", b"[]", b"/home/fwop"]
+
+
+def _users_as_root(monkeypatch, table: dict[str, tuple[int, int, str]]):
+    """Root with op installed; table: name -> (uid, gid, home)."""
+    import pwd
+
+    monkeypatch.setattr(secrets.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(secrets.os, "getuid", lambda: 0)
+    monkeypatch.setattr(secrets.shutil, "which", lambda _name: "/usr/local/bin/op")
+
+    def getpwnam(name):
+        uid, gid, home = table[name]  # KeyError when missing, as pwd does
+        return pwd.struct_passwd((name, "x", uid, gid, "", home, "/usr/sbin/nologin"))
+
+    monkeypatch.setattr(secrets.pwd, "getpwnam", getpwnam)
+
+
+@pytest.mark.parametrize(
+    ("op_user", "why"),
+    [
+        (("fw", 10001, 10001, "/home/fw"), "shares its uid"),  # FW_OP_USER=fw (review F3)
+        (("x", 10001, 10005, "/home/x"), "shares its uid, group or home"),  # fw's uid
+        (("x", 10005, 10001, "/home/x"), "shares its uid, group or home"),  # fw's group
+        (("x", 10005, 10005, "/home/fw"), "shares its uid, group or home"),  # fw's home
+        (("x", 10005, 10005, "/home/fw/"), "shares its uid, group or home"),  # spelled apart
+        (("x", 0, 10005, "/root"), "is root"),
+        (("x", 10005, 0, "/root"), "is root"),
+    ],
+)
+def test_op_never_runs_as_a_user_the_browsers_share(monkeypatch, op_user, why):
+    from frankenweb import opreap
+
+    name, uid, gid, home = op_user
+    _users_as_root(monkeypatch, {"fw": (10001, 10001, "/home/fw"), name: (uid, gid, home)})
+    monkeypatch.setenv(secrets.OP_USER_ENV, name)
+    assert why in (secrets.op_separation() or "")
+    assert "browsers stay off" in (secrets.browser_gate({}) or "")
+    monkeypatch.setattr(opreap.os, "geteuid", lambda: 0)
+    with pytest.raises(KeyError, match=why):
+        opreap.op_user()  # opreap refuses it as well: op never runs
+
+
+def test_op_never_runs_as_our_own_uid(monkeypatch):
+    _users_as_root(monkeypatch, {"fw": (10001, 10001, "/home/fw"), "me": (10007, 10007, "/m")})
+    monkeypatch.setattr(secrets.os, "getuid", lambda: 10007)
+    monkeypatch.setenv(secrets.OP_USER_ENV, "me")
+    assert "our own uid" in (secrets.op_separation() or "")
+
+
+def test_a_separate_op_user_passes(monkeypatch):
+    _users_as_root(
+        monkeypatch, {"fw": (10001, 10001, "/home/fw"), "fwop": (10002, 10002, "/home/fwop")}
+    )
+    monkeypatch.delenv(secrets.OP_USER_ENV, raising=False)
+    assert secrets.op_separation() is None
+    assert secrets.browser_gate({}) is None
+
+
+# --- S2 merge condition: engine processes run unprivileged (review F2) ----------------
+
+STATUS = "Name:\tx\nCapPrm:\t{prm}\nCapEff:\t{eff}\nCapBnd:\t{bnd}\nNoNewPrivs:\t{nnp}\n"
+
+
+@pytest.mark.parametrize(
+    ("euid", "prm", "eff", "bnd", "nnp", "why"),
+    [
+        (0, "0", "0", "0", "1", "runs as root"),
+        (10001, "0", "80", "0", "1", "CAP_SETUID (CapEff)"),
+        (10001, "80", "0", "0", "1", "CAP_SETUID (CapPrm)"),
+        (10001, "0", "0", "40", "1", "CAP_SETGID (CapBnd)"),
+        (10001, "0", "0", "a80425fb", "1", "CAP_SETUID, CAP_SETGID"),  # docker default set
+        (10001, "0", "0", "0", "0", "no_new_privs is off"),
+        (10001, "0", "0", "0", "1", None),
+    ],
+)
+def test_privilege_problem(euid, prm, eff, bnd, nnp, why):
+    status = STATUS.format(prm=prm, eff=eff, bnd=bnd, nnp=nnp)
+    got = secrets.privilege_problem(status, euid=euid)
+    assert (got is None) if why is None else (why in (got or ""))
+
+
+def test_assert_unprivileged_exits(monkeypatch, capsys):
+    monkeypatch.setattr(secrets, "privilege_problem", lambda: "runs as root")
+    with pytest.raises(SystemExit) as exc:
+        secrets.assert_unprivileged("worker x")
+    assert exc.value.code == 126
+    assert "worker x: refusing to run engine code" in capsys.readouterr().err
+    monkeypatch.setattr(secrets, "privilege_problem", lambda: None)
+    secrets.assert_unprivileged("worker x")
+
+
+def test_browser_node_drops_like_engine_drop_argv():
+    """deploy/browser-node and engine_drop_argv() are one recipe, for secrets.BROWSER_USER."""
+    from pathlib import Path
+
+    node = (Path(__file__).parent.parent / "deploy" / "browser-node").read_text()
+    line = " ".join(node[node.index("setpriv") :].replace("\\\n", " ").split())
+    want = " ".join(secrets.engine_drop_argv())
+    assert line.startswith(want), (line, want)
+    assert f"HOME=/home/{secrets.BROWSER_USER} " in node

@@ -20,6 +20,8 @@ import time
 import pytest
 from test_container import Stack, rt_run
 
+from frankenweb import secrets as secrets_mod
+
 pytestmark = pytest.mark.container
 
 FW_UID = "10001"
@@ -133,7 +135,7 @@ def test_the_core_has_no_ptrace_capability(stack):
 
 def test_core_and_browser_uids_cannot_read_ops_environment_during_a_call(stack):
     canary = f"ops_CANARY{secrets.token_hex(16)}"
-    res = _probe(stack, canary, hold=10)
+    res = _probe(stack, canary, hold=20)
     assert res["self_uid"] == 0  # the core's uid
     assert not int(res["self_capeff"], 16) & (1 << 19)  # and its capabilities
     assert res["child"], "the stand-in did not start"
@@ -162,6 +164,29 @@ def test_core_and_browser_uids_cannot_read_ops_environment_during_a_call(stack):
     assert canary.encode() in env
     opreap_env = stack.exec("cat", f"/proc/{res['opreap']}/environ", opts=("--privileged",)).stdout
     assert opreap_env and canary.encode() not in opreap_env
+    # An engine process started the S2 way (engine_drop_argv, as root): not privileged,
+    # cannot become fwop, cannot read op's environment. Control: a root process with
+    # the core's capabilities can do both (why no engine may run as root).
+    engine = (
+        "import os, sys\n"
+        "from frankenweb import secrets\n"
+        "print(secrets.privilege_problem())\n"
+        "try:\n"
+        "    os.setuid(int(sys.argv[2])); r = 'setuid'\n"
+        "except OSError as exc:\n"
+        "    r = type(exc).__name__\n"
+        "try:\n"
+        "    e = open(f'/proc/{sys.argv[1]}/environ', 'rb').read()\n"
+        "    r += ' read ' + str(sys.argv[3].encode() in e)\n"
+        "except OSError as exc:\n"
+        "    r += ' ' + type(exc).__name__\n"
+        "print(r)"
+    )
+    argv = ["/opt/fw/bin/python", "-I", "-c", engine, str(child), str(FWOP_UID), canary]
+    dropped = stack.exec(*secrets_mod.engine_drop_argv(), *argv).stdout.decode().splitlines()
+    assert dropped == ["None", "PermissionError PermissionError"], dropped
+    as_root = stack.exec(*argv).stdout.decode().splitlines()
+    assert as_root == ["runs as root", "setuid read True"], as_root
 
 
 def test_without_the_uid_switch_the_probe_reads_the_token(stack):

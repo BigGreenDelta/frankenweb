@@ -18,12 +18,15 @@ same uid (a browser, in the container) until the interpreter had started.
 
 In the container (root, no CAP_SYS_PTRACE) op runs as its own user, fwop
 (FW_OP_USER): uid, gid and groups all switch before the exec, with HOME and
-TMPDIR in fwop's private home. The core's uid (root without CAP_SYS_PTRACE)
-cannot read another uid's /proc/<pid>/environ, and the browsers run as fw with
-no capabilities (frankenweb.kinds.browsers), so neither reads the token during
-a call. As root, a missing op user is an error: op never runs as root. Not as
-root (a plain `uv run`), op runs under the caller's uid; secrets.op_separation()
-reports that, and browsers stay off there.
+TMPDIR in fwop's private home. The browsers run as fw with no capabilities
+(frankenweb.kinds.browsers) and cannot read another uid's /proc/<pid>/environ,
+so they do not see the token during a call. A root process can: with CAP_SETUID
+it can become fwop. So no process but the launcher, the core and this wrapper
+may run as root (see the S2 merge condition in frankenweb.secrets). As root, an
+op user that is missing, root, our own uid, or shares the browser user's uid,
+group or home is an error: op never runs then. Not as root (a plain `uv run`),
+op runs under the caller's uid; secrets.op_separation() reports that, and
+browsers stay off there.
 
     python -I -m frankenweb.opreap <parent-pid> <timeout-seconds> op <args...>  < frame
 """
@@ -36,7 +39,14 @@ import sys
 from pathlib import Path
 
 from . import hardening
-from .secrets import DEFAULT_OP_USER, OP_USER_ENV, TOKEN_ENV, read_frame, wipe
+from .secrets import (
+    DEFAULT_OP_USER,
+    OP_USER_ENV,
+    TOKEN_ENV,
+    op_user_problem,
+    read_frame,
+    wipe,
+)
 
 PR_SET_CHILD_SUBREAPER = 36
 PR_SET_PDEATHSIG = 1
@@ -49,9 +59,14 @@ def op_user() -> pwd.struct_passwd | None:
         return None
     name = os.environ.get(OP_USER_ENV) or DEFAULT_OP_USER
     user = pwd.getpwnam(name)  # KeyError when missing: the caller refuses to run op
-    if user.pw_uid == 0 or user.pw_gid == 0:
-        raise KeyError(f"{name} is root")
+    problem = op_user_problem(user)
+    if problem is not None:
+        raise KeyError(problem)
     return user
+
+
+def user_name(user: pwd.struct_passwd | None) -> str:
+    return user.pw_name if user is not None else "the caller"
 
 
 def children(pid: int) -> list[int]:
@@ -147,8 +162,13 @@ def main(argv: list[str]) -> int:
         if not stopped:
             env, switch = child_setup(user, dict(os.environ), token)
             wipe(token)
-            proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, **switch)
-            del env
+            try:
+                proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, **switch)
+            except OSError as exc:  # no CAP_SETUID, or no op binary
+                print(f"opreap: cannot start {cmd[0]} as {user_name(user)}: {exc}", file=sys.stderr)
+                return 126
+            finally:
+                del env
             if stopped:  # a signal landed between the check and the assignment
                 proc.kill()
             try:

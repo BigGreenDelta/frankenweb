@@ -60,10 +60,13 @@ RUN apt-get update \
 # Users. The launcher and the core run as root with the container's default
 # capabilities (no CAP_SYS_PTRACE): they hold the token and switch the uid of what
 # they start. op runs as fwop (frankenweb.opreap), so the token in op's environment
-# is out of reach of every other uid during a call. Browsers run as fw with no
-# capabilities and no_new_privs: Playwright and Patchright start their driver
-# through browser-node (PLAYWRIGHT_NODEJS_PATH, set by frankenweb.kinds.browsers).
-# fwop's home holds op's config and temporary dirs, private to fwop.
+# is out of reach of every other non-root uid during a call. A root process can
+# still setuid to fwop, so nothing else may run as root (the S2 merge condition
+# in frankenweb.secrets). Browsers run as fw with no capabilities and
+# no_new_privs: Playwright and Patchright start their driver through browser-node
+# (PLAYWRIGHT_NODEJS_PATH, set by frankenweb.kinds.browsers). fwop's home holds
+# op's config and temporary dirs, private to fwop; op refuses a user that shares
+# fw's uid, group or home.
 RUN groupadd --system --gid 10001 fw \
  && useradd --system --uid 10001 --gid fw --home-dir /home/fw --create-home --shell /usr/sbin/nologin fw \
  && groupadd --system --gid 10002 fwop \

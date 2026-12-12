@@ -3,7 +3,8 @@
 # Playwright and Patchright start their driver as `<this> <driver>/package/cli.js
 # run-driver`. The driver, and every browser it launches, runs as fw: not root, no
 # capabilities, no way back (no_new_privs). op runs as fwop, so nothing started
-# here can read the token in op's environment.
+# here can read the token in op's environment. fw is secrets.BROWSER_USER, and the
+# flags are secrets.engine_drop_argv(); tests/test_secrets.py keeps them in step.
 set -eu
 case "${1:-}" in
   /*/package/cli.js) ;;
