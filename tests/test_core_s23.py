@@ -797,9 +797,9 @@ def test_login_expiry_denies_a_private_cache_hit(paths, monkeypatch: pytest.Monk
 
 
 @pytest.mark.parametrize("over", [0, 1], ids=["exact", "past"])
-@pytest.mark.parametrize("encoded", [False, True], ids=["literal", "entities"])
+@pytest.mark.parametrize("form", ["literal", "entities", "inline"])
 def test_session_echo_is_masked_before_clipping(
-    paths, monkeypatch: pytest.MonkeyPatch, over: int, encoded: bool
+    paths, monkeypatch: pytest.MonkeyPatch, over: int, form: str
 ) -> None:
     import html
     import sqlite3
@@ -808,19 +808,20 @@ def test_session_echo_is_masked_before_clipping(
     from frankenweb.envelope.blocks import TEXT_MAX
     from frankenweb.envelope.convert import TITLE_MAX
 
-    marker = CANARY.replace("-", "&#x2d;") if encoded else CANARY
+    marker = CANARY if form == "literal" else CANARY.replace("-", "&#x2d;")
     title = "T" * (TITLE_MAX + over - len(CANARY))
     label = "L" * (TEXT_MAX + over - len(CANARY))
     control = "Unrelated label " + "x" * (TEXT_MAX - len("Unrelated label "))
-    echo = label + marker
+    reflected = marker.replace("session", "<b>session</b>") if form == "inline" else marker
+    echo = label + reflected
     article = (
         f'<p><a href="/item?echo={marker}">{echo}</a>'
         f'<a href="/control">{control}</a></p>'
-        f'<img src="/photo" alt="{echo}">'
+        f'<img src="/photo" alt="{label}{marker}">'
         f"<table><caption>{echo}</caption><tr><th>{echo}</th></tr>"
         f"<tr><td>{echo}</td></tr></table>"
     )
-    body = PAGE.replace("Item", title + marker).replace("</article>", article + "</article>")
+    body = PAGE.replace("Item", title + reflected).replace("</article>", article + "</article>")
     http = fakes.FakeFetcher("http", reply=ok(ITEM + "?echo=" + marker, body))
     c, rec = make_core(paths, http, site_session="aliexpress")
     # Keep every tag, including the caption and image, for the real converter.
@@ -850,6 +851,8 @@ def test_session_echo_is_masked_before_clipping(
         )
         assert response.status_code == 200
         md, js = response.json()["blocks"]
+        assert title + "<secret>" in md and label + "<secret>" in md
+        assert control in md
         outputs.extend([md, js])
         return json.loads(js)
 
@@ -861,6 +864,7 @@ def test_session_echo_is_masked_before_clipping(
             [(blob,)] = db.execute("SELECT body FROM entries")
         stored = zlib.decompress(blob).decode()
         recorded = rows(paths, rec)
+        assert first["next_cursor"] and more["markdown"] != first["markdown"]
         assert http.calls == [ITEM] and len(seen) == 1
         assert [r["cache_hit"] for r in recorded] == [0, 1, 1]
         for text in [*outputs, stored, json.dumps(recorded), *seen]:
@@ -883,6 +887,63 @@ def test_session_echo_is_masked_before_clipping(
     finally:
         rec.close()
         c.sessions.forget()
+
+
+def test_mask_preserves_unrelated_markup_and_field_caps() -> None:
+    from frankenweb.envelope.blocks import TEXT_MAX, generic_blocks
+    from frankenweb.envelope.convert import TITLE_MAX, page_title
+    from frankenweb.envelope.types import Links
+
+    mask = logs.CookieMask(STATE["cookies"])
+    plain = "Page &amp; more <b>text</b> 13, ID 123 and &lt;secret&gt;"
+    assert mask.for_conversion(plain) == plain
+    encoded = CANARY.replace("-", "&#45;")
+    masked = mask.for_conversion(f'<img alt="&quot;&gt;&lt;img {encoded}">')
+    assert masked.count("<img") == 1 and CANARY not in masked
+    assert mask(masked).endswith('&lt;img <secret>">')
+    long_title = "t" * (TITLE_MAX + 1)
+    long_text = "x" * (TEXT_MAX + 1)
+    source = f'<title>{long_title}</title><a href="/control">{long_text}</a>'
+    cleaned = mask.for_conversion(source)
+    assert page_title(cleaned) == long_title[:-1]
+    (links,) = generic_blocks(cleaned, ITEM)
+    assert isinstance(links, Links) and links.items[0].text == long_text[:-2] + "…"
+
+
+def test_masking_cannot_bypass_the_byte_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    mask = logs.CookieMask(STATE["cookies"])
+    # Original UTF-8 exceeds the limit, but the masked version would fit.
+    monkeypatch.setattr(chains.budget, "MAX_BYTES", len(CANARY) + 1)
+    with pytest.raises(chains.budget.LimitExceeded):
+        chains._conversion_page(ok(body="é" + CANARY), mask)
+    # Conversely a short, identified preference expands when masked.
+    text = "_hvn_login=13"
+    monkeypatch.setattr(chains.budget, "MAX_BYTES", len(text))
+    with pytest.raises(chains.budget.LimitExceeded):
+        chains._conversion_page(ok(body=text), mask)
+
+
+@pytest.mark.parametrize("kind", ["markdown", "raw"])
+def test_conversion_jobs_exclude_reflections_in_alternate_inputs(kind: str) -> None:
+    from frankenweb.engines.base import Captured
+
+    mask = logs.CookieMask(STATE["cookies"])
+    url = ITEM + "?echo=" + CANARY
+    text = "Example " + CANARY
+    page = EngineReply(
+        "ok",
+        200,
+        url,
+        f"text/plain; echo={CANARY}",
+        markdown=text if kind == "markdown" else "",
+        raw=text.encode() if kind == "raw" else None,
+        captured=[Captured(url, 200, "text/plain", text.encode())],
+        error=CANARY,
+    )
+    masked = chains._conversion_page(page, mask)
+    assert not masked.captured and not masked.error
+    assert CANARY not in repr(masked)
+    assert mask(masked.markdown or (masked.raw or b"").decode()) == "Example <secret>"
 
 
 @pytest.mark.parametrize("clear", [True, False])

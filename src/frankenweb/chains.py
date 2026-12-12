@@ -646,8 +646,17 @@ def _oversized(reply: EngineReply) -> bool:
     )
 
 
-def _mask_page(page: EngineReply, mask: logs.CookieMask) -> EngineReply:
-    """Only the sanitized reply goes to the conversion subprocess."""
+def _conversion_page(reply: EngineReply, mask: logs.CookieMask | None) -> EngineReply:
+    """Only the selected body and sanitized metadata go to the conversion subprocess."""
+    page = replace(
+        reply,
+        captured=[],
+        error="",
+        markdown="" if reply.html else reply.markdown,
+        raw=None if reply.html or reply.markdown else reply.raw,
+    )
+    if mask is None:
+        return page
     # Check the original bytes too. A replacement can shrink the page.
     budget.check_size(page.html or page.markdown)
     clean = mask.for_conversion
@@ -656,7 +665,7 @@ def _mask_page(page: EngineReply, mask: logs.CookieMask) -> EngineReply:
         raw = clean(raw.decode("utf-8", errors="replace")).encode()
         if len(raw) > budget.MAX_BYTES:
             raise budget.LimitExceeded
-    return replace(
+    masked = replace(
         page,
         html=clean(page.html),
         markdown=clean(page.markdown),
@@ -664,6 +673,8 @@ def _mask_page(page: EngineReply, mask: logs.CookieMask) -> EngineReply:
         final_url=clean(page.final_url),
         content_type=clean(page.content_type),
     )
+    budget.check_size(masked.html or masked.markdown)
+    return masked
 
 
 def _read_page(
@@ -1044,6 +1055,7 @@ class Runner:
         core resolved for this URL (sessions.SessionStore.cookies_for), in memory only;
         they reach free engines on this machine, never a paid, metered or remote one."""
         opts = opts or RequestOpts()
+        mask = self.mask or (logs.CookieMask(cookies) if cookies else None)
         doc_kind = judge.document_url(url)
         chain, site = self.chains.plan(url, document=doc_kind is not None)
         queue = paid_last(chain.steps)
@@ -1198,19 +1210,8 @@ class Runner:
                         title, md, blocks = "", "", []
                         verdict = judge.judge(reply, "", "", shape, t)
                     else:
-                        text = reply.html or reply.markdown
-                        page = replace(
-                            reply,
-                            captured=[],
-                            error="",
-                            markdown="" if reply.html else reply.markdown,
-                            raw=None if text else reply.raw,
-                        )
-                        if cookies:
-                            mask = self.mask or logs.CookieMask(cookies)
-                            page = await asyncio.to_thread(_mask_page, page, mask)
-                            reply = page
-                        job = bind(_read_page, page, self.main, self.converter, shape, t)
+                        reply = await asyncio.to_thread(_conversion_page, reply, mask)
+                        job = bind(_read_page, reply, self.main, self.converter, shape, t)
                         title, md, blocks, notes, verdict = await asyncio.to_thread(
                             budget.run, job, timeout_s
                         )

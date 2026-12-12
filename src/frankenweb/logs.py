@@ -87,7 +87,16 @@ _RECORD_TOKEN = re.compile(
 
 
 # Literal HTML delimiters stay in place when masking entity-encoded reflections.
-_HTML_RUN = re.compile(r"""[^<>"']+""")
+_HTML_RUN = re.compile(r"""(?<![^<>"'])[^<>"'&]*+&[^<>"']*+""")
+_INLINE = re.compile(
+    r"</?(?:b|i|em|strong|span|u|s|small|mark|code|wbr|sub|sup)\b[^<>]*+>|<!--[^<>]*+-->",
+    re.I,
+)
+# Only examine runs that contain inline formatting. Possessive matches keep
+# repeated or unclosed tags from causing backtracking.
+_INLINE_RUN = re.compile(
+    rf"(?<![^<>])[^<>]*+(?:{_INLINE.pattern})(?:[^<>]++|{_INLINE.pattern})*+", re.I
+)
 
 
 def _forms(value: str) -> set[str]:
@@ -176,19 +185,27 @@ class CookieMask:
     def for_conversion(self, text: str) -> str:
         """Remove echoes before a parser can clip, reformat or escape them."""
         masked = self._mask(text, self._marker)
-        if "&" not in masked or not self.fields:
+        if not self.fields:
             return masked
 
         def scrub(match: re.Match[str]) -> str:
             raw = match[0]
-            if "&" not in raw:
-                return raw
-            decoded = html.unescape(raw)
+            # A block scanner joins data across inline tags before clipping.
+            visible = _INLINE.sub("", raw) if "<" in raw else raw
+            try:
+                decoded = html.unescape(visible)
+            except ValueError:
+                # An excessively long numeric reference cannot be decoded safely.
+                return self._marker
             clean = self._mask(decoded, self._marker)
             # Decoding must never turn quoted user text into tags or attributes.
             return html.escape(clean) if clean != decoded else raw
 
-        return _HTML_RUN.sub(scrub, masked)
+        if "&" in masked:
+            masked = _HTML_RUN.sub(scrub, masked)
+        if _INLINE.search(masked):
+            masked = _INLINE_RUN.sub(scrub, masked)
+        return masked
 
     def __call__(self, text: str) -> str:
         if self._marker:
