@@ -18,7 +18,7 @@ from frankenweb.envelope.types import Cursor
 from frankenweb.pacing import Pacer
 from frankenweb.paths import Paths
 from frankenweb.secrets import SessionLocked, TokenHolder
-from frankenweb.sessions import OpSessionStore, refs_from
+from frankenweb.sessions import OpSessionStore, Session, refs_from
 
 
 class Reader(TokenHolder):
@@ -153,19 +153,34 @@ def test_cached_route_name_must_match_the_current_rule(paths: Paths) -> None:
         assert not result.from_cache and browser.calls == [item, item]
 
 
-def test_private_sheet_fresh_fallback_and_recovery(paths: Paths) -> None:
+def test_private_sheet_fresh_fallback_and_recovery(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
     reader = Reader([dict(uk.COOKIES[0], domain="www.amazon.co.uk")])
     http = uk.Page(GREETING)
     browser = FakeBrowser(
         "patchright-stealth", reply=EngineReply("ok", 200, uk.URL_1D, "text/html", html=GREETING)
     )
     with combined(paths, uk.runner(http, browser), reader) as (app, entries, store, pace):
+        # A second store lookup can be invisible at the reader when the
+        # in-memory session is still warm.
+        lookups: list[Session | None] = []
+        original = store.get
+
+        async def counted(name: str, *, fresh: bool = False) -> Session | None:
+            session = await original(name, fresh=fresh)
+            lookups.append(session)
+            return session
+
+        monkeypatch.setattr(store, "get", counted)
         with TestClient(core.make_app(app, admin=False)) as client:
 
             def post(fresh: bool = False) -> dict:
+                before = len(lookups)
                 request = {"format": "json", "url": uk.URL_1D, "fresh": fresh}
                 response = client.post("/v0/fetch", json=request)
                 assert response.status_code == 200
+                assert len(lookups) == before + 1
                 return json.loads(response.json()["blocks"][0])
 
             first = post()
@@ -173,7 +188,7 @@ def test_private_sheet_fresh_fallback_and_recovery(paths: Paths) -> None:
             assert [b["type"] for b in first["blocks"]] == ["product_facts", "variants"]
             assert all("your own" in b["prices"] for b in first["blocks"])
             assert http.opts[0].cookies and http.opts[1].cookies
-            session = asyncio.run(store.get("amazon"))
+            session = lookups[0]
             assert session is not None
             key = cache.make_key(uk.URL_1D, session.cache_scope, cache_variant="session")
             fallback_key = cache.make_key(uk.URL_1D, session.cache_scope)
@@ -381,6 +396,10 @@ def test_ineligible_session_keeps_only_regular_prices(
         assert "regular prices only" in env["markdown"] and "4.89" not in env["markdown"]
         assert set(ali.all_prices(result.blocks)) == {12.04}
         assert entries.size() == 0
+        if session == "shop":
+            assert browser.opts[0].cookies == [
+                dict(c, domain=".aliexpress.com", path="/") for c in ali.ae.REGION_COOKIES
+            ]
 
 
 def test_token_change_while_waiting_for_item_stops_browser(
