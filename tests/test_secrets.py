@@ -125,8 +125,8 @@ def _alive(pid: int) -> bool:
 def _reported(log: Path) -> list[int]:
     """Pids the fake op and its daemon reported (each line also says if it held the canary).
 
-    /proc/<pid>/environ cannot be read here: opreap sets PR_SET_DUMPABLE 0, which
-    op and its daemon inherit across exec. So the fake reports for itself."""
+    The fake reports for itself: that tells exactly when both are up, so the signal
+    lands mid-call, and it does not depend on reading /proc/<pid>/environ."""
     pids = []
     for line in log.read_text().splitlines() if log.exists() else []:
         pids.append(int(line.split()[1]))

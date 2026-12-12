@@ -10,6 +10,7 @@ import argparse
 import json
 import logging
 import os
+import shutil
 import signal
 import socket
 import stat
@@ -125,9 +126,13 @@ class Launcher:
         }
         extra.update({k: os.environ[k] for k in CHILD_ENV_PASS if k in os.environ})
         extra["FW_TOKEN_FD"] = str(self._rfd)
-        # Bytecode only from a private cache in the 0700 run directory: __pycache__
-        # in the store is never read or written.
-        extra["PYTHONPYCACHEPREFIX"] = str(self.paths.run / "pycache")
+        # No bytecode from the store: the core reads .pyc only from a private prefix
+        # that is emptied before every start and never written, so it compiles from
+        # the verified sources.
+        prefix = self.paths.run / "pycache"
+        shutil.rmtree(prefix, ignore_errors=True)
+        extra["PYTHONPYCACHEPREFIX"] = str(prefix)
+        extra["PYTHONDONTWRITEBYTECODE"] = "1"
         extra["PYTHONUNBUFFERED"] = "1"
         for k in ("FW_STORE", "FW_CACHE", "FW_DATA", "FW_RUN", "FW_LOCAL", "FW_DEFAULTS"):
             extra[k] = str(getattr(self.paths, k[3:].lower()))

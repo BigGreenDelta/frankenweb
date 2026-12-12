@@ -7,8 +7,12 @@
     <store>/current, <store>/previous           one genid each, replaced atomically
 
 A generation is the lock in use plus the core wheel. Its id is a hash of both.
-Sync builds into fresh directories and never touches a running generation;
-`use` flips the pointer.
+Sync builds into fresh directories and never changes a generation that still
+verifies; `use` flips the pointer. A generation whose trees changed after sync
+(tampering, a stray write) is rebuilt in place by the next sync, the live one
+included: the changed tree is moved aside as .bad-<key>-<time> (kept for
+inspection until gc), and a running core keeps its open files until it is
+restarted (`fw engines use <genid>`).
 """
 
 import contextlib
@@ -358,6 +362,10 @@ def gc(paths: Paths, keep: int = 5) -> list[str]:
 
 def _gc(paths: Paths, keep: int) -> list[str]:
     dropped = clean_stale_tmp(paths)
+    if paths.engines_dir.is_dir():
+        for bad in paths.engines_dir.glob("group-*/.bad-*"):
+            shutil.rmtree(bad, ignore_errors=True)
+            dropped.append(str(bad.relative_to(paths.store)))
     gens = generations(paths)
     pinned = {read_pointer(paths, "current"), read_pointer(paths, "previous")}
     newest = gens[len(gens) - keep :] if keep > 0 else []

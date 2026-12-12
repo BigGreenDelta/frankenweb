@@ -325,3 +325,10 @@ def test_if_none_keeps_a_healthy_live_generation(paths, fake_engines, make_gen):
     lock.make(paths, local=False)
     assert not store.sync(paths).activated
     assert store.read_pointer(paths, "current") == "good1"
+
+
+def test_gc_removes_quarantined_trees(paths):
+    bad = paths.engines_dir / "group-core" / ".bad-abc-123"
+    bad.mkdir(parents=True)
+    assert "engines/group-core/.bad-abc-123" in store.gc(paths)
+    assert not bad.exists()

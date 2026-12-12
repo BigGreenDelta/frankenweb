@@ -13,7 +13,9 @@ x-image: &image ${FW_IMAGE:-localhost/frankenweb:dev}
 
 services:
   engines-sync:
-    # one-shot: fill the store for the lock in use; never overwrites a live generation
+    # one-shot: fill the store for the lock in use. It never changes a generation that
+    # verifies; one that fails verify is rebuilt, and if the live one fails, the new
+    # one goes live.
     image: *image
     command: ["fw", "engines", "sync", "--locked"]
     volumes:

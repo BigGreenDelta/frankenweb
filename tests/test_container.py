@@ -151,7 +151,8 @@ def test_token_leaves_no_trace(stack):
     procs = stack.exec(
         "sh", "-c", "for p in /proc/[0-9]*; do cat $p/environ $p/cmdline 2>/dev/null; done"
     ).stdout
-    assert b"FW_STORE=" in procs, "the scan could not read the launcher's environment"
+    # FW_TOKEN_FD is only in the core's environment, and the core is non-dumpable.
+    assert b"FW_TOKEN_FD=" in procs, "the scan could not read the core's environment"
     assert canary.encode() not in procs, "a process holds the token in its environment or argv"
     stack.exec("fw", "secrets", "lock")
     assert (

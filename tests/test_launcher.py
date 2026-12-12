@@ -177,3 +177,16 @@ def test_token_never_reaches_the_log(paths, caplog, capsys):
     os.close(w)
     out = capsys.readouterr()
     assert "logcanary" not in caplog.text + out.out + out.err
+
+
+def test_core_reads_no_bytecode_it_did_not_compile(paths):
+    """F3: the private pycache prefix is emptied before every start and never written."""
+    launcher = Launcher(paths, "127.0.0.1", 0)
+    launcher._rfd = 99
+    planted = paths.run / "pycache" / "x" / "mod.cpython-314.pyc"
+    planted.parent.mkdir(parents=True)
+    planted.write_bytes(b"planted")
+    env = launcher._env()
+    assert env["PYTHONPYCACHEPREFIX"] == str(paths.run / "pycache")
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert not planted.exists()
