@@ -14,6 +14,9 @@ port 9555, published on 127.0.0.1 only (`FW_BIND` widens it; do that only behind
 something that authenticates callers, since `/v0/fetch` fetches any URL). Put one user's overrides in `deploy/local/` (`engines.local.toml`,
 `engines.local.lock`, `compose.override.yaml`); that folder is gitignored.
 
+For free PDF and Office reads, [build Firecrawl Local](engines/firecrawl-local/README.md#using-it-in-the-stack)
+once before sync. Without the local build the docs engine stays off.
+
 `settings` serves the settings and stats site on port 9561 (`FW_SETTINGS_PORT`),
 published on 127.0.0.1 only. It has no login yet, so widen it (`FW_SETTINGS_BIND`) only
 to the local network, behind a firewall rule for the local subnet, and list the origins

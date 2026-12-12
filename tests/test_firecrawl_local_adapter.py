@@ -333,7 +333,7 @@ def test_the_engine_entry_passes_the_s1_shape_check():
     assert config._shape_problems(cfg) == []
     config.validate(cfg)
     spec = next(s for s in cfg.specs() if s.id == "firecrawl-local")
-    assert spec.run_mode == "server" and not spec.enabled
+    assert spec.run_mode == "server" and spec.enabled
     assert config.licence_problem(spec) is None
     # The PR 6 proposal's keys are what the check refuses.
     for key, value in (("crate", "x"), ("recipe", "x"), ("env_deny", ["K"])):

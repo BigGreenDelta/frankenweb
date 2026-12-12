@@ -34,6 +34,8 @@ for name in firecrawl-local firecrawl-local-entrypoint firecrawl-local-healthche
 done
 "$engine" rm "$cid" >/dev/null
 (cd "$out" && sha256sum firecrawl-local > firecrawl-local.sha256)
+(cd "$here" && sha256sum Containerfile entrypoint.sh healthcheck.sh build.sh) \
+  | sha256sum | cut -d' ' -f1 > "$out/recipe.sha256"
 
 size=$("$engine" image inspect --format '{{.Size}}' "$tag")
 echo "image:          $tag"

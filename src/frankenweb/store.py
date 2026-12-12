@@ -37,7 +37,7 @@ from typing import Any
 
 from . import lock as lock_mod
 from .config import BROWSER_PACKAGES, Config
-from .kinds import browsers, github_release, pypi
+from .kinds import browsers, cargo, github_release, pypi
 from .paths import Paths
 from .util import atomic_write, sha256_bytes, sha256_file, tree_sha256
 
@@ -277,7 +277,13 @@ def _sync(paths: Paths, activate: str) -> SyncResult:
     clean_stale_tmp(paths)
     cfg, lk = lock_mod.choose(paths)
     wheel = core_wheel(paths)
-    genid = sha256_bytes((lk.identity + sha256_file(wheel)).encode())[:16]
+    binary = ""
+    if any(s.kind == "cargo" for s in cfg.enabled()):
+        try:
+            binary = cargo.build_hash(paths, lk.data["engines"].get(cargo.NAME, {}))
+        except (ValueError, OSError) as exc:
+            raise StoreError(f"invalid local document build: {exc}") from exc
+    genid = sha256_bytes((lk.identity + sha256_file(wheel) + binary).encode())[:16]
     gdir = paths.gen_dir / genid
     _check_native_locks(paths, cfg, lk)  # also for a generation already in the store
     created = False
@@ -293,6 +299,8 @@ def _sync(paths: Paths, activate: str) -> SyncResult:
             shutil.rmtree(tmp)
         try:
             tmp.mkdir(parents=True)
+            if binary:
+                doc["engines"][cargo.NAME].update(cargo.install(paths, tmp, gdir, binary))
             shutil.copyfile(lk.path, tmp / lk.path.name)
             (tmp / "resolved.json").write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
             # A changed generation is moved aside and replaced by two renames, so a core
@@ -470,7 +478,9 @@ def verify(paths: Paths, genid: str | None = None) -> list[str]:
     for eid, e in doc["engines"].items():
         if "tree_sha256" in e:
             p = Path(e["path"])
-            if not p.is_dir():
+            if e.get("kind") == "cargo" and not plain_dir(p):
+                problems.append(f"{eid}: missing or linked install")
+            elif not p.is_dir():
                 problems.append(f"{eid}: {p} is missing")
             elif tree_sha256(p) != e["tree_sha256"]:
                 problems.append(f"{eid}: install changed since sync")

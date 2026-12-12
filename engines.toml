@@ -97,7 +97,7 @@ enabled = false
 
 # ---- crate built from engines/firecrawl-local, AGPL, server mode ----
 # Started only through its entrypoint (cloud hand-off off, no API key, 127.0.0.1);
-# the core's adapter talks to it over loopback HTTP. Off until the cargo kind lands.
+# the core's adapter talks to it over loopback HTTP when a local build is installed.
 
 [engines.firecrawl-local]
 kind = "cargo"
@@ -110,9 +110,9 @@ caps = ["pdf", "office_docs"]
 cost = "free"
 update = "strict"
 run = { mode = "server", protocol = "firecrawl-v2", args = ["{bin}/firecrawl-local-entrypoint", "--port", "{port}"] }
-health = { kind = "cmd", args = ["{bin}/firecrawl-local-healthcheck", "{port}"] }
+health = { kind = "adapter" }
 env_allow = []
-enabled = false
+enabled = true
 
 # ---- worker group: clashing dependencies, own venv, MCP over stdio ----
 

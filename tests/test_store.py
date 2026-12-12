@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 
 from frankenweb import lock, store
-from frankenweb.kinds import github_release, pypi
+from frankenweb.kinds import cargo, github_release, pypi
+from frankenweb.paths import Paths
 from frankenweb.util import tree_sha256
 
 INSTALLS: list[bool] = []
@@ -65,6 +66,48 @@ def fake_engines(monkeypatch, paths):
     dist.mkdir()
     (dist / "frankenweb-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
     return built
+
+
+@pytest.mark.usefixtures("fake_engines")
+def test_optional_cargo_generation_and_integrity(paths: Paths) -> None:
+    root = Path(__file__).parents[1]
+    recipe = paths.defaults / cargo.RECIPE
+    shutil.copytree(root / cargo.RECIPE, recipe)
+    block = (root / "engines.toml").read_text().split("[engines.firecrawl-local]")[1]
+    with (paths.defaults / "engines.toml").open("a") as f:
+        f.write("\n[engines.firecrawl-local]" + block.split("\n\n")[0])
+    lock.make(paths, local=False)
+    first = store.sync(paths)
+    assert "path" not in store.resolved(paths)["engines"][cargo.NAME]
+    source = paths.local / cargo.NAME
+    source.mkdir()
+    with pytest.raises(store.StoreError, match="invalid build"):
+        store.sync(paths)
+    (source / cargo.NAME).write_bytes(b"fixture")
+    (source / cargo.LAUNCHER).write_text("must never run")
+    (source / "recipe.sha256").write_text(cargo.lock_entry(paths.defaults)["recipe_sha256"])
+    from frankenweb.util import sha256_bytes
+
+    digest = sha256_bytes(b"fixture")
+    (source / "firecrawl-local.sha256").write_text(f"{digest}  firecrawl-local\n")
+    second = store.sync(paths)
+    assert first.genid != second.genid and not second.activated
+    assert not store.sync(paths).created
+    entry = store.resolved(paths, second.genid)["engines"][cargo.NAME]
+    installed = Path(entry["path"])
+    assert entry["binary_sha256"] == digest
+    assert (installed / cargo.LAUNCHER).read_bytes() == (recipe / "entrypoint.sh").read_bytes()
+    (installed / cargo.NAME).write_bytes(b"changed")
+    assert store.verify(paths, second.genid)
+    assert store.sync(paths).created
+    assert (installed / cargo.NAME).read_bytes() == b"fixture"
+    assert not store.verify(paths, second.genid)
+    (source / cargo.NAME).write_bytes(b"changed")
+    with pytest.raises(store.StoreError, match="checksum"):
+        store.sync(paths)
+    (recipe / "entrypoint.sh").write_text("changed")
+    with pytest.raises(store.StoreError, match="recipe differs"):
+        store.sync(paths)
 
 
 def test_first_sync_goes_live_second_stays_beside(paths, fake_engines):
