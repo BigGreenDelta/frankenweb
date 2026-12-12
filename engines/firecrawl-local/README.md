@@ -155,15 +155,16 @@ on GitHub-hosted `ubuntu-24.04` runners with podman, cold cache.
 | [48967779414](https://github.com/BigGreenDelta/frankenweb/actions/runs/48967779414) | 428 s | 6 min 36 s | 105,504,165 | `ca726744...` |
 | [48968507624](https://github.com/BigGreenDelta/frankenweb/actions/runs/48968507624) | 331 s | 5 min 08 s | 105,504,161 | `9c2b8fb0...` |
 | [48969109943](https://github.com/BigGreenDelta/frankenweb/actions/runs/48969109943) | 442 s | 6 min 54 s | 105,504,165 | `d5037212...` |
+| [48971650874](https://github.com/BigGreenDelta/frankenweb/actions/runs/48971650874) | 329 s | 5 min 07 s | 105,505,190 | `a26fcc92...` |
 
 - Runtime image: about 105 MB (105.5 million bytes).
 - Binary: 23,950,472 bytes in every run (stripped, fat LTO).
 - Native build for comparison: 205 s on a 32-thread Linux host, binary
   23,986,608 bytes.
 
-**The build is not bit-reproducible.** Four runs of the same builder stage gave
-four binary hashes at the same size: `ec52b602...`, `ca726744...`, `9c2b8fb0...`,
-`d5037212...`. No run kept its binary: the workflow uploads no artifact.
+**The build is not bit-reproducible.** Five runs of the same builder stage gave
+five binary hashes at the same size: `ec52b602...`, `ca726744...`, `9c2b8fb0...`,
+`d5037212...`, `a26fcc92...`. No run kept its binary: the workflow uploads no artifact.
 
 So a binary hash is never a committed pin. What the repo pins are the build
 inputs: the crate sha256, the Cargo.lock sha256, both image digests and the
