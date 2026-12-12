@@ -504,6 +504,51 @@ def test_a_browsers_dir_linked_after_sync_is_never_walked(
     assert _snapshot(out) == before
 
 
+@pytest.mark.parametrize("name", [*store.STORE_DIRS, "engines/group-core"])
+def test_every_store_dir_linked_after_sync_is_refused(
+    bpaths, fake_engines, fake_installer, tmp_path, name
+):
+    """Each working dir of the store, and each engine group dir (review G2), moved to
+    another disk and linked back: sync and gc refuse, verify reports it, and nothing
+    outside changes. Through a linked group dir, sync would build a venv there."""
+    res, _doc = _synced(bpaths, fake_engines, fake_installer)
+    out = _outside(tmp_path)
+    d = bpaths.store / name
+    if d.is_dir():
+        for child in d.iterdir():
+            child.rename(out / child.name)  # the operator moved it with the link
+        d.rmdir()
+    d.symlink_to(out, target_is_directory=True)
+    (bpaths.store / "current").unlink()  # sync would otherwise only check the live one
+    before = _snapshot(out)
+    want = f"{name} is a symlink"
+    with pytest.raises(store.StoreError, match=want):
+        store.sync(bpaths)
+    with pytest.raises(store.StoreError, match=want):
+        store.gc(bpaths, keep=0)
+    assert any(want in p for p in store.verify(bpaths, res.genid))
+    assert _snapshot(out) == before
+
+
+def test_gc_unlinks_an_unreferenced_venv_slot_that_is_a_link(
+    bpaths, fake_engines, fake_installer, tmp_path
+):
+    """A link in a group dir where an old venv would be (review G3): gc removes the
+    link, never its target, and keeps the live venv."""
+    res, doc = _synced(bpaths, fake_engines, fake_installer)
+    out = _outside(tmp_path)
+    before = _snapshot(out)
+    group = bpaths.engines_dir / "group-core"
+    slot = group / "0123456789abcdef-old"
+    slot.symlink_to(out, target_is_directory=True)
+    dropped = store.gc(bpaths, keep=0)
+    assert "engines/group-core/0123456789abcdef-old" in dropped
+    assert not slot.is_symlink() and not slot.exists()
+    assert _snapshot(out) == before
+    assert store.verify(bpaths, res.genid) == []
+    assert Path(doc["groups"]["core"]["venv"]).is_dir()
+
+
 @pytest.mark.parametrize("op", ["sync", "gc"])
 def test_a_link_inside_a_revision_folder_is_never_followed(
     bpaths, fake_engines, fake_installer, tmp_path, op

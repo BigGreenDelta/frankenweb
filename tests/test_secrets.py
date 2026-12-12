@@ -435,6 +435,37 @@ def test_opreap_as_root_starts_op_with_the_op_users_ids(tmp_path):
     assert out.split() == [b"switch", b"10002", b"10003", b"[]", b"/home/fwop"]
 
 
+OPREAP_NO_SETUID = """
+import os, pwd, subprocess, sys
+from frankenweb import opreap
+opreap.os.geteuid = lambda: 0
+opreap.pwd.getpwnam = lambda name: pwd.struct_passwd(
+    (name, "x", 10002, 10003, "", "/home/fwop", "/usr/sbin/nologin") if name != "fw"
+    else (name, "x", 10001, 10001, "", "/home/fw", "/usr/sbin/nologin"))
+def popen(cmd, **kw):
+    raise PermissionError(1, "Operation not permitted")
+opreap.subprocess.Popen = popen
+sys.exit(opreap.main([str(os.getppid()), "10", "true"]))
+"""
+
+
+def test_opreap_fails_when_it_cannot_switch_to_the_op_user():
+    """Root without CAP_SETUID: the Popen of op fails. opreap exits 126, never 0, so
+    the core cannot read an empty answer as success (review G4)."""
+    import subprocess
+
+    proc = subprocess.Popen(
+        [*secrets.opreap_python(), "-c", OPREAP_NO_SETUID],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    out, err = proc.communicate(secrets.frame(b"ops_x"), timeout=30)
+    assert proc.returncode == 126, err
+    assert b"opreap: cannot start true as fwop: [Errno 1] Operation not permitted" in err
+    assert out == b""
+
+
 def _users_as_root(monkeypatch, table: dict[str, tuple[int, int, str]]):
     """Root with op installed; table: name -> (uid, gid, home)."""
     import pwd
@@ -493,25 +524,109 @@ def test_a_separate_op_user_passes(monkeypatch):
 
 # --- S2 merge condition: engine processes run unprivileged (review F2) ----------------
 
-STATUS = "Name:\tx\nCapPrm:\t{prm}\nCapEff:\t{eff}\nCapBnd:\t{bnd}\nNoNewPrivs:\t{nnp}\n"
+STATUS = (
+    "Name:\tx\nUid:\t{uid}\nCapInh:\t{inh}\nCapPrm:\t{prm}\n"
+    "CapEff:\t{eff}\nCapBnd:\t{bnd}\nCapAmb:\t{amb}\nNoNewPrivs:\t{nnp}\n"
+)
+PTRACE, DAC_READ, DAC_OVERRIDE, SYS_ADMIN = "80000", "4", "2", "200000"
+
+
+def _status(uid=10001, inh="0", prm="0", eff="0", bnd="0", amb="0", nnp="1") -> str:
+    """uid: one uid for all four columns, or a tuple (real, effective, saved, fs)."""
+    uids = "\t".join(map(str, uid if isinstance(uid, tuple) else (uid,) * 4))
+    return STATUS.format(uid=uids, inh=inh, prm=prm, eff=eff, bnd=bnd, amb=amb, nnp=nnp)
+
+
+@pytest.fixture
+def op_is_fwop(monkeypatch):
+    """The op user is fwop, uid 10002, whatever this host's passwd says."""
+    import pwd
+
+    def getpwnam(name):
+        if name != "fwop":
+            raise KeyError(name)
+        return pwd.struct_passwd((name, "x", 10002, 10002, "", "/home/fwop", "/usr/sbin/nologin"))
+
+    monkeypatch.setattr(secrets.pwd, "getpwnam", getpwnam)
+    monkeypatch.delenv(secrets.OP_USER_ENV, raising=False)
 
 
 @pytest.mark.parametrize(
-    ("euid", "prm", "eff", "bnd", "nnp", "why"),
+    ("euid", "fields", "why"),
     [
-        (0, "0", "0", "0", "1", "runs as root"),
-        (10001, "0", "80", "0", "1", "CAP_SETUID (CapEff)"),
-        (10001, "80", "0", "0", "1", "CAP_SETUID (CapPrm)"),
-        (10001, "0", "0", "40", "1", "CAP_SETGID (CapBnd)"),
-        (10001, "0", "0", "a80425fb", "1", "CAP_SETUID, CAP_SETGID"),  # docker default set
-        (10001, "0", "0", "0", "0", "no_new_privs is off"),
-        (10001, "0", "0", "0", "1", None),
+        (0, {}, "runs as root"),
+        (10001, {"eff": "80"}, "CAP_SETUID (CapEff)"),
+        (10001, {"prm": "80"}, "CAP_SETUID (CapPrm)"),
+        (10001, {"bnd": "40"}, "CAP_SETGID (CapBnd)"),
+        (10001, {"bnd": "a80425fb"}, "CAP_SETGID, CAP_SETUID"),  # docker default set
+        (10001, {"nnp": "0"}, "no_new_privs is off"),
+        (10001, {}, None),
+        # Review H1: any capability in any set, not only CAP_SETUID and CAP_SETGID.
+        (10001, {"eff": PTRACE}, "CAP_SYS_PTRACE (CapEff)"),
+        (10001, {"prm": DAC_READ}, "CAP_DAC_READ_SEARCH (CapPrm)"),
+        (10001, {"inh": DAC_OVERRIDE}, "CAP_DAC_OVERRIDE (CapInh)"),
+        (10001, {"amb": PTRACE}, "CAP_SYS_PTRACE (CapAmb)"),
+        (10001, {"bnd": SYS_ADMIN}, "CAP_SYS_ADMIN (CapBnd)"),
+        (10001, {"eff": "1000000000"}, "bits 0x1000000000 (CapEff)"),  # CAP_SYSLOG, unnamed
+        # Review H2: the op user's uid, as euid or as any of the other uids.
+        (10002, {}, "runs as the op user"),
+        (10001, {"uid": 10002}, "may become the op user"),
+        (10001, {"uid": 0}, "may become root again"),
+        (10001, {"uid": (10002, 10001, 10001, 10001)}, "may become the op user"),  # real
+        (10001, {"uid": (10001, 10001, 0, 10001)}, "may become root again"),  # saved
+        (10001, {"uid": (10001, 10001, 10001, 10002)}, "may become the op user"),  # fs
     ],
 )
-def test_privilege_problem(euid, prm, eff, bnd, nnp, why):
-    status = STATUS.format(prm=prm, eff=eff, bnd=bnd, nnp=nnp)
-    got = secrets.privilege_problem(status, euid=euid)
-    assert (got is None) if why is None else (why in (got or ""))
+def test_privilege_problem(op_is_fwop, euid, fields, why):
+    got = secrets.privilege_problem(_status(**fields), euid=euid)
+    assert (got is None) if why is None else (why in (got or "")), got
+
+
+@pytest.mark.parametrize("key", [*secrets.CAP_SETS, "Uid"])
+def test_privilege_problem_refuses_a_status_without_a_capability_line(op_is_fwop, key):
+    status = "".join(line + "\n" for line in _status().splitlines() if not line.startswith(key))
+    assert secrets.privilege_problem(status, euid=10001) == f"has no {key} line in its status"
+
+
+def test_privilege_problem_names_the_configured_op_user(monkeypatch):
+    """FW_OP_USER names another op user: its uid counts, and fwop is not looked up."""
+    import pwd
+
+    def getpwnam(name):
+        if name != "other":
+            raise KeyError(name)
+        return pwd.struct_passwd((name, "x", 10009, 10009, "", "/h", "/bin/false"))
+
+    monkeypatch.setattr(secrets.pwd, "getpwnam", getpwnam)
+    monkeypatch.setenv(secrets.OP_USER_ENV, "other")
+    assert secrets.privilege_problem(_status(), euid=10009) == "runs as the op user"
+
+
+def test_privilege_problem_without_an_op_user(monkeypatch):
+    def missing(name):
+        raise KeyError(name)
+
+    monkeypatch.setattr(secrets.pwd, "getpwnam", missing)
+    assert secrets.privilege_problem(_status(uid=10002), euid=10002) is None
+
+
+@pytest.mark.parametrize(("nnp", "why"), [("1", None), ("0", "no_new_privs is off")])
+def test_privilege_problem_reads_proc_self_status(op_is_fwop, monkeypatch, nnp, why):
+    """No status given: it reads /proc/self/status (faked here, so the host's own
+    capabilities do not decide the result)."""
+    read: list[str] = []
+
+    class FakePath:
+        def __init__(self, path: str) -> None:
+            read.append(path)
+
+        def read_text(self) -> str:
+            return _status(nnp=nnp)
+
+    monkeypatch.setattr(secrets, "Path", FakePath)
+    got = secrets.privilege_problem(euid=10001)
+    assert read == ["/proc/self/status"]
+    assert (got is None) if why is None else (why in (got or "")), got
 
 
 def test_assert_unprivileged_exits(monkeypatch, capsys):
@@ -524,12 +639,26 @@ def test_assert_unprivileged_exits(monkeypatch, capsys):
     secrets.assert_unprivileged("worker x")
 
 
+def test_engine_drop_argv_is_the_full_recipe():
+    assert secrets.engine_drop_argv("u") == [
+        "setpriv",
+        "--reuid=u",
+        "--regid=u",
+        "--clear-groups",
+        "--inh-caps=-all",
+        "--bounding-set=-all",
+        "--no-new-privs",
+        "--",
+    ]
+
+
 def test_browser_node_drops_like_engine_drop_argv():
     """deploy/browser-node and engine_drop_argv() are one recipe, for secrets.BROWSER_USER."""
     from pathlib import Path
 
     node = (Path(__file__).parent.parent / "deploy" / "browser-node").read_text()
-    line = " ".join(node[node.index("setpriv") :].replace("\\\n", " ").split())
-    want = " ".join(secrets.engine_drop_argv())
-    assert line.startswith(want), (line, want)
+    tokens = node[node.index("setpriv") :].replace("\\\n", " ").split()
+    # Token lists, not joined strings: a flag dropped from the end of one side must
+    # not pass as a string prefix of the other (review G1).
+    assert tokens[: tokens.index("--") + 1] == secrets.engine_drop_argv()
     assert f"HOME=/home/{secrets.BROWSER_USER} " in node
