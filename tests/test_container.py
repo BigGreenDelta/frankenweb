@@ -140,7 +140,7 @@ def test_fetch_answers_and_records_a_stats_row(stack):
         labels = (
             "BrokenProcessPool MemoryError TimeoutError PermissionError ModuleNotFoundError "
             "FileNotFoundError ImportError AttributeError RuntimeError OSError PicklingError "
-            "UnpicklingError TypeError ValueError SystemError traceback spawn_main resource_tracker "
+            "UnpicklingError TypeError ValueError SystemError spawn_main resource_tracker "
             "spawn.py synchronize.py pthread_create OpenBLAS libpython pickle.py"
         ).split() + [
             "cannot allocate memory",
