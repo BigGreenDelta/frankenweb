@@ -901,7 +901,7 @@ class AliExpressRoute:
             capture_any=True,
             skip_resources=SKIP_RESOURCES,
         )
-        reply = await ctx.run_page(opts, keep_cookies)
+        reply = await ctx.run_page(opts, keep_cookies, authenticated=bool(cookies))
         load = outcome(reply, item_id(ctx.url) or "")
         if cookies and ctx.sessions and load.product_url and after:
             # A site-wide login marker can be host-only or restricted to /login.

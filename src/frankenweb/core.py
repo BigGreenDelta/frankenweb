@@ -365,9 +365,14 @@ class Core:
                     except cache_mod.EntryGone:
                         continue
         with logs.REDACTOR.protect(cookies or []) as clean:
-            res = await self.runner(session or read_error).run(
-                url, timeout_s, attempts, opts, cookies
-            )
+            # Canonicalizing a product URL must never grant a route a session
+            # that was out of scope for the requested URL and its redactor.
+            resolved = session or read_error
+            if wanted and resolved is None:
+                resolved = SessionError("session unavailable for this request")
+            elif session and session.state == "logged_in" and not cookies:
+                resolved = SessionError("session outside the requested site")
+            res = await self.runner(resolved).run(url, timeout_s, attempts, opts, cookies)
             # Sanitize engine-controlled fields before both serialization paths.
             url = clean(url)
             res.final_url = clean(res.final_url)

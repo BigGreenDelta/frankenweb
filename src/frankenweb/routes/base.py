@@ -74,19 +74,34 @@ class RouteContext:
     pacer: Pacer | None = None
     resolved: Session | SessionError | None = field(default=None, repr=False)
 
+    def _check_session(self) -> None:
+        if isinstance(self.resolved, Session) and (
+            self.resolved.name != self.session
+            or not self.sessions
+            or not self.sessions.current(self.resolved)
+        ):
+            raise SessionError("session changed during the request")
+
     async def load_session(self) -> Session | None:
         """Use the same read as Core's cache lookup, even when that read failed."""
         if isinstance(self.resolved, SessionError):
             raise self.resolved
         if self.resolved is not None:
+            self._check_session()
             return self.resolved
         return await self.sessions.get(self.session) if self.sessions else None
 
-    async def run_page(self, opts: BrowserOpts, action: PageAction | None = None) -> EngineReply:
+    async def run_page(
+        self, opts: BrowserOpts, action: PageAction | None = None, *, authenticated: bool = False
+    ) -> EngineReply:
         if self.browser is None:
             raise RuntimeError("no browser")
         if self.pacer:
             await self.pacer.wait(self.url)
+        # A token can change while waiting for this host. Region defaults
+        # alone are public and may still be sent after a failed session read.
+        if authenticated:
+            self._check_session()
         return await self.browser.run_page(self.url, opts, action)
 
     async def get(
@@ -104,6 +119,8 @@ class RouteContext:
             raise RuntimeError("no fetcher")
         if self.pacer:
             await self.pacer.wait(url)
+        if cookies:
+            self._check_session()
         opts = FetchOpts(
             timeout_s=timeout_s or self.timeout_s,
             max_bytes=max_bytes,

@@ -86,6 +86,9 @@ class Store:
     def cookies_for(self, session: Session, url: str) -> Cookies | None:
         return session.cookies
 
+    def current(self, session: Session) -> bool:
+        return self.sessions.get(session.name) is session
+
 
 def broken_store(why: str = "store locked") -> Store:
     return Store({"aliexpress": SessionError(why), "amazon": SessionError(why)})

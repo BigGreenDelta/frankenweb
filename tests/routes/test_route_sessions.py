@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import secrets
 from collections.abc import Generator
 from contextlib import contextmanager
 
@@ -158,6 +159,58 @@ def test_private_swatch_host_change_keeps_rows_unpriced(paths: Paths) -> None:
         assert len(variants["rows"]) == 2 and all(r["price"] is None for r in variants["rows"])
 
 
+def test_token_change_before_route_cannot_switch_accounts(paths: Paths) -> None:
+    reader = Reader(uk.COOKIES[:1])
+    http = uk.Page(GREETING)
+    runner = uk.runner(http, FakeBrowser("patchright-stealth"))
+
+    class Rotate(uk.amazon.AmazonRoute):
+        async def run(self, ctx: routes.RouteContext) -> routes.RouteResult:
+            reader.jar = [dict(uk.COOKIES[0], value=secrets.token_hex(16))]
+            reader.set(secrets.token_bytes(16))
+            return await super().run(ctx)
+
+    with combined(paths, runner, reader) as (app, entries, _, _):
+        app.routes[Rotate.name] = Rotate()
+        env, result = asyncio.run(app.fetch(uk.URL_1D))
+        assert reader.reads == 1 and all(opts.cookies is None for opts in http.opts)
+        assert "logged out" in env["markdown"] and result.no_cache
+        assert entries.size() == 0
+        app.routes = routes.load()
+        _, recovered = asyncio.run(app.fetch(uk.URL_1D))
+        assert reader.reads == 2 and http.opts[-1].cookies
+        assert recovered.cache_ref and recovered.cache_variant == "session"
+
+
+def test_token_change_during_pacing_keeps_original_mask_and_stops_private_swatch(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = secrets.token_hex(16)
+    reader = Reader([dict(uk.COOKIES[0], value=marker)])
+    http = uk.Page(GREETING)
+    runner = uk.runner(http, FakeBrowser("patchright-stealth"))
+
+    class Reflected(uk.amazon.AmazonRoute):
+        async def run(self, ctx: routes.RouteContext) -> routes.RouteResult:
+            result = await super().run(ctx)
+            result.markdown += marker
+            return result
+
+    async def rotate(url: str) -> float:
+        if uk.amazon.SLOT_PATH in url:
+            reader.set(secrets.token_bytes(16))
+        return 0.0
+
+    with combined(paths, runner, reader) as (app, entries, _, pace):
+        app.routes[Reflected.name] = Reflected()
+        monkeypatch.setattr(pace, "wait", rotate)
+        env, result = asyncio.run(app.fetch(uk.URL_1D))
+        assert reader.reads == 1 and http.calls == [uk.URL_1D]
+        assert result.warnings and not result.cache_ref and entries.size() == 0
+        assert "2 variant(s) not priced" in result.markdown and "<secret>" in result.markdown
+        assert marker not in json.dumps(env)
+
+
 @pytest.mark.parametrize(
     ("session", "marker"),
     [
@@ -181,6 +234,38 @@ def test_ineligible_session_keeps_only_regular_prices(
         assert result.status == "ok" and result.no_cache and not result.cache_variant
         assert "regular prices only" in env["markdown"] and "4.89" not in env["markdown"]
         assert set(ali.all_prices(result.blocks)) == {12.04}
+        assert entries.size() == 0
+
+
+def test_token_change_while_waiting_for_item_stops_browser(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reader = Reader(ali.COOKIES)
+    browser = ali.Browser(ali.page(ali.pdp_capture(ali.A)))
+    runner, _ = ali.shipped_runner(browser)
+
+    async def rotate(url: str) -> float:
+        reader.set(secrets.token_bytes(16))
+        return 0.0
+
+    with combined(paths, runner, reader) as (app, entries, _, pace):
+        monkeypatch.setattr(pace, "wait", rotate)
+        _, result = asyncio.run(app.fetch(ali.url(ali.A)))
+        assert result.status == "error" and result.no_cache and not result.blocks
+        assert not browser.calls and not entries.size() and reader.reads == 1
+
+
+def test_alias_cannot_gain_cookie_access_through_canonicalization(paths: Paths) -> None:
+    url = ali.url(ali.WELCOME)
+    browser = ali.Browser(ali.page(ali.pdp_capture(ali.WELCOME), final=url))
+    runner, _ = ali.shipped_runner(browser)
+    with combined(paths, runner, Reader(ali.COOKIES)) as (app, entries, _, _):
+        # The custom session covers .com only, while this request started on .us.
+        opts = chains.RequestOpts(session="shop")
+        _, result = asyncio.run(app.fetch(url.replace(".com/", ".us/"), opts=opts))
+        assert result.status == "ok" and result.no_cache and not result.cache_variant
+        assert set(ali.all_prices(result.blocks)) == {12.04}
+        assert not any(c["name"] == "_hvn_login" for c in browser.opts[0].cookies or [])
         assert entries.size() == 0
 
 
