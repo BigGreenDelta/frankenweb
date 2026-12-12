@@ -7,6 +7,7 @@ fw engines verify               rehash the live generation (offline)
 fw engines use <genid|previous> flip the live generation
 fw engines status               engines, versions, rules, health, generations
 fw engines gc [--keep N]        drop old generations
+fw engines health --browser ID  launch one browser headless (child process), render a page
 fw secrets load                 token on stdin to the launcher (memory only)
 fw secrets status               locked or unlocked, op whoami, sessions
 fw fetch <url>                  one page through the core
@@ -15,13 +16,16 @@ fw stats [--days N] [--recent N]
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 from . import config as config_mod
-from . import control, lock, stats, store
+from . import control, hardening, lock, stats, store
+from .kinds import browsers
 from .paths import Paths, resolve
 from .util import ToolError
 
@@ -130,6 +134,26 @@ def cmd_status(paths: Paths, args) -> int:
     return 0
 
 
+def cmd_health(paths: Paths, args) -> int:
+    """fw engines health --browser <id>: launch it headless in a child, render one page."""
+    genid = args.generation or store.read_pointer(paths, "current")
+    if not genid:
+        raise store.StoreError("no live generation; run fw engines sync --locked")
+    doc = store.resolved(paths, genid)
+    entries = doc.get("browsers", {}).get("entries", {})
+    if args.browser not in entries:
+        raise store.StoreError(
+            f"generation {genid} has no browser {args.browser!r} (it has {sorted(entries)})"
+        )
+    env = dict(os.environ)
+    for k in ("defaults", "local", "store", "cache", "data", "run"):
+        env[f"FW_{k.upper()}"] = str(getattr(paths, k))
+    core_python = Path(doc["groups"]["core"]["venv"]) / "bin" / "python"
+    res = browsers.health(core_python, entries[args.browser]["kind"], genid, env)
+    _print({"browser": args.browser, "generation": genid, **res})
+    return 0 if res.get("ok") else 1
+
+
 def cmd_gc(paths: Paths, args) -> int:
     for d in store.gc(paths, args.keep):
         print(f"dropped {d}")
@@ -137,6 +161,9 @@ def cmd_gc(paths: Paths, args) -> int:
 
 
 def cmd_secrets_load(paths: Paths, args) -> int:
+    # The token passes through this process: keep it from other processes of our uid
+    # (and from core dumps) before it is read.
+    hardening.no_dumps()
     data = sys.stdin.buffer.read()
     reply = control.call(paths.control_sock, {"cmd": "token"}, payload=data)
     del data
@@ -230,6 +257,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("target")
     p.set_defaults(fn=cmd_use)
     eng.add_parser("status").set_defaults(fn=cmd_status)
+    p = eng.add_parser("health", help="launch one browser headless and render a page")
+    p.add_argument("--browser", required=True)
+    p.add_argument("--generation")
+    p.set_defaults(fn=cmd_health)
     p = eng.add_parser("gc")
     p.add_argument("--keep", type=int, default=5)
     p.set_defaults(fn=cmd_gc)

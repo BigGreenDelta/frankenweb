@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as config_mod
+from .kinds import browsers as browsers_kind
 from .kinds import github_release, pypi
 from .paths import Paths
 from .tomlw import dumps
@@ -59,6 +60,7 @@ def make(paths: Paths, local: bool) -> Path:
     engines: dict[str, Any] = {}
     browsers: dict[str, Any] = {}
     pypi_by_group: dict[str, list[config_mod.EngineSpec]] = {}
+    core_uv = paths.defaults / "uv.lock"  # the local core project replaces it below
     releases: list[config_mod.EngineSpec] = []
     for s in cfg.specs():
         if s.kind == "pypi":
@@ -80,6 +82,8 @@ def make(paths: Paths, local: bool) -> Path:
             project = pypi.write_group_project(group, specs, group_dir(paths, group, local))
             source = "local" if local else "defaults"
         uv_lock = project / "uv.lock"
+        if group == "core":
+            core_uv = uv_lock
         versions = pypi.locked_versions(uv_lock)
         groups[group] = {
             "source": source,
@@ -129,12 +133,21 @@ def make(paths: Paths, local: bool) -> Path:
                 "resolved": "unsupported in this version",
                 "update": s.update,
             }
-        elif s.section == "browsers":
+        elif s.section == "browsers" and s.kind not in config_mod.BROWSER_PACKAGES:
             browsers[s.id] = {
                 "kind": s.kind,
                 "resolved": "unsupported in this version",
                 "update": s.update,
             }
+
+    browser_specs = [s for s in cfg.specs() if s.kind in config_mod.BROWSER_PACKAGES]
+    if browser_specs:
+        # The core group's uv.lock (his local copy when he moved a core pin) fixes the
+        # follows versions.
+        old_lock = lock_path(paths, local)
+        old = read(old_lock, local).data.get("browsers", {}) if old_lock.is_file() else {}
+        work = pypi.store_tmp(paths.store)
+        browsers.update(browsers_kind.lock_entries(browser_specs, core_uv.parent, old, work))
 
     data["groups"] = groups
     data["engines"] = engines

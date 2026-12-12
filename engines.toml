@@ -70,3 +70,21 @@ env_allow = ["PATH", "TMPDIR", "LANG", "SEARXNG_URL", "PLAYWRIGHT_BROWSERS_PATH"
 # run under a uid of their own: with the core's uid a worker could signal the core and
 # reach its sockets. Enable it in engines.local.toml to try it.
 enabled = false
+
+# ---- browsers: revisions fixed by the follows package in the core uv.lock ----
+# Installed into the store by fw engines sync, checked against the tree hashes in
+# engines.lock. They wait for the owner's click (update = "strict").
+
+[browsers.playwright-chromium]
+kind = "playwright"
+follows = "playwright"
+install = ["chromium", "--only-shell"]
+licence = "BSD-3-Clause AND LGPL-2.1-or-later"  # Chromium; the ffmpeg build beside it
+update = "strict"
+
+[browsers.patchright-chromium]
+kind = "patchright"
+follows = "patchright"
+install = ["chromium"]
+licence = "BSD-3-Clause AND LGPL-2.1-or-later"
+update = "strict"

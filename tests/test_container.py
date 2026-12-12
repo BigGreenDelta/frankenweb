@@ -39,13 +39,19 @@ def runtime() -> str:
 def rt_run(
     *args: str, stdin: bytes | None = None, check: bool = True
 ) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [runtime(), *args], input=stdin, capture_output=True, check=check, timeout=600
-    )
+    done = subprocess.run([runtime(), *args], input=stdin, capture_output=True, timeout=900)
+    if check and done.returncode:
+        tail = (done.stderr or done.stdout).decode(errors="replace")[-3000:]
+        raise AssertionError(f"{' '.join(args[:3])}... exited {done.returncode}:\n{tail}")
+    return done
 
 
 class Stack:
-    def __init__(self) -> None:
+    def __init__(self, caps: tuple[str, ...] = ("SYS_PTRACE",)) -> None:
+        # SYS_PTRACE only so the canary scan can read /proc/<pid>/environ of processes
+        # that hold the token: they are non-dumpable, which hides it from plain root.
+        # A stack without it runs the core with the capabilities compose gives it.
+        self.caps = caps
         self.tag = f"fwtest-{secrets.token_hex(4)}"
         self.volumes = {k: f"{self.tag}-{k}" for k in MOUNTS}
         self.url = ""
@@ -59,10 +65,7 @@ class Stack:
             "run",
             "-d",
             "--init",
-            # Only so the canary scan below can read /proc/<pid>/environ of processes
-            # that hold the token: they are non-dumpable, which hides it from plain root.
-            "--cap-add",
-            "SYS_PTRACE",
+            *[a for cap in self.caps for a in ("--cap-add", cap)],
             "--name",
             self.tag,
             "-p",
@@ -98,9 +101,11 @@ class Stack:
         raise AssertionError(f"core never became healthy:\n{self.logs()}")
 
     def exec(
-        self, *cmd: str, stdin: bytes | None = None, check: bool = True
+        self, *cmd: str, stdin: bytes | None = None, check: bool = True, opts: tuple[str, ...] = ()
     ) -> subprocess.CompletedProcess:
-        return rt_run("exec", "-i", self.tag, *cmd, stdin=stdin, check=check)
+        """Run in the container as root with its capabilities; opts such as
+        ("--user", "fw") or ("--privileged",) change that."""
+        return rt_run("exec", "-i", *opts, self.tag, *cmd, stdin=stdin, check=check)
 
     def logs(self) -> str:
         done = rt_run("logs", self.tag, check=False)

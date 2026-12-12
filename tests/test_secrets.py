@@ -28,17 +28,156 @@ def test_clean_token_strips_bom_and_newline():
     assert secrets.clean_token(b"\xef\xbb\xbfops_abc\r\n") == b"ops_abc"
 
 
-def test_holder_puts_token_only_into_op_env(monkeypatch):
+def test_op_env_never_holds_the_token(monkeypatch):
     monkeypatch.delenv(secrets.TOKEN_ENV, raising=False)
     h = secrets.TokenHolder()
     with pytest.raises(secrets.SessionLocked):
         h.op_env()
     h.set(b"ops_canary")
     env = h.op_env()
-    assert env[secrets.TOKEN_ENV] == "ops_canary"
+    assert secrets.TOKEN_ENV not in env
+    assert "ops_canary" not in "".join(env.values())
     assert os.environ.get(secrets.TOKEN_ENV) is None  # never put into our own environment
     h.set(None)
     assert not h.loaded
+
+
+def test_the_token_reaches_op_but_never_opreaps_environment(tmp_path, monkeypatch):
+    """opreap gets the token on stdin: exec makes it dumpable until the interpreter
+    runs, so a token in its environment would be readable by the core's uid."""
+    import subprocess
+
+    canary = f"ops_{stdlib_secrets.token_hex(16)}"
+    seen = tmp_path / "seen"
+    fake = tmp_path / "op"
+    fake.write_text(
+        f"#!{sys.executable}\nimport os\n"
+        f"open({str(seen)!r}, 'w').write(os.environ.get('OP_SERVICE_ACCOUNT_TOKEN', '-'))\n"
+        "print('ok')\n"
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    spawned: list[dict] = []
+    real = subprocess.Popen
+
+    def popen(argv, **kw):
+        spawned.append({"argv": list(argv), "env": dict(kw["env"]), "stdin": kw["stdin"]})
+        return real(argv, **kw)
+
+    monkeypatch.setattr(secrets.subprocess, "Popen", popen)
+    h = secrets.TokenHolder()
+    h.set(canary.encode())
+    assert h.run_op(["whoami"]) == b"ok\n"
+    assert seen.read_text() == canary  # op had it
+    (call,) = spawned
+    assert call["stdin"] == subprocess.PIPE
+    assert canary not in " ".join(call["argv"])
+    assert canary not in " ".join(call["env"].values())
+
+
+def test_opreap_refuses_to_run_without_a_token_frame(tmp_path):
+    import subprocess
+
+    marker = tmp_path / "ran"
+    done = subprocess.run(
+        [*secrets.opreap_python(), "-m", "frankenweb.opreap", str(os.getpid()), "5"]
+        + ["touch", str(marker)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=30,
+    )
+    assert done.returncode == 125
+    assert b"no token frame" in done.stderr
+    assert not marker.exists()
+
+
+def _user(name: str, uid: int, home: str = "/home/fwop"):
+    import pwd
+
+    return pwd.struct_passwd((name, "x", uid, uid, "", home, "/usr/sbin/nologin"))
+
+
+def _as_root_with(monkeypatch, users: dict[str, int], op: str | None = "/usr/local/bin/op"):
+    monkeypatch.setattr(secrets.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(secrets.shutil, "which", lambda _name: op)
+
+    def getpwnam(name):
+        if name not in users:
+            raise KeyError(name)
+        return _user(name, users[name])
+
+    monkeypatch.setattr(secrets.pwd, "getpwnam", getpwnam)
+
+
+def test_op_is_separated_only_as_root_with_its_own_user(monkeypatch):
+    monkeypatch.delenv(secrets.OP_USER_ENV, raising=False)
+    monkeypatch.setattr(secrets.shutil, "which", lambda _name: "/usr/local/bin/op")
+    monkeypatch.setattr(secrets.os, "geteuid", lambda: 1000)
+    assert "caller's uid" in (secrets.op_separation() or "")
+    _as_root_with(monkeypatch, {"fwop": 10002})
+    assert secrets.op_separation() is None
+    _as_root_with(monkeypatch, {})
+    assert "no user 'fwop'" in (secrets.op_separation() or "")
+    _as_root_with(monkeypatch, {"fwop": 0})
+    assert "is root" in (secrets.op_separation() or "")
+    _as_root_with(monkeypatch, {"other": 10003})
+    monkeypatch.setenv(secrets.OP_USER_ENV, "other")
+    assert secrets.op_separation() is None
+
+
+def test_a_missing_op_is_separated(monkeypatch):
+    monkeypatch.setattr(secrets.shutil, "which", lambda _name: None)
+    assert secrets.op_separation() is None
+    assert secrets.browser_gate({}) is None
+
+
+def test_browser_gate_refuses_a_same_uid_op_unless_accepted(monkeypatch):
+    monkeypatch.setattr(secrets.shutil, "which", lambda _name: "/usr/bin/op")
+    monkeypatch.setattr(secrets.os, "geteuid", lambda: 1000)
+    assert "browsers stay off" in (secrets.browser_gate({}) or "")
+    assert secrets.browser_gate({secrets.UNSAFE_SAME_UID_OP: "1"}) is None
+    assert secrets.browser_gate({secrets.UNSAFE_SAME_UID_OP: "yes"}) is not None
+    _as_root_with(monkeypatch, {"fwop": 10002})
+    assert secrets.browser_gate({}) is None
+
+
+def test_opreap_switches_op_to_its_user_as_root(monkeypatch):
+    from frankenweb import opreap
+
+    monkeypatch.delenv(secrets.OP_USER_ENV, raising=False)
+    monkeypatch.setattr(opreap.os, "geteuid", lambda: 1000)
+    assert opreap.op_user() is None  # not root: no switch possible
+    monkeypatch.setattr(opreap.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(
+        opreap.pwd,
+        "getpwnam",
+        lambda name: _user(name, 10001 if name == "fw" else 10002, f"/home/{name}"),
+    )
+    user = opreap.op_user()
+    assert user is not None and user.pw_uid == 10002
+    env, switch = opreap.child_setup(user, {"HOME": "/root", "PATH": "/bin"}, bytearray(b"ops_x"))
+    assert switch == {"user": 10002, "group": 10002, "extra_groups": []}
+    assert env["HOME"] == "/home/fwop" and env["TMPDIR"] == "/home/fwop/tmp"
+    assert env[secrets.TOKEN_ENV] == "ops_x" and env["PATH"] == "/bin"
+    env, switch = opreap.child_setup(None, {"HOME": "/home/me"}, bytearray(b"ops_x"))
+    assert switch == {} and env["HOME"] == "/home/me"
+    monkeypatch.setattr(opreap.pwd, "getpwnam", lambda name: _user(name, 0))
+    with pytest.raises(KeyError):
+        opreap.op_user()  # never root
+
+    def missing(name):
+        raise KeyError(name)
+
+    monkeypatch.setattr(opreap.pwd, "getpwnam", missing)
+    with pytest.raises(KeyError):
+        opreap.op_user()
+
+
+def test_op_env_passes_the_op_user_through(monkeypatch):
+    h = secrets.TokenHolder()
+    h.set(b"ops_x")
+    monkeypatch.setenv(secrets.OP_USER_ENV, "someone")
+    assert h.op_env()[secrets.OP_USER_ENV] == "someone"
 
 
 def test_op_daemon_does_not_outlive_the_call(tmp_path, monkeypatch):
@@ -261,3 +400,136 @@ def test_opreap_never_touches_bytecode_in_the_store(tmp_path, monkeypatch):
         timeout=30,
     ).stdout.split()
     assert out == [str(prefix).encode(), b"True"]
+
+
+OPREAP_AS_ROOT = """
+import os, pwd, subprocess, sys
+from frankenweb import opreap
+opreap.os.geteuid = lambda: 0
+opreap.pwd.getpwnam = lambda name: pwd.struct_passwd(
+    (name, "x", 10002, 10003, "", "/home/fwop", "/usr/sbin/nologin") if name != "fw"
+    else (name, "x", 10001, 10001, "", "/home/fw", "/usr/sbin/nologin"))
+real = subprocess.Popen
+def popen(cmd, **kw):
+    print("switch", kw.pop("user", None), kw.pop("group", None), kw.pop("extra_groups", None),
+          kw["env"]["HOME"], flush=True)
+    return real(cmd, **kw)
+opreap.subprocess.Popen = popen
+sys.exit(opreap.main([str(os.getppid()), "10", "true"]))
+"""
+
+
+def test_opreap_as_root_starts_op_with_the_op_users_ids(tmp_path):
+    """Run opreap's main (in a child, pretending to be root): the Popen of op carries
+    the op user's uid, gid and no supplementary groups."""
+    import subprocess
+
+    proc = subprocess.Popen(
+        [*secrets.opreap_python(), "-c", OPREAP_AS_ROOT],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    out, err = proc.communicate(secrets.frame(b"ops_x"), timeout=30)
+    assert proc.returncode == 0, err
+    assert out.split() == [b"switch", b"10002", b"10003", b"[]", b"/home/fwop"]
+
+
+def _users_as_root(monkeypatch, table: dict[str, tuple[int, int, str]]):
+    """Root with op installed; table: name -> (uid, gid, home)."""
+    import pwd
+
+    monkeypatch.setattr(secrets.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(secrets.os, "getuid", lambda: 0)
+    monkeypatch.setattr(secrets.shutil, "which", lambda _name: "/usr/local/bin/op")
+
+    def getpwnam(name):
+        uid, gid, home = table[name]  # KeyError when missing, as pwd does
+        return pwd.struct_passwd((name, "x", uid, gid, "", home, "/usr/sbin/nologin"))
+
+    monkeypatch.setattr(secrets.pwd, "getpwnam", getpwnam)
+
+
+@pytest.mark.parametrize(
+    ("op_user", "why"),
+    [
+        (("fw", 10001, 10001, "/home/fw"), "shares its uid"),  # FW_OP_USER=fw (review F3)
+        (("x", 10001, 10005, "/home/x"), "shares its uid, group or home"),  # fw's uid
+        (("x", 10005, 10001, "/home/x"), "shares its uid, group or home"),  # fw's group
+        (("x", 10005, 10005, "/home/fw"), "shares its uid, group or home"),  # fw's home
+        (("x", 10005, 10005, "/home/fw/"), "shares its uid, group or home"),  # spelled apart
+        (("x", 0, 10005, "/root"), "is root"),
+        (("x", 10005, 0, "/root"), "is root"),
+    ],
+)
+def test_op_never_runs_as_a_user_the_browsers_share(monkeypatch, op_user, why):
+    from frankenweb import opreap
+
+    name, uid, gid, home = op_user
+    _users_as_root(monkeypatch, {"fw": (10001, 10001, "/home/fw"), name: (uid, gid, home)})
+    monkeypatch.setenv(secrets.OP_USER_ENV, name)
+    assert why in (secrets.op_separation() or "")
+    assert "browsers stay off" in (secrets.browser_gate({}) or "")
+    monkeypatch.setattr(opreap.os, "geteuid", lambda: 0)
+    with pytest.raises(KeyError, match=why):
+        opreap.op_user()  # opreap refuses it as well: op never runs
+
+
+def test_op_never_runs_as_our_own_uid(monkeypatch):
+    _users_as_root(monkeypatch, {"fw": (10001, 10001, "/home/fw"), "me": (10007, 10007, "/m")})
+    monkeypatch.setattr(secrets.os, "getuid", lambda: 10007)
+    monkeypatch.setenv(secrets.OP_USER_ENV, "me")
+    assert "our own uid" in (secrets.op_separation() or "")
+
+
+def test_a_separate_op_user_passes(monkeypatch):
+    _users_as_root(
+        monkeypatch, {"fw": (10001, 10001, "/home/fw"), "fwop": (10002, 10002, "/home/fwop")}
+    )
+    monkeypatch.delenv(secrets.OP_USER_ENV, raising=False)
+    assert secrets.op_separation() is None
+    assert secrets.browser_gate({}) is None
+
+
+# --- S2 merge condition: engine processes run unprivileged (review F2) ----------------
+
+STATUS = "Name:\tx\nCapPrm:\t{prm}\nCapEff:\t{eff}\nCapBnd:\t{bnd}\nNoNewPrivs:\t{nnp}\n"
+
+
+@pytest.mark.parametrize(
+    ("euid", "prm", "eff", "bnd", "nnp", "why"),
+    [
+        (0, "0", "0", "0", "1", "runs as root"),
+        (10001, "0", "80", "0", "1", "CAP_SETUID (CapEff)"),
+        (10001, "80", "0", "0", "1", "CAP_SETUID (CapPrm)"),
+        (10001, "0", "0", "40", "1", "CAP_SETGID (CapBnd)"),
+        (10001, "0", "0", "a80425fb", "1", "CAP_SETUID, CAP_SETGID"),  # docker default set
+        (10001, "0", "0", "0", "0", "no_new_privs is off"),
+        (10001, "0", "0", "0", "1", None),
+    ],
+)
+def test_privilege_problem(euid, prm, eff, bnd, nnp, why):
+    status = STATUS.format(prm=prm, eff=eff, bnd=bnd, nnp=nnp)
+    got = secrets.privilege_problem(status, euid=euid)
+    assert (got is None) if why is None else (why in (got or ""))
+
+
+def test_assert_unprivileged_exits(monkeypatch, capsys):
+    monkeypatch.setattr(secrets, "privilege_problem", lambda: "runs as root")
+    with pytest.raises(SystemExit) as exc:
+        secrets.assert_unprivileged("worker x")
+    assert exc.value.code == 126
+    assert "worker x: refusing to run engine code" in capsys.readouterr().err
+    monkeypatch.setattr(secrets, "privilege_problem", lambda: None)
+    secrets.assert_unprivileged("worker x")
+
+
+def test_browser_node_drops_like_engine_drop_argv():
+    """deploy/browser-node and engine_drop_argv() are one recipe, for secrets.BROWSER_USER."""
+    from pathlib import Path
+
+    node = (Path(__file__).parent.parent / "deploy" / "browser-node").read_text()
+    line = " ".join(node[node.index("setpriv") :].replace("\\\n", " ").split())
+    want = " ".join(secrets.engine_drop_argv())
+    assert line.startswith(want), (line, want)
+    assert f"HOME=/home/{secrets.BROWSER_USER} " in node
