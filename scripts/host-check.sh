@@ -7,7 +7,7 @@
 #
 #   --build      build the image from this checkout first (tag localhost/frankenweb:dev,
 #                or FW_TEST_IMAGE when set)
-#   --host URL   also check a running deploy at URL, e.g. http://<host>:9555
+#   --host URL   also check a running deploy at URL, with bearer bytes on stdin
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 
@@ -21,6 +21,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if [ -n "$host" ]; then
+  FW_HOST_URL="$host" uv run pytest -m host -s -n 0 tests/test_host.py
+fi
+exec </dev/null
 rt="${FW_CONTAINER_RT:-$(command -v podman || command -v docker || true)}"
 [ -n "$rt" ] || { echo "no container runtime (podman or docker)" >&2; exit 1; }
 image="${FW_TEST_IMAGE:-localhost/frankenweb:dev}"
@@ -40,6 +44,3 @@ rm -rf "$uvdir"
 # One stack per test module: loadfile keeps a module's tests on one worker.
 FW_CONTAINER_RT="$rt" FW_TEST_IMAGE="$image" \
   uv run pytest -m container -n auto --dist loadfile tests/test_container*.py
-if [ -n "$host" ]; then
-  FW_HOST_URL="$host" uv run pytest -m host -n auto tests/test_host.py
-fi

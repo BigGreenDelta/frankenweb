@@ -1,10 +1,9 @@
 """Streamable HTTP on the public Core app, with the SDK owning the transport."""
 
 import hashlib
-import hmac
-import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -21,53 +20,30 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from .. import __version__
 from ..core import Core
 from ..envelope.schema import SCHEMA_URI, envelope_schema
-from ..secrets import clean_token, read_frame
+from .access import AccessKey
 from .catalog import TOOLS, Object
 from .jobs import TASKS, Context, Jobs, TaskParams, modern
 
 SKILLS = "io.modelcontextprotocol/skills"
 
 
-def bearer_from_pipe() -> bytes | None:
-    if "MCP_BEARER_TOKEN" in os.environ:
-        raise ValueError("Supply the bearer by pipe through FW_MCP_BEARER_FD")
-    if raw := os.environ.get("FW_MCP_BEARER_FD"):
-        fd = int(raw)
-        try:
-            return clean_token(read_frame(fd) or b"")
-        finally:
-            os.close(fd)
-    return None
-
-
 class Access:
-    def __init__(self, app: ASGIApp, bearer: bytes | None) -> None:
+    def __init__(self, app: ASGIApp, bearer: AccessKey | None) -> None:
         self.app = app
-        self.expected = b"Bearer " + clean_token(bearer) if bearer is not None else None
+        self.key = bearer or AccessKey()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
-            if self.expected:
-                values = Headers(scope=scope).getlist("authorization")
-                if len(values) != 1 or not hmac.compare_digest(
-                    values[0].encode("latin-1"), self.expected
-                ):
-                    await Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})(
-                        scope, receive, send
-                    )
-                    return
-            elif scope["path"].rstrip("/") == "/mcp":
-                try:
-                    local = ipaddress.ip_address((scope.get("client") or ("",))[0]).is_loopback
-                except ValueError:
-                    local = False
-                if not local:
-                    await Response(status_code=403)(scope, receive, send)
-                    return
+            values = Headers(scope=scope).getlist("authorization")
+            if len(values) != 1 or not self.key.accepts(values[0].encode("latin-1")):
+                await Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})(
+                    scope, receive, send
+                )
+                return
         await self.app(scope, receive, send)
 
 
-def application(core: Core, routes: list[Route], bearer: bytes | None) -> Starlette:
+def application(core: Core, routes: list[Route], bearer: AccessKey | None) -> Starlette:
     jobs = Jobs(core)
     files = {SCHEMA_URI: ("Envelope", "application/schema+json", json.dumps(envelope_schema()))}
     skills = {}
@@ -141,6 +117,11 @@ def application(core: Core, routes: list[Route], bearer: bytes | None) -> Starle
         allowed_hosts=["localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*", "[::1]", "[::1]:*"],
         allowed_origins=["http://localhost:*", "http://127.0.0.1:*", "http://[::1]:*"],
     )
+    for host in os.environ.get("FW_MCP_ALLOWED_HOSTS", "").split(","):
+        if host.strip():
+            if not re.fullmatch(r"[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", host.strip()):
+                raise ValueError("Expected exact MCP host names")
+            security.allowed_hosts.append(host.strip())
     app = server.streamable_http_app(custom_starlette_routes=routes, transport_security=security)
     app.add_middleware(Access, bearer=bearer)
     return app

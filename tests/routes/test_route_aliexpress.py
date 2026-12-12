@@ -431,6 +431,7 @@ def test_ocr_reads_description_images():
 
 
 def test_fetch_ocr_requires_explicit_boolean_and_keeps_price_context(paths) -> None:
+    from public_app import authenticated
     from starlette.testclient import TestClient
 
     from frankenweb import core
@@ -453,7 +454,7 @@ def test_fetch_ocr_requires_explicit_boolean_and_keeps_price_context(paths) -> N
         routes=routes.load(),
     )
     body = {"url": url(WELCOME), "format": "json"}
-    with TestClient(core.make_app(app, admin=False)) as client:
+    with TestClient(authenticated(app)) as client:
         assert client.post("/v0/fetch", json={**body, "ocr": "true"}).status_code == 422
         assert not browser.calls
         assert client.post("/v0/fetch", json=body).status_code == 200

@@ -6,10 +6,11 @@ import re
 import jsonschema
 import pytest
 import test_route_aliexpress as ali
+from public_app import authenticated
 from starlette.testclient import TestClient
 from test_route_sessions import Reader, combined
 
-from frankenweb import chains, core, stats
+from frankenweb import chains, stats
 from frankenweb.engines.base import EngineReply
 from frankenweb.envelope import cursor
 from frankenweb.envelope.schema import envelope_schema
@@ -56,7 +57,7 @@ def test_route_pages_keep_skus_prices_and_scope(
             return original(ref, cached_at)
 
         monkeypatch.setattr(entries, "entry", entry)
-        with TestClient(core.make_app(app, admin=False)) as client:
+        with TestClient(authenticated(app)) as client:
 
             def post(fmt, status=200, **options):
                 request = {"url": url, "format": fmt, **options}
@@ -125,7 +126,7 @@ def test_route_only_policy_applies_to_persistent_http_pages(paths: Paths, case: 
     with combined(paths, runner, Reader([])) as (old, _, _, _):
         old.chains = chains.http_only([http.id])
         old.sessions = None
-        with TestClient(core.make_app(old, admin=False)) as client:
+        with TestClient(authenticated(old)) as client:
             response = client.post("/v0/fetch", json=dict(request, max_chars=100))
             token = envelope(response.json()["blocks"][0])["next_cursor"]
             assert token
@@ -133,7 +134,7 @@ def test_route_only_policy_applies_to_persistent_http_pages(paths: Paths, case: 
         app.sessions = None
         if requested == item:
             app.slots[http.id] = chains.Slot(ali.Desc(ali.WELCOME), "free")
-        with TestClient(core.make_app(app, admin=False)) as client:
+        with TestClient(authenticated(app)) as client:
             for fresh in (False, True):
                 opts = dict(request, format="markdown", cursor=token, fresh=fresh)
                 assert client.post("/v0/fetch", json=opts).status_code == 410

@@ -45,6 +45,7 @@ DEFAULT_ENV_ALLOW = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ")
 # engines only in a call body over a pipe.
 SECRET_WORDS = (
     "PASSWORD",
+    "BEARER",
     "PASSWD",
     "TOKEN",
     "SECRET",

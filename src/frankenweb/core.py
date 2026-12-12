@@ -45,6 +45,7 @@ from .envelope import cursor as cursor_mod
 from .envelope.render import InputError, RenderOpts, parse_options, render, restore_cursor, to_json
 from .envelope.types import Cost, EngineRef, Envelope
 from .kinds import browsers
+from .mcp.access import AccessKey
 from .pacing import Pacer
 from .paths import Paths, resolve
 from .secrets import OpError, SessionLocked, TokenHolder
@@ -456,7 +457,7 @@ class Core:
         return env, res
 
 
-def make_app(core: Core, admin: bool, *, bearer: bytes | None = None):
+def make_app(core: Core, admin: bool, *, bearer: AccessKey | None = None):
     from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import JSONResponse
@@ -706,9 +707,7 @@ def cookie_summary(raw: bytes) -> dict[str, Any]:
 async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
     import uvicorn
 
-    from .mcp.server import bearer_from_pipe
-
-    bearer = bearer_from_pipe()
+    bearer = AccessKey.receive()
 
     tokens = TokenHolder()
     fd = os.environ.get("FW_TOKEN_FD")

@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 import pytest
+from public_app import authenticated
 from starlette.testclient import TestClient
 
 from frankenweb import chains, core, stats
@@ -56,7 +57,7 @@ def test_fetch_markdown_and_json_and_stats(paths):
     ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=PAGE))
     assert isinstance(ok, Fetcher)
     c, rec = _core(paths, ok)
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     r = client.post(
         "/v0/fetch",
         json={"url": "https://x.test/p?q=secret", "format": "markdown", "max_chars": 300},
@@ -99,7 +100,7 @@ def test_mount_diagnostics_are_fixed_and_bounded(paths: Paths, mount: str, label
         f"{mount}<script src=/bundle.js></script></body></html>"
     )
     c, rec = _core(paths, FakeFetcher("h", EngineReply("ok", 200, url, "text/html", html=html)))
-    response = TestClient(core.make_app(c, admin=False)).post(
+    response = TestClient(authenticated(c)).post(
         "/v0/fetch", json={"url": url, "max_chars": 20, "format": ["markdown", "json"]}
     )
     rec.close()
@@ -120,7 +121,7 @@ def test_falls_through_to_next_engine(paths):
     good = FakeFetcher("b", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
     c, rec = _core(paths, blocked, good)
     env = json.loads(
-        TestClient(core.make_app(c, admin=False))
+        TestClient(authenticated(c))
         .post("/v0/fetch", json={"url": "https://x.test/", "format": "json"})
         .json()["blocks"][0]
     )
@@ -131,7 +132,7 @@ def test_falls_through_to_next_engine(paths):
 
 def test_admin_routes_only_on_admin_app(paths):
     c, rec = _core(paths)
-    assert TestClient(core.make_app(c, admin=False)).get("/v0/secrets").status_code == 404
+    assert TestClient(authenticated(c)).get("/v0/secrets").status_code == 404
     body = TestClient(core.make_app(c, admin=True)).get("/v0/secrets").json()
     rec.close()
     assert body["sessions"] == "locked"
@@ -182,7 +183,7 @@ def test_bad_bodies_are_input_errors_not_500(paths):
     """F10: a non-object body and a bad timeout are 422."""
     ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
     c, rec = _core(paths, ok)
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     assert client.post("/v0/fetch", json=["x"]).status_code == 422
     for bad in ("x", 0, 10_000, True, None):
         r = client.post(
@@ -197,7 +198,7 @@ def test_engine_exception_is_a_failed_tier_with_a_row(paths):
     bad = Raising("a", EngineReply("ok", 200, "https://x.test/", "text/html"))
     good = FakeFetcher("b", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
     c, rec = _core(paths, bad, good)
-    r = TestClient(core.make_app(c, admin=False)).post(
+    r = TestClient(authenticated(c)).post(
         "/v0/fetch", json={"url": "https://x.test/", "format": "json"}
     )
     assert r.status_code == 200
@@ -212,7 +213,7 @@ def test_core_error_returns_500_and_still_records(paths):
     ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
     c, rec = _core(paths, ok)
     c.main_content = Exploding()
-    client = TestClient(core.make_app(c, admin=False), raise_server_exceptions=False)
+    client = TestClient(authenticated(c), raise_server_exceptions=False)
     r = client.post("/v0/fetch", json={"url": "https://x.test/", "format": "json"})
     assert r.status_code == 500 and r.json() == {"error": "internal error"}
     rec.close()
@@ -227,7 +228,7 @@ def test_bad_requests_write_a_stats_row(paths):
     """N4: bad JSON, a missing format and a non-http URL are calls; domain only when parsed."""
     ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
     c, rec = _core(paths, ok)
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     assert client.post("/v0/fetch", content=b"{not json").status_code == 400
     assert client.post("/v0/fetch", json={"url": "https://x.test/a?k=v"}).status_code == 422
     assert client.post("/v0/fetch", json={"url": "ftp://x", "format": "json"}).status_code == 422
@@ -245,7 +246,7 @@ def test_envelope_tokens_est_matches_the_stats_row(paths):
     """N6: the envelope carries the same estimate the stats row records."""
     ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
     c, rec = _core(paths, ok)
-    r = TestClient(core.make_app(c, admin=False)).post(
+    r = TestClient(authenticated(c)).post(
         "/v0/fetch", json={"url": "https://x.test/", "format": ["markdown", "json"]}
     )
     md, js = r.json()["blocks"]
@@ -263,7 +264,7 @@ def test_a_down_engine_is_tried_last_and_recovers(paths):
     c, rec = _core(paths, ok)
     c.health["http"] = {"ok": False, "detail": "boot probe failed", "at": 0}
     env = json.loads(
-        TestClient(core.make_app(c, admin=False))
+        TestClient(authenticated(c))
         .post("/v0/fetch", json={"url": "https://x.test/", "format": "json"})
         .json()["blocks"][0]
     )
@@ -302,7 +303,7 @@ def test_client_and_session_headers_are_bounded(paths):
     """F22: no free text (an address, a host name, a raw session id) reaches the DB."""
     ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
     c, rec = _core(paths, ok)
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     headers = {"x-fw-client": "alice@example.org home-laptop", "mcp-session-id": "CANARY-abc"}
     client.post("/v0/fetch", json={"url": "https://x.test/", "format": "json"}, headers=headers)
     client.post(
@@ -327,7 +328,7 @@ def test_core_error_log_carries_no_url(paths, caplog):
     ok = FakeFetcher("http", EngineReply("ok", 200, url, "text/html", html=PAGE))
     c, rec = _core(paths, ok)
     c.main_content = Exploding()
-    client = TestClient(core.make_app(c, admin=False), raise_server_exceptions=False)
+    client = TestClient(authenticated(c), raise_server_exceptions=False)
     with caplog.at_level("ERROR"):
         r = client.post("/v0/fetch", json={"url": url, "format": "json"})
     rec.close()
@@ -506,7 +507,7 @@ def test_paid_engine_never_runs_through_the_core(paths):
         chains={**plan.chains, "default": chains.Chain("default", ("http", "paid"), 400)},
     )
     c.slots = {"cloud": chains.Slot(paid, "paid")}
-    r = TestClient(core.make_app(c, admin=False)).post(
+    r = TestClient(authenticated(c)).post(
         "/v0/fetch", json={"url": "https://x.test/", "format": "json"}
     )
     env = json.loads(r.json()["blocks"][0])
@@ -692,7 +693,7 @@ def test_a_fetcher_with_no_known_cost_counts_as_paid(paths):
     ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
     c, rec = _core(paths, ok)
     c.slots = {}
-    r = TestClient(core.make_app(c, admin=False)).post(
+    r = TestClient(authenticated(c)).post(
         "/v0/fetch", json={"url": "https://x.test/", "format": "json"}
     )
     rec.close()
@@ -723,7 +724,7 @@ def test_stats_row_carries_the_cost_of_a_paid_win(paths):
             return None
 
     c.guard = Yes()
-    r = TestClient(core.make_app(c, admin=False)).post(
+    r = TestClient(authenticated(c)).post(
         "/v0/fetch", json={"url": "https://x.test/", "format": "json"}
     )
     env = json.loads(r.json()["blocks"][0])
@@ -775,7 +776,7 @@ def test_render_options_reach_the_answer(paths):
     text as returned."""
     ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=PAGE))
     c, rec = _core(paths, ok)
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     r = client.post(
         "/v0/fetch",
         json={"url": "https://x.test/p", "format": "json", "fields": ["meta"]},
@@ -817,7 +818,7 @@ def test_render_options_reach_the_answer(paths):
 def test_bad_render_options_are_input_errors_with_a_row(paths, extra):
     ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=PAGE))
     c, rec = _core(paths, ok)
-    r = TestClient(core.make_app(c, admin=False)).post(
+    r = TestClient(authenticated(c)).post(
         "/v0/fetch", content=json.dumps({"url": "https://x.test/p", "format": "json", **extra})
     )
     rec.close()
@@ -834,7 +835,7 @@ def test_a_cursor_expired_without_the_cache_and_nothing_is_fetched(paths, fresh)
     ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=PAGE))
     c, rec = _core(paths, ok)
     cur = cursor.encode(Cursor("1" * 64 + "." + "2" * 16, "2026-12-12T09:00:00Z", 10))
-    r = TestClient(core.make_app(c, admin=False)).post(
+    r = TestClient(authenticated(c)).post(
         "/v0/fetch",
         json={"url": "https://x.test/p", "format": "markdown", "cursor": cur, "fresh": fresh},
     )
@@ -856,7 +857,7 @@ def test_generic_blocks_reach_the_envelope(paths):
     )
     ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=page))
     c, rec = _core(paths, ok)
-    r = TestClient(core.make_app(c, admin=False)).post(
+    r = TestClient(authenticated(c)).post(
         "/v0/fetch", json={"url": "https://x.test/p", "format": ["markdown", "json"]}
     )
     rec.close()
@@ -887,7 +888,7 @@ def test_malformed_page_urls_keep_readable_text(paths, tag):
         "http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=html)
     )
     c, rec = _core(paths, fetcher)
-    response = TestClient(core.make_app(c, admin=False)).post(
+    response = TestClient(authenticated(c)).post(
         "/v0/fetch", json={"url": "https://x.test/p", "format": "json"}
     )
     rec.close()
@@ -923,7 +924,7 @@ def test_health_during_malformed_page_conversion(paths, tag, monkeypatch):
     c, rec = _core(paths, fetcher)
 
     async def probe() -> None:
-        transport = httpx.ASGITransport(app=core.make_app(c, admin=False))
+        transport = httpx.ASGITransport(app=authenticated(c))
         async with httpx.AsyncClient(transport=transport, base_url="https://x.test/") as client:
             page = asyncio.create_task(
                 client.post("/v0/fetch", json={"url": url, "format": "json"})

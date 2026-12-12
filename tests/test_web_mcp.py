@@ -18,6 +18,7 @@ from frankenweb.engines.base import EngineReply, SearchHit
 from frankenweb.engines.fakes import FakeFetcher, FakeSearcher
 from frankenweb.envelope.schema import SCHEMA_URI
 from frankenweb.guard import Budget, BudgetGuard, Ledger
+from frankenweb.mcp.access import AccessKey, verifier
 from frankenweb.mcp.jobs import TASKS
 from frankenweb.paths import Paths
 from frankenweb.secrets import TokenHolder
@@ -81,10 +82,10 @@ def router(paths: Paths) -> Iterator[Core]:
 @pytest.fixture
 def web(router: Core) -> Iterator[TestClient]:
     with TestClient(
-        make_app(router, False),
+        make_app(router, False, bearer=AccessKey(verifier(b"synthetic"))),
         base_url="http://localhost",
         client=("127.0.0.1", 12345),
-        headers=HEAD,
+        headers={**HEAD, "authorization": "Bearer synthetic"},
     ) as client:
         yield client
 
@@ -284,19 +285,13 @@ def test_elicit(web: TestClient, router: Core) -> None:
 
 
 def test_auth(router: Core, monkeypatch: pytest.MonkeyPatch) -> None:
-    import os
-
-    from frankenweb.mcp.server import bearer_from_pipe
-    from frankenweb.secrets import frame
-
-    reader, writer = os.pipe()
-    os.write(writer, frame(b"synthetic"))
-    os.close(writer)
-    monkeypatch.setenv("FW_MCP_BEARER_FD", str(reader))
-    monkeypatch.delenv("MCP_BEARER_TOKEN", raising=False)
-    key = bearer_from_pipe()
+    key = AccessKey(verifier(b"synthetic"))
+    monkeypatch.setenv("FW_MCP_ALLOWED_HOSTS", "proxy.test")
     with TestClient(
-        make_app(router, False, bearer=key), base_url="http://localhost", headers=HEAD
+        make_app(router, False, bearer=key),
+        base_url="http://proxy.test",
+        headers=HEAD,
+        client=("192.0.2.1", 12),
     ) as client:
         for path in ("/mcp", "/v0/fetch", "/health"):
             assert client.post(path).status_code == 401
@@ -304,11 +299,14 @@ def test_auth(router: Core, monkeypatch: pytest.MonkeyPatch) -> None:
         assert client.post("/mcp").status_code == 401
         client.headers["authorization"] = "Bearer synthetic"
         assert "tools" in rpc(client, "tools/list")[-1]["result"]
+        duplicate = [("authorization", "Bearer synthetic"), ("authorization", "Bearer wrong")]
+        assert client.post("/mcp", headers=duplicate).status_code == 401
+        assert client.post("/mcp", headers={"Host": "unlisted.test"}, json={}).status_code == 421
         assert client.get("/v0/secrets").status_code == 404
     with TestClient(
         make_app(router, False), base_url="http://localhost", client=("192.0.2.1", 12)
     ) as client:
-        assert client.post("/mcp", headers={"X-Forwarded-For": "127.0.0.1"}).status_code == 403
+        assert client.post("/mcp", headers={"X-Forwarded-For": "127.0.0.1"}).status_code == 401
 
 
 def test_task_answers_and_cancellation(web: TestClient, router: Core) -> None:
