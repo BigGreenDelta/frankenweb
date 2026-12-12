@@ -128,7 +128,7 @@ class Core:
         # The cost class is not in resolved.json yet: read it from the config. An
         # engine the config does not know counts as paid, so only the guard runs it.
         cfg = config.load(paths)
-        costs = {s.id: str(s.get("cost", "paid")) for s in cfg.specs()}
+        costs = {s.id: config.effective_cost(cfg.merged, s.id) or "paid" for s in cfg.specs()}
         mains: dict[str, Any] = {}
         for eid, e in sorted(doc["engines"].items()):
             if e.get("run_mode") != "inproc" or not e.get("entry"):
@@ -144,7 +144,12 @@ class Core:
                 core.slots[eid] = chains_mod.Slot(engine, costs.get(eid, "paid"))
             if "fetcher" in roles:
                 core.fetchers.append(engine)
-        core.chains = chains_mod.load(paths, engine_ids=set(costs))
+        # Chains name [engines] ids only: a [browsers] entry is a binary, not a step.
+        core.chains = chains_mod.load(
+            paths,
+            engine_ids={s.id for s in cfg.specs() if s.section == "engines"},
+            browser_ids={s.id for s in cfg.specs() if s.section == "browsers"},
+        )
         core.thresholds = judge.Thresholds.from_env()
         wanted = core.chains.main_content
         core.main_content = mains.get(wanted) or next(iter(mains.values()), None)

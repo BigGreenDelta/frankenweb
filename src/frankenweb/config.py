@@ -242,23 +242,29 @@ def load(paths: Paths, use_local: bool = True) -> Config:
     return cfg
 
 
-def _cost(doc: dict[str, Any], section: str, name: str) -> Any:
-    table = doc.get(section, {}).get(name, {})
-    return table.get("cost", doc.get("defaults", {}).get("cost"))
+def effective_cost(doc: dict[str, Any], name: str) -> str | None:
+    """The cost the core gives engine id name, whatever table kind defines it: its own
+    cost, else [defaults] cost, else paid (the core's rule for an engine with no
+    cost). None when no table has that id."""
+    for section in SECTIONS:
+        if name in doc.get(section, {}):
+            table = doc[section][name]
+            return str(table.get("cost", doc.get("defaults", {}).get("cost", "paid")))
+    return None
 
 
 def cost_lowered(base: dict[str, Any], merged: dict[str, Any]) -> list[str]:
-    """Engines of the repo file whose cost the local file lowers (paid to free, ...).
+    """Ids of the repo file whose cost the local file lowers (paid to free, ...), in
+    any table kind ([engines], [browsers]) and through [defaults] cost too.
 
     An engine only the local file defines keeps the cost it declares."""
     problems = []
-    for section in SECTIONS:
-        for name in sorted(base.get(section, {})):
-            was, now = _cost(base, section, name), _cost(merged, section, name)
-            if was in COST_RANK and COST_RANK.get(now, -1) < COST_RANK[was]:
-                problems.append(
-                    f"{name}: engines.local.toml may not lower cost from {was!r} to {now!r}"
-                )
+    for name in sorted({n for section in SECTIONS for n in base.get(section, {})}):
+        was, now = effective_cost(base, name), effective_cost(merged, name)
+        if was in COST_RANK and COST_RANK.get(now or "", -1) < COST_RANK[was]:
+            problems.append(
+                f"{name}: engines.local.toml may not lower cost from {was!r} to {now!r}"
+            )
     return problems
 
 
@@ -395,6 +401,15 @@ def validate(cfg: Config) -> None:
         raise ConfigError("; ".join(problems))
     if cfg.merged.get("schema") != SCHEMA:
         problems.append(f"schema must be {SCHEMA}")
+    # One id names one engine: the store, the locks and the core key engines by id,
+    # so a second table with the same id would shadow the first (its cost too).
+    seen: dict[str, str] = {}
+    for s in cfg.specs():
+        if s.id in seen:
+            problems.append(
+                f"{s.id}: defined in [{seen[s.id]}] and [{s.section}]; ids must be unique"
+            )
+        seen.setdefault(s.id, s.section)
     for s in cfg.specs():
         kind = s.table.get("kind")
         if kind not in KINDS:

@@ -432,8 +432,13 @@ def test_paid_engine_never_runs_through_the_core(paths):
     }
 
 
-def _paid_setup(paths, make_gen, local_engines: str | None):
-    """The reviewer's P5 setup: a repo-paid engine, moved onto the http step locally."""
+def _paid_setup(
+    paths, make_gen, local_engines: str | None, repo_extra: str = "", chains_local: str = ""
+):
+    """The reviewer's P5 setup: a repo-paid engine, moved onto the http step locally.
+
+    repo_extra: more engines.toml tables (a [browsers.brw] entry gets a generation
+    entry too). chains_local: replaces the chains.local.toml [steps] http line."""
 
     def eng(eid: str, entry: str, pkg: str, ver: str, lic: str, cost: str) -> str:
         return (
@@ -448,13 +453,14 @@ def _paid_setup(paths, make_gen, local_engines: str | None):
         + eng("cloud", http_e, "scrapling[fetchers]", "0.5.1", "BSD-3-Clause", "paid")
         + eng("scrapling-http", http_e, "scrapling[fetchers]", "0.5.1", "BSD-3-Clause", "free")
         + eng("trafilatura", main_e, "trafilatura", "2.3.1", "Apache-2.0", "free")
+        + repo_extra
     )
     (paths.defaults / "chains.toml").write_text(
         CHAINS_TOML.replace('http = "http"', 'http = "scrapling-http"')
     )
     if local_engines is not None:
         (paths.local / "engines.local.toml").write_text(local_engines)
-    (paths.local / "chains.local.toml").write_text('[steps]\nhttp = "cloud"\n')
+    (paths.local / "chains.local.toml").write_text(chains_local or '[steps]\nhttp = "cloud"\n')
     entry = {
         "run_mode": "inproc",
         "kind": "pypi",
@@ -470,10 +476,85 @@ def _paid_setup(paths, make_gen, local_engines: str | None):
             "engines": {
                 "cloud": entry,
                 "scrapling-http": entry,
+                "brw": entry,
                 "trafilatura": {**entry, "resolved": "trafilatura==2.3.1", "entry": main_e},
             },
         },
     )
+
+
+def _browser(eid: str, cost: str | None) -> str:
+    """A [browsers] table with an entry point, so the core loads it like an engine."""
+    return (
+        f'\n[browsers.{eid}]\nkind = "pypi"\ngroup = "core"\npackage = "scrapling[fetchers]"\n'
+        'version = "==0.5.1"\nentry = "frankenweb.engines.scrapling:HttpEngine"\n'
+        'licence = "BSD-3-Clause"\n' + (f'cost = "{cost}"\n' if cost else "")
+    )
+
+
+def test_a_local_table_of_another_kind_cannot_shadow_a_paid_engine_r2(paths, make_gen, monkeypatch):
+    """Reviewer P11: a local [browsers.cloud] next to the repo's paid [engines.cloud]."""
+    from frankenweb import config
+
+    monkeypatch.delenv("FETCH_TIERS", raising=False)
+    _paid_setup(paths, make_gen, _browser("cloud", "free"))
+    with pytest.raises(config.ConfigError, match=r"cloud: defined in \[engines\] and \[browsers\]"):
+        core.Core.load(paths, "g1", TokenHolder(), None)
+
+
+def test_a_local_engines_table_cannot_shadow_a_browsers_entry_r2(paths, make_gen, monkeypatch):
+    from frankenweb import config
+
+    monkeypatch.delenv("FETCH_TIERS", raising=False)
+    _paid_setup(
+        paths,
+        make_gen,
+        '[engines.brw]\nkind = "remote"\ncost = "free"\nlicence = "MIT"\n',
+        repo_extra=_browser("brw", "paid"),
+    )
+    with pytest.raises(config.ConfigError, match="brw: defined in"):
+        config.load(paths)
+
+
+@pytest.mark.parametrize(
+    ("repo_cost", "local"),
+    [
+        ("paid", '[browsers.brw]\ncost = "free"\n'),  # its own cost, lowered
+        (None, '[browsers.brw]\ncost = "free"\n'),  # no cost is paid; free is lower
+        (None, '[defaults]\ncost = "metered"\n'),  # lowered through [defaults]
+    ],
+)
+def test_a_browsers_table_cost_cannot_be_lowered_either_r2(
+    paths, make_gen, monkeypatch, repo_cost, local
+):
+    from frankenweb import config
+
+    monkeypatch.delenv("FETCH_TIERS", raising=False)
+    _paid_setup(paths, make_gen, local, repo_extra=_browser("brw", repo_cost))
+    with pytest.raises(config.ConfigError, match="brw: engines.local.toml may not lower cost"):
+        config.load(paths)
+
+
+def test_a_browsers_entry_with_no_cost_gets_a_paid_slot_m12(paths, make_gen, monkeypatch):
+    """M12 (reviewer I2): [browsers] tables need no cost; the core's default keeps
+    such an engine behind the guard."""
+    monkeypatch.delenv("FETCH_TIERS", raising=False)
+    _paid_setup(paths, make_gen, None, repo_extra=_browser("brw", None))
+    c = core.Core.load(paths, "g1", TokenHolder(), None)
+    assert c.slots["brw"].cost == "paid" and c.slots["scrapling-http"].cost == "free"
+
+
+def test_chains_cannot_name_a_browsers_entry_i4(paths, make_gen, monkeypatch):
+    monkeypatch.delenv("FETCH_TIERS", raising=False)
+    _paid_setup(
+        paths,
+        make_gen,
+        None,
+        repo_extra=_browser("brw", "free"),
+        chains_local='[steps]\nhttp = "brw"\n',
+    )
+    with pytest.raises(chains.ChainError, match=r"brw: a \[browsers\] entry, not an engine"):
+        core.Core.load(paths, "g1", TokenHolder(), None)
 
 
 @pytest.mark.parametrize("lower", ["free", "free-remote", "metered"])

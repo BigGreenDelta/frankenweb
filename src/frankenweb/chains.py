@@ -275,9 +275,14 @@ def _steps_ref(value: Any, where: str) -> tuple[str, ...]:
 
 
 def parse(
-    doc: dict[str, Any], engine_ids: set[str] | None = None, has_local: bool = False
+    doc: dict[str, Any],
+    engine_ids: set[str] | None = None,
+    has_local: bool = False,
+    browser_ids: frozenset[str] | set[str] = frozenset(),
 ) -> Chains:
-    """Validate a merged chains document. engine_ids: the engines the config knows."""
+    """Validate a merged chains document. engine_ids: the [engines] ids the config
+    knows. browser_ids: its [browsers] ids, named in the error when a chain uses one
+    (a browser binary is not an engine a step can run)."""
     _unknown(doc, TOP_KEYS, "chains")
     if doc.get("schema") != SCHEMA:
         raise ChainError(f"schema must be {SCHEMA}")
@@ -377,6 +382,11 @@ def parse(
     )
     if engine_ids is not None:
         unknown = sorted(out.engine_ids() - engine_ids)
+        if binaries := [i for i in unknown if i in browser_ids]:
+            raise ChainError(
+                f"{', '.join(binaries)}: a [browsers] entry, not an engine; "
+                "chains name [engines] ids only"
+            )
         if unknown:
             raise ChainError(f"unknown engine id(s) in chains: {', '.join(unknown)}")
     return out
@@ -412,6 +422,7 @@ def load(
     engine_ids: set[str] | None = None,
     use_local: bool = True,
     env: Mapping[str, str] | None = None,
+    browser_ids: frozenset[str] | set[str] = frozenset(),
 ) -> Chains:
     base_file = paths.defaults / "chains.toml"
     if not base_file.is_file():
@@ -421,7 +432,7 @@ def load(
     has_local = use_local and local_file.is_file()
     if has_local:
         doc = merge(doc, _load_toml(local_file))
-    return apply_env(parse(doc, engine_ids, has_local), env)
+    return apply_env(parse(doc, engine_ids, has_local, browser_ids), env)
 
 
 # ---------------------------------------------------------------- conversion (B2)
