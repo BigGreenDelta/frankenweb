@@ -65,7 +65,7 @@ COMMON_KEYS = {
     "notes",
 }
 KIND_KEYS = {
-    "pypi": {"package", "version"},
+    "pypi": {"package", "version", "exclude"},
     "github-release": {"repo", "tag", "asset"},
     "remote": {"base_url"},
     "playwright": {"follows", "install"},
@@ -122,7 +122,10 @@ TYPES: dict[str, type | tuple[type, ...]] = {
     "base_url": str,
     "follows": str,
     "install": list,
+    "exclude": list,
 }
+# A package name as uv takes it in exclude-dependencies (PEP 508 name, no extras).
+PACKAGE_NAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?")
 
 
 class ConfigError(ValueError):
@@ -185,6 +188,9 @@ class EngineSpec:
 
     @property
     def enabled(self) -> bool:
+        # A worker engine (run mode "worker") is never enabled by default until workers
+        # run under a uid of their own: under the core's uid a worker could signal the
+        # core and reach its sockets. engines.toml ships them with enabled = false.
         return bool(self.table.get("enabled", True))
 
     @property
@@ -437,6 +443,21 @@ def _browser_problems(s: EngineSpec) -> list[str]:
     return problems
 
 
+def _exclude_problems(s: EngineSpec) -> list[str]:
+    """`exclude`: packages left out of the engine's group venv (uv exclude-dependencies),
+    for a dependency the engine works without. Strict: a list of plain package names,
+    never the engine's own package, never in the core group (its venv is the core's)."""
+    names = s.table["exclude"]
+    if not names or not all(isinstance(n, str) and PACKAGE_NAME.fullmatch(n) for n in names):
+        return [f"{s.id}: exclude must be a non-empty list of package names"]
+    own = re.sub(r"[-_.]+", "-", str(s.table.get("package", ""))).lower()
+    if own in {re.sub(r"[-_.]+", "-", n).lower() for n in names}:
+        return [f"{s.id}: exclude cannot name the engine's own package"]
+    if s.in_core:
+        return [f"{s.id}: exclude needs a group of its own (the core group is the core's venv)"]
+    return []
+
+
 def validate(cfg: Config) -> None:
     problems = _shape_problems(cfg)
     if problems:
@@ -471,6 +492,8 @@ def validate(cfg: Config) -> None:
             problems.append(
                 f"{s.id}: version must be one exact pin (==X.Y.Z), not {s.table['version']!r}"
             )
+        if "exclude" in s.table:
+            problems += _exclude_problems(s)
         if s.in_core and (s.table.get("run") or {}).get("mode", "inproc") != "inproc":
             problems.append(f"{s.id}: engines in the core group run in-process; drop run.mode")
         tag = s.table.get("tag")

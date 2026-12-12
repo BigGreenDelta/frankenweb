@@ -253,3 +253,60 @@ def test_a_copyleft_browser_pypi_entry_may_not_run_as_a_worker(paths):
 def test_a_permissive_browser_pypi_entry_is_accepted(paths):
     _local(paths, _browser("core", "Apache-2.0"))
     config.load(paths)
+
+
+_W = (
+    'kind = "pypi"\ngroup = "w"\npackage = "eng"\nversion = "==1.0"\n'
+    'licence = "MIT"\ncost = "free"\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ('exclude = "nltk"\n', "exclude must be a list"),
+        ("exclude = []\n", "non-empty list of package names"),
+        ('exclude = ["nltk>=3"]\n', "list of package names"),
+        ('exclude = ["nltk", 3]\n', "list of package names"),
+        ('exclude = ["Eng"]\n', "own package"),
+    ],
+)
+def test_exclude_is_strict(paths, extra, message):
+    (paths.local / "engines.local.toml").write_text(f"[engines.x]\n{_W}{extra}")
+    with pytest.raises(config.ConfigError, match=message):
+        config.load(paths)
+
+
+def test_exclude_needs_a_group_of_its_own(paths):
+    table = _W.replace('group = "w"', 'group = "core"')
+    (paths.local / "engines.local.toml").write_text(f'[engines.x]\n{table}exclude = ["nltk"]\n')
+    with pytest.raises(config.ConfigError, match="group of its own"):
+        config.load(paths)
+
+
+def test_exclude_is_only_a_pypi_key(paths):
+    (paths.local / "engines.local.toml").write_text('[engines.bin]\nexclude = ["nltk"]\n')
+    with pytest.raises(config.ConfigError, match="unknown key 'exclude'"):
+        config.load(paths)
+
+
+def test_a_group_project_leaves_excluded_packages_out(paths, monkeypatch, tmp_path):
+    from frankenweb.kinds import pypi
+
+    monkeypatch.setattr(pypi, "lock_project", lambda project: None)
+    (paths.local / "engines.local.toml").write_text(
+        f'[engines.x]\n{_W}exclude = ["NLTK", "py_yaml"]\n'
+        f'[engines.y]\n{_W.replace("eng", "other")}exclude = ["nltk"]\n'
+    )
+    specs = [s for s in config.load(paths).specs() if s.group == "w"]
+    doc = (pypi.write_group_project("w", specs, tmp_path / "w") / "pyproject.toml").read_text()
+    import tomllib
+
+    assert tomllib.loads(doc)["tool"]["uv"]["exclude-dependencies"] == ["nltk", "py-yaml"]
+    plain = [
+        config.EngineSpec(
+            "x", "engines", {k: v for k, v in specs[0].table.items() if k != "exclude"}, {}
+        )
+    ]
+    doc = (pypi.write_group_project("w", plain, tmp_path / "v") / "pyproject.toml").read_text()
+    assert "exclude-dependencies" not in doc

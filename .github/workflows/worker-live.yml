@@ -1,0 +1,57 @@
+name: worker live
+
+# Not a required check. One live fetch through the real searxncrawl worker: the
+# store is synced from the committed lock, Playwright's Chromium for the group's
+# pinned playwright is installed on the runner (never on a desktop), and
+# https://example.com/ is fetched through the worker process. It runs only on a push
+# whose head commit message holds [worker-live], so it costs nothing by default.
+
+on:
+  push:
+    branches-ignore: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  live-fetch:
+    name: worker live fetch
+    if: contains(github.event.head_commit.message, '[worker-live]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: store paths under the runner's temp dir
+        run: |
+          {
+            for d in store data cache run local; do
+              echo "FW_${d^^}=$RUNNER_TEMP/fw/$d"
+            done
+            echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/fw/pw"
+          } >> "$GITHUB_ENV"
+      - name: uv sync --locked
+        run: uv sync --locked
+      - name: enable the worker engine for this run only
+        # engines.toml ships searxncrawl disabled; a local override turns it on here.
+        run: |
+          mkdir -p "$FW_LOCAL"
+          printf '[engines.searxncrawl]\nenabled = true\n' > "$FW_LOCAL/engines.local.toml"
+          uv run fw engines lock --local
+      - name: fw engines sync --locked
+        run: uv run fw engines sync --locked
+      - name: Chromium for the worker's playwright
+        # The group venv's own playwright picks the revision its version pins.
+        run: |
+          py="$(uv run python scripts/worker_live.py python)"
+          "$py" -I -B -m playwright install --with-deps chromium  # -B: no .pyc into the store
+      - name: fetch through the worker
+        # The runner is not root, so the worker cannot be dropped to another uid; it
+        # runs under the runner's uid with no_new_privs (the owner's opt-in).
+        env:
+          FW_UNSAFE_SAME_UID_OP: "1"
+        run: uv run python scripts/worker_live.py fetch https://example.com/
+      - name: the store still verifies
+        run: uv run fw engines verify

@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+import threading
 import time
 
 from frankenweb import supervisor
@@ -67,6 +68,35 @@ def test_failing_child_goes_down_after_max_starts():
     assert m.state == "down"
     assert m.failed_starts == 3 and "exited with 3" in m.last_error
     m.stop()
+
+
+def test_stop_interrupts_backoff_without_another_launch(monkeypatch):
+    attempts = 0
+    waiting = threading.Event()
+
+    def fail() -> list[str]:
+        nonlocal attempts
+        attempts += 1
+        raise OSError("failed start")
+
+    m = supervisor.Managed("bad", fail, dict, max_starts=2, backoff_s=(3.0,))
+    wait = m._stop.wait
+
+    def observe(delay: float) -> bool:
+        if delay == 3.0:
+            waiting.set()
+        return wait(delay)
+
+    monkeypatch.setattr(m._stop, "wait", observe)
+    m.start()
+    try:
+        assert waiting.wait(5)
+    finally:
+        start = time.monotonic()
+        m.stop()
+    assert time.monotonic() - start < 1
+    assert attempts == 1 and m.state == "stopped"
+    assert m._thread and not m._thread.is_alive()
 
 
 def test_healthy_child_is_up_and_stops():
