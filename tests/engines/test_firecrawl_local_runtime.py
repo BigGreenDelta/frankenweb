@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shutil
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -12,11 +13,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from frankenweb import config, documents
+from frankenweb import config, documents, stats
 from frankenweb.core import Core
+from frankenweb.corpus import load, runner
+from frankenweb.corpus.probe import probe
 from frankenweb.documents import DocumentServer
 from frankenweb.engines.base import FetchOpts
-from frankenweb.envelope.types import EngineRef
+from frankenweb.envelope.types import EngineRef, Table
 from frankenweb.kinds import cargo
 from frankenweb.paths import Paths
 from frankenweb.secrets import TokenHolder
@@ -36,36 +39,45 @@ def runtime(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> Paths:
     return replace(paths, defaults=ROOT)
 
 
-def load_core(paths: Paths, binary: Path | None = None, **changes: Any) -> Core:
-    folder = paths.gen_dir / "sample"
+def load_core(
+    paths: Paths,
+    binary: Path | None = None,
+    *,
+    staging: bool = False,
+    changes: dict[str, str] | None = None,
+) -> Core:
+    generation = "candidate" if staging else "sample"
+    folder = paths.gen_dir / generation
     folder.mkdir(parents=True)
     entry = dict(
         kind="cargo", run_mode="server", entry=cargo.ENTRY, resolved=cargo.RESOLVED, cost="free"
     )
     if binary:
         source = paths.local / cargo.NAME
-        source.mkdir()
+        source.mkdir(exist_ok=True)
         shutil.copyfile(binary, source / cargo.NAME)
         entry.update(cargo.install(paths, folder, folder, sha256_file(binary)))
-    entry.update(changes)
+    entry.update(changes or {})
     cfg = config.load(paths)
     converter = cfg.spec("html-to-markdown")
     http = cfg.spec("scrapling-http")
     engines = {
         cargo.NAME: entry,
         http.id: {
+            "cost": "free",
             "run_mode": "inproc",
             "entry": http.table["entry"],
             "resolved": http.table["version"],
         },
         converter.id: {
+            "cost": "free",
             "run_mode": "inproc",
             "entry": converter.table["entry"],
             "resolved": converter.table["version"],
         },
     }
     (folder / "resolved.json").write_text(json.dumps({"engines": engines}))
-    return Core.load(paths, "sample", TokenHolder(), None)
+    return Core.load(paths, generation, TokenHolder(), None, staging=staging)
 
 
 @pytest.mark.parametrize(
@@ -80,7 +92,7 @@ def load_core(paths: Paths, binary: Path | None = None, **changes: Any) -> Core:
     ],
 )
 def test_refuse_mismatched_server(runtime: Paths, change: dict[str, str]) -> None:
-    core = load_core(runtime, Path(__file__), **change)
+    core = load_core(runtime, Path(__file__), changes=change)
     assert cargo.NAME not in core.slots
     assert core.health[cargo.NAME]["ok"] is False
 
@@ -200,19 +212,59 @@ def test_real_documents_through_core(
         ]
         routes["GET", "/" + path] = (200, mime, next(fixture.glob("00.*")).read_bytes())
     corpus = serve_routes(routes)
-    core = load_core(runtime, Path(BIN))
-    server = core.slots[cargo.NAME].engine
-    assert core.slots[cargo.NAME].cost == "free"
-    assert isinstance(server, DocumentServer)
-    production = server.child.make_argv
+    production = DocumentServer._argv
 
-    def fixture_only() -> list[str]:
-        args = list(production())
+    def fixture_only(instance: DocumentServer) -> list[str]:
+        args = production(instance)
         assert args[-3].endswith("/firecrawl-local-entrypoint") and args[-2] == "--port"
         assert "--allow-private" not in args
         return [*args, "--allow-private"]
 
-    monkeypatch.setattr(server.child, "make_argv", fixture_only)
+    monkeypatch.setattr(DocumentServer, "_argv", fixture_only)
+    core = load_core(runtime, Path(BIN))
+    server = core.slots[cargo.NAME].engine
+    assert core.slots[cargo.NAME].cost == "free"
+    assert isinstance(server, DocumentServer)
+
+    async def compare_recordings() -> None:
+        # Both sides run isolated cores on this machine. Only the URLs and
+        # pacing change for replay. Keep all assertions from corpus.toml.
+        original = load(ROOT)
+        subset = {
+            key: dict(original.cases[key], url=f"{corpus.base}/{path}")
+            for key, (path, _, _) in cases.items()
+        }
+        replay = replace(original, cases=subset, pace={"default": 0.01})
+        stage = replace(runtime, cache=runtime.cache / "candidate", run=runtime.run / "candidate")
+        candidate = load_core(stage, Path(BIN), staging=True)
+        loop = asyncio.get_running_loop()
+        report: dict = {"live": core.generation, "candidate": candidate.generation, "cases": []}
+
+        def fetch(body: dict) -> tuple[int, dict]:
+            reader = candidate if body["generation"] == candidate.generation else core
+            assert body["generation"] == reader.generation and body["digest"] == original.digest
+            job = probe(reader, subset[body["id"]], stats.Call("crawl"), [])
+            return 200, asyncio.run_coroutine_threadsafe(job, loop).result(timeout=45)
+
+        try:
+            await candidate.start()
+            other = candidate.slots[cargo.NAME].engine
+            assert other.client and server.client and other.client.base != server.client.base
+            await asyncio.to_thread(runner.compare, replay, report, fetch, fetch, threading.Event())
+            assert len(report["cases"]) == 4
+            # The typeset title is uppercase. Keep both the source text and
+            # the corpus's case-sensitive expectation intact until reconciled.
+            for side in ("candidate", "live"):
+                assert all(row[side]["status"] == "ok" for row in report["cases"])
+                failed = {
+                    row["id"]: row[side]["failed"] for row in report["cases"] if row[side]["failed"]
+                }
+                assert failed == {"arxiv-pdf-small": ["must_contain"]}
+            assert report["complete"] and report["ok"] and not report["parity_ok"]
+        finally:
+            await candidate.stop()
+        assert other.child.proc and other.child.proc.poll() is not None
+        assert (await server.health()).ok
 
     async def check() -> None:
         await core.start()
@@ -237,6 +289,8 @@ def test_real_documents_through_core(
                 env, result = await core.fetch_envelope(f"{corpus.base}/{path}")
                 assert env.status == "ok" and len(env.markdown) >= minimum, case
                 assert phrase.casefold() in env.markdown.casefold()
+                if case == "arxiv-pdf-small":
+                    assert "## VERY DEEP CONVOLUTIONAL NETWORKS\n" in env.markdown
                 assert env.cost.cost_class == "free" and env.cost.credits == 0
                 assert env.engine == EngineRef(cargo.NAME, "0.1.1", "sample", "docs")
                 assert all(a.step != "paid" for a in result.attempts)
@@ -245,6 +299,12 @@ def test_real_documents_through_core(
                 if case == "govuk-docx":
                     assert "Risk Assessment Template" in env.markdown
                     assert "| **Identify the hazards** |" in env.markdown
+                    (table,) = env.blocks
+                    assert isinstance(table, Table) and table.columns == [""] * 9
+                    assert len(table.rows) == 1 and len(table.rows[0]) == 9
+                    assert "Identify the hazards" in table.rows[0][1]
+                    assert table.rows[0][2] == ""
+            await compare_recordings()
             scan_url = f"{documents.base}/doc/scan.pdf"
             data = (
                 await client._call(
