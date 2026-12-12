@@ -386,3 +386,32 @@ def test_a_shorter_render_does_not_replace_the_http_shell():
     res, paid, guard = http_browser_paid("j3", rendered="<html><body><p>Hi.</p></body></html>")
     assert guard.asked == ["fake-paid"] and len(paid.calls) == 1
     assert res.tiers_tried[-1].startswith("paid: ") and res.status == "partial"
+
+
+def test_only_a_rendered_page_replaces_the_http_shell_at_equal_length():
+    """The vpn step is plain http: the same text without the script is not a render, so
+    the http shell stays the fallback and paid still gets its go."""
+    html = (SCRIPT_APP_PAGES / "j3.html").read_text()
+    static = html.split("<script>")[0] + "</body></html>"
+    d = copy.deepcopy(BASE)
+    d["steps"].update(
+        http=["fixture-http"],
+        browser=["fake-browser"],
+        vpn={"engines": ["vpn-http"], "proxy": "env:VPN", "when": "blocked_seen"},
+        paid=["fake-paid"],
+    )
+    vpn = FakeFetcher(
+        "vpn-http", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=static)
+    )
+    browser = FakeBrowser("fake-browser", reply=EngineReply("blocked", 403, SHOP_URL, "text/html"))
+    paid = FakeFetcher(
+        "fake-paid", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=static)
+    )
+    engines = {e.id: chains.Slot(e, "free") for e in (fixture_fetcher("j3"), browser, vpn)}
+    engines["fake-paid"] = chains.Slot(paid, "paid")
+    guard = AllowAll()
+    runner = chains.Runner(chains.parse(d), engines, MAIN, guard, env={"VPN": "http://127.0.0.1:1"})
+    res = asyncio.run(runner.run(SHOP_URL, 5))
+    vpn_try = [a for a in res.attempts if a.step == "vpn"]
+    assert vpn_try and vpn_try[0].outcome == "thin", res.tiers_tried
+    assert guard.asked == ["fake-paid"] and len(paid.calls) == 1, res.tiers_tried
