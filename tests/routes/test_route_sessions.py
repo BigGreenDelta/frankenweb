@@ -89,6 +89,70 @@ def combined(
 GREETING = uk.PAGE_1D.replace(">Hello, sign in<", ">Hello, Pat<")
 
 
+@pytest.mark.parametrize("case", ["direct", "redirect-in", "redirect-out"])
+def test_old_http_entry_cannot_bypass_a_route_only_rule(paths: Paths, case: str) -> None:
+    item = ali.url(ali.WELCOME)
+    generic = "https://example.test/link"
+    requested = generic if case == "redirect-in" else item
+    final = generic if case == "redirect-out" else item
+    browser = ali.Browser(ali.page(ali.pdp_capture(ali.WELCOME), final=item))
+    runner, http = ali.shipped_runner(browser)
+    http.reply = EngineReply("ok", 200, final, "text/html", html=ali.RENDERED)
+    # Write through Core without site rules, then reopen the same persistent
+    # cache under the shipped rules. No direct modification of the stored data.
+    with combined(paths, runner, Reader([])) as (old, _, _, _):
+        old.chains = chains.http_only([http.id])
+        old.sessions = None
+        env, result = asyncio.run(old.fetch(requested))
+        assert result.cache_ref and result.step == "http" and "0.99" in env["markdown"]
+        cursor = Cursor(result.cache_ref, env["cached_at"], 1)
+
+    with combined(paths, runner, Reader([])) as (app, _, _, pace):
+        app.sessions = None
+        if requested == item:
+            app.slots[http.id] = chains.Slot(ali.Desc(ali.WELCOME), "free")
+        for fresh in (False, True):
+            with pytest.raises(cache.EntryGone):
+                opts = chains.RequestOpts(cursor=cursor, fresh=fresh)
+                asyncio.run(app.fetch(requested, opts=opts))
+        assert http.calls == [requested] and not browser.calls and not pace.calls
+        clean, result = asyncio.run(app.fetch(requested))
+        assert not result.from_cache and "0.99" not in clean["markdown"]
+        if requested == item:
+            assert result.step == "route:aliexpress-item" and browser.calls == [item]
+            assert "regular prices only" in clean["markdown"] and result.cache_ref
+            assert set(ali.all_prices(result.blocks)) == {12.04}
+            valid = Cursor(result.cache_ref, clean["cached_at"], 1)
+            calls = list(pace.calls)
+            for pointer in (None, valid):
+                cached, hit = asyncio.run(app.fetch(item, opts=chains.RequestOpts(cursor=pointer)))
+                assert hit.from_cache and hit.step == result.step
+                assert cached["blocks"] == clean["blocks"] and pace.calls == calls
+            assert browser.calls == [item]
+        else:
+            assert result.status == "error" and result.no_cache and not result.markdown
+            assert http.calls == [requested, requested] and not browser.calls
+
+
+def test_cached_route_name_must_match_the_current_rule(paths: Paths) -> None:
+    item = ali.url(ali.WELCOME)
+    browser = ali.Browser(ali.page(ali.pdp_capture(ali.WELCOME), final=item))
+    runner, http = ali.shipped_runner(browser)
+    with combined(paths, runner, Reader([])) as (app, entries, _, _):
+        app.sessions = None
+        app.slots[http.id] = chains.Slot(ali.Desc(ali.WELCOME), "free")
+        env, _ = asyncio.run(app.fetch(item))
+        env["engine"]["step"] = "route:other"
+        row = entries.put(cache.make_key(item), env)
+        assert row is not None
+        cursor = Cursor(row.ref, row.cached_at, 1)
+        with pytest.raises(cache.EntryGone):
+            asyncio.run(app.fetch(item, opts=chains.RequestOpts(cursor=cursor)))
+        assert browser.calls == [item]
+        _, result = asyncio.run(app.fetch(item))
+        assert not result.from_cache and browser.calls == [item, item]
+
+
 def test_private_sheet_fresh_fallback_and_recovery(paths: Paths) -> None:
     reader = Reader([dict(uk.COOKIES[0], domain="www.amazon.co.uk")])
     http = uk.Page(GREETING)

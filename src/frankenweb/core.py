@@ -355,13 +355,13 @@ class Core:
             if not eligible():
                 raise cache_mod.EntryGone
             variant = next(v for v, k in keys.items() if k == key)
-            return self._from_cache(hit, notes, started, variant)
+            return self._from_cache(hit, notes, started, variant, url)
         if self.cache is not None and not opts.fresh:
             for variant, key in keys.items():
                 hit = self.cache.get(key)
                 if hit is not None and eligible():
                     try:
-                        return self._from_cache(hit, notes, started, variant)
+                        return self._from_cache(hit, notes, started, variant, url)
                     except cache_mod.EntryGone:
                         continue
         with logs.REDACTOR.protect(cookies or []) as clean:
@@ -417,7 +417,7 @@ class Core:
         return out, res
 
     def _from_cache(
-        self, hit: cache_mod.Hit, notes: list[str], started: float, variant: str
+        self, hit: cache_mod.Hit, notes: list[str], started: float, variant: str, requested_url: str
     ) -> tuple[dict[str, Any], chains_mod.ChainResult]:
         out = dict(hit.envelope)
         if (
@@ -428,8 +428,24 @@ class Core:
             or not isinstance(out.get("markdown"), str)
             or not isinstance(out.get("warnings"), list)
             or not isinstance(out.get("engine"), dict | None)
+            or not isinstance(out.get("final_url"), str)
         ):
             raise cache_mod.EntryGone
+        # A persistent entry may predate a route-only rule. Apply today's rule
+        # to both ends of a redirect before serving either a hit or a cursor.
+        engine = out.get("engine") or {}
+        if self.chains:
+            for url in (requested_url, out["final_url"]):
+                try:
+                    site = self.chains.site_for(url)
+                except ValueError:
+                    raise cache_mod.EntryGone from None
+                if (
+                    site
+                    and site.chain == ()
+                    and (not site.route or engine.get("step") != f"route:{site.route}")
+                ):
+                    raise cache_mod.EntryGone
         if RENDERER is not None:
             try:
                 RENDERER.restore_cursor(out)
@@ -444,7 +460,6 @@ class Core:
             "credits": 0,
         }
         out["warnings"] = list(out.get("warnings") or []) + notes
-        engine = out.get("engine") or {}
         res = chains_mod.ChainResult(
             out.get("status", "error"),
             step=engine.get("step", ""),
