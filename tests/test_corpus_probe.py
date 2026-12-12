@@ -26,6 +26,7 @@ from frankenweb.envelope.types import (
     VariantRow,
     Variants,
 )
+from frankenweb.mcp.access import AccessKey, verifier
 from frankenweb.paths import Paths
 from frankenweb.routes import aliexpress, amazon
 from frankenweb.secrets import TokenHolder
@@ -109,10 +110,16 @@ def test_free_only_and_private(paths: Paths) -> None:
     assert meter.id not in view.slots and last.id in view.slots
     core.recorder = stats.Recorder(paths.stats_db)
     request = {"id": key, "digest": CORPUS.digest, "generation": "gen"}
-    public = TestClient(make_app(core, False))
+    public = TestClient(make_app(core, False, bearer=AccessKey(verifier(b"synthetic"))))
     private = TestClient(make_app(core, True))
     stage = TestClient(Starlette(routes=[case_route(core, b"one-run")]))
-    assert public.post(PATH, json=request).status_code == 404
+    assert public.post(PATH, json=request).status_code == 401
+    auth = {"Authorization": "Bearer synthetic"}
+    assert public.post(PATH, json=request, headers=auth).status_code == 404
+    assert private.get("/health").json() == {"ok": True, "generation": "gen"}
+    assert private.post("/mcp").status_code == 404
+    assert stage.get("/health").status_code == 404
+    assert stage.post("/mcp").status_code == 404
     assert stage.post(PATH, json=request).status_code == 403
     for wrong in ({"digest": "other"}, {"generation": "old"}, {"url": "https://bad.invalid"}):
         assert private.post(PATH, json={**request, **wrong}).status_code == 400

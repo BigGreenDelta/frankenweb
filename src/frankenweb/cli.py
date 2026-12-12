@@ -20,8 +20,6 @@ import os
 import re
 import subprocess
 import sys
-import urllib.error
-import urllib.request
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -29,6 +27,7 @@ from . import config as config_mod
 from . import control, hardening, lock, stats, store
 from .corpus import RUN_TIMEOUT
 from .kinds import browsers
+from .mcp import probe
 from .paths import Paths, resolve
 from .util import ToolError
 
@@ -206,19 +205,15 @@ def cmd_fetch(paths: Paths, args) -> int:
     if args.max_chars:
         body["max_chars"] = args.max_chars
     if args.server:
-        if not args.server.startswith(("http://", "https://")):
-            print("--server must be an http(s) URL", file=sys.stderr)
-            return 2
-        req = urllib.request.Request(  # noqa: S310 - scheme checked above
-            args.server.rstrip("/") + "/v0/fetch",
-            data=json.dumps(body).encode(),
-            headers={"content-type": "application/json", "x-fw-client": "fw-cli"},
-        )
+        hardening.no_dumps()
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:  # noqa: S310
-                code, out = resp.status, json.loads(resp.read())
-        except urllib.error.HTTPError as exc:
-            code, out = exc.code, json.loads(exc.read() or b"{}")
+            code, out = probe.fetch(args.server, sys.stdin.buffer.read(probe.MAX_TOKEN + 1), body)
+        except Exception:
+            print(
+                "Public fetch failed. Use HTTPS or loopback HTTP and pipe the bearer on stdin.",
+                file=sys.stderr,
+            )
+            return 1
     else:
         code, out = control.core_request(paths.core_sock, "POST", "/v0/fetch", body)
     if code != 200:
@@ -309,6 +304,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sec = sub.add_parser("secrets").add_subparsers(dest="sub", required=True)
     sec.add_parser("load", help="read the token from stdin").set_defaults(fn=cmd_secrets_load)
+    sec.add_parser("load-mcp", help="read the web bearer from stdin").set_defaults(fn=probe.command)
+    p = sub.add_parser("mcp-check", help="verify web readiness with the bearer on stdin")
+    p.add_argument("--server", required=True)
+    p.add_argument("--generation")
+    p.add_argument("--search", action="store_true", help="also require fresh SearXNG results")
+    p.set_defaults(fn=probe.command)
     p = sec.add_parser("status")
     p.add_argument("--check", action="store_true", help="also op whoami and the site sessions")
     p.add_argument("--quiet", action="store_true", help="exit 0 unlocked, 3 locked")
@@ -319,7 +320,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("url")
     p.add_argument("--format", nargs="+", choices=("markdown", "json"), default=["markdown"])
     p.add_argument("--max-chars", type=int)
-    p.add_argument("--server", help="core URL, e.g. http://host:9555 (default: core.sock)")
+    p.add_argument("--server", help="public URL, bearer on stdin (default: core.sock)")
     p.set_defaults(fn=cmd_fetch)
 
     p = sub.add_parser("stats")

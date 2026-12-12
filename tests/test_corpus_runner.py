@@ -10,6 +10,7 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -17,6 +18,7 @@ from frankenweb import cli, control, stats, store
 from frankenweb.admin.api import AdminAPI
 from frankenweb.corpus import Corpus, load, runner, stage
 from frankenweb.launcher import Launcher
+from frankenweb.mcp.access import FD, verifier
 from frankenweb.paths import Paths
 from frankenweb.settings.server import AdminClient
 
@@ -153,7 +155,7 @@ def test_candidate_auth_is_separate(launcher: Launcher, monkeypatch: pytest.Monk
     paths = launcher.paths
     launcher._token = bytearray(b"synthetic-service")
     monkeypatch.setenv("FW_MCP_BEARER", "synthetic-client")
-    monkeypatch.setenv("FW_MCP_BEARER_FD", "42")
+    launcher.access.digest = verifier(b"synthetic-client")
     env = launcher.corpus.env(paths)
     assert not {"FW_TOKEN_FD", "FW_MCP_BEARER", "FW_MCP_BEARER_FD"}.intersection(env)
     assert not any("synthetic-" in value for value in env.values())
@@ -170,10 +172,30 @@ def test_candidate_auth_is_separate(launcher: Launcher, monkeypatch: pytest.Monk
         return original(port, key, body)
 
     monkeypatch.setattr(runner, "staged", check_keys)
-    for _ in range(2):
-        with launcher.corpus.candidate(paths, CANDIDATE) as fetch:
-            result = runner.checked(fetch, CANDIDATE, load(paths.defaults).digest, "empty")
-        assert result["failed"] == [] and "synthetic-" not in json.dumps(result)
+    spawn = runner.supervisor.spawn
+    channels = []
+
+    def checked_spawn(argv: list[str], env: dict[str, str], **kwargs: Any) -> subprocess.Popen:
+        fds = kwargs["pass_fds"]
+        assert len(fds) == 2 and tuple(map(int, argv[-2:])) == fds
+        assert FD not in env and "FW_TOKEN_FD" not in env
+        assert launcher.access.sender is not None
+        assert launcher.access.sender.fileno() not in fds and launcher.access.fd not in fds
+        channels.append(fds)
+        return spawn(argv, env, **kwargs)
+
+    monkeypatch.setattr(runner.supervisor, "spawn", checked_spawn)
+    try:
+        with socket.socket(fileno=launcher.access.open()) as live:
+            monkeypatch.setenv(FD, str(live.fileno()))
+            assert launcher._live_env()[FD] == str(live.fileno())
+            for _ in range(2):
+                with launcher.corpus.candidate(paths, CANDIDATE) as fetch:
+                    result = runner.checked(fetch, CANDIDATE, load(paths.defaults).digest, "empty")
+                assert result["failed"] == [] and "synthetic-" not in json.dumps(result)
+    finally:
+        launcher.access.close()
+    assert len(channels) == 2
     assert len(stats.recent(paths.stats_db)) == 7
 
 

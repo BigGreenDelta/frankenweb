@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from public_app import authenticated
 from starlette.testclient import TestClient
 
 from frankenweb import cache as cache_mod
@@ -105,7 +106,7 @@ def rows(paths, rec):
 def test_a_second_call_is_served_from_the_cache(paths):
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http)
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     first = post(client, url=ITEM)
     second = post(client, url=ITEM)
     assert len(http.calls) == 1
@@ -122,7 +123,7 @@ def test_a_second_call_is_served_from_the_cache(paths):
 def test_rendering_happens_after_the_cache(paths):
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http)
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     cut = post(client, url=ITEM, max_chars=200)
     full = post(client, url=ITEM)
     rec.close()
@@ -135,7 +136,7 @@ def test_fresh_bypasses_the_cache_and_stores_the_new_page(paths):
     pages = iter([PAGE, PAGE.replace("Part 0", "Fresh 0")])
     http = fakes.FakeFetcher("http", reply=lambda url: ok(url, next(pages)))
     c, rec = make_core(paths, http)
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     post(client, url=ITEM)
     new = post(client, url=ITEM, fresh=True)
     again = post(client, url=ITEM)
@@ -225,7 +226,7 @@ def test_a_logged_in_page_never_answers_a_locked_call(paths):
 
     http = Http("http")
     c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     try:
         first = post(client, url=ITEM)
         assert "Signed in 0" in first["markdown"]
@@ -328,7 +329,7 @@ def test_an_unreadable_session_is_a_warning_and_logged_out(paths):
 )
 def test_request_options_are_strict(paths, body, says):
     c, rec = make_core(paths, fakes.FakeFetcher("http", reply=ok()))
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     r = client.post("/v0/fetch", json={"url": ITEM, "format": "json", **body})
     assert r.status_code == 422 and says in r.json()["error"]
     (row,) = rows(paths, rec)
@@ -629,7 +630,7 @@ def test_log_lines_carry_the_domain_only(paths):
     log.setLevel(logging.INFO)
     try:
         c, rec = make_core(paths, fakes.FakeFetcher("http", reply=ok()))
-        client = TestClient(core.make_app(c, admin=False))
+        client = TestClient(authenticated(c))
         post(client, url=ITEM + "?token=abc123")
         client.post("/v0/fetch", json={"url": ITEM + "?token=abc123"})  # a bad request
         rec.close()
@@ -654,7 +655,7 @@ def test_a_hit_on_a_paid_page_costs_nothing(paths):
     c.chains.chains["default"] = chains.Chain("default", ("http", "paid"), 0)
     c.slots["cloud"] = chains.Slot(paid, "paid")
     c.guard = BudgetGuard(Budget(10, 5), Ledger(paths.data / "spend.sqlite"))
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     first = post(client, url=ITEM)
     second = post(client, url=ITEM)
     assert first["cost"] == {"class": "paid", "wall_s": first["cost"]["wall_s"], "credits": 2.5}
@@ -672,7 +673,7 @@ def test_a_cleared_token_forgets_the_sessions_on_the_next_fetch(paths):
     reader = Reader()
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     post(client, url=ITEM)
     assert c.sessions is not None and c.sessions._kept  # control: in memory
     assert CANARY in json.dumps([sorted(v) for v in logs.REDACTOR._values.values()])
@@ -688,7 +689,7 @@ def test_the_sweep_loop_forgets_without_any_fetch(paths):
     reader = Reader()
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     post(client, url=ITEM)
     rec.close()
     assert c.sessions is not None and c.sessions._kept
@@ -713,7 +714,7 @@ def test_private_hits_require_the_current_readable_session(
     monkeypatch.setattr(reader, "read", lambda ref: payload)
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     try:
         post(client, url=ITEM)
         assert post(client, url=ITEM)["from_cache"]
@@ -827,7 +828,7 @@ def test_session_echo_is_masked_before_clipping(
     c, rec = make_core(paths, http, site_session="aliexpress")
     # Keep every tag, including the caption and image, for the real converter.
     c.main_content = None
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     seen = []
     run = chains.budget.run
 
@@ -996,7 +997,7 @@ def test_reflections_scrubbed_before_render_and_compression(paths, clear: bool) 
 
     c, rec = make_core(paths, Echo("echo"), reader=reader, site_session="aliexpress")
     try:
-        client = TestClient(core.make_app(c, admin=False))
+        client = TestClient(authenticated(c))
         answer = client.post("/v0/fetch", json={"url": ITEM, "format": ["markdown", "json"]})
         assert answer.status_code == 200 and CANARY not in answer.text
         env = json.loads(answer.json()["blocks"][1])
@@ -1050,7 +1051,7 @@ def test_charges_across_attempts_and_failed_calls(paths, winner: str) -> None:
         c.main_content = Exploding()
     ledger = Ledger(paths.data / "spend.sqlite")
     c.guard = BudgetGuard(Budget(20, 5), ledger, clock=lambda: 0)
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     amount = {"none": 2.5, "free": 2.5, "paid": 4, "conversion": 4, "raises": 7.5}[winner]
     cost = "metered" if winner in ("none", "free") else "paid"
     if winner == "conversion":
@@ -1077,7 +1078,7 @@ def test_route_fallback_reuse_veto_and_signed_in_recovery(
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http, site_session="aliexpress")
     c.chains = replace(c.chains, sites=(replace(c.chains.sites[0], route="shop"),))
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     try:
         post(client, url=ITEM)
         # A missing configured route falls back without the session and vetoes reuse.
@@ -1151,7 +1152,7 @@ def test_core_stops_on_size_limits_and_records_only_actual_spend(
     c.slots["cloud"] = chains.Slot(paid, "paid")
     if kind == "metered":
         c.slots["http"].cost = "metered"
-    result = post(TestClient(core.make_app(c, admin=False)), url=url)
+    result = post(TestClient(authenticated(c)), url=url)
     assert http.calls == [url] and not parser.calls and not paid.calls and not guard.open
     assert result["status"] == "error" and len(result["tiers_tried"]) == 1
     assert "limit" in result["warnings"][0] and not result["next_cursor"] and not c.cache.size()
@@ -1171,7 +1172,7 @@ def test_cached_sections_rejoin_across_formats_and_ttl_grace(paths) -> None:
     c, rec = make_core(paths, http, site_session="aliexpress")
     now = [1_800_000_000.0]
     c.cache.clock = lambda: now[0]
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     request = {"url": ITEM, "sections": ["Part 3"], "max_chars": 97}
     first = post(client, **request)
     assert first["next_cursor"] and not first["from_cache"]
@@ -1225,7 +1226,7 @@ def test_old_page_expires_after_eviction_and_same_second_replacement(paths) -> N
     c, rec = make_core(paths, http)
     now = [1_800_000_000.0]
     c.cache.clock = lambda: now[0]
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     first = post(client, url=ITEM, max_chars=60)
     old = cursor.decode(first["next_cursor"])
     c.cache.max_bytes = c.cache.size() * 3 // 2
@@ -1256,7 +1257,7 @@ def test_old_page_expires_after_eviction_and_same_second_replacement(paths) -> N
 def test_cursor_bound_to_different_sections_or_past_end_is_bad_input(paths) -> None:
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http)
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     first = post(client, url=ITEM, max_chars=80)
     pointer = cursor.decode(first["next_cursor"])
     past = cursor.encode(replace(pointer, offset=first["chars_total"] + 1))
@@ -1276,7 +1277,7 @@ def test_token_change_during_cursor_read_invalidates_the_hit(
     reader = Reader()
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     first = post(client, url=ITEM, max_chars=50)
     pointer = cursor.decode(first["next_cursor"])
     entry = c.cache.entry
@@ -1302,7 +1303,7 @@ def test_paging_is_bound_to_the_request_and_version(paths, monkeypatch: pytest.M
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http, reader=reader)
     c.sessions.refs.update(refs_from({"other": ("op://example/test/state", ("aliexpress.com",))}))
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     request = {"url": ITEM, "session": "aliexpress", "format": "json", "wait_ms": 1}
     first = post(client, **request, max_chars=100)
     original = cursor.decode(first["next_cursor"])
@@ -1385,7 +1386,7 @@ def test_cursor_does_not_refetch_bad_or_ineligible_entries(paths, damage: str) -
         c.cache.discard(key)
     pointer = Cursor(hit.ref, hit.cached_at, 1)
     encoded = cursor.encode(pointer)
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     for fresh in (True, False):
         response = client.post(
             "/v0/fetch", json={"url": ITEM, "format": "json", "cursor": encoded, "fresh": fresh}
@@ -1431,7 +1432,7 @@ def test_complete_short_page_records_one_charge_and_one_attempt(paths) -> None:
     c, rec = make_core(paths, http)
     c.slots["http"].cost = "metered"
     c.guard = BudgetGuard(Budget(10, 5), Ledger(paths.data / "spend.sqlite"))
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     first = post(client, url=ITEM)
     assert first["status"] == "ok" and "short page" in first["warnings"][0]
     assert len(first["tiers_tried"]) == 1 and first["cost"]["credits"] == 1.5
@@ -1459,7 +1460,7 @@ def test_cancelled_paid_fetch_records_settlement_and_propagates(paths) -> None:
     c.guard = BudgetGuard(Budget(10, 5), ledger, clock=lambda: 0)
 
     async def cancel() -> None:
-        transport = httpx.ASGITransport(app=core.make_app(c, admin=False))
+        transport = httpx.ASGITransport(app=authenticated(c))
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             task = asyncio.create_task(
                 client.post("/v0/fetch", json={"url": ITEM, "format": "json"})
@@ -1518,7 +1519,7 @@ def test_short_preferences_only_redact_identified_fields(
         )
 
     monkeypatch.setattr(chains.Runner, "run", echo)
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     try:
         for hit in (False, True):
             env = post(client, url=ITEM)
@@ -1600,7 +1601,7 @@ def test_cookie_records_on_loopback(paths, monkeypatch: pytest.MonkeyPatch, mark
     threading.Thread(target=listener.serve_forever, args=(0.02,), daemon=True).start()
     try:
         url = f"http://{host}:{listener.server_port}/item/123"
-        client = TestClient(core.make_app(c, admin=False))
+        client = TestClient(authenticated(c))
         first, hit = (post(client, url=url, session="demo") for _ in range(2))
         assert received == [True] and not first["from_cache"] and hit["from_cache"]
         [(body,)] = c.cache._conn.execute("SELECT body FROM entries")

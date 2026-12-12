@@ -4,6 +4,7 @@ import copy
 import json
 import tomllib
 
+from public_app import authenticated
 from routefakes import REPO, Replay
 from starlette.testclient import TestClient
 
@@ -134,7 +135,7 @@ def test_route_blocks_reach_the_envelope_and_the_stats_row(paths, amazon_quiet):
         chains=chains.parse(d),
         routes=routes.load(),
     )
-    client = TestClient(core.make_app(c, admin=False))
+    client = TestClient(authenticated(c))
     r = client.post(
         "/v0/fetch", json={"url": "https://www.amazon.co.uk/dp/B0GC4RH7HT?th=1", "format": "json"}
     )

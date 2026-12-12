@@ -1,0 +1,169 @@
+"""Exercise desktop commands without launching a browser or a vault client."""
+
+import argparse
+import json
+import os
+import secrets
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from frankenweb import capture
+from frankenweb.engines import capture as browser
+from frankenweb.sessions import SITES
+
+ARGS = ["--site", "amazon", "--vault", "Lab", "--item", "Books"]
+
+
+def jar(marker: str) -> list[dict]:
+    return [
+        dict(name="at-acbuk", domain=".amazon.co.uk", value=marker),
+        dict(name="other", domain="amazon.co.uk.test", value="foreign"),
+        dict(name="stale", domain=".amazon.co.uk", value="expired", expires=12),
+    ]
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_login(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], existing: bool
+) -> None:
+    marker = secrets.token_hex()
+    monkeypatch.setattr(browser, "collect", lambda *_: jar(marker))
+    monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", marker)
+    monkeypatch.setattr(capture.hardening, "no_dumps", lambda: True)
+    saved = []
+
+    def run(argv: list[str], **kw: Any) -> Any:
+        assert marker not in str(argv) and marker not in str(kw["env"])
+        assert "--cache=false" in argv
+        match argv[3:5]:
+            case ["vault", "list"]:
+                data = [dict(name="Lab")]
+            case ["item", "list"]:
+                data = [dict(title="Books", id="book")] if existing else []
+            case ["item", "get"]:
+                data = dict(
+                    id="book",
+                    fields=[
+                        dict(label="storage_state", type="CONCEALED", id="f"),
+                        dict(label="note", value="keep"),
+                    ],
+                )
+            case ["item", action]:
+                assert action == ("edit" if existing else "create")
+                saved.append(json.loads(kw["input"]))
+                data = dict(id="book")
+            case _:
+                pytest.fail("Unexpected call")
+        return subprocess.CompletedProcess(argv, 0, json.dumps(data))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert capture.login(["vaults"]) == 0
+    assert capture.login(["items", "--vault", "Lab"]) == 0
+    assert capture.login(ARGS) == 0
+    output = str(capsys.readouterr())
+    assert "op://Lab/book/storage_state" in output and marker not in output
+    assert len(saved) == 1 and saved[0]["fields"][0]["type"] == "CONCEALED"
+    state = json.loads(saved[0]["fields"][0]["value"])
+    assert state["origins"] == [] and len(state["cookies"]) == 1
+    assert state["cookies"][0]["value"] == marker
+    if existing:
+        assert saved[0]["fields"][1]["value"] == "keep"
+        assert saved[0]["fields"][0]["id"] == "f"
+
+
+def test_pipe_and_refusals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    marker = secrets.token_hex()
+    monkeypatch.setattr(browser, "collect", lambda *_: jar(marker))
+    monkeypatch.setattr(capture.hardening, "no_dumps", lambda: True)
+    base = ["--site", "amazon", "--output"]
+    with (tmp_path / "empty").open("wb") as f:
+        for target in ("fd:1", "fd:2", f"fd:{f.fileno()}", str(tmp_path / "never")):
+            assert capture.capture([*base, target]) == 1
+    assert (tmp_path / "empty").stat().st_size == 0 and not (tmp_path / "never").exists()
+    r, w = os.pipe()
+    with os.fdopen(w, "wb") as sink, os.fdopen(r, "rb") as source:
+        assert capture.capture([*base, f"fd:{sink.fileno()}", "-v"]) == 0
+        sink.close()
+        state = json.load(source)
+        assert [c["value"] for c in state["cookies"]] == [marker]
+
+    def fail(*args: Any, **kw: Any) -> None:
+        raise RuntimeError(marker)
+
+    monkeypatch.setattr(capture, "op", fail)
+    assert capture.login(["capture", *ARGS]) == 1
+    assert marker not in str(capsys.readouterr())
+
+
+def test_sister_domain_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = SITES["aliexpress"]
+    now = 0
+
+    class Tab:
+        url = ""
+
+        def cookies(self) -> list[dict]:
+            d = spec.login_domain if self.url else spec.domains[-1]
+            return [dict(name=spec.login_cookies[0][0], domain=d, value="yes")]
+
+        def wait_for_timeout(self, ms: int) -> None:
+            nonlocal now
+            now += ms / 1000
+
+        def goto(self, url: str, **kw: Any) -> None:
+            assert url == spec.home_url
+            self.url = url
+
+    tab = Tab()
+    monkeypatch.setattr(browser.time, "monotonic", lambda: now)
+    args = argparse.Namespace(timeout=12, completion_url=None, accept_unconfirmed=False)
+    assert browser.wait(tab, tab, args, spec)[0]["domain"] == spec.login_domain
+    assert now >= 5
+    args.completion_url = "missing"
+    with pytest.raises(TimeoutError):
+        browser.wait(tab, tab, args, spec)
+
+
+def test_cdp(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from playwright import sync_api
+
+    for endpoint in ("http://browser.test:9222", "ws://user@localhost:9222/", "file:///"):
+        with pytest.raises(ValueError):
+            browser.local_endpoint(endpoint)
+    marker = secrets.token_hex()
+    monkeypatch.setenv("DEBUG", marker)
+
+    class Driver:
+        def __enter__(self) -> Any:
+            assert marker not in str(os.environ)
+            self.chromium = self
+            self.contexts = [self, self]
+            self.pages = [marker]
+            return self
+
+        def __exit__(self, *args: Any) -> None: ...
+        def connect_over_cdp(self, *args: Any, **kw: Any) -> Any:
+            return self
+
+        def cookies(self) -> list[dict]:
+            return jar(marker)
+
+    monkeypatch.setattr(sync_api, "sync_playwright", Driver)
+    monkeypatch.setattr(capture.hardening, "no_dumps", lambda: True)
+    base = ["--cdp-url", "http://127.0.0.1:9222"]
+    assert capture.capture([*base, "--list-sessions"]) == 0
+    assert "Context 1" in capsys.readouterr().out
+    assert os.environ["DEBUG"] == marker
+    opts = argparse.Namespace(
+        cdp_url=base[1], cdp_session=None, select=False, list_sessions=False, completion_url=None
+    )
+    with pytest.raises(ValueError):
+        browser.collect(opts, SITES["amazon"])
+    opts.cdp_session = 1
+    assert browser.collect(opts, SITES["amazon"]) == jar(marker)
+    assert marker not in str(capsys.readouterr())

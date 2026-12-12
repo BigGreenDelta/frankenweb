@@ -271,22 +271,33 @@ def _blocks(lines: list[str]) -> list[list[str]]:
     return [b for b in blocks if b]
 
 
-def _dedupe(parts: list[tuple[bool, list[str]]]) -> list[str]:
+def _join_blocks(parts: list[tuple[bool, list[str]]], dedup: bool) -> tuple[list[str], bool]:
+    removed = False
     seen: set[str] = set()
     out: list[str] = []
     for is_code, lines in parts:
         chunks = [lines] if is_code else _blocks(lines)
         for chunk in chunks:
-            key = " ".join(" ".join(chunk).split())
-            droppable = not is_code and len(key) >= DUP_MIN_CHARS and not ATX.match(chunk[0])
+            key = " ".join(" ".join(chunk).split()) if dedup and not is_code else ""
+            droppable = len(key) >= DUP_MIN_CHARS and not ATX.match(chunk[0])
             if droppable and key in seen:
+                removed = True
                 continue
             if droppable:
                 seen.add(key)
             if out:
                 out.append("")
             out.extend(chunk)
-    return out
+    return out, removed
+
+
+def deduplicate(markdown: str) -> str:
+    """Apply the paragraph rule alone after cache lookup, including converted HTML."""
+    parts = list(segments(markdown.split("\n")))
+    lines, removed = _join_blocks(parts, True)
+    if not removed:
+        return markdown
+    return "\n".join(lines) + ("\n" if markdown.endswith("\n") else "")
 
 
 # ---------------------------------------------------------------- the pass
@@ -297,6 +308,8 @@ def normalise(
     url: str,
     convert: HtmlToMarkdown | None = None,
     warnings: list[str] | None = None,
+    *,
+    dedup: bool = True,
 ) -> str:
     """Normalise Markdown that an engine gave instead of HTML. url: the page URL,
     for links. convert: the core's converter, for HTML tables left in the text."""
@@ -324,5 +337,6 @@ def normalise(
         text = _prose("\n".join(chunk), process)
         body = _tables(_headings(_setext_to_atx(text.split("\n")), outline))
         parts.append((False, body))
-    out = "\n".join(_dedupe(parts)).strip("\n")
+    normalized, _ = _join_blocks(parts, dedup)
+    out = "\n".join(normalized).strip("\n")
     return out + "\n" if out else ""

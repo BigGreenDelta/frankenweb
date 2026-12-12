@@ -31,10 +31,7 @@ async def serve(generation: str, listener: socket.socket, channel: socket.socket
         cleanup.callback(recorder.close)
         cleanup.callback(tokens.set, None)
         core = Core.load(paths, generation, tokens, recorder, staging=True)
-        if core.cache:
-            cleanup.callback(core.cache.close)
-        for engine in core.engines():
-            cleanup.push_async_callback(engine.stop)
+        cleanup.push_async_callback(core.stop)
         await core.start()
 
         @asynccontextmanager

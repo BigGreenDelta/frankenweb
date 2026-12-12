@@ -1,8 +1,8 @@
 """The core child: engines of the live generation behind a small HTTP API.
 
-Public port: GET /health, POST /v0/fetch.
-core.sock (unix, inside the container only): the same plus /v0/status,
-/v0/secrets and /v0/sessions. S2 puts the MCP server "web" on top.
+Public port: GET /health, POST /v0/fetch and MCP at /mcp.
+core.sock (unix, inside the container only): health, fetch, /v0/status,
+/v0/secrets and /v0/sessions.
 
 Every call is rendered in the format the caller names and recorded as one
 row in stats.sqlite, and logged as one JSON line (logs.py: domain only).
@@ -29,9 +29,12 @@ import logging
 import os
 import re
 import secrets as secrets_mod
+import signal
 import sys
 import time
 import traceback
+from collections.abc import Generator
+from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any
 
@@ -45,6 +48,7 @@ from .envelope import cursor as cursor_mod
 from .envelope.render import InputError, RenderOpts, parse_options, render, restore_cursor, to_json
 from .envelope.types import Cost, EngineRef, Envelope
 from .kinds import browsers
+from .mcp.access import FD, AccessKey
 from .pacing import Pacer
 from .paths import Paths, resolve
 from .secrets import OpError, SessionLocked, TokenHolder
@@ -140,8 +144,12 @@ class Core:
         if core.browser_problem:
             LOG.warning("browser engines off: %s", core.browser_problem)
         # A rollback can pair an older generation with a different current config.
+        # Keep both sides of a corpus comparison in-process. A stage must
+        # never launch a separate worker or contact a remote search service.
         core.generation_free = frozenset(
-            eid for eid, e in doc["engines"].items() if e.get("cost") == "free"
+            eid
+            for eid, e in doc["engines"].items()
+            if e.get("cost") == "free" and e.get("run_mode") == "inproc"
         )
         cfg = config.load(paths)
         costs = {s.id: config.effective_cost(cfg.merged, s.id) or "paid" for s in cfg.specs()}
@@ -150,11 +158,31 @@ class Core:
         for eid, e in sorted(doc["engines"].items()):
             if staging and (costs.get(eid) != "free" or eid not in core.generation_free):
                 continue
-            if e.get("run_mode") != "inproc" or not e.get("entry"):
+            if e.get("run_mode") in ("worker", "remote"):
+                expected = "free" if e["run_mode"] == "worker" else "free-remote"
+                if e.get("cost") != expected or costs.get(eid) != expected:
+                    continue
+            if e.get("run_mode") == "remote":
+                if e.get("entry") != "frankenweb.engines.searxng:Remote":
+                    continue
+            elif e.get("run_mode") not in {"inproc", "worker"} or not e.get("entry"):
                 continue
+            if e["run_mode"] == "worker" and e["entry"] != "frankenweb.engines.searxncrawl:Engine":
+                raise ValueError(f"{eid}: unknown worker adapter")
             mod_name, _, cls_name = e["entry"].partition(":")
             engine_cls = getattr(importlib.import_module(mod_name), cls_name)
-            version = e["resolved"].split("==")[-1]
+            version = "remote" if e["run_mode"] == "remote" else e["resolved"].split("==")[-1]
+            if e["run_mode"] == "worker":
+                from .workers.client import spec_for
+                from .workers.engine import WorkerEngine
+
+                if not issubclass(engine_cls, WorkerEngine) or not engine_cls.MODULE:
+                    raise ValueError(f"{eid}: expected a worker adapter")
+                spec = cfg.spec(eid)
+                worker = spec_for(
+                    paths.store, paths.run, doc, eid, engine_cls.MODULE, spec.get("env_allow", ())
+                )
+                e = dict(e, worker=worker.as_dict())
             engine = engine_cls(EngineContext(eid, version, e))
             roles = roles_of(engine)
             if "browser" in roles and core.browser_problem:
@@ -217,6 +245,14 @@ class Core:
     async def start(self) -> None:
         for e in self.engines():
             await e.start()
+
+    async def stop(self) -> None:
+        """Also unwind a partial start, even if an individual stop fails."""
+        async with AsyncExitStack() as cleanup:
+            if self.cache:
+                cleanup.callback(self.cache.close)
+            for engine in self.engines():
+                cleanup.push_async_callback(engine.stop)
 
     def paid_ids(self) -> set[str]:
         return {eid for eid, s in self.slots.items() if s.cost in chains_mod.PAID_COSTS}
@@ -290,6 +326,8 @@ class Core:
         timeout_s: float = 15.0,
         attempts: list[chains_mod.Attempt] | None = None,
         opts: chains_mod.RequestOpts | None = None,
+        *,
+        scopes: set[tuple[str, str]] | None = None,
     ) -> tuple[Envelope, chains_mod.ChainResult]:
         """(Envelope, the chain result): what the cache stores and render() reads."""
         started = time.monotonic()
@@ -319,10 +357,17 @@ class Core:
                         notes.append(f"session {wanted} expired: {session.why}")
                     cookies = self.sessions.cookies_for(session, url)
         applied = session.cache_scope if session and cookies else ""
+        if applied and scopes is not None:
+            scopes.add((wanted, applied))
         # Prefer a signed-in sheet. Only reuse a generic fallback within the
         # same eligible scope and when the route did not veto caching.
         variants = ("session", "") if site and site.route and applied else ("",)
-        keys = {v: cache_mod.make_key(url, applied, opts.ocr, opts.wait, v) for v in variants}
+        keys = {
+            v: cache_mod.make_key(
+                url, applied, opts.ocr, opts.wait, v, keep_duplicates=opts.keep_duplicates
+            )
+            for v in variants
+        }
 
         def eligible() -> bool:
             return not applied or bool(session and self.sessions and self.sessions.current(session))
@@ -451,7 +496,7 @@ class Core:
         return env, res
 
 
-def make_app(core: Core, admin: bool):
+def make_app(core: Core, admin: bool, *, bearer: AccessKey | None = None):
     from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import JSONResponse
@@ -647,7 +692,10 @@ def make_app(core: Core, admin: bool):
             Route("/v0/secrets", secrets),
             Route("/v0/sessions", sessions),
         ]
-    return Starlette(routes=routes)
+        return Starlette(routes=routes)
+    from .mcp.server import application
+
+    return application(core, routes, bearer)
 
 
 def request_opts(body: dict[str, Any]) -> chains_mod.RequestOpts:
@@ -701,6 +749,15 @@ def cookie_summary(raw: bytes) -> dict[str, Any]:
 async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
     import uvicorn
 
+    class Listener(uvicorn.Server):
+        # Uvicorn normally reinstalls and re-raises SIGTERM after serving.
+        # Both listeners must finish before the one shared Core shuts down.
+        @contextmanager
+        def capture_signals(self) -> Generator[None]:
+            yield
+
+    bearer = AccessKey.receive()
+
     tokens = TokenHolder()
     fd = os.environ.get("FW_TOKEN_FD")
     if fd:
@@ -708,38 +765,50 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
         tokens.follow(int(fd))
     retention = int(os.environ.get("FW_STATS_RETENTION_DAYS", "180"))
     recorder = Recorder(paths.stats_db, retention)
-    core = Core.load(paths, generation, tokens, recorder)
-    await core.start()
-    health_task = asyncio.get_running_loop().create_task(core.health_loop())
-    sweep_task = asyncio.get_running_loop().create_task(core.sweep_loop())
-    paths.run.mkdir(parents=True, exist_ok=True)
-    paths.core_sock.unlink(missing_ok=True)
-    public = uvicorn.Server(
-        uvicorn.Config(
-            make_app(core, admin=False),
-            host=host,
-            port=port,
-            log_level="warning",
-            access_log=False,
-            log_config=None,  # uvicorn's records go through logs.setup()'s handler
+    async with AsyncExitStack() as cleanup:
+        cleanup.callback(recorder.close)
+        core = Core.load(paths, generation, tokens, recorder)
+        cleanup.push_async_callback(core.stop)
+        await core.start()
+        paths.run.mkdir(parents=True, exist_ok=True)
+        paths.core_sock.unlink(missing_ok=True)
+        public = Listener(
+            uvicorn.Config(
+                make_app(core, admin=False, bearer=bearer),
+                proxy_headers=False,
+                host=host,
+                port=port,
+                log_level="warning",
+                access_log=False,
+                log_config=None,  # uvicorn's records go through logs.setup()'s handler
+            )
         )
-    )
-    admin = uvicorn.Server(
-        uvicorn.Config(
-            make_app(core, admin=True),
-            uds=str(paths.core_sock),
-            log_level="warning",
-            access_log=False,
-            log_config=None,
+        admin = Listener(
+            uvicorn.Config(
+                make_app(core, admin=True),
+                uds=str(paths.core_sock),
+                log_level="warning",
+                access_log=False,
+                log_config=None,
+            )
         )
-    )
-    LOG.info("core of generation %s on %s:%s", generation, host, port)
-    try:
-        await asyncio.gather(public.serve(), admin.serve())
-    finally:
-        health_task.cancel()
-        sweep_task.cancel()
-        recorder.close()
+
+        def shutdown() -> None:
+            public.should_exit = admin.should_exit = True
+
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, shutdown)
+            cleanup.callback(loop.remove_signal_handler, sig)
+        LOG.info("core of generation %s on %s:%s", generation, host, port)
+        health_task = asyncio.create_task(core.health_loop())
+        sweep_task = asyncio.create_task(core.sweep_loop())
+        try:
+            await asyncio.gather(public.serve(), admin.serve())
+        finally:
+            health_task.cancel()
+            sweep_task.cancel()
+            await asyncio.gather(health_task, sweep_task, return_exceptions=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -747,7 +816,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=9555)
     ap.add_argument("--generation", required=True)
+    ap.add_argument("--require-mcp-handoff", action="store_true")
     args = ap.parse_args(argv)
+    if args.require_mcp_handoff and not os.environ.get(FD):
+        ap.error("Missing live launcher channel")
     hardening.no_dumps()  # the token lives in this process
     logs.setup(logging.INFO)  # JSON lines on stderr, scrubbed of session values
     asyncio.run(serve(resolve(), args.host, args.port, args.generation))

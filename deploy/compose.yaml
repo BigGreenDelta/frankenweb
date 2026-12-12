@@ -39,13 +39,16 @@ services:
       - /run/frankenweb-admin/admin.sock
       - --admin-peer-uid
       - "${FW_SETTINGS_UID:-61561}"
+    environment:
+      SEARXNG_URL: "${SEARXNG_URL:-}"
+      FW_MCP_ALLOWED_HOSTS: "${FW_MCP_ALLOWED_HOSTS:-}"
     init: true            # reaps orphaned browser children
     restart: unless-stopped
     depends_on:
       engines-sync:
         condition: service_completed_successfully
     ports:
-      # Loopback only by default: /v0/fetch fetches any URL for whoever can reach it.
+      # Keep the authenticated web service on loopback by default.
       # Widen it (FW_BIND=0.0.0.0) only behind something that authenticates callers.
       - "${FW_BIND:-127.0.0.1}:${FW_PORT:-9555}:9555"
     volumes:

@@ -244,7 +244,11 @@ def test_partial_route_keeps_content_and_warnings() -> None:
     assert not http.calls and res.attempts[0].outcome == "partial"
 
 
-def test_route_timeout_records_attempt_and_hands_over() -> None:
+def test_route_timeout_records_attempt_and_hands_over(monkeypatch) -> None:
+    # Only the route needs a real timeout here. Starting a cold conversion
+    # process on the fallback can itself take longer than ten milliseconds.
+    monkeypatch.setattr(chains.budget, "run", lambda job, seconds: job())
+
     class Slow(Scripted):
         async def run(self, ctx: object) -> RouteResult:
             await asyncio.sleep(1)

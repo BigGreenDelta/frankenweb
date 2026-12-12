@@ -22,6 +22,7 @@ from . import control, hardening, opreap, store
 from .admin.api import SOCKET_NAME as ADMIN_SOCKET
 from .admin.api import AdminAPI
 from .corpus.runner import Runner
+from .mcp.access import FD, Handoff
 from .paths import Paths, resolve
 from .secrets import MAX_TOKEN, WORKER_USER, account, clean_token, frame, wipe
 from .supervisor import DEFAULT_ENV_ALLOW, Managed, least_env
@@ -35,7 +36,7 @@ CHILD_ENV_PASS = (
     "FW_STATS_RETENTION_DAYS",
 )
 # Credentials never ride along with the FW_/UV_/MISE_ pass-through.
-SECRET_WORDS = ("PASSWORD", "TOKEN", "SECRET", "KEY", "AUTH", "CREDENTIAL")
+SECRET_WORDS = ("PASSWORD", "TOKEN", "SECRET", "KEY", "AUTH", "CREDENTIAL", "BEARER")
 PR_SET_CHILD_SUBREAPER = 36
 
 
@@ -83,6 +84,7 @@ class Launcher:
         self.host = host
         self.port = port
         self.child_argv = child_argv
+        self.access = Handoff()
         self._token: bytearray | None = None
         self._lock = threading.Lock()
         self._wfd: int | None = None
@@ -96,7 +98,7 @@ class Launcher:
         self.core = Managed(
             "core",
             make_argv=self._argv,
-            make_env=self._env,
+            make_env=self._live_env,
             make_fds=self._fds,
             on_start=lambda _p: self._push(),
             health=self._health,
@@ -126,6 +128,8 @@ class Launcher:
             "-P",  # no current directory on sys.path
             "-m",
             "frankenweb.core",
+            # A pre-authentication Core must reject the command line on rollback.
+            "--require-mcp-handoff",
             "--host",
             self.host,
             "--port",
@@ -141,7 +145,13 @@ class Launcher:
             old, self._rfd, self._wfd = self._wfd, rfd, wfd
             if old is not None:
                 os.close(old)
-        return [rfd]
+        return [rfd, self.access.open()]
+
+    def _live_env(self) -> dict[str, str]:
+        env = self._env()
+        if self.access.fd is not None:
+            env[FD] = str(self.access.fd)
+        return env
 
     def _env(self) -> dict[str, str]:
         return {**self._child_env(self.paths), "FW_TOKEN_FD": str(self._rfd)}
@@ -194,6 +204,10 @@ class Launcher:
                 wipe(data)
 
     def _health(self) -> bool:
+        # A failed acknowledgement discarded the channel. The supervisor
+        # must give the next child a fresh one even if the private socket works.
+        if self.access.sender is None:
+            return False
         if self.child_argv:
             return self.core.proc is not None and self.core.proc.poll() is None
         status, body = control.core_request(self.paths.core_sock, "GET", "/health", timeout=5)
@@ -243,6 +257,12 @@ class Launcher:
 
     def _dispatch(self, req: dict, conn: socket.socket, rest: bytes) -> dict:
         cmd = req.get("cmd")
+        if cmd == "load-mcp":
+            try:
+                ok = self.access.load(conn, req.get("len", 0), rest)
+            except ValueError, OSError:
+                ok = False
+            return {"ok": ok}
         if cmd == "token":
             size = int(req.get("len", 0))
             if not 0 < size <= MAX_TOKEN:
@@ -371,6 +391,7 @@ class Launcher:
         self.core.start()
         stop.wait()
         self.core.stop()
+        self.access.close()
         self._close(srv)
 
     def _close(self, srv: socket.socket) -> None:

@@ -21,6 +21,8 @@ dependencies = [
     "uvicorn>=0.35",
     "html-to-markdown==4.0.3",
     "idna>=3.10",
+    "mcp==2.3.0",
+    "jsonschema>=4.23",
 ]
 
 [project.scripts]
@@ -28,6 +30,8 @@ fw = "frankenweb.cli:main"
 frankenweb = "frankenweb.cli:main"
 fw-launcher = "frankenweb.launcher:main"
 fw-settings = "frankenweb.settings.server:main"
+site-login = "frankenweb.capture:login"
+crawl-capture = "frankenweb.capture:capture"
 
 [project.entry-points."frankenweb.engines"]
 scrapling-http = "frankenweb.engines.scrapling:HttpEngine"
@@ -39,10 +43,9 @@ rapidocr = "frankenweb.engines.rapidocr:RapidOcr"
 
 [dependency-groups]
 dev = [
+    "markdown-it-py>=4.0",
     "curl-cffi>=0.7",
     "httpx>=0.29.0",
-    "jsonschema>=4.23",
-    "markdown-it-py>=4.0",
     "playwright>=1.66.0",
     "pytest>=8.4",
     "pytest-xdist>=3.8",
