@@ -1,0 +1,450 @@
+import asyncio
+import copy
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from frankenweb import chains, judge
+from frankenweb.engines.base import EngineContext, EngineReply, Health
+from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
+from frankenweb.engines.trafilatura import MainContent
+
+REPO = Path(__file__).resolve().parents[1]
+BASE = tomllib.loads((REPO / "chains.toml").read_text())
+ARTICLE = (
+    "<html><head><title>A</title></head><body><article>"
+    + "".join(f"<h2>Part {i}</h2><p>{'word ' * 60}</p>" for i in range(8))
+    + "</article></body></html>"
+)
+MAIN = MainContent(EngineContext("trafilatura", "2.3.1"))
+URL = "https://x.test/p"
+
+
+def doc(**changes) -> dict:
+    d = copy.deepcopy(BASE)
+    for k, v in changes.items():
+        d[k] = v
+    return d
+
+
+def ok(html: str = ARTICLE, url: str = URL) -> EngineReply:
+    return EngineReply("ok", 200, url, "text/html", html=html)
+
+
+# ---------------------------------------------------------------- config
+
+
+def test_repo_chains_toml_is_valid_and_names_known_engines():
+    from frankenweb import config
+    from frankenweb.paths import Paths
+
+    p = Paths(REPO, REPO / "no-local", REPO, REPO, REPO, REPO)
+    ids = {s.id for s in config.load(p, use_local=False).specs()}
+    c = chains.parse(BASE, engine_ids=ids)
+    assert set(c.steps) == set(chains.STEP_NAMES)
+    assert c.chains["default"].steps == ("http", "browser", "stealth", "vpn", "paid")
+    assert c.chains["documents"] == chains.Chain("documents", ("docs", "paid"), 0)
+    assert c.steps["vpn"] == chains.Step(
+        "vpn", ("scrapling-http",), "env:FETCH_VPN_PROXY", "blocked_seen"
+    )
+    assert c.main_content == "trafilatura" and c.cache_default_ttl_s == 86400
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ({"extra": 1}, "unknown key 'extra'"),
+        ({"schema": 2}, "schema must be 1"),
+        ({"steps": {**BASE["steps"], "turbo": "x"}}, "unknown key 'turbo'"),
+        ({"steps": {k: v for k, v in BASE["steps"].items() if k != "docs"}}, "missing: docs"),
+        ({"steps": {**BASE["steps"], "http": ""}}, "must not be empty"),
+        ({"steps": {**BASE["steps"], "http": 3}}, "an engine id, a list"),
+        ({"steps": {**BASE["steps"], "http": [1]}}, "list of non-empty strings"),
+        ({"steps": {**BASE["steps"], "vpn": {"engines": [], "proxy": "x"}}}, "proxy must be"),
+        ({"steps": {**BASE["steps"], "vpn": {"engines": [], "when": "always"}}}, "when must be"),
+        ({"steps": {**BASE["steps"], "vpn": {"engines": [], "speed": 1}}}, "unknown key 'speed'"),
+        ({"steps": {**BASE["steps"], "vpn": {"proxy": "env:X"}}}, "engines is required"),
+        ({"chain": {"default": {"steps": ["http"], "min_chars": 1}}}, "chain.documents"),
+        (
+            {"chain": {**BASE["chain"], "default": {"steps": ["http", "turbo"], "min_chars": 1}}},
+            "unknown step 'turbo'",
+        ),
+        (
+            {"chain": {**BASE["chain"], "default": {"steps": ["http", "http"], "min_chars": 1}}},
+            "named twice",
+        ),
+        (
+            {"chain": {**BASE["chain"], "default": {"steps": ["http"], "min_chars": "400"}}},
+            "min_chars must be an integer",
+        ),
+        (
+            {"chain": {**BASE["chain"], "default": {"steps": ["http"], "min_chars": True}}},
+            "min_chars must be an integer",
+        ),
+        ({"chain": {**BASE["chain"], "x": {"steps": ["http"]}}}, "needs steps and min_chars"),
+        ({"convert": {"main_content": 1}}, "convert.main_content must be a string"),
+        ({"convert": {"extractor": "x"}}, "unknown key 'extractor'"),
+        ({"site": [{"chain": ["http"]}]}, "match is required"),
+        ({"site": [{"match": "x/*", "chain": ["turbo"]}]}, "unknown step"),
+        ({"site": [{"match": "x/*", "routes": "a"}]}, "unknown key 'routes'"),
+        ({"site": {"match": "x"}}, "array of tables"),
+        ({"cache": {"default_ttl_s": -1}}, "default_ttl_s must be an integer"),
+        ({"cache": {"rule": [{"ttl_s": 5}]}}, "needs ttl_s and match"),
+        ({"cache": {"rule": [{"ttl_s": 5, "match": "a"}]}}, "list of non-empty strings"),
+    ],
+)
+def test_config_is_strict(change, error):
+    with pytest.raises(chains.ChainError, match=error):
+        chains.parse(doc(**change))
+
+
+def test_unknown_engine_ids_are_errors():
+    with pytest.raises(chains.ChainError, match="scrapling-http, trafilatura"):
+        chains.parse(BASE, engine_ids={"other"})
+    site = doc(site=[{"match": "x.test/*", "browser": "ghost"}])
+    with pytest.raises(chains.ChainError, match="ghost"):
+        chains.parse(site, engine_ids={"scrapling-http", "trafilatura"})
+
+
+def test_merge_rules():
+    local = {
+        "schema": 99,  # ignored
+        "steps": {"browser": "my-browser", "vpn": ["a"]},
+        "chain": {"default": {"min_chars": 100}, "news": {"steps": ["http"], "min_chars": 50}},
+        "convert": {"converter": "h2m"},
+        "site": [{"match": "x.test/*", "chain": ["http", "paid"]}],
+        "cache": {"default_ttl_s": 60, "rule": [{"match": ["x.test"], "ttl_s": 1}]},
+    }
+    base = doc(site=[{"match": "x.test/*", "chain": ["http"]}, {"match": "y.test/*"}])
+    c = chains.parse(chains.merge(base, local), has_local=True)
+    assert c.has_local
+    assert c.steps["browser"].engines == ("my-browser",)
+    # A whole step is replaced: the table form's proxy and when are gone.
+    assert c.steps["vpn"] == chains.Step("vpn", ("a",))
+    assert c.steps["http"].engines == ("scrapling-http",)
+    # Key by key within a chain; a new chain is added.
+    assert c.chains["default"].min_chars == 100
+    assert c.chains["default"].steps == ("http", "browser", "stealth", "vpn", "paid")
+    assert c.chains["news"].min_chars == 50
+    assert (c.main_content, c.converter) == ("trafilatura", "h2m")
+    # Local sites and cache rules go first: the first match wins.
+    assert [s.chain for s in c.sites] == [("http", "paid"), ("http",), None]
+    site = c.site_for("https://x.test/a")
+    assert site is not None and site.chain == ("http", "paid")
+    assert c.cache_default_ttl_s == 60
+    assert c.cache_rules[0] == chains.CacheRule(1, ("x.test",))
+    assert len(c.cache_rules) == len(BASE["cache"]["rule"]) + 1
+    # The base document is not changed by a merge.
+    assert "site" not in BASE
+
+
+@pytest.mark.parametrize(
+    ("local", "error"),
+    [
+        ({"engines": {}}, "unknown top-level key 'engines'"),
+        ({"steps": "x"}, r"\[steps\] must be a table"),
+        ({"chain": {"default": 1}}, r"\[chain.default\] must be a table"),
+        ({"site": {"match": "x"}}, "array of tables"),
+        ({"cache": {"rule": {"ttl_s": 1}}}, "array of tables"),
+    ],
+)
+def test_merge_is_strict(local, error):
+    with pytest.raises(chains.ChainError, match=error):
+        chains.merge(BASE, local)
+
+
+def test_load_reads_local_file_and_env(paths):
+    (paths.defaults / "chains.toml").write_text((REPO / "chains.toml").read_text())
+    c = chains.load(paths, env={})
+    assert not c.has_local
+    (paths.local / "chains.local.toml").write_text('[steps]\nbrowser = "b"\n')
+    c = chains.load(paths, env={"FETCH_MIN_CHARS": "10"})
+    assert c.has_local and c.steps["browser"].engines == ("b",)
+    assert c.chains["default"].min_chars == 10
+    assert not chains.load(paths, use_local=False, env={}).has_local
+    (paths.local / "chains.local.toml").write_text("[steps\n")
+    with pytest.raises(chains.ChainError, match="chains.local.toml"):
+        chains.load(paths, env={})
+    (paths.defaults / "chains.toml").unlink()
+    with pytest.raises(chains.ChainError, match="no chains.toml"):
+        chains.load(paths, env={})
+
+
+def test_env_knobs():
+    c = chains.parse(BASE)
+    t = chains.apply_env(c, {"FETCH_TIERS": "stealth, http,firecrawl,local"})
+    assert t.order == ("stealth", "http", "paid", "docs")
+    plan, _ = t.plan(URL)
+    assert plan.steps == ("stealth", "http", "paid")  # in FETCH_TIERS order
+    assert t.plan("https://x.test/a.pdf", document=True)[0].steps == ("paid", "docs")
+    assert chains.apply_env(c, {}) == c
+    for env, err in (
+        ({"FETCH_TIERS": "http,turbo"}, "FETCH_TIERS"),
+        ({"FETCH_MIN_CHARS": "-5"}, "FETCH_MIN_CHARS"),
+        ({"FETCH_MIN_CHARS": "4k"}, "FETCH_MIN_CHARS"),
+    ):
+        with pytest.raises(chains.ChainError, match=err):
+            chains.apply_env(c, env)
+
+
+def test_plan_picks_site_and_document_chains():
+    c = chains.parse(doc(site=[{"match": "*.shop.test/dp/*", "chain": ["http", "paid"]}]))
+    assert c.plan("https://www.shop.test/dp/1")[0].steps == ("http", "paid")
+    assert c.plan("https://www.shop.test/other")[0].steps == c.chains["default"].steps
+    assert c.plan("https://www.shop.test/dp/1", document=True)[0].name == "documents"
+
+
+def test_absolute_links_fix_b2():
+    md = (
+        "[a](#part) [b](../glossary.html#term) [c](https://o.test/x) "
+        '[d](page_(2).html "t") [e](mailto:a@b.test) ![i](img/p.png) [f](//cdn.test/x)'
+    )
+    out = chains.absolute_links(md, "https://docs.test/3/library/asyncio.html#old")
+    assert "[a](https://docs.test/3/library/asyncio.html#part)" in out
+    assert "[b](https://docs.test/3/glossary.html#term)" in out
+    assert "[c](https://o.test/x)" in out and "(mailto:a@b.test)" in out
+    assert '[d](https://docs.test/3/library/page_(2).html "t")' in out
+    assert "![i](https://docs.test/3/library/img/p.png)" in out and "(//cdn.test/x)" in out
+    based = chains.absolute_links("[a](x.html)", URL, '<base href="https://b.test/d/">')
+    assert based == "[a](https://b.test/d/x.html)"
+
+
+# ---------------------------------------------------------------- runner
+
+
+def run(c: chains.Chains, engines: dict, url: str = URL, **kw) -> chains.ChainResult:
+    return asyncio.run(chains.Runner(c, engines, MAIN, env=kw.pop("env", {}), **kw).run(url, 5))
+
+
+def full(**engines: object) -> chains.Chains:
+    steps = dict(BASE["steps"])
+    steps.update(engines)
+    return chains.parse(doc(steps=steps))
+
+
+def slots(*engines, cost: str = "free") -> dict[str, chains.Slot]:
+    return {e.id: chains.Slot(e, cost) for e in engines}
+
+
+def test_http_ok_stops_the_chain():
+    http, br = FakeFetcher("h", reply=ok()), FakeBrowser("b", reply=ok())
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.status == "ok" and res.step == "http" and res.engine_id == "h"
+    assert res.title == "A" and "Part 3" in res.markdown and br.calls == []
+    assert res.tiers_tried == ["http: ok"]
+
+
+def test_short_page_skips_stealth_and_paid_and_is_returned_with_a_warning():
+    short = ok("<html><body><p>Hello there, a short page.</p></body></html>")
+    http, br, st = FakeFetcher("h", reply=short), FakeBrowser("b", reply=short), FakeBrowser("s")
+    paid = FakeFetcher("p", reply=ok())
+    c = full(http=["h"], browser=["b"], stealth=["s"], paid=["p"])
+    res = run(c, {**slots(http, br, st), **slots(paid, cost="paid")}, guard=AllowAll())
+    assert res.status == "ok" and "short page" in res.warnings[-1]
+    assert st.calls == [] and paid.calls == []
+    assert "stealth: skipped (page is short but not blocked)" in res.tiers_tried
+    assert "paid: skipped (a free step returned the page)" in res.tiers_tried
+
+
+class AllowAll:
+    def __init__(self) -> None:
+        self.asked: list[tuple[str, str, str]] = []
+
+    async def allow(self, url, step, engine_id, cost):
+        self.asked.append((step, engine_id, cost))
+        return chains.Decision(True)
+
+
+def test_paid_runs_only_through_the_guard():
+    blocked = EngineReply("blocked", 403, URL, "text/html")
+    http, paid = FakeFetcher("h", reply=blocked), FakeFetcher("p", reply=ok())
+    c = full(http=["h"], paid=["p"])
+    engines = {**slots(http), **slots(paid, cost="paid")}
+    denied = run(c, engines)  # the default guard denies everything
+    assert paid.calls == [] and denied.status == "blocked"
+    assert denied.attempts[-1].outcome == "skipped" and "no spending guard" in denied.warnings[-1]
+    guard = AllowAll()
+    res = run(c, engines, guard=guard)
+    assert res.status == "ok" and res.step == "paid" and len(paid.calls) == 1
+    assert res.cost_class == "paid" and guard.asked == [("paid", "p", "paid")]
+
+
+def test_metered_engine_on_a_free_step_still_asks_the_guard():
+    blocked = EngineReply("blocked", 403, URL, "text/html")
+    http, br = FakeFetcher("h", reply=blocked), FakeBrowser("b", reply=ok())
+    res = run(full(http=["h"], browser=["b"]), {**slots(http), **slots(br, cost="metered")})
+    assert br.calls == [] and res.status == "blocked"
+    guard = AllowAll()
+    res = run(
+        full(http=["h"], browser=["b"]), {**slots(http), **slots(br, cost="metered")}, guard=guard
+    )
+    assert res.step == "browser" and res.cost_class == "metered" and guard.asked
+
+
+def test_vpn_only_after_a_block_and_with_a_proxy():
+    blocked = EngineReply("blocked", 429, URL, "text/html")
+
+    def through_vpn(url: str) -> EngineReply:
+        return ok() if http.opts[-1].proxy else blocked
+
+    http = FakeFetcher("h", reply=through_vpn)
+    c = full(http=["h"], vpn={"engines": ["h"], "proxy": "env:VPN", "when": "blocked_seen"})
+    res = run(c, slots(http), env={})
+    assert res.status == "blocked" and "vpn: skipped (no proxy set)" in res.tiers_tried
+    res = run(c, slots(http), env={"VPN": "http://127.0.0.1:1"})
+    assert res.status == "ok" and res.step == "vpn" and http.opts[-1].proxy == "http://127.0.0.1:1"
+    http.calls.clear()
+    fine = FakeFetcher("h", reply=ok("<body>short</body>"))
+    res = run(c, slots(fine), env={"VPN": "http://127.0.0.1:1"})
+    assert "vpn: skipped (no step was blocked)" in res.tiers_tried and len(fine.calls) == 1
+
+
+def test_404_stops_at_the_first_step():
+    gone = EngineReply("not_found", 404, URL, "text/html", html="<body>Not found</body>")
+    http, br = FakeFetcher("h", reply=gone), FakeBrowser("b", reply=ok())
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.status == "error" and res.step == "http" and res.engine_id == "h"
+    assert res.tiers_tried == ["http: not_found (HTTP 404)"] and br.calls == []
+
+
+def test_document_from_http_goes_to_the_doc_parser_b1():
+    raw = b"PK\x03\x04" + b"\x00" * 3000
+    docx = EngineReply(
+        "ok", 200, "https://x.test/form", "application/vnd.openxmlformats-officedocument.x", raw=raw
+    )
+    http, br, docs = FakeFetcher("h", reply=docx), FakeBrowser("b"), FakeDocParser("d")
+    res = run(full(http=["h"], browser=["b"], docs=["d"]), slots(http, br, docs))
+    assert res.status == "ok" and res.step == "docs" and res.markdown.startswith("# Document")
+    assert docs.seen == [(len(raw), docx.content_type)] and br.calls == []
+    assert res.tiers_tried[0].startswith("http: document (document (office)")
+    assert "PK" not in res.markdown
+
+
+def test_document_url_skips_web_steps_and_fetches_bytes_for_the_parser():
+    pdf = EngineReply("ok", 200, "https://x.test/a.pdf", "application/pdf", raw=b"%PDF-1.7 x")
+    http, docs = FakeFetcher("h", reply=pdf), FakeDocParser("d")
+    res = run(full(http=["h"], docs=["d"]), slots(http, docs), url="https://x.test/a.pdf")
+    assert res.status == "ok" and res.step == "docs" and http.opts[0].want == {"raw"}
+    assert [a.step for a in res.attempts] == ["docs", "paid"][: len(res.attempts)]
+    nothing = run(full(http=["h"]), slots(http), url="https://x.test/a.pdf")
+    assert nothing.status == "error" and "no document reader" in nothing.warnings[-1]
+
+
+def test_binary_body_stops_the_chain():
+    png = EngineReply("ok", 200, URL, "image/png", raw=b"\x89PNG\r\n\x1a\n")
+    http, br = FakeFetcher("h", reply=png), FakeBrowser("b", reply=ok())
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.status == "error" and br.calls == [] and "binary content" in res.warnings[-1]
+
+
+def test_shell_goes_to_a_browser_and_falls_back_to_partial():
+    shell_html = "<html><body><div id='app'></div></body></html>"
+    meta_md_page = ok(
+        "<html><head><title>T</title></head><body><div id='app'></div>"
+        + "<noscript>"
+        + "word " * 200
+        + "</noscript></body></html>"
+    )
+    del shell_html
+
+    class Main:
+        id, version = "m", "1"
+
+        async def start(self) -> None: ...
+
+        async def stop(self) -> None: ...
+
+        async def health(self) -> Health:
+            return Health(True)
+
+        def to_markdown(self, html: str, url: str) -> tuple[str, str]:
+            return "T", "From metadata only. " * 40
+
+    http, br = FakeFetcher("h", reply=meta_md_page), FakeBrowser("b", reply=ok())
+    res = asyncio.run(
+        chains.Runner(full(http=["h"], browser=["b"]), slots(http, br), Main(), env={}).run(URL)
+    )
+    assert res.step == "browser" and res.status == "ok"
+    assert res.tiers_tried[0].startswith("http: shell (empty app root")
+    failing = FakeBrowser("b")
+    res = asyncio.run(
+        chains.Runner(full(http=["h"], browser=["b"]), slots(http, failing), Main(), env={}).run(
+            URL
+        )
+    )
+    assert res.status == "partial" and res.step == "http"
+    assert res.warnings[-1].startswith("Incomplete page: empty app root")
+    # No step left that renders: the http text is accepted, with a warning.
+    res = asyncio.run(chains.Runner(full(http=["h"]), slots(http), Main(), env={}).run(URL))
+    assert res.status == "ok" and "no browser step to render it" in res.warnings[0]
+
+
+def test_rendered_shell_is_a_partial_result():
+    loading = ok("<html><body><p>Loading...</p><p>Please wait</p></body></html>")
+    http = FakeFetcher("h", reply=EngineReply("blocked", 403, URL, "text/html"))
+    br = FakeBrowser("b", reply=loading)
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.status == "partial" and res.step == "browser"
+    assert "did not finish loading" in res.warnings[-1]
+
+
+def test_hash_route_skips_http():
+    http, br = FakeFetcher("h", reply=ok()), FakeBrowser("b", reply=ok())
+    res = run(full(http=["h"], browser=["b"]), slots(http, br), url="https://x.test/app#/r/1")
+    assert http.calls == [] and res.step == "browser"
+
+
+def test_engine_exception_and_unloaded_engines():
+    http, ok2 = (
+        FakeFetcher("h", reply=RuntimeError("boom https://x.test/secret")),
+        FakeFetcher("g", reply=ok()),
+    )
+    res = run(full(http=["ghost", "h", "g"]), slots(http, ok2))
+    assert res.tiers_tried[:2] == [
+        "http: skipped (engine not loaded)",
+        "http: error (RuntimeError)",
+    ]
+    assert res.engine_id == "g" and "h: RuntimeError" in res.warnings
+    assert all("secret" not in t for t in res.tiers_tried)
+    assert [a.stats()["engine"] for a in res.attempts] == ["ghost", "h", "g"]
+
+
+def test_a_down_engine_runs_after_the_healthy_ones_not_never():
+    a, b = FakeFetcher("a", reply=ok()), FakeFetcher("b", reply=ok())
+    health = {"a": {"ok": False}}
+    res = run(full(http=["a", "b"]), slots(a, b), health=health)
+    assert res.engine_id == "b" and a.calls == []
+    only = run(full(http=["a"]), slots(a), health=health)
+    assert only.engine_id == "a" and health["a"]["ok"] is True
+
+
+def test_site_browser_override():
+    blocked = EngineReply("blocked", 403, URL, "text/html")
+    http, b1, b2 = (
+        FakeFetcher("h", reply=blocked),
+        FakeBrowser("b1", reply=ok()),
+        FakeBrowser("b2", reply=ok()),
+    )
+    steps = dict(BASE["steps"], http=["h"], browser=["b1"])
+    c = chains.parse(doc(steps=steps, site=[{"match": "x.test/p", "browser": "b2"}]))
+    res = run(c, slots(http, b1, b2))
+    assert res.engine_id == "b2" and b1.calls == []
+
+
+def test_http_only_helper():
+    c = chains.http_only(["a", "b"])
+    assert c.plan(URL)[0].steps == ("http",) and c.steps["http"].engines == ("a", "b")
+    assert judge.DEFAULT_MIN_CHARS == c.chains["default"].min_chars
+
+
+def test_the_image_ships_chains_toml():
+    """The core loads chains.toml from the defaults dir at boot; the image must carry it."""
+    copy_lines = [
+        ln
+        for ln in (REPO / "deploy" / "Containerfile").read_text().splitlines()
+        if ln.startswith("COPY") and "/usr/share/frankenweb/" in ln and "engines.toml" in ln
+    ]
+    assert copy_lines and "chains.toml" in copy_lines[0].split()
+    ignored = (REPO / ".containerignore").read_text().split()
+    assert "chains.toml" not in ignored and "*.toml" not in ignored

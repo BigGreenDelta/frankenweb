@@ -272,3 +272,115 @@ def test_core_error_log_carries_no_url(paths, caplog):
     assert r.status_code == 500
     assert "RuntimeError" in caplog.text and "to_markdown" in caplog.text
     assert "secret1" not in caplog.text
+
+
+TRAFILATURA_TOML = """
+[engines.trafilatura]
+kind = "pypi"
+group = "core"
+package = "trafilatura"
+version = "==2.3.1"
+entry = "frankenweb.engines.trafilatura:MainContent"
+licence = "Apache-2.0"
+cost = "free"
+"""
+
+CHAINS_TOML = """
+schema = 1
+[steps]
+http = "http"
+browser = []
+stealth = []
+vpn = []
+docs = []
+paid = []
+[convert]
+main_content = "trafilatura"
+[chain.default]
+steps = ["http", "browser", "paid"]
+min_chars = 400
+[chain.documents]
+steps = ["docs", "paid"]
+min_chars = 0
+"""
+
+
+def _loadable(paths, make_gen):
+    engines_toml = paths.defaults / "engines.toml"
+    engines_toml.write_text(engines_toml.read_text() + TRAFILATURA_TOML)
+    (paths.defaults / "chains.toml").write_text(CHAINS_TOML)
+    entry = {"run_mode": "inproc", "kind": "pypi", "group": "core"}
+    make_gen(
+        "g1",
+        {
+            "genid": "g1",
+            "groups": {},
+            "engines": {
+                "http": {
+                    **entry,
+                    "resolved": "scrapling==0.5.1",
+                    "entry": "frankenweb.engines.scrapling:HttpEngine",
+                },
+                "trafilatura": {
+                    **entry,
+                    "resolved": "trafilatura==2.3.1",
+                    "entry": "frankenweb.engines.trafilatura:MainContent",
+                },
+            },
+        },
+    )
+
+
+def test_load_wires_roles_chains_and_costs(paths, make_gen, monkeypatch):
+    from frankenweb import chains
+
+    monkeypatch.delenv("FETCH_TIERS", raising=False)
+    _loadable(paths, make_gen)
+    c = core.Core.load(paths, "g1", TokenHolder(), None)
+    assert set(c.slots) == {"http"} and c.slots["http"].cost == "free"
+    assert [f.id for f in c.fetchers] == ["http"] and c.main_content.id == "trafilatura"
+    assert c.chains is not None and c.chains.chains["default"].steps == ("http", "browser", "paid")
+    assert isinstance(c.guard, chains.DenyAll)
+    assert len(c.engines()) == 2
+    # chains.local.toml merges in; a typo there stops the core at boot.
+    (paths.local / "chains.local.toml").write_text("[chain.default]\nmin_chars = 50\n")
+    merged = core.Core.load(paths, "g1", TokenHolder(), None).chains
+    assert merged is not None and merged.chains["default"].min_chars == 50
+    (paths.local / "chains.local.toml").write_text('[steps]\nhttp = "htttp"\n')
+    with pytest.raises(chains.ChainError, match="htttp"):
+        core.Core.load(paths, "g1", TokenHolder(), None)
+    (paths.local / "chains.local.toml").unlink()
+    monkeypatch.setenv("FETCH_SHELL_RATIO", "lots")
+    with pytest.raises(ValueError, match="FETCH_SHELL_RATIO"):
+        core.Core.load(paths, "g1", TokenHolder(), None)
+
+
+def test_paid_engine_never_runs_through_the_core(paths):
+    """A paid engine on the chain is asked of the guard; the stub guard says no."""
+    from frankenweb import chains
+
+    blocked = FakeFetcher("http", EngineReply("blocked", 403, "https://x.test/", "text/html"))
+    paid = FakeFetcher("cloud", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
+    c, rec = _core(paths, blocked)
+    plan = chains.http_only(["http"])
+    c.chains = chains.Chains(
+        steps={**plan.steps, "paid": chains.Step("paid", ("cloud",))},
+        chains={**plan.chains, "default": chains.Chain("default", ("http", "paid"), 400)},
+    )
+    c.slots = {"cloud": chains.Slot(paid, "paid")}
+    r = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch", json={"url": "https://x.test/", "format": "json"}
+    )
+    env = json.loads(r.json()["blocks"][0])
+    rec.close()
+    assert paid.calls == 0 and env["status"] == "blocked" and env["cost"]["class"] == "free"
+    assert env["tiers_tried"][-1].startswith("paid: skipped (paid steps are off")
+    (row,) = stats.recent(paths.stats_db, 10)
+    assert row["status"] == "blocked"
+    assert [t["step"] for t in row["engines_tried"]] == ["http", "paid"]
+    assert row["engines_tried"][1] == {
+        "step": "paid",
+        "engine": "cloud",
+        "outcome": "skipped",
+        "wall_s": 0.0,
+    }

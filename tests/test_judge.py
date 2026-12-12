@@ -1,0 +1,174 @@
+import pytest
+
+from frankenweb import judge
+from frankenweb.engines.base import EngineReply
+
+T = judge.Thresholds()
+ARTICLE = "\n\n".join(f"Paragraph {i}: " + "word " * 40 for i in range(6))
+
+
+def page(html: str = "", status: int = 200, ctype: str = "text/html", **kw) -> EngineReply:
+    st = "not_found" if status in (404, 410) else "ok" if status < 400 else "failed"
+    return EngineReply(st, status, "https://x.test/p", ctype, html=html, **kw)
+
+
+def test_real_article_is_ok():
+    html = f"<html><body><article>{ARTICLE}</article></body></html>"
+    assert judge.judge(page(html), ARTICLE, html, "http", T) == judge.Verdict("ok")
+
+
+def test_short_page_is_thin_not_blocked():
+    v = judge.judge(page("<body>hi</body>"), "hi there", "<body>hi</body>", "http", T)
+    assert v.kind == "thin" and v.outcome == "thin" and "8 chars" in v.reason
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Just a moment...", "Please verify you are human", "Log in to continue", "Access Denied"],
+)
+def test_challenge_markers_on_short_pages(text):
+    v = judge.judge(page(f"<body>{text}</body>"), text, f"<body>{text}</body>", "http", T)
+    assert v.kind == "challenge" and v.outcome == "blocked"
+
+
+def test_challenge_marker_in_a_long_article_is_not_a_challenge():
+    md = ARTICLE * 5 + "\n\nCloudflare shows Just a moment... pages to bots."
+    html = f"<body>{md}</body>"
+    assert len(md) > judge.CHALLENGE_SCAN
+    assert judge.judge(page(html), md, html, "http", T).kind == "ok"
+
+
+def test_challenge_in_the_html_head_of_a_short_page():
+    html = "<html><head><title>Just a moment...</title></head><body>x</body></html>"
+    assert judge.judge(page(html), "x", html, "http", T).kind == "challenge"
+
+
+def test_engine_blocked_and_failed():
+    blocked = EngineReply("blocked", 403, "https://x.test/", "text/html")
+    assert judge.judge(blocked, "", "", "http", T) == judge.Verdict("challenge", "HTTP 403")
+    failed = EngineReply("failed", 500, "https://x.test/", "text/html")
+    assert judge.judge(failed, "", "", "http", T) == judge.Verdict("failed", "HTTP 500")
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_404_and_410_are_final(status):
+    v = judge.judge(page("<body>gone</body>", status), ARTICLE, "", "http", T)
+    assert v.kind == "not_found" and v.outcome == "not_found"
+
+
+def test_script_shell():
+    html = "<html><body>" + "<script>x()</script>" * 6000 + "<p>tiny text</p></body></html>"
+    md = "word " * 100  # 500 chars of text in about 130 KB of HTML
+    assert len(html) > judge.SHELL_MIN_HTML
+    v = judge.judge(page(html), md, html, "http", T)
+    assert v.kind == "shell" and v.reason.startswith("script shell")
+    # Off when the ratio knob is 0; a rendered page is judged by its own, stricter rule.
+    assert judge.script_shell(md, html, ratio=0) is None
+
+
+def test_partial_text_on_a_page_that_shows_much_more_text():
+    shown = "<li>" + "item text " * 5 + "</li>"
+    html = f"<html><body><p>{ARTICLE}</p><ul>{shown * 200}</ul></body></html>"
+    v = judge.judge(page(html), ARTICLE, html, "http", T)
+    assert v.kind == "shell" and v.reason.startswith("partial text")
+    off = judge.Thresholds(min_coverage=0)
+    assert judge.judge(page(html), ARTICLE, html, "http", off).kind == "ok"
+
+
+def test_empty_app_root_with_text_only_from_metadata():
+    html = (
+        '<html><head><meta name="description" content="x"></head>'
+        '<body><div id="app"></div></body></html>'
+    )
+    v = judge.judge(page(html), ARTICLE, html, "http", T)
+    assert v.kind == "shell" and v.reason.startswith("empty app root")
+
+
+def test_loading_placeholders_and_templates():
+    md = "Loading...\n\nPlease wait\n\nOrder status"
+    assert (why := judge.loading_shell(md)) and why.startswith("loading placeholders")
+    tmpl = "Parcel {{ item.id }} from {{ item.from }} to {{ item.to }}"
+    assert (why := judge.loading_shell(tmpl)) and why.startswith("unrendered templates")
+    # Code that shows template syntax is documentation, not a shell.
+    assert judge.loading_shell(f"```\n{tmpl}\n```") is None
+    # A short skeleton is a shell, not a thin page: a browser gets a go.
+    v = judge.judge(page("<body>x</body>"), md, "<body>x</body>", "http", T)
+    assert v.kind == "shell"
+
+
+def test_rendered_shell_only_for_rendered_steps():
+    html = "<html><body>" + "<div></div>" * 20000 + "<p>x</p></body></html>"
+    md = "word " * 100
+    assert judge.judge(page(html), md, html, "rendered", T).kind == "shell"
+    assert judge.judge(page(html), md, html, "final", T).kind == "ok"
+
+
+def test_documents_have_no_minimum_but_need_text():
+    reply = EngineReply("ok", 200, "https://x.test/a.pdf", "text/markdown", markdown="Form A")
+    assert judge.judge(reply, "Form A", "", "document", T).kind == "ok"
+    assert judge.judge(reply, "  ", "", "document", T).kind == "thin"
+
+
+# ---------------------------------------------------------------- B1
+
+
+@pytest.mark.parametrize(
+    ("ctype", "head", "url", "kind"),
+    [
+        ("application/pdf", b"%PDF-1.7", "https://x.test/a", "pdf"),
+        ("application/octet-stream", b"%PDF-1.4", "https://x.test/a", "pdf"),
+        ("", b"  %PDF-1.4", "https://x.test/a", "pdf"),
+        (
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            b"PK\x03\x04",
+            "https://x.test/a",
+            "office",
+        ),
+        ("application/zip", b"PK\x03\x04", "https://x.test/form.docx", "office"),
+        ("application/zip", b"PK\x03\x04", "https://x.test/a.zip", "binary"),
+        ("image/png", b"\x89PNG", "https://x.test/a.png", "binary"),
+        # A docx sent as text is still not text.
+        ("text/plain", b"PK\x03\x04\x00\x00\x08\x00", "https://x.test/a", "binary"),
+        ("binary/octet-stream", b"plain words", "https://x.test/a.txt", None),
+        ("text/html", b"<html>", "https://x.test/", None),
+        ("application/json", b'{"a": 1}', "https://x.test/", None),
+    ],
+)
+def test_body_kind(ctype, head, url, kind):
+    assert judge.body_kind(ctype, head, url) == kind
+
+
+def test_document_reply_is_never_judged_as_text():
+    raw = b"%PDF-1.7\n" + b"x" * 5000
+    reply = EngineReply("ok", 200, "https://x.test/r", "application/pdf", raw=raw)
+    v = judge.judge(reply, "x" * 5000, "", "http", T)
+    assert v.kind == "document" and v.document == "pdf"
+    garbage = EngineReply("ok", 200, "https://x.test/r", "text/html", html="\x00PK" * 900)
+    assert judge.judge(garbage, "PK" * 900, "", "http", T).kind == "binary"
+
+
+def test_document_url_and_hash_route():
+    assert judge.document_url("https://x.test/a/B.PDF?x=1") == "pdf"
+    assert judge.document_url("https://x.test/t.xlsx") == "office"
+    assert judge.document_url("https://x.test/pdf/123") is None
+    assert judge.hash_route("https://x.test/track#/results/1")
+    assert judge.hash_route("https://x.test/app#!/x")
+    assert not judge.hash_route("https://x.test/doc#section")
+
+
+def test_thresholds_from_env_are_strict():
+    t = judge.Thresholds.from_env({"FETCH_SHELL_RATIO": "0", "FETCH_MIN_COVERAGE": "0.5"})
+    assert (t.shell_ratio, t.min_coverage, t.min_chars) == (0.0, 0.5, judge.DEFAULT_MIN_CHARS)
+    assert judge.Thresholds.from_env({}) == judge.Thresholds()
+    for bad in ("x", "-1", "2"):
+        with pytest.raises(judge.JudgeError, match="FETCH_SHELL_RATIO"):
+            judge.Thresholds.from_env({"FETCH_SHELL_RATIO": bad})
+
+
+def test_visible_text_skips_scripts_and_counts_the_body():
+    html = (
+        "<html><head><title>T</title><script>var a = 'hidden';</script></head>"
+        "<body><p>ab  cd</p><style>x{}</style></body></html>"
+    )
+    assert judge.visible_text(html) == (len("T ab cd"), len("ab cd"))
+    assert judge.visible_text("plain")[1] is None
