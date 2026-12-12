@@ -15,13 +15,21 @@ call's cost with spent() once it is over (chains.Guard). This guard keeps a budg
 No [guard] table (or day_credits = 0): DenyAll, nothing paid ever runs.
 
 Fail closed everywhere. allow() never raises: any error inside it is a denial.
-allow() reserves the expected cost under a lock, so parallel calls cannot all pass
-the same remaining budget; spent() turns the reservation into spend: the reply's
-credits, or the reservation itself when the cost is unknown (the call raised).
 
 Spend is kept per UTC day in a small SQLite ledger beside stats.sqlite, so a core
-restart (every generation flip) does not reset the day. If the ledger cannot be
-read, every paid call is denied; if a write fails, the spend still counts in memory.
+restart (every generation flip) does not reset the day. The ledger is written ahead:
+allow() writes the expected cost to the ledger, under a lock, before it says yes, so
+parallel calls cannot all pass the same remaining budget, and a call that is allowed
+is on disk even if the core dies during it. spent() then corrects the day by the
+difference between the reply's credits and that reservation (no correction when the
+cost is unknown: the reservation counts as spent).
+
+- The ledger cannot be written when the guard starts: DenyAll.
+- The write ahead fails: the call is denied.
+- A correction cannot be written: it counts in memory, and every paid call is denied
+  until the ledger takes it. An unresolved reservation from an earlier process blocks
+  spending for its UTC day, since the actual cost could exceed the estimate.
+- The ledger cannot be read: every paid call is denied.
 """
 
 import asyncio
@@ -55,22 +63,55 @@ class Ledger:
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS spend (day TEXT PRIMARY KEY, credits REAL NOT NULL)"
         )
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS outstanding (day TEXT PRIMARY KEY, calls INTEGER NOT NULL)"
+        )
         self._conn.commit()
         self._lock = threading.Lock()
+        self.check()
+
+    def check(self) -> None:
+        """Raise unless the ledger can be written now: a read-only file or folder, a
+        full disk. Writes one row inside a transaction and rolls it back."""
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                self._conn.execute("INSERT OR REPLACE INTO spend VALUES ('check', 0)")
+            finally:
+                self._conn.rollback()
 
     def total(self, day: str) -> float:
         with self._lock:
             row = self._conn.execute("SELECT credits FROM spend WHERE day = ?", (day,)).fetchone()
         return float(row[0]) if row else 0.0
 
-    def add(self, day: str, credits: float) -> None:
+    def outstanding(self, day: str) -> int:
         with self._lock:
-            self._conn.execute(
-                "INSERT INTO spend VALUES (?, ?) "
-                "ON CONFLICT(day) DO UPDATE SET credits = credits + excluded.credits",
-                (day, credits),
-            )
-            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT calls FROM outstanding WHERE day = ?", (day,)
+            ).fetchone()
+        return int(row[0]) if row else 0
+
+    def add(self, day: str, credits: float, *, pending: int = 0) -> None:
+        """Change the amount and its count of unsettled calls in one transaction."""
+        with self._lock:
+            try:
+                self._conn.execute(
+                    "INSERT INTO spend VALUES (?, ?) "
+                    "ON CONFLICT(day) DO UPDATE SET credits = credits + excluded.credits",
+                    (day, credits),
+                )
+                if pending:
+                    self._conn.execute(
+                        "INSERT INTO outstanding VALUES (?, ?) "
+                        "ON CONFLICT(day) DO UPDATE SET calls = calls + excluded.calls",
+                        (day, pending),
+                    )
+                self._conn.commit()
+            except BaseException:
+                # A failed write must not keep its transaction (and the file lock) open.
+                self._conn.rollback()
+                raise
 
     def close(self) -> None:
         self._conn.close()
@@ -107,24 +148,46 @@ class BudgetGuard:
         self.clock = clock
         self.ask_timeout_s = ask_timeout_s
         self._lock = asyncio.Lock()
-        self._pending: dict[int, tuple[GuardRequest, float]] = {}
+        # id(req) -> (req, reserved credits, the UTC day they were written to)
+        self._pending: dict[int, tuple[GuardRequest, float, str]] = {}
+        self._unwritten: dict[str, tuple[float, int]] = {}  # credits and completed calls
         self._day = ""
-        self._spent = 0.0
+        self._spent = 0.0  # the ledger's figure for self._day, reservations included
 
     def _today(self) -> str:
         return dt.datetime.fromtimestamp(self.clock(), dt.UTC).strftime("%Y-%m-%d")
 
     def _spent_today(self) -> float:
         day = self._today()
-        if day != self._day:
-            if self.ledger is None:
-                raise RuntimeError("no spend ledger")
-            self._spent = self.ledger.total(day)
-            self._day = day
+        if self.ledger is None:
+            raise RuntimeError("no spend ledger")
+        self._spent = self.ledger.total(day) + self._unwritten.get(day, (0.0, 0))[0]
+        self._day = day
         return self._spent
 
     def reserved(self) -> float:
-        return sum(amount for _req, amount in self._pending.values())
+        return sum(amount for _req, amount, _day in self._pending.values())
+
+    def _flush(self) -> bool:
+        """Write the corrections the ledger missed. False while it still cannot."""
+        if self.ledger is None:
+            return not self._unwritten
+        for day, (amount, completed) in list(self._unwritten.items()):
+            try:
+                self.ledger.add(day, amount, pending=-completed)
+            except Exception as exc:  # noqa: BLE001 - stays unwritten; allow() denies
+                LOG.error("spend ledger write failed: %s", type(exc).__name__)
+                return False
+            del self._unwritten[day]
+        return True
+
+    def _count(self, day: str, amount: float, completed: int) -> None:
+        """Add to memory first, then to the ledger; a failed write stays unwritten."""
+        if day == self._day:
+            self._spent += amount
+        previous, calls = self._unwritten.get(day, (0.0, 0))
+        self._unwritten[day] = previous + amount, calls + completed
+        self._flush()
 
     async def allow(self, req: GuardRequest) -> Decision:
         try:
@@ -144,7 +207,14 @@ class BudgetGuard:
                 False, f"expected cost {est:g} credits is over the per-call cap {b.call_credits:g}"
             )
         async with self._lock:  # one question at a time; parallel calls see the result
-            used = self._spent_today() + self.reserved()
+            if not self._flush():
+                return Decision(False, "spend ledger not writable; paid steps stay off")
+            used = self._spent_today()  # reservations of running calls included
+            if self.ledger is None:
+                raise RuntimeError("no spend ledger")
+            active = sum(day == self._day for _, _, day in self._pending.values())
+            if self.ledger.outstanding(self._day) != active:
+                return Decision(False, "unsettled spend from another process for this UTC day")
             if used + est > b.day_credits:
                 why = f"day budget: {used:g} of {b.day_credits:g} credits used or reserved"
                 if not b.ask:
@@ -162,7 +232,14 @@ class BudgetGuard:
                     return Decision(False, f"{why}; the question failed ({type(exc).__name__})")
                 if not isinstance(answer, Decision) or answer.allowed is not True:
                     return Decision(False, f"{why}; not approved")
-            self._pending[id(req)] = (req, est)
+            day = self._day
+            try:
+                self.ledger.add(day, est, pending=1)  # on disk before the call
+            except Exception as exc:  # noqa: BLE001 - not on disk, not allowed
+                LOG.error("spend ledger write failed, call denied: %s", type(exc).__name__)
+                return Decision(False, "spend ledger not writable; paid steps stay off")
+            self._spent += est
+            self._pending[id(req)] = (req, est, day)
         return Decision(True, f"up to {est:g} credits")
 
     async def spent(self, req: GuardRequest, credits: float | None) -> None:
@@ -176,21 +253,16 @@ class BudgetGuard:
         if entry is None:
             # A call that was never allowed: a runner bug. Count the worst case.
             LOG.error("spent() without allow() for engine %s", req.engine_id)
-            reserved = self.budget.call_credits
+            reserved, day = 0.0, self._today()
+            amount = self.budget.call_credits
         else:
-            reserved = entry[1]
-        got = _finite(credits)
-        if credits is None or got is None:
+            _req, reserved, day = entry
             amount = reserved  # unknown cost: the reservation counts as spent
-        else:
+        got = _finite(credits)
+        if credits is not None and got is not None and entry is not None:
             amount = max(got, 0.0)
-        self._spent_today()
-        self._spent += amount
-        if self.ledger is not None and amount:
-            try:
-                self.ledger.add(self._day, amount)
-            except Exception as exc:  # noqa: BLE001 - memory still counts it
-                LOG.error("spend ledger write failed: %s", type(exc).__name__)
+        # The reservation is already in the ledger, on the day it was allowed.
+        self._count(day, amount - reserved, int(entry is not None))
 
 
 def make_guard(budget: Budget | None, ledger_path: Path | None) -> Guard:

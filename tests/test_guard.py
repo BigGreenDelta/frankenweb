@@ -1,6 +1,7 @@
 import asyncio
 import math
 import os
+import sqlite3
 import stat
 
 import pytest
@@ -155,7 +156,8 @@ def test_reported_credits_replace_the_reservation(tmp_path):
 def test_spent_without_allow_counts_the_cap_and_logs(tmp_path, caplog):
     g = guard(tmp_path, day=10, call=4)
     run(g.spent(req(), None))
-    assert g._spent == 4
+    assert g._spent_today() == 4
+    assert g.ledger is not None and g.ledger.total("2025-12-12") == 4
     assert "spent() without allow()" in caplog.text
 
 
@@ -194,6 +196,111 @@ def test_a_ledger_write_error_still_counts_in_memory(tmp_path):
     run(g.spent(r, 4.0))
     assert g._spent == 4
     assert not run(g.allow(req(estimate=2))).allowed
+
+
+class FlakyLedger(Ledger):
+    """A ledger whose writes fail while .broken is set."""
+
+    broken = False
+
+    def add(self, day: str, credits: float, *, pending: int = 0) -> None:
+        if self.broken:
+            raise sqlite3.OperationalError("attempt to write a readonly database")
+        super().add(day, credits, pending=pending)
+
+
+def test_an_allowed_call_is_on_disk_before_it_runs(tmp_path):
+    g = guard(tmp_path, day=10, call=4)
+    r = req(estimate=3)
+    assert run(g.allow(r)).allowed
+    # the core dies during the call: a new core sees the reservation
+    g2 = guard(tmp_path, day=10, call=4)
+    assert g2._spent_today() == 3
+
+
+def test_a_failed_write_ahead_denies(tmp_path):
+    led = FlakyLedger(tmp_path / "data" / "spend.sqlite")
+    g = BudgetGuard(Budget(10, 4), led, clock=lambda: DAY)
+    led.broken = True
+    d = run(g.allow(req(estimate=1)))
+    assert not d.allowed and "not writable" in d.reason
+    assert g.reserved() == 0 and g._spent == 0
+
+
+def test_a_failed_correction_latches_until_the_ledger_takes_it(tmp_path):
+    led = FlakyLedger(tmp_path / "data" / "spend.sqlite")
+    g = BudgetGuard(Budget(10, 4), led, clock=lambda: DAY)
+    r = req(estimate=1)
+    assert run(g.allow(r)).allowed
+    led.broken = True
+    run(g.spent(r, 3.0))  # 2 more than reserved, and the ledger misses it
+    assert g._spent == 3 and led.total("2025-12-12") == 1
+    d = run(g.allow(req(estimate=1)))
+    assert not d.allowed and "not writable" in d.reason
+    # The estimate is too small. A restart must still deny, even with an approver.
+    restarted = guard(tmp_path)
+    denied = run(restarted.allow(req(estimate=1, approver=Approver(Decision(True)))))
+    assert not denied.allowed and "unsettled" in denied.reason
+    led.broken = False
+    assert run(g.allow(req(estimate=1))).allowed
+    assert led.total("2025-12-12") == 4  # 3 spent + 1 reserved
+
+
+def test_unresolved_reservations_block_only_the_affected_utc_day(tmp_path):
+    now = [DAY]
+    g = guard(tmp_path, now=now)
+    assert run(g.allow(req(estimate=1))).allowed
+    restarted = guard(tmp_path, now=now)
+    assert not run(restarted.allow(req(estimate=1))).allowed
+    now[0] += 86400
+    assert run(restarted.allow(req(estimate=1))).allowed
+
+
+def test_a_read_only_data_folder_never_overspends_across_a_restart(tmp_path):
+    folder = tmp_path / "d"
+    path = folder / "spend.sqlite"
+
+    async def spend(g):
+        out = []
+        for _ in range(3):
+            r = req(estimate=5)
+            d = await g.allow(r)
+            out.append(d.allowed)
+            if d.allowed:
+                await g.spent(r, 5.0)
+        return out
+
+    g1 = BudgetGuard(Budget(10, 5), Ledger(path), clock=lambda: DAY)
+    os.chmod(folder, 0o500)  # the volume turns read-only after start
+    try:
+        first = run(spend(g1))
+        # a guard started now cannot write its ledger: DenyAll
+        assert isinstance(make_guard(Budget(10, 5), path), DenyAll)
+    finally:
+        os.chmod(folder, 0o700)
+    g2 = BudgetGuard(Budget(10, 5), Ledger(path), clock=lambda: DAY)  # restart
+    second = run(spend(g2))
+    assert first == [False, False, False]
+    assert sum(first) + sum(second) == 2  # 10 credits on a 10-credit day, not 20
+
+
+def test_spend_across_midnight_stays_on_the_day_it_was_allowed(tmp_path):
+    now = [DAY - 12 * 3600 + 86399]  # 2025-12-12T23:59:59Z
+    g = guard(tmp_path, day=10, call=5, now=now)
+    led = g.ledger
+    assert led is not None
+    r = req(estimate=5)
+    assert run(g.allow(r)).allowed
+    now[0] += 2  # midnight passes during the call
+
+    def broken(day):
+        raise sqlite3.DatabaseError("corrupt")
+
+    led.total = broken
+    run(g.spent(r, 5.0))
+    del led.total
+    assert led.total("2025-12-12") == 5
+    assert led.total("2025-12-13") == 0
 
 
 def test_ledger_modes(tmp_path):
