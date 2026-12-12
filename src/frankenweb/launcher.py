@@ -21,6 +21,7 @@ from pathlib import Path
 from . import control, hardening, opreap, store
 from .admin.api import SOCKET_NAME as ADMIN_SOCKET
 from .admin.api import AdminAPI
+from .corpus.runner import Runner
 from .paths import Paths, resolve
 from .secrets import MAX_TOKEN, WORKER_USER, account, clean_token, frame, wipe
 from .supervisor import DEFAULT_ENV_ALLOW, Managed, least_env
@@ -86,6 +87,7 @@ class Launcher:
         self._lock = threading.Lock()
         self._wfd: int | None = None
         self._rfd: int | None = None
+        self.corpus = Runner(paths, self._child_env, self._handoff)
         self.genid: str | None = None
         # The live generation's verify result at the last core start: a sync leaves a
         # live generation that fails verify in place (it may be a rollback), so this
@@ -142,24 +144,35 @@ class Launcher:
         return [rfd]
 
     def _env(self) -> dict[str, str]:
+        return {**self._child_env(self.paths), "FW_TOKEN_FD": str(self._rfd)}
+
+    def _child_env(self, paths: Paths) -> dict[str, str]:
         extra = {
             k: v
             for k, v in os.environ.items()
             if k.startswith(("FW_", "UV_", "MISE_")) and not any(w in k for w in SECRET_WORDS)
         }
         extra.update({k: os.environ[k] for k in CHILD_ENV_PASS if k in os.environ})
-        extra["FW_TOKEN_FD"] = str(self._rfd)
+        extra.pop("FW_TOKEN_FD", None)
         # No bytecode from the store: the core reads .pyc only from a private prefix
         # that is emptied before every start and never written, so it compiles from
         # the verified sources.
-        prefix = self.paths.run / "pycache"
+        prefix = paths.run / "pycache"
         shutil.rmtree(prefix, ignore_errors=True)
         extra["PYTHONPYCACHEPREFIX"] = str(prefix)
         extra["PYTHONDONTWRITEBYTECODE"] = "1"
         extra["PYTHONUNBUFFERED"] = "1"
         for k in ("FW_STORE", "FW_CACHE", "FW_DATA", "FW_RUN", "FW_LOCAL", "FW_DEFAULTS"):
-            extra[k] = str(getattr(self.paths, k[3:].lower()))
+            extra[k] = str(getattr(paths, k[3:].lower()))
         return least_env(DEFAULT_ENV_ALLOW, extra)
+
+    def _handoff(self, channel: socket.socket) -> None:
+        with self._lock:
+            data = bytearray(frame(bytes(self._token or b"")))
+            try:
+                channel.sendall(data)
+            finally:
+                wipe(data)
 
     def _health(self) -> bool:
         if self.child_argv:
@@ -228,16 +241,22 @@ class Launcher:
             with self._lock:
                 old, self._token = self._token, token
             wipe(old)
+            self.corpus.interrupt()
             self._push()
             return {"ok": True, "sessions": "unlocked"}
         if cmd == "lock":
             with self._lock:
                 old, self._token = self._token, None
             wipe(old)
+            self.corpus.interrupt()
             self._push()
             return {"ok": True, "sessions": "locked"}
         if cmd == "status":
             return {"ok": True, **self.status()}
+        if cmd == "corpus" and set(req) == {"cmd"}:
+            return self.corpus.run()
+        if cmd in ("use", "restart") and self.corpus.busy.locked():
+            return {"ok": False, "error": "corpus running"}
         if cmd == "use":
             genid = store.use(self.paths, str(req.get("target", "")))
             self.core.restart()
@@ -275,11 +294,13 @@ class Launcher:
 
         The launcher is a child subreaper: whatever the core leaves behind when it
         dies (an op daemon holding the token, a browser) is re-parented here."""
-        with self.core._lock:
+        with self.core._lock, self.corpus.lock:
             proc = self.core.proc
             # S2: engine servers the launcher starts itself must join `known`, or this
             # kills them every 2 s.
             known = {proc.pid} if proc is not None and proc.returncode is None else set()
+            if self.corpus.child and self.corpus.child.returncode is None:
+                known.add(self.corpus.child.pid)
             killed = []
             for pid in opreap.children(os.getpid()):
                 if pid in known:
@@ -315,7 +336,7 @@ class Launcher:
                 signal.signal(sig, lambda *_: stop.set())
         srv = self.bind_control()
         if self.admin is not None:  # fails loudly, before the core starts
-            self.admin_api = AdminAPI(self, self.admin, self.admin_peer_uid)
+            self.admin_api = AdminAPI(self, self.admin, self.admin_peer_uid, corpus=self.corpus.run)
             self.admin_api.start()
         threading.Thread(
             target=self.serve_control, args=(srv,), name="control", daemon=True
@@ -334,6 +355,7 @@ class Launcher:
         self._close(srv)
 
     def _close(self, srv: socket.socket) -> None:
+        self.corpus.interrupt(close=True)
         if self.admin_api is not None:
             self.admin_api.stop()
         srv.close()
