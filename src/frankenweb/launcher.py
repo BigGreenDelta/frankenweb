@@ -1,0 +1,339 @@
+"""fw-launcher: PID 1's child in the web container.
+
+It holds the Service Account token in memory, runs the core of the live
+generation as a supervised child, hands it the token over a pipe, and answers
+on the control socket (token, lock, status, use, restart). A flip restarts the
+core child, not the container, so the token survives every flip.
+"""
+
+import argparse
+import json
+import logging
+import os
+import shutil
+import signal
+import socket
+import stat
+import sys
+import threading
+from pathlib import Path
+
+from . import control, hardening, opreap, store
+from .paths import Paths, resolve
+from .secrets import MAX_TOKEN, clean_token, frame, wipe
+from .supervisor import DEFAULT_ENV_ALLOW, Managed, least_env
+
+LOG = logging.getLogger("frankenweb.launcher")
+CHILD_ENV_PASS = (
+    "SITE_SESSIONS",
+    "SEARXNG_URL",
+    "FETCH_VPN_PROXY",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "FW_STATS_RETENTION_DAYS",
+)
+# Credentials never ride along with the FW_/UV_/MISE_ pass-through.
+SECRET_WORDS = ("PASSWORD", "TOKEN", "SECRET", "KEY", "AUTH", "CREDENTIAL")
+PR_SET_CHILD_SUBREAPER = 36
+
+
+def secure_run_dir(run: Path) -> None:
+    """Create the run directory 0700 and make sure nobody else owns it or its parent.
+
+    Without XDG_RUNTIME_DIR the parent is /tmp/frankenweb-<uid>, which another user
+    could create first and then swap our directory for theirs."""
+    uid = os.getuid()
+    run.parent.parent.mkdir(parents=True, exist_ok=True)
+    for d in (run.parent, run):
+        try:
+            d.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+        st = d.lstat()
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            raise OSError(f"{d} is not a plain directory")
+        allowed = {uid, 0} if d == run.parent else {uid}
+        if st.st_uid not in allowed:
+            raise OSError(f"{d} is owned by uid {st.st_uid}, not by us; refusing to use it")
+    os.chmod(run, 0o700)
+
+
+class Launcher:
+    def __init__(
+        self,
+        paths: Paths,
+        host: str,
+        port: int,
+        child_argv: list[str] | None = None,
+        subreaper: bool = False,
+    ):
+        self.paths = paths
+        self.subreaper = subreaper
+        self.host = host
+        self.port = port
+        self.child_argv = child_argv
+        self._token: bytearray | None = None
+        self._lock = threading.Lock()
+        self._wfd: int | None = None
+        self._rfd: int | None = None
+        self.genid: str | None = None
+        # The live generation's verify result at the last core start: a sync leaves a
+        # live generation that fails verify in place (it may be a rollback), so this
+        # is where it shows (status, log; later the settings site).
+        self.live_verify: dict = {"generation": None, "ok": None, "problems": []}
+        self.core = Managed(
+            "core",
+            make_argv=self._argv,
+            make_env=self._env,
+            make_fds=self._fds,
+            on_start=lambda _p: self._push(),
+            health=self._health,
+            health_every_s=30.0,
+        )
+
+    # --- core child ---------------------------------------------------------
+    def _argv(self) -> list[str]:
+        self.genid = store.read_pointer(self.paths, "current")
+        if self.child_argv:
+            return self.child_argv
+        if not self.genid:
+            raise OSError("no live generation")
+        problems = store.verify(self.paths, self.genid)  # never run a tree that changed
+        self.live_verify = {"generation": self.genid, "ok": not problems, "problems": problems}
+        if problems:
+            LOG.error(
+                "the live generation %s fails verify, so the core stays down: %s. %s",
+                self.genid,
+                "; ".join(problems),
+                store.fix_hint(self.genid),
+            )
+            raise OSError(f"generation {self.genid} failed verify: {'; '.join(problems)}"[:500])
+        venv = Path(store.resolved(self.paths, self.genid)["groups"]["core"]["venv"])
+        return [
+            str(venv / "bin" / "python"),
+            "-P",  # no current directory on sys.path
+            "-m",
+            "frankenweb.core",
+            "--host",
+            self.host,
+            "--port",
+            str(self.port),
+            "--generation",
+            self.genid,
+        ]
+
+    def _fds(self) -> list[int]:
+        rfd, wfd = os.pipe()
+        os.set_inheritable(rfd, True)
+        with self._lock:  # _push reads _wfd under the same lock
+            old, self._rfd, self._wfd = self._wfd, rfd, wfd
+            if old is not None:
+                os.close(old)
+        return [rfd]
+
+    def _env(self) -> dict[str, str]:
+        extra = {
+            k: v
+            for k, v in os.environ.items()
+            if k.startswith(("FW_", "UV_", "MISE_")) and not any(w in k for w in SECRET_WORDS)
+        }
+        extra.update({k: os.environ[k] for k in CHILD_ENV_PASS if k in os.environ})
+        extra["FW_TOKEN_FD"] = str(self._rfd)
+        # No bytecode from the store: the core reads .pyc only from a private prefix
+        # that is emptied before every start and never written, so it compiles from
+        # the verified sources.
+        prefix = self.paths.run / "pycache"
+        shutil.rmtree(prefix, ignore_errors=True)
+        extra["PYTHONPYCACHEPREFIX"] = str(prefix)
+        extra["PYTHONDONTWRITEBYTECODE"] = "1"
+        extra["PYTHONUNBUFFERED"] = "1"
+        for k in ("FW_STORE", "FW_CACHE", "FW_DATA", "FW_RUN", "FW_LOCAL", "FW_DEFAULTS"):
+            extra[k] = str(getattr(self.paths, k[3:].lower()))
+        return least_env(DEFAULT_ENV_ALLOW, extra)
+
+    def _health(self) -> bool:
+        if self.child_argv:
+            return self.core.proc is not None and self.core.proc.poll() is None
+        status, body = control.core_request(self.paths.core_sock, "GET", "/health", timeout=5)
+        return status == 200 and body.get("ok") is True
+
+    def _push(self) -> None:
+        with self._lock:
+            if self._wfd is None:
+                return
+            data = bytearray(frame(bytes(self._token or b"")))
+            try:
+                os.write(self._wfd, data)
+            except OSError as exc:
+                LOG.warning("could not hand the token to the core: %s", type(exc).__name__)
+            finally:
+                wipe(data)
+
+    # --- control socket -----------------------------------------------------
+    def handle(self, conn: socket.socket) -> None:
+        with conn:
+            conn.settimeout(30)
+            buf = b""
+            while b"\n" not in buf:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+            line, rest = buf.split(b"\n", 1)
+            try:
+                req = json.loads(line)
+                reply = self._dispatch(req, conn, rest)
+            except Exception as exc:  # noqa: BLE001 - report, never crash the launcher
+                reply = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]}
+            conn.sendall(json.dumps(reply).encode() + b"\n")
+
+    def _dispatch(self, req: dict, conn: socket.socket, rest: bytes) -> dict:
+        cmd = req.get("cmd")
+        if cmd == "token":
+            size = int(req.get("len", 0))
+            if not 0 < size <= MAX_TOKEN:
+                raise ValueError("token length out of range")
+            data = bytearray(rest)
+            while len(data) < size:
+                chunk = conn.recv(size - len(data))
+                if not chunk:
+                    break
+                data += chunk
+            try:
+                token = bytearray(clean_token(bytes(data[:size])))
+            finally:
+                wipe(data)
+            with self._lock:
+                old, self._token = self._token, token
+            wipe(old)
+            self._push()
+            return {"ok": True, "sessions": "unlocked"}
+        if cmd == "lock":
+            with self._lock:
+                old, self._token = self._token, None
+            wipe(old)
+            self._push()
+            return {"ok": True, "sessions": "locked"}
+        if cmd == "status":
+            return {
+                "ok": True,
+                "launcher_pid": os.getpid(),
+                "generation": self.genid,
+                "current": store.read_pointer(self.paths, "current"),
+                "previous": store.read_pointer(self.paths, "previous"),
+                "core": self.core.status(),
+                "live_verify": self.live_verify,
+                "sessions": "unlocked" if self._token else "locked",
+            }
+        if cmd == "use":
+            genid = store.use(self.paths, str(req.get("target", "")))
+            self.core.restart()
+            return {"ok": True, "generation": genid}
+        if cmd == "restart":
+            self.core.restart()
+            return {"ok": True}
+        return {"ok": False, "error": f"unknown command {cmd!r}"}
+
+    def bind_control(self) -> socket.socket:
+        """Bind control.sock (0600 in a 0700 directory). Fails loudly, before the core starts."""
+        secure_run_dir(self.paths.run)
+        sock_path = self.paths.control_sock
+        sock_path.unlink(missing_ok=True)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        old = os.umask(0o177)
+        try:
+            srv.bind(str(sock_path))
+        finally:
+            os.umask(old)
+        srv.listen(8)
+        return srv
+
+    def serve_control(self, srv: socket.socket) -> None:
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
+
+    # --- orphans ------------------------------------------------------------
+    def reap_orphans(self) -> list[int]:
+        """Kill and reap every child of ours that is not the core.
+
+        The launcher is a child subreaper: whatever the core leaves behind when it
+        dies (an op daemon holding the token, a browser) is re-parented here."""
+        with self.core._lock:
+            proc = self.core.proc
+            # S2: engine servers the launcher starts itself must join `known`, or this
+            # kills them every 2 s.
+            known = {proc.pid} if proc is not None and proc.returncode is None else set()
+            killed = []
+            for pid in opreap.children(os.getpid()):
+                if pid in known:
+                    continue
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+                    killed.append(pid)
+                except ProcessLookupError, ChildProcessError:
+                    pass
+        if killed:
+            LOG.warning("killed %d orphaned process(es) left by the core", len(killed))
+        return killed
+
+    def _reaper(self, stop: threading.Event) -> None:
+        while not stop.wait(2):
+            try:
+                self.reap_orphans()
+            except Exception as exc:  # noqa: BLE001 - keep reaping
+                LOG.warning("orphan reaper: %s", type(exc).__name__)
+
+    def run(self, stop: threading.Event | None = None) -> None:
+        stop = stop or threading.Event()
+        lib = hardening.libc()
+        if (
+            self.subreaper
+            and lib is not None
+            and lib.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+        ):
+            threading.Thread(target=self._reaper, args=(stop,), name="reaper", daemon=True).start()
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                signal.signal(sig, lambda *_: stop.set())
+        srv = self.bind_control()
+        threading.Thread(
+            target=self.serve_control, args=(srv,), name="control", daemon=True
+        ).start()
+        waited = False
+        while not self.child_argv and not store.read_pointer(self.paths, "current"):
+            if not waited:
+                LOG.warning("no live generation yet; waiting for fw engines sync")
+                waited = True
+            if stop.wait(2):
+                srv.close()
+                return
+        self.core.start()
+        stop.wait()
+        self.core.stop()
+        srv.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="fw-launcher")
+    ap.add_argument("--host", default="0.0.0.0")  # noqa: S104 - the container's published port
+    ap.add_argument("--port", type=int, default=9555)
+    ap.add_argument(
+        "--child",
+        nargs=argparse.REMAINDER,
+        help="run this command as the token-holding child instead of the core",
+    )
+    args = ap.parse_args(argv)
+    hardening.no_dumps()  # the token lives in this process
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(name)s %(message)s", stream=sys.stderr
+    )
+    Launcher(resolve(), args.host, args.port, args.child or None, subreaper=True).run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

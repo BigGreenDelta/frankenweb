@@ -1,0 +1,53 @@
+# frankenweb stack. Run from this directory:
+#   podman compose up -d        (or docker compose)
+# ./local holds one user's engines.local.toml and engines.local.lock (gitignored).
+# Optional ./local/compose.override.yaml adds his settings (SITE_SESSIONS, port).
+#
+# The service account token is never in this file. A loader pipes it into
+#   podman exec -i frankenweb_web_1 fw secrets load
+# and the launcher keeps it in memory only.
+
+name: frankenweb
+
+x-image: &image ${FW_IMAGE:-localhost/frankenweb:dev}
+
+services:
+  engines-sync:
+    # one-shot: fill the store for the lock in use. It never changes a generation that
+    # verifies; one that fails verify is rebuilt. The new one goes live only when none
+    # is live yet, or the live one predates the pinned interpreter record. A live one
+    # that fails verify otherwise stays live and is reported (it may be a rollback).
+    image: *image
+    command: ["fw", "engines", "sync", "--locked"]
+    volumes:
+      - store:/var/lib/frankenweb
+      - ./local:/etc/frankenweb/local:ro
+
+  web:
+    image: *image
+    command: ["fw-launcher", "--port", "9555"]
+    init: true            # reaps orphaned browser children
+    restart: unless-stopped
+    depends_on:
+      engines-sync:
+        condition: service_completed_successfully
+    ports:
+      # Loopback only by default: /v0/fetch fetches any URL for whoever can reach it.
+      # Widen it (FW_BIND=0.0.0.0) only behind something that authenticates callers.
+      - "${FW_BIND:-127.0.0.1}:${FW_PORT:-9555}:9555"
+    volumes:
+      - store:/var/lib/frankenweb
+      - cache:/var/cache/frankenweb
+      - data:/var/lib/frankenweb-data
+      - run:/run/frankenweb
+      - ./local:/etc/frankenweb/local:ro
+    shm_size: "1gb"
+    ulimits:
+      core: 0             # second layer: the processes that hold the token also set
+                          # PR_SET_DUMPABLE 0 and RLIMIT_CORE 0 themselves
+
+volumes:
+  store: {}
+  cache: {}
+  data: {}
+  run: {}

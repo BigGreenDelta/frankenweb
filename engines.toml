@@ -1,0 +1,47 @@
+# Engine defaults, tuned for the owner's setup. His engines.local.toml changes
+# them table by table (a key there replaces the same key here); the two merge
+# in memory only. `fw engines lock` turns this into engines.lock.
+schema = 1
+
+[defaults]
+env_allow = ["PATH", "HOME", "TMPDIR", "LANG"]
+platforms = ["linux-x64"]
+update = "patch"
+
+# ---- core group: resolves with the core, runs in-process ----
+
+[engines.scrapling-http]
+kind = "pypi"
+group = "core"
+package = "scrapling[fetchers]"
+version = "==0.5.1"
+entry = "frankenweb.engines.scrapling:HttpEngine"
+licence = "BSD-3-Clause"
+caps = ["static_http", "tls_impersonation", "raw_bytes"]
+cost = "free"
+update = "patch"
+health = { kind = "fetch", url = "https://example.com/", expect = "Example Domain" }
+
+[engines.trafilatura]
+kind = "pypi"
+group = "core"
+package = "trafilatura"
+version = "==2.3.1"
+entry = "frankenweb.engines.trafilatura:MainContent"
+licence = "Apache-2.0"
+caps = ["main_content"]
+cost = "free"
+
+# ---- release binary, server mode (off until the corpus says so) ----
+
+[engines.obscura-stealth]
+kind = "github-release"
+repo = "h4ckf0r0day/obscura"
+tag = "v0.2.9"
+asset = { linux-x64 = "obscura-x86_64-linux-stealth.tar.gz" }
+licence = "Apache-2.0"
+caps = ["js_render", "stealth", "browser_session"]
+cost = "free"
+update = "strict"
+run = { mode = "server", protocol = "cdp" }
+enabled = false

@@ -1,0 +1,181 @@
+"""Checks against the built image. They need a container runtime and network.
+
+CI skips them (marker `container`); scripts/host-check.sh runs them where the
+image is built. The stack here mirrors deploy/compose.yaml with throwaway
+volumes: a one-shot engines sync, then the launcher.
+
+    FW_TEST_IMAGE   image to test (default localhost/frankenweb:dev)
+    FW_CONTAINER_RT podman or docker (default: whichever is on PATH, podman first)
+"""
+
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import time
+import urllib.request
+
+import pytest
+
+pytestmark = pytest.mark.container
+
+IMAGE = os.environ.get("FW_TEST_IMAGE", "localhost/frankenweb:dev")
+MOUNTS = {
+    "store": "/var/lib/frankenweb",
+    "cache": "/var/cache/frankenweb",
+    "data": "/var/lib/frankenweb-data",
+    "run": "/run/frankenweb",
+}
+
+
+def runtime() -> str:
+    rt = os.environ.get("FW_CONTAINER_RT") or shutil.which("podman") or shutil.which("docker")
+    if not rt:
+        pytest.skip("no container runtime")
+    return rt
+
+
+def rt_run(
+    *args: str, stdin: bytes | None = None, check: bool = True
+) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [runtime(), *args], input=stdin, capture_output=True, check=check, timeout=600
+    )
+
+
+class Stack:
+    def __init__(self) -> None:
+        self.tag = f"fwtest-{secrets.token_hex(4)}"
+        self.volumes = {k: f"{self.tag}-{k}" for k in MOUNTS}
+        self.url = ""
+
+    def vol_args(self) -> list[str]:
+        return [a for k, dest in MOUNTS.items() for a in ("-v", f"{self.volumes[k]}:{dest}")]
+
+    def up(self) -> None:
+        rt_run("run", "--rm", *self.vol_args(), IMAGE, "fw", "engines", "sync", "--locked")
+        rt_run(
+            "run",
+            "-d",
+            "--init",
+            # Only so the canary scan below can read /proc/<pid>/environ of processes
+            # that hold the token: they are non-dumpable, which hides it from plain root.
+            "--cap-add",
+            "SYS_PTRACE",
+            "--name",
+            self.tag,
+            "-p",
+            "127.0.0.1::9555",
+            *self.vol_args(),
+            IMAGE,
+        )
+        # The bridge IP first: some hosts (WSL in mirrored mode) cannot reach their
+        # own published ports. Rootless podman needs the published port instead.
+        ips = (
+            rt_run(
+                "inspect",
+                "-f",
+                "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
+                self.tag,
+            )
+            .stdout.decode()
+            .split()
+        )
+        published = rt_run("port", self.tag, "9555").stdout.decode().split()[0]
+        candidates = [f"http://{ip}:9555" for ip in ips] + [f"http://{published}"]
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            for url in candidates:
+                try:
+                    with urllib.request.urlopen(f"{url}/health", timeout=2) as r:  # noqa: S310
+                        if r.status == 200:
+                            self.url = url
+                            return
+                except OSError:
+                    pass
+            time.sleep(1)
+        raise AssertionError(f"core never became healthy:\n{self.logs()}")
+
+    def exec(
+        self, *cmd: str, stdin: bytes | None = None, check: bool = True
+    ) -> subprocess.CompletedProcess:
+        return rt_run("exec", "-i", self.tag, *cmd, stdin=stdin, check=check)
+
+    def logs(self) -> str:
+        done = rt_run("logs", self.tag, check=False)
+        return (done.stdout + done.stderr).decode(errors="replace")
+
+    def down(self) -> None:
+        rt_run("rm", "-f", self.tag, check=False)
+        rt_run("volume", "rm", "-f", *self.volumes.values(), check=False)
+
+
+@pytest.fixture(scope="module")
+def stack():
+    s = Stack()
+    try:
+        s.up()
+        yield s
+    finally:
+        s.down()
+
+
+def test_fetch_answers_and_records_a_stats_row(stack):
+    body = json.dumps({"url": "https://example.com/", "format": "markdown"}).encode()
+    req = urllib.request.Request(  # noqa: S310 - local test stack
+        f"{stack.url}/v0/fetch", data=body, headers={"Content-Type": "application/json"}
+    )
+    with urllib.request.urlopen(req, timeout=60) as r:  # noqa: S310
+        text = r.read().decode()
+    assert "Example Domain" in text
+    rows = []
+    for _ in range(20):  # the recorder writes from a background thread
+        rows = json.loads(stack.exec("fw", "stats", "--recent", "1").stdout)
+        if rows:
+            break
+        time.sleep(0.5)
+    assert rows[0]["domain"] == "example.com"
+    assert rows[0]["status"] == "ok"
+    health = json.loads(urllib.request.urlopen(f"{stack.url}/health", timeout=5).read())  # noqa: S310
+    assert rows[0]["generation"] == health["generation"]
+
+
+def test_token_leaves_no_trace(stack):
+    """A canary token goes through load, op calls and lock; nothing may keep it."""
+    canary = f"ops_CANARY{secrets.token_hex(16)}"
+    stack.exec("fw", "secrets", "load", stdin=canary.encode())
+    assert json.loads(stack.exec("fw", "secrets", "status").stdout)["sessions"] == "unlocked"
+    # op runs with the canary (it fails to sign in; that is fine) and may fork its daemon
+    stack.exec("fw", "secrets", "status", "--check", check=False)
+    procs = stack.exec(
+        "sh", "-c", "for p in /proc/[0-9]*; do cat $p/environ $p/cmdline 2>/dev/null; done"
+    ).stdout
+    # FW_TOKEN_FD is only in the core's environment, and the core is non-dumpable.
+    assert b"FW_TOKEN_FD=" in procs, "the scan could not read the core's environment"
+    assert canary.encode() not in procs, "a process holds the token in its environment or argv"
+    stack.exec("fw", "secrets", "lock")
+    assert (
+        json.loads(stack.exec("fw", "secrets", "status", check=False).stdout)["sessions"]
+        == "locked"
+    )
+
+    leaks = []
+    if canary in stack.logs():
+        leaks.append("container log")
+    if canary.encode() in rt_run("inspect", stack.tag).stdout:
+        leaks.append("inspect output")
+    found = (
+        stack.exec(
+            "sh",
+            "-c",
+            f"grep -rl --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev {canary} / || true",
+        )
+        .stdout.decode()
+        .split()
+    )
+    leaks += [f"file {f}" for f in found]
+    assert leaks == []
+    # op calls and core starts write no bytecode into the store: verify still passes
+    done = stack.exec("fw", "engines", "verify", check=False)
+    assert done.returncode == 0, done.stderr.decode()
