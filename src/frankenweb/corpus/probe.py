@@ -26,24 +26,35 @@ if TYPE_CHECKING:
     from ..core import Core
 
 
-class ReportedSpend(BaseException):
+class UnsafeCost(BaseException):
     """Stop even inside optional route helpers which recover from ordinary exceptions."""
 
-    def __init__(self, engine: str, credits: float) -> None:
+    def __init__(self, engine: str, credits: float = 0) -> None:
         self.engine = engine
         self.credits = credits
 
 
-def checked_engine(engine: Any) -> SimpleNamespace:
+def checked_engine(engine: Any, unchanged: Callable[[], bool]) -> SimpleNamespace:
     """Expose just the engine's actual roles. Check each reply before any fallback."""
+
+    async def require_policy() -> None:
+        try:
+            valid = await asyncio.to_thread(unchanged)
+        except OSError, ValueError:
+            valid = False
+        if not valid:
+            raise UnsafeCost(engine.id)
 
     def checked(
         method: Callable[..., Awaitable[EngineReply]],
     ) -> Callable[..., Awaitable[EngineReply]]:
         async def call(*args: Any, **kwargs: Any) -> EngineReply:
+            await require_policy()
             reply = await method(*args, **kwargs)
             if reply.credits != 0:
-                raise ReportedSpend(engine.id, reply.credits)
+                raise UnsafeCost(engine.id, reply.credits)
+            # A response can take minutes. Recheck before helpers and conversion.
+            await require_policy()
             return reply
 
         return call
@@ -77,8 +88,12 @@ def isolated(core: Core, case: Case) -> Core:
             raise ValueError("listing arguments disagree with URL")
         routes[reddit.NAME] = reddit.RedditRoute(limit=args["limit"])
     current = config.load(core.paths).merged
+
+    def unchanged() -> bool:
+        return config.load(core.paths).merged == current
+
     slots = {
-        key: chains.Slot(checked_engine(s.engine), "free")
+        key: chains.Slot(checked_engine(s.engine, unchanged), "free")
         for key, s in core.slots.items()
         if key in core.generation_free
         and s.cost == "free"
@@ -111,7 +126,8 @@ async def probe(core: Core, case: Case, call: Call, attempts: list[chains.Attemp
     opts = chains.RequestOpts(
         fresh=True, session="" if session == "none" else session, stop_on_block=shop
     )
-    reader = isolated(core, case)
+    started = time.monotonic()
+    reader = await asyncio.to_thread(isolated, core, case)
     with ExitStack() as stack:
         if session != "none" and core.sessions:
             reader.sessions = core.sessions.isolated()
@@ -133,18 +149,22 @@ async def probe(core: Core, case: Case, call: Call, attempts: list[chains.Attemp
         async with asyncio.timeout(DEFAULT_BUDGET):
             try:
                 env, res = await reader.fetch_envelope(url, DEFAULT_BUDGET, attempts, opts)
-            except ReportedSpend as spend:
+            except UnsafeCost as spend:
                 call.status = "error"
                 attempts.append(
                     chains.Attempt(
-                        "corpus", spend.engine, "error", cost_class="paid", credits=spend.credits
+                        "corpus",
+                        spend.engine,
+                        "error",
+                        cost_class="paid" if spend.credits else "free",
+                        credits=spend.credits,
                     )
                 )
                 return {
                     "generation": core.generation,
                     "id": case["id"],
                     "status": "error",
-                    "wall_s": 0,
+                    "wall_s": time.monotonic() - started,
                     "failed": ["cost"],
                     "stop": None,
                 }

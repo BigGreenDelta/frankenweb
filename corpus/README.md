@@ -65,13 +65,17 @@ those requests on its Unix socket. Neither takes a URL from the caller.
   The caller owns the association between the tested lock and the commit,
   and any publication. The launcher has no repository credentials.
 
-All callers share two starts per UTC day. Failed starts count. Each pair
+All callers share two starts per UTC day. A start counts once the live
+preflight passes, including a failed sync or candidate startup. Each pair
 runs candidate first, then live, with a shared per-domain wait between
 calls and each core's normal pacing inside them. A session lock or token
 change cancels the run. A case with no session always runs logged out.
-Only free engines are eligible and the spending guard denies the paid step
-even when its engine is free. Pagination uses a temporary cache for the
-public case. No probe writes to the live page cache.
+Both the generation record and current configuration must identify each
+engine as free. A config change during a fetch or reported credits abort the
+run. The guard denies the paid step even for a free engine. Signed probes
+use a separate session store and release it after each case. Pagination
+uses a temporary cache for the public case. No probe writes to the live
+page cache.
 
 The report identifies cases by their IDs in this file's sibling
 `corpus.toml`. It records both generation IDs, the corpus digest, statuses,

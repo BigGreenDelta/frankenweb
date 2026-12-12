@@ -40,7 +40,10 @@ PATH = "/v0/corpus/case"
 def reader(paths: Paths, http: FakeFetcher) -> Core:
     paths.run.mkdir(exist_ok=True)
     http.id = "scrapling-http"
-    cfg = {**BASE, "steps": {**BASE["steps"], "http": [http.id, "meter"], "paid": ["last"]}}
+    cfg = {
+        **BASE,
+        "steps": {**BASE["steps"], "http": [http.id, "playwright-page"], "paid": ["rapidocr"]},
+    }
     return Core(
         replace(paths, defaults=ROOT),
         "gen",
@@ -54,6 +57,7 @@ def reader(paths: Paths, http: FakeFetcher) -> Core:
                 "patchright-stealth",
                 "firecrawl-local",
                 "playwright-page",
+                "rapidocr",
             )
         ),
         main_content=MAIN,
@@ -98,8 +102,11 @@ def test_free_only_and_private(paths: Paths) -> None:
     http = Replay(key)
     core = reader(paths, http)
     core.guard = Permissive()
-    meter, last = FakeFetcher("meter"), FakeFetcher("last")
-    core.slots.update(meter=chains.Slot(meter, "metered"), last=chains.Slot(last, "free"))
+    meter, last = FakeFetcher("playwright-page"), FakeFetcher("rapidocr")
+    core.slots[meter.id] = chains.Slot(meter, "metered")
+    core.slots[last.id] = chains.Slot(last, "free")
+    view = isolated(core, CASES[key])
+    assert meter.id not in view.slots and last.id in view.slots
     core.recorder = stats.Recorder(paths.stats_db)
     request = {"id": key, "digest": CORPUS.digest, "generation": "gen"}
     public = TestClient(make_app(core, False))
@@ -119,6 +126,21 @@ def test_free_only_and_private(paths: Paths) -> None:
     assert any(a["step"] == "paid" and a["outcome"] == "skipped" for a in rows[0]["engines_tried"])
     asyncio.run(core.fetch(CASES[key]["url"]))
     assert meter.calls and last.calls
+
+
+def test_change_during_fetch_stops_before_helpers(paths: Paths) -> None:
+    def change(url: str) -> EngineReply:
+        (paths.local / "engines.local.toml").write_text(
+            '[engines.patchright-stealth]\ncost = "metered"\n'
+        )
+        return EngineReply("failed", 500, url)
+
+    http = FakeFetcher("http", reply=change)
+    core = reader(paths, http)
+    fallback = FakeBrowser("patchright-stealth")
+    core.slots[fallback.id] = chains.Slot(fallback, "free")
+    result = asyncio.run(probe(core, CASES["device-report-blocked"], stats.Call("crawl"), []))
+    assert len(http.calls) == 1 and not fallback.calls and result["failed"] == ["cost"]
 
 
 def test_amazon_never_falls_back(paths: Paths) -> None:

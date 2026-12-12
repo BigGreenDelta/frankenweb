@@ -40,6 +40,21 @@ def test_mixed_slider_stops_before_description(paths: Paths, reverse: bool) -> N
     assert len(browser.calls) == 1 and not http.calls
 
 
+@pytest.mark.parametrize("credits", [0, 3])
+def test_description_challenge_and_spend(paths: Paths, credits: int) -> None:
+    case = CASES["aliexpress-item-a-logged-out"]
+    browser = Browser(page(pdp_capture(A)))
+    http = FakeFetcher("http", reply=EngineReply("blocked", 403, "", credits=credits))
+    core = reader(paths, http)
+    core.slots[browser.id] = chains.Slot(browser, "free")
+    result = asyncio.run(probe(core, case, stats.Call("crawl"), []))
+    assert len(browser.calls) == len(http.calls) == 1
+    if credits:
+        assert result["failed"] == ["cost"]
+    else:
+        assert result["stop"] == "aliexpress-slider"
+
+
 DOCUMENTS = {
     "govuk-pdf": "Motor Vehicle Block Exemption report",
     "arxiv-pdf-no-ext": "Attention Is All You Need",
