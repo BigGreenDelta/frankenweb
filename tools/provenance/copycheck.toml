@@ -8,8 +8,15 @@
 # Shortest run of consecutive substantive lines that counts as a copy.
 min_lines = 6
 
-# Left out on both sides. Licence texts are shared by every MIT project;
-# lockfiles and binaries are generated, not written.
+# Shortest run of normalised Python tokens that counts as a copy.
+# Measured on the fork: his own lines give no match from 30 up; 25 gives
+# false positives (dataclass and call skeletons). 50 keeps a margin.
+min_tokens = 50
+
+# Upstream files left out of the index. Licence texts are shared by every
+# MIT project; lockfiles and binaries are generated, not written. This
+# applies to the upstream side only, so a target file cannot hide behind
+# one of these names.
 exclude = [
   "LICENSE*",
   "COPYING*",
@@ -20,6 +27,9 @@ exclude = [
   "*.jpg",
   "*.ico",
 ]
+
+# Target files left out of the scan. Only for a proven false positive.
+target_exclude = []
 
 [[upstream]]
 url = "https://github.com/DasDigitaleMomentum/searxNcrawl.git"

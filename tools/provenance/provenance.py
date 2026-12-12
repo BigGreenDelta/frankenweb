@@ -77,10 +77,12 @@ HEADER_RE = re.compile(r"^([0-9a-f]{40}) (\d+) (\d+)(?: (\d+))?$")
 
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
+    # stdin is closed: a git command that reads stdin must never wait on a terminal.
     out = subprocess.run(
         ["git", "-C", str(repo), *args],
         check=check,
         capture_output=True,
+        stdin=subprocess.DEVNULL,
     )
     return out.stdout.decode("utf-8", errors="replace")
 
@@ -343,11 +345,18 @@ def run(fork: Path, upstream: str, rev: str, work: Path, out_dir: Path, jobs: in
         or "4b825dc642cb6eb9a060e54bf8f69288fbd2fe5d"
     )
     numstat: dict[str, int | None] = {}
-    for row in git(repo, "diff", "--numstat", "--no-renames", empty_tree, fork_sha).splitlines():
+    # -z on both: raw path bytes, no C-quoting of non-ASCII names.
+    raw = git(repo, "diff", "--numstat", "-z", "--no-renames", empty_tree, fork_sha)
+    for row in raw.split("\0"):
+        if not row:
+            continue
         added, _deleted, path = row.split("\t", 2)
         numstat[path] = None if added == "-" else int(added)
     tree_files = git(repo, "ls-tree", "-r", "--name-only", "-z", fork_sha).split("\0")
     tree_files = [p for p in tree_files if p]
+    stray = set(numstat) - set(tree_files)
+    if stray:
+        raise SystemExit(f"numstat paths not in the tree: {sorted(stray)}")
     for p in tree_files:
         numstat.setdefault(p, 0)  # empty files do not show in numstat
     base_files = set(git(repo, "ls-tree", "-r", "--name-only", "-z", base_sha).split("\0"))

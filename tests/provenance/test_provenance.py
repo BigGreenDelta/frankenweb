@@ -236,3 +236,119 @@ def test_command_line(repos: tuple[Path, Path], tmp_path: Path) -> None:
     )
     assert "9 files" in res.stdout
     assert (tmp_path / "o" / "provenance.json").exists()
+
+
+# ---------------------------------------------------------------- edge cases
+
+BLOCK = [f"entry_{i} = lookup_{i}(table, {MARKER}_block_{i}, depth={i + 7})" for i in range(10)]
+CALLS_UP = [
+    "alpha_call(",
+    "    first_argument_value_for_alpha,",
+    ")",
+    "",
+    "beta_call(",
+    "    second_argument_value_for_beta,",
+    ")",
+]
+CALLS_FORK = [
+    "gamma_call(",
+    "    his_argument_value_for_gamma,",
+    ")",
+    "",
+    "delta_call(",
+    "    his_argument_value_for_delta,",
+    ")",
+]
+
+
+@pytest.fixture
+def edge_repos(tmp_path: Path, git_env: None) -> tuple[Path, Path]:
+    up = tmp_path / "upstream"
+    up.mkdir()
+    git(up, "init", "--quiet")
+    write(up / "block.py", "\n".join(BLOCK) + "\n")
+    write(up / "calls.py", "\n".join(CALLS_UP) + "\n")
+    commit(up, "upstream start")
+
+    fork = tmp_path / "fork"
+    subprocess.run(["git", "clone", "--quiet", str(up), str(fork)], check=True)
+    # Re-indent lines 3-8 under a new if: whitespace-only changes stay upstream (-w).
+    block = [*BLOCK[:2], "if enabled:", *("    " + line for line in BLOCK[2:8]), *BLOCK[8:]]
+    write(fork / "block.py", "\n".join(block) + "\n")
+    # Rewrite every substantive line: only ")" and a blank line stay upstream.
+    write(fork / "calls.py", "\n".join(CALLS_FORK) + "\n")
+    # A non-ASCII path (git C-quotes it without -z).
+    write(fork / "café.py", "a = 1\nb = 2\nc = 3\n")
+    commit(fork, "his commit")
+    return up, fork
+
+
+def test_edge_cases(provenance: ModuleType, edge_repos: tuple[Path, Path], tmp_path: Path) -> None:
+    up, fork = edge_repos
+    data = provenance.run(fork, str(up), "main", tmp_path / "work", tmp_path / "out", 4)
+    files = {f["path"]: f for f in data["files"]}
+
+    block = files["block.py"]
+    assert (block["his"], block["upstream"]) == (1, 10)
+    assert block["his_blocks"] == [{"start": 3, "end": 3, "commit": data["his_commits"][0]["sha"]}]
+
+    calls = files["calls.py"]
+    assert (calls["his"], calls["upstream"], calls["upstream_trivial"]) == (4, 3, 3)
+    assert calls["verdict"] == "move"
+    assert "trivial" in calls["reason"]
+
+    assert files["café.py"]["lines"] == 3
+    assert files["café.py"]["his"] == 3
+    assert data["totals"]["lines"] == 11 + 7 + 3
+
+
+def test_tool_description_defaults_and_decorator_keywords(provenance: ModuleType) -> None:
+    src = (
+        '@mcp.tool(description="Search the web for pages.")\n'
+        "async def search(\n"
+        '    query: str = Field(default="", description="What to look for."),\n'
+        "    *,\n"
+        '    limit: int = Field(10, description="How many results."),\n'
+        "):\n"
+        "    return query\n"
+    )
+    spans = provenance.tool_description_spans(src)
+    assert spans == [{"name": "search", "kind": "tool", "lines": [1, 3, 5]}]
+
+
+def test_closed_stdin_with_an_open_pipe(edge_repos: tuple[Path, Path], tmp_path: Path) -> None:
+    """git must not read the caller's stdin: an open pipe or a terminal would hang it."""
+    if shutil.which("uv") is None:
+        pytest.skip("uv not on PATH")
+    up, fork = edge_repos
+    script = Path(__file__).resolve().parents[2] / "tools" / "provenance" / "provenance.py"
+    log = tmp_path / "log.txt"
+    with log.open("wb") as out:
+        proc = subprocess.Popen(
+            [
+                "uv",
+                "run",
+                "--no-project",
+                "--script",
+                str(script),
+                "--fork",
+                str(fork),
+                "--upstream",
+                str(up),
+                "--work-dir",
+                str(tmp_path / "w"),
+                "--out-dir",
+                str(tmp_path / "o"),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            rc = proc.wait(timeout=120)
+        finally:
+            if proc.stdin:
+                proc.stdin.close()
+            proc.kill()
+    assert rc == 0, log.read_text()
+    assert "3 files" in log.read_text()
