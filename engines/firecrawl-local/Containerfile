@@ -1,0 +1,77 @@
+# Firecrawl Local 0.1.1, built from its crates.io crate and run as a separate process.
+#
+# Firecrawl Local is AGPL-3.0. frankenweb never imports, links or vendors it: this
+# recipe builds the unmodified crate and runs the binary on a loopback HTTP port.
+#
+# Stages:
+#   builder  compiles the pinned crate with cargo --locked
+#   binary   only the binary and its hash, for `--target binary --output <dir>`
+#   runtime  (default) slim image: cloud hand-off off, no browser, loopback only
+#
+# Build:  bash engines/firecrawl-local/build.sh   (podman, or docker with FW_ENGINE=docker)
+
+# rust:1.100.1-slim-trixie (index digest)
+ARG RUST_IMAGE=docker.io/library/rust@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578
+# debian:trixie-20261123-slim (index digest)
+ARG RUNTIME_IMAGE=docker.io/library/debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+
+FROM ${RUST_IMAGE} AS builder
+
+# The crate as published on crates.io. The checksum is the `cksum` of 0.1.1 in the
+# crates.io index; ADD refuses the file when it differs.
+ADD --checksum=sha256:5a0f837d8b3687aab45c6d4ad5c2dddf21849c883501e24145df4c32787be964 \
+    https://static.crates.io/crates/firecrawl-local/firecrawl-local-0.1.1.crate \
+    /build/firecrawl-local-0.1.1.crate
+
+# The Cargo.lock shipped inside the crate. --locked builds exactly this resolution.
+ARG CARGO_LOCK_SHA256=85fad694d1bbdf08fa2ebe1371a9b8072c017243da4eaeef688aa6e509168162
+
+# aws-lc-sys: always the cc builder from source. No cmake, no system AWS-LC lookup.
+ENV AWS_LC_SYS_CMAKE_BUILDER=0 \
+    AWS_LC_SYS_USE_SYSTEM=0 \
+    CARGO_TERM_COLOR=never
+
+WORKDIR /build
+RUN tar -xzf firecrawl-local-0.1.1.crate \
+ && echo "${CARGO_LOCK_SHA256}  firecrawl-local-0.1.1/Cargo.lock" | sha256sum -c - \
+ && cargo install --locked --path firecrawl-local-0.1.1 --root /out \
+ && cd /out/bin \
+ && sha256sum firecrawl-local > firecrawl-local.sha256 \
+ && ./firecrawl-local --version
+
+FROM scratch AS binary
+COPY --from=builder /out/bin/firecrawl-local /out/bin/firecrawl-local.sha256 /
+
+FROM ${RUNTIME_IMAGE} AS runtime
+
+LABEL org.opencontainers.image.title="frankenweb engine: firecrawl-local" \
+      org.opencontainers.image.description="Firecrawl Local 0.1.1, cloud hand-off off, loopback only" \
+      org.opencontainers.image.source="https://github.com/BigGreenDelta/frankenweb" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
+      org.opencontainers.image.version="0.1.1"
+
+# CA roots for HTTPS targets (rustls reads the system store), taken from the pinned
+# builder image so the runtime stage installs no packages.
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=builder /out/bin/firecrawl-local /usr/local/bin/firecrawl-local
+COPY --chmod=0755 entrypoint.sh /usr/local/bin/firecrawl-local-entrypoint
+COPY --chmod=0755 healthcheck.sh /usr/local/bin/firecrawl-local-healthcheck
+
+RUN useradd --system --uid 10001 --user-group --home-dir /home/firecrawl --create-home \
+      --shell /usr/sbin/nologin firecrawl
+
+# The entrypoint forces these again and drops everything else; they are here so
+# `podman inspect` shows the intent.
+ENV FIRECRAWL_CLOUD=off \
+    FIRECRAWL_LOCAL_BROWSER=never \
+    FIRECRAWL_LOCAL_PORT=3002
+
+USER firecrawl
+WORKDIR /home/firecrawl
+
+# Kept only in the docker image format (podman build --format docker); compose
+# can set the same command as its own healthcheck.
+HEALTHCHECK --interval=60s --timeout=10s --start-period=10s --retries=3 \
+  CMD ["/usr/local/bin/firecrawl-local-healthcheck"]
+
+ENTRYPOINT ["/usr/local/bin/firecrawl-local-entrypoint"]

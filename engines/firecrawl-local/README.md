@@ -1,0 +1,148 @@
+# firecrawl-local engine
+
+Firecrawl Local 0.1.1 as a frankenweb engine for PDF and Office documents.
+It is built from its crates.io crate with `cargo install --locked` and runs as a
+separate process on a loopback HTTP port.
+
+**Licence boundary.** Firecrawl Local is AGPL-3.0. frankenweb never imports, links
+or vendors it. This folder builds the unmodified crate; the core talks to the
+binary over HTTP only.
+
+## Files
+
+| File | What it does |
+|---|---|
+| `Containerfile` | Three stages: `builder`, `binary`, `runtime` (the default). |
+| `entrypoint.sh` | Refuses a `FIRECRAWL_API_KEY`, builds an allowlisted environment, starts `serve` on 127.0.0.1. |
+| `healthcheck.sh` | Healthy only when `/health` is Firecrawl Local and `OPTIONS /v2/search` answers `501 CLOUD_ONLY`. |
+| `build.sh` | Builds the image, extracts the binary, prints build time, image size and binary sha256. |
+
+Tests: `tests/engines/test_firecrawl_local_*.py`.
+
+## Pins
+
+| What | Pin |
+|---|---|
+| Crate | `firecrawl-local` 0.1.1 from crates.io |
+| Crate sha256 | `5a0f837d8b3687aab45c6d4ad5c2dddf21849c883501e24145df4c32787be964` (the crates.io index `cksum`; `ADD --checksum` enforces it) |
+| Cargo.lock in the crate, sha256 | `85fad694d1bbdf08fa2ebe1371a9b8072c017243da4eaeef688aa6e509168162` (checked before the build) |
+| Builder image | `docker.io/library/rust` 1.100.1-slim-trixie, `sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578` |
+| Runtime image | `docker.io/library/debian` trixie-20261123-slim, `sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0` |
+
+Why the crate and not a git commit: the published crate carries a vendored copy
+of shared code that the repository only produces with a packaging script, and its
+`.cargo_vcs_info.json` marks the source commit
+(`7c16513e6ada9df5d9a6cfa6a1a1cfda3c841f9d`) as dirty. The crate is the exact
+released artefact.
+
+`aws-lc-sys` is forced to its cc builder (`AWS_LC_SYS_CMAKE_BUILDER=0`,
+`AWS_LC_SYS_USE_SYSTEM=0`), so the build needs no cmake and never links a
+system AWS-LC.
+
+The runtime stage installs no packages. It takes the CA bundle from the pinned
+builder image (rustls reads the system store for HTTPS targets). The binary
+needs only `libc`, `libm` and `libgcc_s`, which the Debian slim image has.
+
+## Serve flags, verified against the 0.1.1 source
+
+The plan listed these as unverified. From `src/main.rs` and `src/serve.rs` of
+the crate, and `firecrawl-local --browser never serve --help`:
+
+- `--browser <auto|never|always>` is a **global** flag (before or after the
+  subcommand); env `FIRECRAWL_LOCAL_BROWSER`; default `auto`. `off` also means never.
+- `serve --host <IP>`: default `127.0.0.1`. A non-loopback host refuses to start
+  without `--token`.
+- `serve --port <N>` / `-p`: default 3002.
+- `serve --token <T>` (env `FIRECRAWL_LOCAL_TOKEN`), `--allowed-host <NAME>`
+  (repeatable; Host header allowlist, loopback names always pass),
+  `--allow-private` (env `FIRECRAWL_LOCAL_ALLOW_PRIVATE`; lets callers scrape
+  private-network targets), `--user-agent <UA>` (env `FIRECRAWL_LOCAL_USER_AGENT`).
+- `FIRECRAWL_CLOUD`: `off|false|0|none|no|disabled|disable` is off;
+  `search|search-only` passes search on; `auto|on|...` (and unset) falls back to
+  the cloud. An unknown value counts as off.
+
+So the argv for the plan's `engines.toml` entry is:
+
+```
+{bin}/firecrawl-local --browser never serve --host 127.0.0.1 --port {port}
+```
+
+## What the entrypoint enforces
+
+- `FIRECRAWL_API_KEY` present, even empty: exit 64, nothing starts.
+- The binary gets only `PATH`, `HOME`, `TMPDIR`, `LANG`, `SSL_CERT_FILE`, and
+  forced `FIRECRAWL_CLOUD=off`, `FIRECRAWL_LOCAL_BROWSER=never`,
+  `FIRECRAWL_LOCAL_HOME=$HOME/.firecrawl-local`,
+  `FIRECRAWL_CLI_CREDENTIALS=$HOME/.firecrawl-local/no-login.json` (no saved
+  login). A caller's `FIRECRAWL_CLOUD=auto`, API URL, token and proxy variables
+  never reach it.
+- Listens on `127.0.0.1:$FIRECRAWL_LOCAL_PORT` (default 3002). The image has no
+  `EXPOSE`. The only accepted argument is `--allow-private` (used by the tests).
+- Runs as uid 10001 (`firecrawl`).
+
+## Health check
+
+`firecrawl-local-healthcheck [port]` (bash `/dev/tcp`, no curl in the image):
+
+1. `GET /health` answers 200 with `"engine":"firecrawl-local"`.
+2. `OPTIONS /v2/search` answers 501 with `"code":"CLOUD_ONLY"`. Firecrawl Local
+   gives that answer only with the cloud hand-off off. With `auto` or `search`
+   it answers 403 `CROSS_SITE_REQUEST` and forwards nothing.
+
+The image declares it as `HEALTHCHECK`. Podman keeps that only with
+`--format docker` (`build.sh` passes it); compose can run the same command.
+
+## Using it in the stack
+
+The plan's run mode is `server`: the core supervises the binary on a loopback
+port it picks. Two ways to get there:
+
+- **Binary into the store.** `podman build --target binary --output type=local,dest=<dir>`
+  writes `firecrawl-local` and `firecrawl-local.sha256`. Record that hash as
+  `binary_sha256` in the lock. The core then starts it with the argv above and the
+  same environment rules as `entrypoint.sh`.
+- **Separate container.** Run the runtime image in the core's network namespace,
+  so 127.0.0.1 is shared and nothing is published:
+
+  ```yaml
+  firecrawl-local:
+    image: localhost/frankenweb-firecrawl-local:0.1.1
+    network_mode: "service:frankenweb"
+    environment:
+      FIRECRAWL_LOCAL_PORT: "3002"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/firecrawl-local-healthcheck"]
+      interval: 60s
+  ```
+
+  A proposal for S1, which owns the compose files; not tried in a stack yet.
+
+## Measured
+
+| What | Value | How |
+|---|---|---|
+| Native build, `cargo install --locked` from the verified crate | 205 s wall (3 min 24 s compile), 32 threads | Linux x86_64 host, Rust 1.100.0, warm registry cache |
+| Binary size | 23,986,608 bytes (stripped, fat LTO) | same build |
+| Container build time | not measured yet | see below |
+| Runtime image size | not measured yet | see below |
+
+The container numbers need a container runtime on the build machine, which was
+not available for this change. Run `bash engines/firecrawl-local/build.sh`; it
+prints all four values, and the binary sha256 for the lock. A binary built on
+another host differs from the container build, so only the container's hash goes
+into the lock.
+
+## Tests
+
+```
+uv run pytest tests/engines                     # recipe, entrypoint and health check (CI)
+FIRECRAWL_LOCAL_TEST_BIN=<binary> uv run pytest tests/engines   # + the real binary
+uv run pytest -m container tests/engines        # + the image (FW_ENGINE, FW_IMAGE)
+```
+
+The real-binary and container tests start the server through the entrypoint
+with a hostile environment (`FIRECRAWL_CLOUD=auto`), check the health check,
+scrape a generated docx and PDF from a loopback server, and check that no
+`install-id` was written (Firecrawl Local writes one on its first cloud call).
+A second run without the entrypoint, cloud mode `auto`, must fail the health
+check with 403.
