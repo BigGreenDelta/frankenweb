@@ -20,6 +20,7 @@ dependencies = [
 fw = "frankenweb.cli:main"
 frankenweb = "frankenweb.cli:main"
 fw-launcher = "frankenweb.launcher:main"
+fw-settings = "frankenweb.settings.server:main"
 
 [project.entry-points."frankenweb.engines"]
 scrapling-http = "frankenweb.engines.scrapling:HttpEngine"
