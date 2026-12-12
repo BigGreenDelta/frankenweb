@@ -480,7 +480,7 @@ def convert_blocks(
     text come back as they are (pretty JSON).
     """
     if reply.html and _is_html(reply.content_type):
-        if main is None:
+        if main is None and converter is None:
             return "", "", reply.html, []
         got = convert_mod.html_to_markdown(reply.html, reply.final_url, main, converter)
         if warnings is not None:

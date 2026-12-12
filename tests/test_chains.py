@@ -1350,3 +1350,25 @@ def test_size_limit_keeps_earlier_partial_page() -> None:
     assert res.status == "partial" and res.step == "http" and "Hello" in res.markdown
     assert res.warnings == ["response size limit"]
     assert not ledger.asked and not ledger.spends and not paid.calls
+
+
+def test_converter_without_selector_uses_the_whole_page() -> None:
+    html = ARTICLE.replace("</article>", '<a href="more">More details</a></article>')
+    http = FakeFetcher("h", reply=ok(html))
+    paid = FakeFetcher("p", reply=ok())
+    ledger = Ledger()
+    runner = chains.Runner(
+        full(http=["h"], paid=["p"]),
+        {**slots(http), **slots(paid, cost="paid")},
+        None,
+        guard=ledger,
+        converter=CONV,
+    )
+    res = asyncio.run(runner.run(URL))
+    assert res.step == "http" and res.status == "ok" and res.title == "A"
+    assert res.markdown == CONV.convert_page(html, URL)
+    assert "Part 3" in res.markdown
+    (links,) = res.blocks
+    assert links.type == "links" and links.items[0].href == "https://x.test/more"
+    assert not paid.calls and not ledger.asked and not ledger.spends
+    assert chains.convert_blocks(ok(html), None, None) == ("", "", html, [])
