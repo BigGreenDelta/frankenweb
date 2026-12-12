@@ -490,3 +490,51 @@ def test_paid_runs_last_whatever_the_configured_order():
         res.step == "paid" and cloud.calls == [URL] and guard.asked == [("paid", "cloud", "paid")]
     )
     assert chains.paid_last(("paid", "docs")) == ["docs", "paid"]
+
+
+def test_error_reply_with_a_document_body_escalates_n2():
+    """Reviewer P3b and P3c: a 5xx is a failed step, never a binary stop or a document."""
+    for reply in (
+        EngineReply("failed", 500, URL, "image/png", raw=b"\x89PNG\r\n\x00\x00"),
+        EngineReply("failed", 503, URL, "application/octet-stream", raw=b"%PDF-1.7 x"),
+    ):
+        http, br, docs = (
+            FakeFetcher("h", reply=reply),
+            FakeBrowser("b", reply=ok()),
+            FakeDocParser("d"),
+        )
+        res = run(full(http=["h"], browser=["b"], docs=["d"]), slots(http, br, docs))
+        assert res.step == "browser" and res.status == "ok" and docs.calls == []
+        assert res.tiers_tried[0] == f"http: error (HTTP {reply.http_status})"
+
+
+def test_misdecoded_page_from_the_real_http_engine_is_not_a_binary_stop_n1(monkeypatch):
+    """Reviewer P3: the real HttpEngine decodes cp1251 as UTF-8; the chain goes on."""
+    from types import SimpleNamespace
+
+    import scrapling.fetchers as sf
+
+    from frankenweb.engines.scrapling import HttpEngine
+
+    cyr = ("Привет мир, это страница на русском языке. " * 60).encode("cp1251")
+    body = (
+        b"<html><head><title>"
+        + cyr[:300]
+        + b"</title></head><body><p>"
+        + cyr
+        + b"</p></body></html>"
+    )
+    resp = SimpleNamespace(
+        status=200, headers={"content-type": "text/html"}, body=body, url=URL, encoding="utf-8"
+    )
+
+    async def get(url, **kw):
+        return resp
+
+    monkeypatch.setattr(sf.AsyncFetcher, "get", staticmethod(get))
+    http = HttpEngine(EngineContext("h", "0.5.1", {}))
+    br = FakeBrowser("b", reply=ok())
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    # Judged as text again (the fork rule): the chain does not stop on it. The long
+    # mis-decoded text passes as the page; charset detection is the engine's job.
+    assert res.status == "ok" and res.tiers_tried == ["http: ok"]

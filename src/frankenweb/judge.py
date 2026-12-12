@@ -383,11 +383,18 @@ def body_kind(content_type: str, head: bytes, url: str) -> DocKind | Literal["bi
         path = ""
     if head.startswith((b"PK\x03\x04", b"\xd0\xcf\x11\xe0")) and OFFICE_EXT.search(path):
         return "office"
-    if any(t in ctype for t in TEXT_TYPES):
-        return None if _looks_textual(head) else "binary"
+    if is_text_type(ctype):
+        # A text type is text, as in the old router: a page decoded with the wrong
+        # charset is still a page a browser can read. Only a NUL byte says otherwise.
+        return "binary" if b"\x00" in head else None
     if any(t in ctype for t in BINARY_TYPES):
         return "binary"
     return None if _looks_textual(head) else "binary"
+
+
+def is_text_type(content_type: str) -> bool:
+    ctype = content_type.lower()
+    return any(t in ctype for t in TEXT_TYPES)
 
 
 def reply_kind(reply: EngineReply) -> DocKind | Literal["binary"] | None:
@@ -429,14 +436,18 @@ def judge(reply: EngineReply, markdown: str, html: str, shape: StepShape, t: Thr
         return Verdict("not_found", f"HTTP {reply.http_status or 404}")
     if reply.status == "blocked":
         return Verdict("challenge", f"HTTP {reply.http_status}" if reply.http_status else "blocked")
+    # An error reply is an error whatever its body: never a document or a binary stop.
+    if reply.status == "failed":
+        return Verdict("failed", f"HTTP {reply.http_status}" if reply.http_status else "failed")
     if shape != "document":
         kind = reply_kind(reply)
+        if kind == "binary" and is_text_type(reply.content_type):
+            # Binary bytes under a text type: this answer is broken, another step may not be.
+            return Verdict("failed", "binary bytes under a text content type")
         if kind == "binary":
             return Verdict("binary", f"binary content ({reply.content_type or 'no content type'})")
         if kind is not None:
             return Verdict("document", f"document ({kind}): needs a document reader", kind)
-    if reply.status == "failed":
-        return Verdict("failed", f"HTTP {reply.http_status}" if reply.http_status else "failed")
     if looks_blocked(markdown, html):
         return Verdict("challenge", "challenge page")
     text = len(markdown.strip())

@@ -144,7 +144,9 @@ def test_document_reply_is_never_judged_as_text():
     v = judge.judge(reply, "x" * 5000, "", "http", T)
     assert v.kind == "document" and v.document == "pdf"
     garbage = EngineReply("ok", 200, "https://x.test/r", "text/html", html="\x00PK" * 900)
-    assert judge.judge(garbage, "PK" * 900, "", "http", T).kind == "binary"
+    # Binary bytes under a text type: that answer failed, the chain goes on.
+    v = judge.judge(garbage, "PK" * 900, "", "http", T)
+    assert v == judge.Verdict("failed", "binary bytes under a text content type")
 
 
 def test_document_url_and_hash_route():
@@ -180,3 +182,18 @@ def test_not_found_by_code_or_by_engine_status():
     assert judge.judge(failed_410, "", "", "rendered", T).kind == "not_found"
     no_code = EngineReply("not_found", None, "https://x.test/", "text/html")
     assert judge.judge(no_code, "", "", "http", T) == judge.Verdict("not_found", "HTTP 404")
+
+
+def test_misdecoded_text_is_text_n1():
+    """N1: a cp1251 page decoded as UTF-8 is full of U+FFFD but stays a page."""
+    cyr = ("Привет мир, это страница на русском языке. " * 60).encode("cp1251")
+    head = cyr.decode("utf-8", errors="replace").encode("utf-8")[: judge.SNIFF_BYTES]
+    assert judge.body_kind("text/html", head, "https://x.test/") is None
+    assert judge.body_kind("", head, "https://x.test/") == "binary"  # untyped: sniffed
+
+
+def test_error_replies_are_errors_whatever_the_body_n2():
+    png = EngineReply("failed", 500, "https://x.test/", "image/png", raw=b"\x89PNG\r\n")
+    assert judge.judge(png, "", "", "http", T) == judge.Verdict("failed", "HTTP 500")
+    pdf = EngineReply("failed", 503, "https://x.test/", "application/pdf", raw=b"%PDF-1.7")
+    assert judge.judge(pdf, "", "", "http", T).kind == "failed"
