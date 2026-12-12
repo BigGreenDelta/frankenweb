@@ -224,6 +224,8 @@ def test_query_timeouts_are_retried_then_given_up():
         (answer(200, {"data": []}), "not in the Arctic Shift archive"),
         (answer(200, b"not json"), "invalid data"),
         (answer(200, {}), "invalid data"),
+        (answer(200, {"data": [{"junk": True}]}), "invalid post data"),
+        (answer(200, {"data": [{**POST, "id": "xyz123"}]}), "different post"),
     ],
 )
 def test_arctic_failures_name_codes_only(reply, message):
@@ -351,3 +353,14 @@ def test_html_archive_responses_are_errors() -> None:
         run_thread(get)
     with pytest.raises(reddit.RedditError, match="invalid data"):
         asyncio.run(reddit.posts(get, "test", base=ARCTIC))
+
+
+def test_unrelated_json_is_not_a_listing_or_comment_tree() -> None:
+    get = Script(
+        (r"posts/ids", answer(200, {"data": [POST]})),
+        (r"api/", answer(200, {"data": [{"unrelated": True}]})),
+    )
+    with pytest.raises(reddit.RedditError, match="invalid comment"):
+        run_thread(get)
+    with pytest.raises(reddit.RedditError, match="invalid post"):
+        asyncio.run(reddit.posts(get, "test", query="query", base=ARCTIC))

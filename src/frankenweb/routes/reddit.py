@@ -107,7 +107,7 @@ async def _get_json(get: Get, base: str, path: str, params: dict, sleep: Sleep) 
             raise RedditError("Arctic Shift rate limit (HTTP 429)")
         try:
             body = json.loads(_body(reply) or "{}")
-        except ValueError:
+        except ValueError, RecursionError:
             body = {}
         body = body if isinstance(body, dict) else {}
         error = str(body.get("error") or "")
@@ -124,6 +124,17 @@ async def _get_json(get: Get, base: str, path: str, params: dict, sleep: Sleep) 
         data = body.get("data")
         if not isinstance(data, list) or not all(isinstance(row, dict) and row for row in data):
             raise RedditError("Arctic Shift returned invalid data")
+        if path.startswith("/api/posts/"):
+            for post in data:
+                pid, title = post.get("id"), post.get("title")
+                if (
+                    not isinstance(pid, str)
+                    or not _BARE_ID_RE.fullmatch(pid)
+                    or not isinstance(title, str)
+                    or not title.strip()
+                    or not isinstance(post.get("selftext") or "", str)
+                ):
+                    raise RedditError("Arctic Shift returned invalid post data")
         return data
     raise RedditError("Arctic Shift: query timed out")
 
@@ -185,15 +196,15 @@ def parse_tree(nodes: list, depth: int = 0) -> tuple[list[Comment], int]:
     comments: list[Comment] = []
     more = 0
     for node in nodes or []:
-        if not isinstance(node, dict):
-            continue
+        if not isinstance(node, dict) or not isinstance(node.get("data"), dict):
+            raise RedditError("Arctic Shift returned invalid comment data")
         kind = node.get("kind")
         data = node.get("data") or {}
         if kind == "more":
             more += int(data.get("count") or len(data.get("children") or []) or 0)
             continue
-        if kind != "t1":
-            continue
+        if kind != "t1" or not isinstance(data.get("body"), str):
+            raise RedditError("Arctic Shift returned invalid comment data")
         replies_raw = data.get("replies")
         children = (
             (replies_raw.get("data") or {}).get("children", [])
@@ -263,6 +274,8 @@ async def thread(
     if not posts or not isinstance(posts, list) or not isinstance(posts[0], dict):
         raise RedditError("post not in the Arctic Shift archive")
     post = posts[0]
+    if post_id(post["id"]) != pid:
+        raise RedditError("Arctic Shift returned a different post")
     tree = await _get_json(
         get,
         base,
