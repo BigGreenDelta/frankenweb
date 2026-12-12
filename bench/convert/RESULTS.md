@@ -7,40 +7,60 @@ Nothing here is wired into `src/`.
 
 ## Recommendation
 
-1. **Converter: html-to-markdown 4.0.3 (MIT).** Given the same main-content HTML
-   (the three `readability-lxml+...` rows), it scores the same as markdownify and
-   better than html2text, which lost every table. It is about ten times faster
-   than markdownify on whole pages (1.3 ms against 13 ms). With `base_url` set it
-   resolves relative and `#fragment` links itself, so B2 is fixed inside the
-   converter. It ships an abi3 wheel with a Rust core that runs on Python 3.14.
-   html2text is GPL-3.0-or-later, so the core could only run it out of process.
+1. **Converter: html-to-markdown 4.0.3 (MIT).** With the same input it scores
+   at least as well as the other converters:
+   - Same main-content HTML (the `trafilatura+...` and `readability-lxml+...`
+     rows): it ties markdownify on every check. html2text lost one more table
+     (2/5 against 3/5).
+   - Whole page, no main-content step: html-to-markdown takes 1.4 ms a page,
+     markdownify 13 ms.
+   - With `base_url` set it resolves relative and `#fragment` links itself, so
+     B2 is fixed inside the converter. markdownify leaves bare `#fragment`
+     links (B2 fails on the whole-page row).
+   - It ships an abi3 wheel with a Rust core that runs on Python 3.14.
+   - html2text is GPL-3.0-or-later, so the core could only run it out of
+     process.
 2. **Main content: keep trafilatura (Apache-2.0) as the default**, with
    `output_format="html"` feeding html-to-markdown (`trafilatura+h2m`). That
-   keeps one converter for every engine, scores the same as trafilatura's own
-   Markdown (25/27, 9/10 pages green), and costs about 8 ms a page. Two fixes
-   belong in the normaliser:
-   - trafilatura's HTML output nests `<pre><pre>`, so code comes out fenced
-     twice. Flatten nested `<pre>` before converting.
-   - On a listing page (hn-front) trafilatura keeps the text but drops every
-     link, and it keeps only about half of a page's main-content links overall.
-     A judge rule could fall back to the `h2m-aggressive` pass when the output
-     keeps far fewer links than the page has. That pass went 27/27 with 96% of
-     links kept at 1.3 ms a page, but it lets page chrome through (11/23 clean).
-3. **Mozilla Readability stays the S7.1 candidate.** It has the best structure
-   here: 5/5 tables, 23/23 boilerplate-free, 73% of links kept. But it drops
-   whole sections (the "Legal issues" section of the Wikipedia article is
-   gone), it needs node and jsdom, and it is 3 times slower than trafilatura on
-   normal pages and 5 times slower on 1 to 3 MB pages (about 600 ms). These
-   numbers are its baseline for S7.1.
-4. **Not recommended:**
+   keeps one converter for every engine. It scores the same as trafilatura's
+   own Markdown (25/27, 9/10 pages green) and costs about 8 ms a page.
+3. **What the core needs around it** (S2.4 normaliser, renderer and judge):
+   - **Title.** The Markdown format must carry the page title, as plan 8.3 has
+     it in the front matter. Without it trafilatura passes 24/27, and the
+     example-domain smoke case fails: the recorded page has no heading, only
+     `<title>Example Domain</title>`. The same holds for every extractor
+     except whole-page markdownify, which writes the `<title>` text into the
+     body.
+   - **Nested `<pre>`.** trafilatura's HTML output nests `<pre><pre>`, so any
+     converter fences its code twice. Flatten nested `<pre>` before converting.
+   - **Listing pages.** On hn-front trafilatura keeps the text but drops every
+     link, so `links >= 30` and `story-count` fail with or without the title.
+     Overall it keeps about half of a page's main-content links. A judge rule
+     could fall back to the `h2m-aggressive` pass when the output keeps far
+     fewer links than the page has. That pass went 27/27 with 96% of links
+     kept at 1.3 ms a page, but it lets page chrome through (11/23 clean).
+4. **Mozilla Readability stays the S7.1 candidate.** It has the best structure
+   here: 5/5 tables, 23/23 boilerplate-free, 73% of links kept. But:
+   - It dropped 5 of the 6 `##` headings of the Wikipedia article. The section
+     text stays, but the outline flattens and the corpus string "Legal issues"
+     is gone.
+   - It needs node and jsdom.
+   - It is 3 times slower than trafilatura on normal pages and 5 times slower
+     on the 1 to 3 MB Amazon pages (about 600 ms).
+
+   These numbers are its baseline for S7.1.
+5. **Not recommended:**
    - readability-lxml: 6/10 pages green; it returns nothing for hn-front and
      only 3 of 10 quotes.
-   - Crawl4AI: it ships a modified copy of html2text (GPL-3.0 upstream) inside
-     an Apache-2.0 package, needs 115 packages, and dropped code examples and
-     list items from the Python docs.
-   - Defuddle: leaves bare `#fragment` links (B2) and is the slowest at 64 ms.
-   - resiliparse: the fastest main-content step (1.2 ms), but its minimal HTML
-     has no tables, so every table is lost.
+   - Crawl4AI, with the browser tier's filter settings: all corpus assertions
+     pass, but `skip_internal_links` drops every `#fragment` link instead of
+     fixing it (B2). It keeps 61% of links, lets more chrome through (19/23)
+     and takes 38 ms a page. Its package carries a modified copy of html2text
+     (`crawl4ai/html2text/`), and upstream html2text is GPL-3.0-or-later. It
+     brings 97 dependencies.
+   - Defuddle: leaves bare `#fragment` links (B2) and is the slowest at 60 ms.
+   - resiliparse: the fastest main-content step (1.2 ms). Its minimal HTML has
+     no tables, so every table is lost.
    - htomd: returned nothing for the arXiv abstract.
 
 The plan says the bake-off result is shown to the maintainer before the switch.
@@ -54,62 +74,71 @@ The decision stays with the maintainer.
   because a site route reads them in the router.
 - **Corpus assertions** are judged on the Markdown, as the gate does:
   `min_chars`, `must_contain`, `must_not_contain`, links `min_items`,
-  `quote-count` and `story-count`. A `must_contain` string also passes when it
-  is only in the page `<title>`, because the Markdown format opens with front
-  matter that carries the title (plan 8.3). Assertions about the envelope
-  rather than the text (status, winners, cost, typed blocks other than links,
-  pagination, sections) are not a converter's job and are left out. B2
-  (`fragment-links-keep-path`) gets its own column.
+  `quote-count` and `story-count`.
+  - In "Corpus assertions", a `must_contain` string also passes when it is
+    only in the page `<title>`, because the Markdown format opens with front
+    matter that carries the title (plan 8.3).
+  - "Body only" counts without that.
+  - Assertions about the envelope rather than the text are not a converter's
+    job and are left out: status, winners, cost, typed blocks other than
+    links, pagination, sections.
+  - B2 (`fragment-links-keep-path`) gets its own column.
 - **Bench checks** (`expect.toml`): strings that must sit in a Markdown table
   row, a list item or a code block, and page chrome that must not appear.
   Tests check every string against the fixture: content strings lie inside
   the page's main element, chrome strings outside it.
+- **Tables** count in GFM form with or without outer pipes.
 - **Links kept:** the share of links inside the page's main element that reach
   the Markdown, after both sides are resolved against the page URL. The
   average is over the 10 pages.
 - **Speed:** one untimed warm-up, then 5 timed runs per page, one pipeline at a
-  time in its own process; the table shows the median page. JavaScript
+  time in its own process. The table shows the median page. JavaScript
   timings include parsing the page with jsdom. CPython 3.14.10, node 26, one
   x86_64 desktop. Compare the numbers with each other, not with other machines.
-- **Settings:** `trafilatura` uses the options the router's http tier uses
-  today (`favor_recall`, links, tables, no images). `crawl4ai` is close to the
-  browser tier: main-content selectors, the pruning filter at 0.45 and its
-  Markdown generator.
+- **Settings:**
+  - `trafilatura` uses the options the router's http tier uses today:
+    `favor_recall`, links, tables, no images.
+  - `crawl4ai` uses the browser tier's settings: main-content selectors, the
+    pruning filter at 0.45 that keeps `pre` and `code`, and its Markdown
+    generator with `skip_internal_links`. When no main selector matches, it
+    uses the whole body.
 
 ## Results
 
 Generated by `bench.py --write`; do not edit between the markers.
 
 <!-- bench:table:start -->
-| Pipeline | Corpus assertions | Pages green | Tables | Lists | Code | Links kept | No boilerplate | B2 | ms/page | Amazon ok | Amazon ms/page | Licence |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| trafilatura | 25/27 | 9/10 | 3/5 | 4/4 | 3/3 | 52% | 21/23 | pass | 7.9 | 3/3 | 110 | Apache-2.0 |
-| trafilatura+h2m | 25/27 | 9/10 | 3/5 | 4/4 | 3/3 | 52% | 21/23 | pass | 8.3 | 3/3 | 111 | Apache-2.0 + MIT |
-| readability-lxml+markdownify | 19/27 | 6/10 | 3/5 | 2/4 | 3/3 | 32% | 23/23 | pass | 12 | 0/3 | 112 | Apache-2.0 + MIT |
-| readability-lxml+h2m | 19/27 | 6/10 | 3/5 | 2/4 | 3/3 | 32% | 23/23 | pass | 12 | 0/3 | 111 | Apache-2.0 + MIT |
-| readability-lxml+html2text | 19/27 | 6/10 | 0/5 | 2/4 | 3/3 | 32% | 23/23 | pass | 13 | 0/3 | 116 | Apache-2.0 + GPL-3.0-or-later |
-| mozilla-readability+h2m | 26/27 | 9/10 | 5/5 | 4/4 | 3/3 | 73% | 23/23 | pass | 24 | 2/3 | 611 | Apache-2.0 + MIT + MIT |
-| defuddle | 25/27 | 9/10 | 5/5 | 3/4 | 3/3 | 50% | 21/23 | fail | 64 | 3/3 | 684 | MIT + MIT |
-| resiliparse+h2m | 26/27 | 9/10 | 0/5 | 4/4 | 3/3 | 65% | 18/23 | pass | 1.2 | 3/3 | 23 | Apache-2.0 + MIT |
-| h2m-aggressive | 27/27 | 10/10 | 5/5 | 4/4 | 3/3 | 96% | 11/23 | pass | 1.3 | 3/3 | 29 | MIT |
-| htomd | 24/27 | 8/10 | 2/5 | 4/4 | 3/3 | 69% | 21/23 | pass | 6.2 | 3/3 | 52 | MIT |
-| crawl4ai | 27/27 | 10/10 | 4/5 | 3/4 | 2/3 | 81% | 19/23 | pass | 37 | 3/3 | 450 | Apache-2.0 (bundles a GPL-3.0 html2text fork) |
-| markdownify (whole page) | 27/27 | 10/10 | 5/5 | 4/4 | 3/3 | 97% | 0/23 | fail | 13 | 3/3 | 141 | MIT |
+| Pipeline | Corpus assertions | Body only | Pages green | Tables | Lists | Code | Links kept | No boilerplate | B2 | ms/page | Amazon ok | Amazon ms/page | Licence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| trafilatura | 25/27 | 24/27 | 9/10 | 3/5 | 4/4 | 3/3 | 52% | 21/23 | pass | 7.9 | 3/3 | 109 | Apache-2.0 |
+| trafilatura+h2m | 25/27 | 24/27 | 9/10 | 3/5 | 4/4 | 3/3 | 52% | 21/23 | pass | 7.9 | 3/3 | 111 | Apache-2.0 + MIT |
+| trafilatura+markdownify | 25/27 | 24/27 | 9/10 | 3/5 | 4/4 | 3/3 | 52% | 21/23 | pass | 8.7 | 3/3 | 117 | Apache-2.0 + MIT |
+| readability-lxml+markdownify | 19/27 | 15/27 | 6/10 | 3/5 | 2/4 | 3/3 | 32% | 23/23 | pass | 13 | 0/3 | 112 | Apache-2.0 + MIT |
+| readability-lxml+h2m | 19/27 | 15/27 | 6/10 | 3/5 | 2/4 | 3/3 | 32% | 23/23 | pass | 12 | 0/3 | 110 | Apache-2.0 + MIT |
+| readability-lxml+html2text | 19/27 | 15/27 | 6/10 | 2/5 | 2/4 | 3/3 | 32% | 23/23 | pass | 12 | 0/3 | 109 | Apache-2.0 + GPL-3.0-or-later |
+| mozilla-readability+h2m | 26/27 | 21/27 | 9/10 | 5/5 | 4/4 | 3/3 | 73% | 23/23 | pass | 26 | 2/3 | 591 | Apache-2.0 + MIT + MIT |
+| defuddle | 25/27 | 21/27 | 9/10 | 5/5 | 3/4 | 3/3 | 50% | 21/23 | fail | 60 | 3/3 | 687 | MIT + MIT |
+| resiliparse+h2m | 26/27 | 25/27 | 9/10 | 0/5 | 4/4 | 3/3 | 65% | 18/23 | pass | 1.2 | 3/3 | 23 | Apache-2.0 + MIT |
+| h2m-aggressive | 27/27 | 26/27 | 10/10 | 5/5 | 4/4 | 3/3 | 96% | 11/23 | pass | 1.3 | 3/3 | 30 | MIT |
+| htomd | 24/27 | 22/27 | 8/10 | 2/5 | 4/4 | 3/3 | 69% | 21/23 | pass | 5.9 | 3/3 | 52 | MIT |
+| crawl4ai | 27/27 | 26/27 | 10/10 | 4/5 | 3/4 | 3/3 | 61% | 19/23 | fail | 38 | 3/3 | 460 | Apache-2.0 (vendors html2text code, GPL-3.0 upstream) |
+| h2m (whole page) | 27/27 | 26/27 | 10/10 | 5/5 | 4/4 | 3/3 | 96% | 0/23 | pass | 1.4 | 3/3 | 30 | MIT |
+| markdownify (whole page) | 27/27 | 27/27 | 10/10 | 5/5 | 4/4 | 3/3 | 97% | 0/23 | fail | 13 | 3/3 | 136 | MIT |
 
 Per page, corpus assertions passed · bench checks passed:
 
-| Page | trafilatura | trafilatura+h2m | readability-lxml+markdownify | readability-lxml+h2m | readability-lxml+html2text | mozilla-readability+h2m | defuddle | resiliparse+h2m | h2m-aggressive | htomd | crawl4ai | markdownify (whole page) |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| example-domain | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 |
-| wikipedia-article | 4/4 · 5/5 | 4/4 · 5/5 | 3/4 · 4/5 | 3/4 · 4/5 | 3/4 · 4/5 | 3/4 · 5/5 | 4/4 · 5/5 | 4/4 · 4/5 | 4/4 · 4/5 | 4/4 · 5/5 | 4/4 · 5/5 | 4/4 · 1/5 |
-| govuk-guidance | 2/2 · 4/4 | 2/2 · 4/4 | 2/2 · 4/4 | 2/2 · 4/4 | 2/2 · 4/4 | 2/2 · 4/4 | 2/2 · 4/4 | 2/2 · 3/4 | 2/2 · 3/4 | 2/2 · 4/4 | 2/2 · 4/4 | 2/2 · 1/4 |
-| arxiv-abstract | 3/3 · 3/4 | 3/3 · 3/4 | 3/3 · 3/4 | 3/3 · 3/4 | 3/3 · 3/4 | 3/3 · 4/4 | 3/3 · 2/4 | 3/3 · 2/4 | 3/3 · 1/4 | 1/3 · 3/4 | 3/3 · 2/4 | 3/3 · 1/4 |
-| mdn-reference | 2/2 · 6/6 | 2/2 · 6/6 | 2/2 · 5/6 | 2/2 · 5/6 | 2/2 · 5/6 | 2/2 · 6/6 | 2/2 · 6/6 | 2/2 · 5/6 | 2/2 · 5/6 | 2/2 · 6/6 | 2/2 · 6/6 | 2/2 · 3/6 |
-| quotes-static | 3/3 · 2/2 | 3/3 · 2/2 | 0/3 · 2/2 | 0/3 · 2/2 | 0/3 · 2/2 | 3/3 · 2/2 | 1/3 · 2/2 | 2/3 · 2/2 | 3/3 · 2/2 | 3/3 · 2/2 | 3/3 · 2/2 | 3/3 · 0/2 |
-| books-product | 2/2 · 1/1 | 2/2 · 1/1 | 2/2 · 1/1 | 2/2 · 1/1 | 2/2 · 0/1 | 2/2 · 1/1 | 2/2 · 1/1 | 2/2 · 0/1 | 2/2 · 1/1 | 2/2 · 1/1 | 2/2 · 1/1 | 2/2 · 1/1 |
-| python-docs-asyncio-task | 3/3 · 6/7 | 3/3 · 6/7 | 2/3 · 6/7 | 2/3 · 6/7 | 2/3 · 5/7 | 3/3 · 7/7 | 3/3 · 5/7 | 3/3 · 6/7 | 3/3 · 5/7 | 2/3 · 6/7 | 3/3 · 4/7 | 3/3 · 3/7 |
-| hn-front | 2/4 · 0/2 | 2/4 · 0/2 | 1/4 · 2/2 | 1/4 · 2/2 | 1/4 · 2/2 | 4/4 · 2/2 | 4/4 · 2/2 | 4/4 · 0/2 | 4/4 · 0/2 | 4/4 · 0/2 | 4/4 · 0/2 | 4/4 · 0/2 |
-| python-docs-stdtypes | 3/3 · 5/5 | 3/3 · 5/5 | 3/3 · 5/5 | 3/3 · 5/5 | 3/3 · 4/5 | 3/3 · 5/5 | 3/3 · 5/5 | 3/3 · 4/5 | 3/3 · 3/5 | 3/3 · 4/5 | 3/3 · 5/5 | 3/3 · 2/5 |
+| Page | trafilatura | trafilatura+h2m | trafilatura+markdownify | readability-lxml+markdownify | readability-lxml+h2m | readability-lxml+html2text | mozilla-readability+h2m | defuddle | resiliparse+h2m | h2m-aggressive | htomd | crawl4ai | h2m (whole page) | markdownify (whole page) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| example-domain | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 | 1/1 · 0/0 |
+| wikipedia-article | 4/4 · 5/5 | 4/4 · 5/5 | 4/4 · 5/5 | 3/4 · 4/5 | 3/4 · 4/5 | 3/4 · 4/5 | 3/4 · 5/5 | 4/4 · 5/5 | 4/4 · 4/5 | 4/4 · 4/5 | 4/4 · 5/5 | 4/4 · 5/5 | 4/4 · 1/5 | 4/4 · 1/5 |
+| govuk-guidance | 2/2 · 4/4 | 2/2 · 4/4 | 2/2 · 4/4 | 2/2 · 4/4 | 2/2 · 4/4 | 2/2 · 4/4 | 2/2 · 4/4 | 2/2 · 4/4 | 2/2 · 3/4 | 2/2 · 3/4 | 2/2 · 4/4 | 2/2 · 4/4 | 2/2 · 1/4 | 2/2 · 1/4 |
+| arxiv-abstract | 3/3 · 3/4 | 3/3 · 3/4 | 3/3 · 3/4 | 3/3 · 3/4 | 3/3 · 3/4 | 3/3 · 3/4 | 3/3 · 4/4 | 3/3 · 2/4 | 3/3 · 2/4 | 3/3 · 1/4 | 1/3 · 3/4 | 3/3 · 2/4 | 3/3 · 1/4 | 3/3 · 1/4 |
+| mdn-reference | 2/2 · 6/6 | 2/2 · 6/6 | 2/2 · 6/6 | 2/2 · 5/6 | 2/2 · 5/6 | 2/2 · 5/6 | 2/2 · 6/6 | 2/2 · 6/6 | 2/2 · 5/6 | 2/2 · 5/6 | 2/2 · 6/6 | 2/2 · 6/6 | 2/2 · 3/6 | 2/2 · 3/6 |
+| quotes-static | 3/3 · 2/2 | 3/3 · 2/2 | 3/3 · 2/2 | 0/3 · 2/2 | 0/3 · 2/2 | 0/3 · 2/2 | 3/3 · 2/2 | 1/3 · 2/2 | 2/3 · 2/2 | 3/3 · 2/2 | 3/3 · 2/2 | 3/3 · 2/2 | 3/3 · 0/2 | 3/3 · 0/2 |
+| books-product | 2/2 · 1/1 | 2/2 · 1/1 | 2/2 · 1/1 | 2/2 · 1/1 | 2/2 · 1/1 | 2/2 · 1/1 | 2/2 · 1/1 | 2/2 · 1/1 | 2/2 · 0/1 | 2/2 · 1/1 | 2/2 · 1/1 | 2/2 · 1/1 | 2/2 · 1/1 | 2/2 · 1/1 |
+| python-docs-asyncio-task | 3/3 · 6/7 | 3/3 · 6/7 | 3/3 · 6/7 | 2/3 · 6/7 | 2/3 · 6/7 | 2/3 · 5/7 | 3/3 · 7/7 | 3/3 · 5/7 | 3/3 · 6/7 | 3/3 · 5/7 | 2/3 · 6/7 | 3/3 · 4/7 | 3/3 · 4/7 | 3/3 · 3/7 |
+| hn-front | 2/4 · 0/2 | 2/4 · 0/2 | 2/4 · 0/2 | 1/4 · 2/2 | 1/4 · 2/2 | 1/4 · 2/2 | 4/4 · 2/2 | 4/4 · 2/2 | 4/4 · 0/2 | 4/4 · 0/2 | 4/4 · 0/2 | 4/4 · 0/2 | 4/4 · 0/2 | 4/4 · 0/2 |
+| python-docs-stdtypes | 3/3 · 5/5 | 3/3 · 5/5 | 3/3 · 5/5 | 3/3 · 5/5 | 3/3 · 5/5 | 3/3 · 5/5 | 3/3 · 5/5 | 3/3 · 5/5 | 3/3 · 4/5 | 3/3 · 3/5 | 3/3 · 4/5 | 3/3 · 5/5 | 3/3 · 2/5 | 3/3 · 2/5 |
 
 Versions:
 
@@ -117,6 +146,7 @@ Versions:
 |---|---|---|---|---|
 | trafilatura | trafilatura | trafilatura | trafilatura 2.4.0 | today's http tier settings (favor_recall, links, tables) |
 | trafilatura+h2m | trafilatura (html out) | html-to-markdown | trafilatura 2.4.0, html-to-markdown 4.0.3 |  |
+| trafilatura+markdownify | trafilatura (html out) | markdownify | trafilatura 2.4.0, markdownify 1.2.4 |  |
 | readability-lxml+markdownify | readability-lxml | markdownify | readability-lxml 0.9, markdownify 1.2.4 |  |
 | readability-lxml+h2m | readability-lxml | html-to-markdown | readability-lxml 0.9, html-to-markdown 4.0.3 |  |
 | readability-lxml+html2text | readability-lxml | html2text | readability-lxml 0.9, html2text 2025.4.15 | GPL: out of process only |
@@ -126,6 +156,7 @@ Versions:
 | h2m-aggressive | html-to-markdown preprocessing | html-to-markdown | html-to-markdown 4.0.3 |  |
 | htomd | htomd | htomd | htomd 0.1.1 |  |
 | crawl4ai | Crawl4AI pruning filter | Crawl4AI (html2text fork) | crawl4ai 0.9.6 | today's browser tier |
+| h2m (whole page) | none | html-to-markdown | html-to-markdown 4.0.3 | baseline: no main-content step |
 | markdownify (whole page) | none | markdownify | markdownify 1.2.4 | baseline: no main-content step |
 <!-- bench:table:end -->
 
@@ -140,7 +171,7 @@ Versions:
 | readability-lxml 0.9 | Apache-2.0 | yes, pure Python (declares `<3.15`) |
 | resiliparse 2.1.0 | Apache-2.0 | yes, cp314 wheel |
 | htomd 0.1.1 | MIT | yes, pure Python |
-| crawl4ai 0.9.6 | Apache-2.0, bundles a modified html2text (GPL-3.0 upstream) | yes, 115 packages in its environment |
+| crawl4ai 0.9.6 | Apache-2.0; carries a modified copy of html2text, which is GPL-3.0-or-later upstream | yes, pure Python; 97 dependencies |
 | @mozilla/readability 0.6.0 + jsdom 31.0.1 | Apache-2.0, MIT | not Python: node worker |
 | defuddle 0.19.13 + jsdom 31.0.1 | MIT | not Python: node worker |
 
@@ -155,8 +186,8 @@ Looked at and left out:
 - domdown 0.3.11 declares no licence.
 - markitdown converts HTML with markdownify after dropping scripts and styles,
   and has no main-content step, so the markdownify rows cover it.
-- Model-based extractors (ReaderLM, MinerU-HTML) run a language model on every page.
-  They are out of scope for a step that runs on every result.
+- Model-based extractors (ReaderLM, MinerU-HTML) need a GPU model per page.
+  They are out of scope for a converter that runs on every result.
 
 ## Limits
 
@@ -164,7 +195,7 @@ Looked at and left out:
 - The bench checks in `expect.toml` were picked by hand from the fixtures.
   The tests prove each string is where it claims to be. They do not prove the
   set is complete.
-- `h2m-aggressive` and `markdownify (whole page)` do no real main-content
+- `h2m-aggressive` and the two whole-page rows do no real main-content
   selection. They pass the corpus assertions because those assertions only ask
   for text to be present. The boilerplate column is what tells them apart.
 

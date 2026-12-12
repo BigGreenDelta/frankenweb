@@ -63,6 +63,10 @@ def test_plain_strips_inline_markup() -> None:
 def test_table_rows_and_lists() -> None:
     md = "| a | b |\n|---|---|\n| x or y | 1 |\n\ntext | not a row\n"
     assert len(table_rows(md)) == 3
+    # GFM without outer pipes (html2text writes this form).
+    bare = "intro\n\nUPC| a897\n---|---\nTax| 0.00\n\nafter | not a row\n"
+    assert table_rows(bare) == ["UPC| a897", "---|---", "Tax| 0.00"]
+    assert table_rows("| --- |\n") == ["| --- |"]
     md = "- first item\n  continues here\n- second\n\n1. numbered\n\npara\n"
     assert list_items(md) == ["first item continues here", "second", "numbered"]
 
@@ -146,6 +150,9 @@ def test_corpus_checks() -> None:
     checks = {c.name: c for c in corpus_checks(page(exp), md)}
     assert all(c.passed for c in checks.values()), checks
     assert checks["must_contain 'Page Title'"].detail == "title only"
+    assert checks["must_contain 'body words'"].detail == ""
+    strict = summarise("x", [score_page(page(exp), md)], {})
+    assert strict.corpus_strict == strict.corpus_passed - 1
     assert "paginates 4" not in checks  # not a converter's job: not counted
     failing = corpus_checks(page(exp), "challengeId")
     assert not any(c.passed for c in failing if c.name != "must_contain 'Page Title'")
@@ -172,6 +179,7 @@ def test_score_page_and_summary() -> None:
     assert scores[2].checks and not scores[2].group("tables")  # stress pages: corpus only
     s = summarise("x", scores, {"a": 0.002, "b": 0.004, "s": 0.1})
     assert (s.corpus_passed, s.corpus_total, s.pages_ok, s.pages) == (2, 2, 2, 2)
+    assert s.corpus_strict == 2
     assert s.groups["tables"] == (1, 2)
     assert s.groups["boilerplate"] == (1, 2)
     assert s.links_kept == pytest.approx(0.5)

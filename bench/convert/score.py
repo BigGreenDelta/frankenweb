@@ -154,8 +154,31 @@ def plain(text: str) -> str:
     return squash(text)
 
 
+# A GFM delimiter row: cells of dashes with optional colons, at least one pipe.
+DELIMITER = re.compile(
+    r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$|^\s*\|\s*:?-{3,}:?\s*\|\s*$"
+)
+
+
 def table_rows(md: str) -> list[str]:
-    return [line for line in md.splitlines() if TABLE_ROW.match(line)]
+    """Rows of GFM tables, with or without outer pipes, plus any line framed by pipes.
+
+    A table without outer pipes is a header line, a delimiter row and the
+    following lines that hold a pipe.
+    """
+    lines = md.splitlines()
+    rows: set[int] = {i for i, line in enumerate(lines) if TABLE_ROW.match(line)}
+    for i, line in enumerate(lines):
+        if not DELIMITER.match(line):
+            continue
+        if i and "|" in lines[i - 1]:
+            rows.add(i - 1)
+        rows.add(i)
+        j = i + 1
+        while j < len(lines) and "|" in lines[j] and lines[j].strip():
+            rows.add(j)
+            j += 1
+    return [lines[i] for i in sorted(rows)]
 
 
 def list_items(md: str) -> list[str]:
@@ -346,6 +369,7 @@ class Summary:
     pipeline: str
     corpus_passed: int
     corpus_total: int
+    corpus_strict: int  # passed without the title fallback: must_contain in the body only
     pages_ok: int
     pages: int
     groups: dict[str, tuple[int, int]]  # group -> (passed, total)
@@ -374,6 +398,7 @@ def summarise(pipeline: str, scores: list[PageScore], timings: dict[str, float])
     return Summary(
         pipeline=pipeline,
         corpus_passed=sum(c.passed for c in corpus),
+        corpus_strict=sum(c.passed and c.detail != "title only" for c in corpus),
         corpus_total=len(corpus),
         pages_ok=sum(s.corpus_ok for s in head),
         pages=len(head),

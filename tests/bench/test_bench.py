@@ -67,7 +67,7 @@ def test_render_and_write_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     summary = summarise("fake", scores, {"example-domain": 0.0012})
     rows = [(p, summary, "pytest 1")]
     table = bench.render_table(rows)
-    assert "| fake | 1/1 | 1/1 |" in table and "| 1.2 |" in table
+    assert "| fake | 1/1 | 1/1 | 1/1 |" in table and "| 1.2 |" in table
     assert "| example-domain | 1/1 · 0/0 |" in bench.render_pages(rows, {"fake": scores})
     assert "pytest 1" in bench.render_versions(rows)
 

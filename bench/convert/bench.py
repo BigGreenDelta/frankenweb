@@ -73,15 +73,16 @@ def frac(pair: tuple[int, int]) -> str:
 
 def render_table(rows: list[tuple[Pipeline, Summary, str]]) -> str:
     head = (
-        "| Pipeline | Corpus assertions | Pages green | Tables | Lists | Code | Links kept "
-        "| No boilerplate | B2 | ms/page | Amazon ok | Amazon ms/page | Licence |\n"
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"
+        "| Pipeline | Corpus assertions | Body only | Pages green | Tables | Lists | Code "
+        "| Links kept | No boilerplate | B2 | ms/page | Amazon ok | Amazon ms/page | Licence |\n"
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"
     )
     lines = []
     for p, s, _ in rows:
         b2 = s.groups["b2"]
         lines.append(
-            f"| {p.name} | {s.corpus_passed}/{s.corpus_total} | {s.pages_ok}/{s.pages} "
+            f"| {p.name} | {s.corpus_passed}/{s.corpus_total} "
+            f"| {s.corpus_strict}/{s.corpus_total} | {s.pages_ok}/{s.pages} "
             f"| {frac(s.groups['tables'])} | {frac(s.groups['lists'])} | {frac(s.groups['code'])} "
             f"| {s.links_kept:.0%} | {frac(s.groups['boilerplate'])} "
             f"| {'pass' if b2[0] == b2[1] and b2[1] else 'fail'} "

@@ -163,9 +163,18 @@ def crawl4ai_md(html: str, url: str) -> str:
     )
     gen = DefaultMarkdownGenerator(
         content_filter=PruningContentFilter(
-            threshold=0.45, threshold_type="dynamic", min_word_threshold=1
+            threshold=0.45,
+            threshold_type="dynamic",
+            min_word_threshold=1,
+            preserve_tags=["pre", "code"],
+            preserve_classes=["cm-content"],
         ),
-        options={"citations": False, "body_width": 0, "ignore_images": True},
+        options={
+            "citations": False,
+            "body_width": 0,
+            "ignore_images": True,
+            "skip_internal_links": True,
+        },
     )
     result = gen.generate_markdown(input_html=scraped.cleaned_html, base_url=url, citations=False)
     return result.fit_markdown or result.raw_markdown or ""
@@ -207,6 +216,16 @@ register(
         "Apache-2.0 + MIT",
     ),
     chain(trafilatura_html, h2m),
+)
+register(
+    Pipeline(
+        "trafilatura+markdownify",
+        "trafilatura (html out)",
+        "markdownify",
+        ("trafilatura", "markdownify"),
+        "Apache-2.0 + MIT",
+    ),
+    chain(trafilatura_html, mdify),
 )
 register(
     Pipeline(
@@ -291,10 +310,21 @@ register(
         "Crawl4AI pruning filter",
         "Crawl4AI (html2text fork)",
         ("crawl4ai",),
-        "Apache-2.0 (bundles a GPL-3.0 html2text fork)",
+        "Apache-2.0 (vendors html2text code, GPL-3.0 upstream)",
         "today's browser tier",
     ),
     crawl4ai_md,
+)
+register(
+    Pipeline(
+        "h2m (whole page)",
+        "none",
+        "html-to-markdown",
+        ("html-to-markdown",),
+        "MIT",
+        "baseline: no main-content step",
+    ),
+    h2m,
 )
 register(
     Pipeline(
