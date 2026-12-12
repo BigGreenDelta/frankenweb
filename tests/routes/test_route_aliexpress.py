@@ -277,6 +277,9 @@ def test_session_the_site_no_longer_accepts_is_labelled_expired():
     store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)}, login=False)
     res = run(Browser(page(pdp_capture(WELCOME))), pid=WELCOME, store=store)
     assert "has expired or was not accepted" in res.markdown
+    for block in res.blocks:
+        if isinstance(block, (ProductFacts, Variants)):
+            assert "expired" in block.prices and "regular prices only" in block.prices
     assert "4.89" not in res.markdown and res.no_cache and res.cache_variant == ""
 
 

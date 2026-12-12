@@ -115,6 +115,11 @@ def test_logged_in_page_is_cached_under_the_session_variant():
     res = run(Page(html), sessions=store, session="amazon")
     assert "- **Prices and delivery:** your own, logged in with your Amazon session" in res.markdown
     assert not res.no_cache and res.cache_variant == "session"
+    assert all(
+        "your own, logged in" in block.prices
+        for block in res.blocks
+        if isinstance(block, (ProductFacts, Variants))
+    )
 
 
 @pytest.mark.parametrize(
@@ -241,6 +246,9 @@ def test_frame_from_http_skips_http_and_stealth_page_is_enriched():
     assert res.markdown.startswith("## Product facts (from page markup)")
     assert "logged out (this step sends no session)" in res.markdown
     assert [type(b) for b in res.blocks] == [ProductFacts, Variants]
+    assert all(
+        "logged out" in b.prices for b in res.blocks if isinstance(b, (ProductFacts, Variants))
+    )
     assert http.calls[0] == URL_1D and http.unknown == []
     assert stealth.opts[0].cookies is None
 

@@ -37,7 +37,7 @@ from urllib.parse import quote, urlparse
 
 from .. import judge
 from ..engines.base import Cookies
-from ..envelope.types import Block, Price, VariantRow, Variants
+from ..envelope.types import Block, Price, ProductFacts, VariantRow, Variants
 from . import product_facts
 from .base import Need, RouteContext, RouteResult, SessionError
 
@@ -542,6 +542,9 @@ async def sheet(
         if problems:
             warnings.append("variant prices: " + "; ".join(dict.fromkeys(problems)))
     line = session_line(login, bool(tw and tw.prime), info)
+    for block in blocks:
+        if isinstance(block, (ProductFacts, Variants)):
+            block.prices = line.removeprefix("- **Prices and delivery:** ")
     head = product_facts.markdown(found, [line]) if found else product_facts.HEAD + line + "\n"
     md = head + ("\n" + table if table else "") + "\n" + page_markdown
     return Sheet(md, blocks, warnings, login)

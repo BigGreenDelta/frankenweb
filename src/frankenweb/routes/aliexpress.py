@@ -925,12 +925,16 @@ class AliExpressRoute:
         region = load.region
         if region and region.get("currency") not in (None, "GBP"):
             warnings.append(f"region not applied: the page asked in {region.get('currency')}")
+        blocks = item_blocks(item, logged_in, listed, texts)
+        for block in blocks:
+            if isinstance(block, (ProductFacts, Variants)):
+                block.prices = session_line(state, why).removeprefix("- **Prices:** ")
         return RouteResult(
             "ok",
             ctx.browser_id,
             title=item["title"],
             markdown=item_markdown(item, ctx.url, description, note, state, why),
-            blocks=item_blocks(item, logged_in, listed, texts),
+            blocks=blocks,
             warnings=warnings,
             final_url=ctx.url,
             no_cache=no_cache,
