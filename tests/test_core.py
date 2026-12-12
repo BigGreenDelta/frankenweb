@@ -8,6 +8,7 @@ from starlette.testclient import TestClient
 from frankenweb import chains, core, stats
 from frankenweb.engines.base import EngineContext, EngineReply, Fetcher, FetchOpts, Health
 from frankenweb.engines.trafilatura import MainContent
+from frankenweb.paths import Paths
 from frankenweb.secrets import TokenHolder
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -94,6 +95,40 @@ def test_fetch_markdown_and_json_and_stats(paths):
     assert rows[1]["format"] == "markdown+json" and rows[1]["winner"] == "http"
     assert env["schema_version"] == 1
     assert all("secret" not in json.dumps(r) for r in rows)
+
+
+@pytest.mark.parametrize(
+    ("mount", "label"),
+    [
+        ('<app-root id="https://hidden.test/marker"></app-root>', "<app-root>"),
+        ('<div id="app-https://hidden.test/marker"></div>', "app container"),
+        ("<long-marker></long-marker>", "custom element"),
+        ('<div id="app-marker' + "a" * 200_000 + '"></div>', "app container"),
+    ],
+    ids=["url-on-tag", "url-in-id", "custom-name", "long-id"],
+)
+def test_mount_diagnostics_are_fixed_and_bounded(paths: Paths, mount: str, label: str) -> None:
+    url = "https://x.test/"
+    html = (
+        "<html><head><title>T</title></head><body><p>Welcome to our office. "
+        "Our new opening hours are Monday to Friday from 9 am to 6 pm.</p>"
+        f"{mount}<script src=/bundle.js></script></body></html>"
+    )
+    c, rec = _core(paths, FakeFetcher("h", EngineReply("ok", 200, url, "text/html", html=html)))
+    response = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch", json={"url": url, "max_chars": 20, "format": ["markdown", "json"]}
+    )
+    rec.close()
+    md, js = response.json()["blocks"]
+    assert len(md) < 1000 and len(js) < 2000
+    env = json.loads(js)
+    assert env["status"] == "partial" and env["truncated"]
+    for field in ("warnings", "tiers_tried"):
+        assert f"empty mount {label}," in env[field][0]
+    (row,) = stats.recent(paths.stats_db, 10)
+    assert row["status"] == "partial" and row["domain"] == "x.test"
+    for output in (md, js, json.dumps(row)):
+        assert "marker" not in output and "hidden.test" not in output
 
 
 def test_falls_through_to_next_engine(paths):

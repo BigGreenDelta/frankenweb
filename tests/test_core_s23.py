@@ -1086,3 +1086,21 @@ def test_admin_probe_classifies_failure_without_echoing_stderr(
     answer = TestClient(core.make_app(c, admin=True)).get("/v0/secrets")
     rec.close()
     assert answer.json()["error"] == expected and CANARY not in answer.text
+
+
+def test_complete_short_page_records_one_charge_and_one_attempt(paths) -> None:
+    reply = EngineReply(
+        "ok", 200, ITEM, "text/plain", html="The office opens at nine on weekdays.", credits=1.5
+    )
+    http = fakes.FakeFetcher("http", reply=reply)
+    c, rec = make_core(paths, http)
+    c.slots["http"].cost = "metered"
+    c.guard = BudgetGuard(Budget(10, 5), Ledger(paths.data / "spend.sqlite"))
+    client = TestClient(core.make_app(c, admin=False))
+    first = post(client, url=ITEM)
+    assert first["status"] == "ok" and "short page" in first["warnings"][0]
+    assert len(first["tiers_tried"]) == 1 and first["cost"]["credits"] == 1.5
+    assert post(client, url=ITEM)["from_cache"]
+    charged, hit = rows(paths, rec)
+    assert len(charged["engines_tried"]) == 1 and charged["credits"] == 1.5
+    assert hit["credits"] == 0 and hit["engines_tried"] == []

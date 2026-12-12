@@ -793,6 +793,7 @@ class _Got:
     reply: EngineReply
     title: str
     markdown: str
+    verdict: judge.Verdict
 
 
 @dataclass
@@ -990,8 +991,13 @@ class Runner:
         attempts = [] if attempts is None else attempts
         warnings: list[str] = []
         best: _Got | None = None
-        partial: tuple[str, _Got] | None = None  # http text that looked incomplete
-        shell: tuple[str, _Got] | None = None  # a browser rendered, content never came
+        partial: _Got | None = None  # http text that looked incomplete
+        shell: _Got | None = None  # a browser rendered, content never came
+        redirect: _Got | None = None  # only useful if no destination answered
+        # A hash route is a script app by definition, like an http shell, whether or not
+        # the chain has an http step to skip.
+        spa_route = judge.hash_route(url)
+        after_block = False  # the short page came after a step was blocked or failed
         doc_bytes: EngineReply | None = None  # a document's bytes, for a DocParser
         blocked_seen = False
         challenged = False
@@ -1017,7 +1023,7 @@ class Runner:
             ran.add(name)
             step = self.chains.steps[name]
             shape = "document" if name == "paid" and doc_kind else SHAPES[name]
-            if name == "http" and judge.hash_route(url):
+            if name == "http" and spa_route:
                 attempts.append(Attempt(name, "", "skipped", reason="a hash route needs a browser"))
                 continue
             if name == "stealth" and best and not blocked_seen and not partial and not shell:
@@ -1032,7 +1038,7 @@ class Runner:
             if name == "vpn" and not proxy:
                 attempts.append(Attempt(name, "", "skipped", reason="no proxy set"))
                 continue
-            if name == "paid" and best is not None and (partial is None or best is not partial[1]):
+            if name == "paid" and best is not None and best is not partial:
                 attempts.append(
                     Attempt(name, "", "skipped", reason="a free step returned the page")
                 )
@@ -1066,6 +1072,11 @@ class Runner:
                         continue
                 guarded: GuardRequest | None = None
                 if name == "paid" or slot.cost in PAID_COSTS:
+                    # A theme script or hydration state can dwarf a complete short page.
+                    # Keep trying free renderers, including after a failed browser.
+                    if partial and partial.verdict.inline_only:
+                        attempts.append(Attempt(name, eid, "skipped", reason="inline script alone"))
+                        continue
                     guarded = GuardRequest(url, name, eid, slot.cost, opts=opts)
                     decision = await self.guard.allow(guarded)
                     if not decision.allowed:
@@ -1115,7 +1126,7 @@ class Runner:
                     raise
                 t = replace(self.thresholds, min_chars=min_chars)
                 verdict = judge.judge(reply, md, html, shape, t)
-                got = _Got(name, eid, reply, title, md)
+                got = _Got(name, eid, reply, title, md, verdict)
                 attempt.outcome, attempt.reason = verdict.outcome, verdict.reason
                 if verdict.kind == "ok":
                     return finish("ok", got)
@@ -1148,40 +1159,50 @@ class Runner:
                     queue = paid_last([s for s in docs_chain if s not in ran])
                     break
                 if verdict.kind == "shell":
-                    if shape == "http":
-                        if partial is None or len(md) > len(partial[1].markdown):
-                            partial = (verdict.reason, got)
+                    if verdict.redirect:
+                        redirect = got
+                    elif shape == "http":
+                        if partial is None or len(md) > len(partial.markdown):
+                            partial = got
                         if best is None or len(md) > len(best.markdown):
                             best = got
-                    elif shell is None or len(md) > len(shell[1].markdown):
-                        shell = (verdict.reason, got)
+                    elif shell is None or len(md) > len(shell.markdown):
+                        shell = got
                     break
                 if verdict.kind in ("challenge", "failed"):
                     blocked_seen = True
                     challenged = challenged or verdict.kind == "challenge"
                     continue
                 # thin: a short page is a fallback, worth more than a loading skeleton.
+                # A render at least as long as the http shell replaces it too: the
+                # browser has loaded the page, so the paid step is not asked.
                 if md.strip() and (
                     best is None
                     or len(md) > len(best.markdown)
                     or (
-                        partial is not None
-                        and best is partial[1]
-                        and judge.loading_shell(best.markdown)
+                        best is partial
+                        and (
+                            judge.loading_shell(best.markdown)
+                            or (shape == "rendered" and len(md) >= len(best.markdown))
+                        )
                     )
                 ):
                     best = got
+                    after_block = blocked_seen
 
-        if best is not None and partial is not None and best is partial[1] and shell is not None:
-            if len(shell[1].markdown) > len(best.markdown):
+        if best is None and shell is None and redirect is not None:
+            partial = best = redirect
+        if best is not None and best is partial and shell is not None:
+            if len(shell.markdown) > len(best.markdown):
                 best, partial = None, None
         if best is None and shell is not None:
             warnings.append(
-                f"Incomplete page: {shell[0]}; the page did not finish loading in any browser step"
+                f"Incomplete page: {shell.verdict.reason}; "
+                "the page did not finish loading in any browser step"
             )
-            return finish("partial", shell[1])
+            return finish("partial", shell)
         if best is not None:
-            if partial is not None and best is partial[1]:
+            if best is partial:
                 note = f"; paid step not allowed: {declined}" if declined else ""
                 # Name only the rendering steps this chain has engines for (D2).
                 renderers = [
@@ -1194,11 +1215,21 @@ class Runner:
                     if renderers
                     else "this chain has no step that renders pages"
                 )
-                warnings.append(f"Incomplete page: {partial[0]}; {why}{note}")
+                warnings.append(f"Incomplete page: {best.verdict.reason}; {why}{note}")
                 return finish("partial", best)
-            # A short page beats no page, but it is not known to be the whole page.
+            # A short page is the page (example.com): ok, with a warning that no step
+            # returned more. After a shell verdict, or on a hash route, it may be a
+            # render that came too early; after a block it may be a block page the
+            # challenge markers miss. Those stay partial.
             warnings.append("short page: no step returned more than this")
-            return finish("partial", best)
+            whole = (
+                partial is None
+                and shell is None
+                and not spa_route
+                and not judge.hash_route(best.reply.final_url)
+                and not after_block
+            )
+            return finish("ok" if whole else "partial", best)
         if declined:
             warnings.append(f"paid step not allowed: {declined}")
         if doc_kind:
