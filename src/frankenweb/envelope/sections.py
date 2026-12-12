@@ -93,29 +93,35 @@ def cut(text: str, start: int, max_chars: int | None) -> int:
 
     The page is text[start:end], so the pages joined give text back exactly, and
     every page has at least one character. Preferred cut, in order: after a blank
-    line outside code, after a line break, in the second half of the page; then the
-    same anywhere in the page; then max_chars characters flat.
+    line outside code, after a line break outside code, in the second half of the
+    page; then the same anywhere in the page; then after any line break (inside a
+    code block longer than the page); then max_chars characters flat.
     """
     if max_chars is None or start + max_chars >= len(text):
         return len(text)
     limit = start + max_chars
     blocks: list[int] = []
     lines: list[int] = []
+    in_code: list[int] = []
     for pos, line, code in _lines(text):
         end = pos + len(line)
         if end > limit:
             break
         if end <= start:
             continue
-        if not code and not line.strip():
+        if code:
+            in_code.append(end)
+        elif not line.strip():
             blocks.append(end)
-        lines.append(end)
+        else:
+            lines.append(end)
     half = start + max_chars // 2
     for candidates in (
         [b for b in blocks if b >= half],
         [ln for ln in lines if ln >= half],
         blocks,
         lines,
+        in_code,
     ):
         if candidates:
             return candidates[-1]

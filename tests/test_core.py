@@ -654,3 +654,71 @@ def test_core_fetch_passes_the_request_opts_to_the_chain(paths):
     rec.close()
     assert res.step == "paid" and env["status"] == "ok"
     assert seen[0].opts is opts and blocked.opts[0].wait == PageWait(ms=100)
+
+
+# ---------------------------------------------------------------- S2.4 render hook
+
+
+def test_render_options_reach_the_answer(paths):
+    """fields, sections and max_chars go through envelope.render; the row counts the
+    text as returned."""
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=PAGE))
+    c, rec = _core(paths, ok)
+    client = TestClient(core.make_app(c, admin=False))
+    r = client.post(
+        "/v0/fetch",
+        json={"url": "https://x.test/p", "format": "json", "fields": ["meta"]},
+    )
+    env = json.loads(r.json()["blocks"][0])
+    assert "markdown" not in env and "blocks" not in env and env["chars_total"] > 400
+    r = client.post(
+        "/v0/fetch",
+        json={"url": "https://x.test/p", "format": "json", "sections": ["Part 3"]},
+    )
+    env = json.loads(r.json()["blocks"][0])
+    assert env["markdown"].startswith("## Part 3\n") and "Part 4" not in env["markdown"]
+    r = client.post(
+        "/v0/fetch",
+        json={"url": "https://x.test/p", "format": ["json", "markdown"], "max_chars": 100},
+    )
+    assert r.json()["formats"] == ["markdown", "json"]
+    md, js = r.json()["blocks"]
+    env = json.loads(js)
+    assert env["truncated"] and env["chars"] <= 100 and env["next_cursor"] is None  # no cache
+    rec.close()
+    rows = stats.recent(paths.stats_db, 10)
+    assert rows[0]["chars"] == len(md) + len(js) and rows[0]["tokens_est"] == env["tokens_est"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"fields": ["nope"]}, {"sections": []}, {"max_chars": 0}, {"cursor": "fw1.x.y"}],
+)
+def test_bad_render_options_are_input_errors_with_a_row(paths, extra):
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=PAGE))
+    c, rec = _core(paths, ok)
+    r = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch", json={"url": "https://x.test/p", "format": "json", **extra}
+    )
+    rec.close()
+    assert r.status_code == 422 and ok.calls == 0
+    (row,) = stats.recent(paths.stats_db, 10)
+    assert row["status"] == "bad_request"
+
+
+def test_a_cursor_expired_without_the_cache_and_nothing_is_fetched(paths):
+    from frankenweb.envelope import cursor
+    from frankenweb.envelope.types import Cursor
+
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=PAGE))
+    c, rec = _core(paths, ok)
+    cur = cursor.encode(Cursor("k:1", "2026-12-12T09:00:00Z", 10))
+    r = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch", json={"url": "https://x.test/p", "format": "markdown", "cursor": cur}
+    )
+    rec.close()
+    assert r.status_code == 410 and r.json()["error"].startswith("cursor expired: ")
+    assert "fresh=true" in r.json()["error"] and ok.calls == 0
+    (row,) = stats.recent(paths.stats_db, 10)
+    assert row["status"] == "cursor_expired" and row["format"] == "markdown"
+    assert row["domain"] == "x.test"
