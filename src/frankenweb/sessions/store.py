@@ -8,7 +8,7 @@ the site's own cookies in memory for a few minutes, and forgets them as soon as
 the token is cleared.
 
 Nothing here writes to disk. A Session never shows a cookie in its repr, and every
-error message names the reason only (op's own message is already redacted).
+error message names the reason only (never op's diagnostic).
 
 Without a token the store raises SessionError(locked=True): the core then adds the
 "session locked" warning and fetches logged out (plan 3.2).
@@ -276,8 +276,8 @@ class OpSessionStore:
             raise SessionError(
                 "session locked: no service account token loaded", locked=True
             ) from None
-        except OpError as exc:
-            raise SessionError(f"session {entry.name}: {exc}") from None
+        except OpError:
+            raise SessionError(f"session {entry.name}: read failed") from None
         except Exception as exc:  # noqa: BLE001 - name the type only
             raise SessionError(f"session {entry.name}: {type(exc).__name__}") from None
         try:

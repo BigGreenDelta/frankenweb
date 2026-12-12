@@ -135,3 +135,11 @@ def test_the_http_engine_logs_no_url(out, caplog):
     scrapling = logging.getLogger("scrapling")
     assert all(isinstance(h, logging.NullHandler) for h in scrapling.handlers)
     assert "SECRETQUERY123" not in out.getvalue() + caplog.text
+
+
+@pytest.mark.parametrize("quote", ["", "'", '"'])
+def test_url_apostrophe_does_not_expose_the_query(out, quote: str) -> None:
+    url = "https://a.example/O'Brien?parameter=test_marker"
+    logging.getLogger("uvicorn.error").warning("failed %s%s%s", quote, url, quote)
+    assert "a.example" in out.getvalue()
+    assert "test_marker" not in out.getvalue()

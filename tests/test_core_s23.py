@@ -790,3 +790,65 @@ def test_login_expiry_denies_a_private_cache_hit(paths, monkeypatch: pytest.Monk
     finally:
         rec.close()
         reader.set(None)
+
+
+@pytest.mark.parametrize("clear", [True, False])
+def test_reflections_scrubbed_before_render_and_compression(paths, clear: bool) -> None:
+    import sqlite3
+    import zlib
+
+    reader = Reader()
+    logs.REDACTOR.clear()
+    records = io.StringIO()
+    handler = logging.StreamHandler(records)
+    handler.addFilter(logs.REDACTOR)
+    logger = logging.getLogger("test.reflection")
+    logger.addHandler(handler)
+
+    class Echo(fakes.FakeFetcher):
+        async def fetch(self, url, opts):
+            value = opts.cookies[0]["value"]
+            logger.warning("before %s", value)
+            if clear:
+                reader.set(None)
+            logger.warning("after %s", value)
+            return ok(url + "?echo=" + value, PAGE.replace("Item", value).replace("Part 0", value))
+
+    c, rec = make_core(paths, Echo("echo"), reader=reader, site_session="aliexpress")
+    try:
+        client = TestClient(core.make_app(c, admin=False))
+        answer = client.post("/v0/fetch", json={"url": ITEM, "format": ["markdown", "json"]})
+        assert answer.status_code == 200 and CANARY not in answer.text
+        env = json.loads(answer.json()["blocks"][1])
+        for field in ("title", "markdown", "final_url"):
+            assert "<secret>" in env[field]
+        assert records.getvalue().splitlines() == ["before <secret>", "after <secret>"]
+        if clear:
+            assert logs.REDACTOR.scrub(CANARY) == CANARY
+        else:
+            with sqlite3.connect(c.cache.path) as db:
+                [(body,)] = db.execute("SELECT body FROM entries")
+            stored = zlib.decompress(body)
+            assert CANARY.encode() not in stored and b"<secret>" in stored
+            assert CANARY not in json.dumps(post(client, url=ITEM))
+    finally:
+        rec.close()
+        logger.removeHandler(handler)
+        reader.set(None)
+
+
+def test_op_details_are_private_on_read_failure(paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    from frankenweb.secrets import OpError
+
+    def fail(ref: str) -> bytes:
+        raise OpError(CANARY)
+
+    reader = Reader()
+    monkeypatch.setattr(reader, "read", fail)
+    c, rec = make_core(
+        paths, fakes.FakeFetcher("http", reply=ok()), reader=reader, site_session="aliexpress"
+    )
+    client = TestClient(core.make_app(c, admin=True))
+    assert post(client, url=ITEM)["warnings"] == ["session aliexpress: read failed"]
+    assert CANARY not in client.get("/v0/sessions").text
+    rec.close()

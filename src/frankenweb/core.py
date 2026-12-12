@@ -284,7 +284,19 @@ class Core:
             hit = self.cache.get(lookup)
             if hit is not None and eligible():
                 return self._from_cache(hit, notes, started, variant)
-        res = await self.runner().run(url, timeout_s, attempts, opts, cookies)
+        requested_url = url
+        values = [c["value"] for c in cookies or []]
+        with logs.REDACTOR.protect(values) as clean:
+            res = await self.runner().run(url, timeout_s, attempts, opts, cookies)
+            # Sanitize engine-controlled fields before both serialization paths.
+            url = clean(url)
+            res.final_url = clean(res.final_url)
+            res.title = clean(res.title)
+            res.content_type = clean(res.content_type)
+            res.markdown = clean(res.markdown)
+            res.warnings = [clean(w) for w in res.warnings]
+            for attempt in res.attempts:
+                attempt.reason = clean(attempt.reason)
         env = Envelope(
             url=url,
             final_url=res.final_url or url,
@@ -309,7 +321,7 @@ class Core:
             self.cache.discard(lookup)
         elif self.cache is not None and eligible():
             # The whole envelope, before any cut or rendering, without this request's notes.
-            key = cache_mod.make_key(url, applied, opts.ocr, opts.wait, res.cache_variant)
+            key = cache_mod.make_key(requested_url, applied, opts.ocr, opts.wait, res.cache_variant)
             stored = self.cache.put(key, out)
             if stored is not None:
                 out["cached_at"], out["expires_at"] = stored.cached_at, stored.expires_at
@@ -478,8 +490,8 @@ def make_app(core: Core, admin: bool):
                 return JSONResponse({"sessions": "unlocked", "op_whoami": who})
             except SessionLocked as exc:
                 return JSONResponse({"sessions": "locked", "error": str(exc)})
-            except OpError as exc:
-                return JSONResponse({"sessions": "unlocked", "error": str(exc)})
+            except OpError:
+                return JSONResponse({"sessions": "unlocked", "error": "account check failed"})
 
         async def sessions(_req: Request) -> JSONResponse:
             out = []
@@ -501,8 +513,8 @@ def make_app(core: Core, admin: bool):
                 try:
                     raw = await asyncio.to_thread(core.tokens.read, ref)
                     item.update(readable=True, **cookie_summary(raw))
-                except (SessionLocked, OpError) as exc:
-                    item.update(readable=False, error=str(exc))
+                except SessionLocked, OpError:
+                    item.update(readable=False, error="session read failed")
                 out.append(item)
             return JSONResponse({"sessions": out})
 

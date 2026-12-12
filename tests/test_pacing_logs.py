@@ -175,7 +175,7 @@ def test_redactor_scrubs_held_values_from_any_logger():
         log.removeHandler(h)
     lines = buf.getvalue().splitlines()
     assert "canary-cookie-1" not in lines[0] and "<secret>" in lines[0]
-    assert "short" in lines[0]  # too short to be held
+    assert "short" not in lines[0]
     assert json.loads(lines[1])["status"] == "<secret>"
     assert "canary-cookie-1" in lines[2]  # dropped values are no longer scrubbed
 

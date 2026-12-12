@@ -143,7 +143,7 @@ def test_parallel_gets_read_once():
 @pytest.mark.parametrize(
     ("answer", "says"),
     [
-        (OpError("op read failed: item not found"), "item not found"),
+        (OpError("op read failed: " + CANARY), "read failed"),
         (b"not json " + CANARY.encode(), "not a storage_state JSON"),
         (
             json.dumps(

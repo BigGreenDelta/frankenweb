@@ -23,8 +23,10 @@ import logging
 import re
 import sys
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Generator, Iterable
+from contextlib import contextmanager
 from typing import Any, TextIO
+from urllib.parse import quote
 
 FETCH_FIELDS = (
     "tool",
@@ -40,11 +42,10 @@ FETCH_FIELDS = (
     "session",
     "warnings",
 )
-MIN_SECRET = 6  # shorter values would redact ordinary words
 # Engine libraries that log every URL they fetch at INFO, through a handler of their
 # own: only WARNING and up, and only through ours.
 QUIET_LIBRARIES = ("scrapling",)
-_URL = re.compile(r"\b([a-z][a-z0-9+.-]*)://([^\s/?#<>\"'\\]*)[^\s<>\"'\\]*", re.IGNORECASE)
+_URL = re.compile(r"\b([a-z][a-z0-9+.-]*)://([^\s/?#<>\"\\]*)[^\s<>\"\\]*", re.IGNORECASE)
 
 
 def _host_only(m: re.Match[str]) -> str:
@@ -82,12 +83,30 @@ class Redactor(logging.Filter):
 
     def hold(self, owner: str, values: Iterable[str]) -> None:
         """The secret values one owner (a session name) has in memory now."""
-        kept = frozenset(v for v in values if isinstance(v, str) and len(v) >= MIN_SECRET)
+        kept = frozenset(v for v in values if isinstance(v, str) and v)
         with self._lock:
             if kept:
                 self._values[owner] = kept
             else:
                 self._values.pop(owner, None)
+
+    @contextmanager
+    def protect(self, values: Iterable[str]) -> Generator[Callable[[str], str]]:
+        """Pin this call's secrets through token changes, including encoded URLs."""
+        variants = {form for v in values if v for form in (v, quote(v, safe=""))}
+        ordered = sorted(variants, key=len, reverse=True)
+
+        def clean(text: str) -> str:
+            for value in ordered:
+                text = text.replace(value, "<secret>")
+            return text
+
+        owner = f"request:{id(clean)}"
+        self.hold(owner, variants)
+        try:
+            yield clean
+        finally:
+            self.drop(owner)
 
     def drop(self, owner: str) -> None:
         with self._lock:
