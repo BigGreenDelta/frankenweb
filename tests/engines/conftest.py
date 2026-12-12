@@ -9,7 +9,7 @@ import socket
 import threading
 import zipfile
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -114,6 +114,8 @@ def make_pdf(lines: tuple[str, ...] = PDF_LINES) -> bytes:
 class Served:
     base: str
     port: int
+    # Every request as "METHOD /path", in arrival order.
+    hits: list[str] = field(default_factory=list)
 
 
 type Routes = dict[tuple[str, str], tuple[int, str, bytes]]
@@ -123,8 +125,14 @@ type Serve = Callable[[Routes], Served]
 def serve(routes: Routes) -> tuple[ThreadingHTTPServer, Served]:
     """Serve (method, path) -> (status, content type, body) on a loopback port."""
 
+    hits: list[str] = []
+
     class Handler(BaseHTTPRequestHandler):
         def _answer(self) -> None:
+            hits.append(f"{self.command} {self.path}")
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
             status, ctype, body = routes.get((self.command, self.path), (404, "text/plain", b""))
             self.send_response(status)
             self.send_header("Content-Type", ctype)
@@ -136,6 +144,7 @@ def serve(routes: Routes) -> tuple[ThreadingHTTPServer, Served]:
         do_GET = _answer  # noqa: N815
         do_OPTIONS = _answer  # noqa: N815
         do_HEAD = _answer  # noqa: N815
+        do_POST = _answer  # noqa: N815
 
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             pass
@@ -143,7 +152,7 @@ def serve(routes: Routes) -> tuple[ThreadingHTTPServer, Served]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_address[1]
-    return server, Served(f"http://127.0.0.1:{port}", port)
+    return server, Served(f"http://127.0.0.1:{port}", port, hits)
 
 
 @pytest.fixture
@@ -171,6 +180,29 @@ def documents(serve_routes: Serve) -> Served:
             ("GET", "/doc/fixture.pdf"): (200, "application/pdf", make_pdf()),
         }
     )
+
+
+# A page Firecrawl Local treats as blocked (status 403 plus a bot-check heading).
+# With the cloud hand-off on it re-sends such a page to Firecrawl cloud.
+BLOCKED_PAGE = (
+    b"<!doctype html><html><head><title>Just a moment</title></head><body>"
+    b"<h2>Performing security verification</h2>"
+    b"<p>This website uses a security service to protect against bots.</p>"
+    b"</body></html>"
+)
+CLOUD_ANSWER = b'{"success":true,"data":{"markdown":"FROM-CLOUD","metadata":{"statusCode":200}}}'
+
+
+@pytest.fixture
+def blocked(serve_routes: Serve) -> Served:
+    """A loopback site whose /blocked page answers 403 with a bot check."""
+    return serve_routes({("GET", "/blocked"): (403, "text/html", BLOCKED_PAGE)})
+
+
+@pytest.fixture
+def cloud_stub(serve_routes: Serve) -> Served:
+    """A stand-in for Firecrawl cloud. Any hit on it means the hand-off happened."""
+    return serve_routes({("POST", "/v2/scrape"): (200, "application/json", CLOUD_ANSWER)})
 
 
 @pytest.fixture

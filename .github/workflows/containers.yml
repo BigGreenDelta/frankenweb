@@ -29,6 +29,10 @@ jobs:
     name: firecrawl-local image
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    defaults:
+      run:
+        # bash -eo pipefail: a failing command before `| tee` fails the step.
+        shell: bash
     env:
       FW_ENGINE: podman
       FW_IMAGE: localhost/frankenweb-firecrawl-local:0.1.1
@@ -51,8 +55,20 @@ jobs:
             grep -E '^(image|build seconds|image bytes|binary bytes|binary sha256):' "$RUNNER_TEMP/build.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: real-binary tests (the binary from this image, through the entrypoint)
+        run: |
+          bin="$RUNNER_TEMP/firecrawl-local/firecrawl-local"
+          test -x "$bin" && test -x "$RUNNER_TEMP/firecrawl-local/firecrawl-local-entrypoint"
+          FIRECRAWL_LOCAL_TEST_BIN="$bin" uv run pytest tests/engines -v -rs -p no:cacheprovider \
+            | tee "$RUNNER_TEMP/binary-tests.txt"
+          # Every binary test must have run: a skip here means the binary was not found.
+          if grep -q "SKIPPED" "$RUNNER_TEMP/binary-tests.txt"; then exit 1; fi
+          echo "real-binary tests: $(tail -1 "$RUNNER_TEMP/binary-tests.txt")" >> "$GITHUB_STEP_SUMMARY"
       - name: container tests
-        run: uv run pytest -m container tests/engines -v -p no:cacheprovider
+        run: |
+          uv run pytest -m container tests/engines -v -p no:cacheprovider \
+            | tee "$RUNNER_TEMP/container-tests.txt"
+          echo "container tests: $(tail -1 "$RUNNER_TEMP/container-tests.txt")" >> "$GITHUB_STEP_SUMMARY"
       - name: one HTTPS scrape from the runtime image
         # The tests serve documents over http; this proves the CA roots work.
         run: |
