@@ -102,7 +102,9 @@ Amazon pages the plain pair took 60 to 159 ms and the core 70 to 167 ms. The
 core does two extra steps. The link-loss check is one regular-expression pass
 over the page's anchors, capped at 5000 anchors. The block extraction is one
 HTML parser pass over the selected HTML that collects links, tables and images,
-each list capped. Together they cost about one millisecond per page here.
+each list capped. On the median page they add about one millisecond (13%).
+On the large pages they add more: 6 ms on wikipedia-article, 37 ms on
+python-docs-stdtypes and 8 to 10 ms on the Amazon pages.
 
 ## Method
 
