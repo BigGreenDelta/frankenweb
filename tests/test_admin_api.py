@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from frankenweb import core, readdeadline, stats, store
+from frankenweb import chains, core, readdeadline, stats, store
 from frankenweb import launcher as launcher_mod
 from frankenweb.admin import api as api_mod
 from frankenweb.admin import statsview
@@ -496,18 +496,25 @@ def test_the_routers_own_fetcher_cannot_reach_the_admin_api(paths, monkeypatch):
     a.start()
     try:
         assert tcp_listeners() == before  # nothing new for a URL to point at
+        http = HttpEngine(EngineContext("http", "x"))
         c = core.Core(
             paths=paths,
             generation="g",
             tokens=TokenHolder(),
             recorder=None,
-            fetchers=[HttpEngine(EngineContext("http", "x"))],
+            fetchers=[http],
             main_content=MainContent(EngineContext("trafilatura", "x")),
+            # Free, as engines.toml has it: a fetcher with no known cost counts as
+            # paid and DenyAll would stop it before it fetched anything.
+            slots={"http": chains.Slot(http, "free")},
         )
         for url in ("http://127.0.0.1:9556/v0/status", "http://localhost:9556/v0/status"):
-            env = asyncio.run(c.fetch(url, 5))
+            env, res = asyncio.run(c.fetch(url, 5))
             assert env["status"] != "ok", env
             assert "g1" not in json.dumps(env)
+            # The fetcher really ran (and failed): not skipped by the guard.
+            assert [(a.step, a.engine) for a in res.attempts][:1] == [("http", "http")]
+            assert res.attempts[0].outcome != "skipped"
         # The socket itself, from this uid (the core's and the engines'): refused.
         assert raw_exchange(sock_of(paths), b"GET /v0/status HTTP/1.0\r\n\r\n") == b""
         assert a.server.refused == 1

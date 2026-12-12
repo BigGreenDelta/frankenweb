@@ -3,11 +3,7 @@
 S2 runs a bake-off for the converter; this is the starting default.
 """
 
-import re
-
 from .base import EngineContext, Health
-
-_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 
 
 class MainContent:
@@ -24,21 +20,43 @@ class MainContent:
         return None
 
     async def health(self) -> Health:
-        title, md = self.to_markdown(
+        md = self.markdown(
             "<html><title>t</title><body><p>hello world</p></body></html>",
             "https://example.invalid/",
         )
         return Health("hello world" in md)
 
-    def to_markdown(self, html: str, url: str) -> tuple[str, str]:
-        import html as htmllib
+    def select(self, html: str, url: str) -> str:
+        """The main content as HTML, links and tables kept (plan section 7).
 
+        No url=: links stay as written, for the core to resolve against the page
+        URL (B2).
+        """
         import trafilatura
 
-        md = (
+        return (
             trafilatura.extract(
                 html,
-                url=url,
+                output_format="html",
+                include_links=True,
+                include_tables=True,
+                include_comments=False,
+                favor_recall=True,
+            )
+            or ""
+        )
+
+    def markdown(self, html: str, url: str) -> str:
+        """Select and convert in one pass, for chains.to_markdown until S2.4. Not part
+        of the MainContent protocol."""
+        import trafilatura
+
+        # No url= here: trafilatura resolves links against the host root, so
+        # "#part" and "../x.html" lose the page path (B2). The core resolves them
+        # against the page URL (chains.absolute_links).
+        return (
+            trafilatura.extract(
+                html,
                 output_format="markdown",
                 include_links=True,
                 include_tables=True,
@@ -47,6 +65,3 @@ class MainContent:
             )
             or ""
         )
-        m = _TITLE.search(html)
-        title = htmllib.unescape(m.group(1)).strip() if m else ""
-        return title, md

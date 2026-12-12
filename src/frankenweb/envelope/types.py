@@ -1,0 +1,164 @@
+"""Result envelope types (plan 8.2). Data only: rendering, cutting, cursors and the
+JSON Schema resource belong to S2.4.
+
+dataclasses.asdict(envelope) gives the JSON shape of plan 8.2 but for one rename,
+which the caller does (core.Core.fetch today): Cost.cost_class is "class" in JSON
+("class" is a Python keyword). Every block carries its "type" as a field, so a
+block list serialises with its kind.
+"""
+
+from dataclasses import dataclass, field
+from typing import Literal
+
+# ok: a real page. partial: incomplete text kept as a fallback (a script shell, low
+# coverage). blocked: a challenge page or a declined paid step. error: nothing usable.
+Status = Literal["ok", "partial", "blocked", "error"]
+STATUSES: tuple[Status, ...] = ("ok", "partial", "blocked", "error")
+
+# free: no money and no remote quota. free-remote: someone else's free service.
+# metered: counts against a quota. paid: costs credits.
+CostClass = Literal["free", "free-remote", "metered", "paid"]
+
+
+@dataclass(frozen=True)
+class EngineRef:
+    """Which engine produced the result, at which pin, through which chain step.
+
+    step is a chain step (http, browser, stealth, vpn, docs, paid) or a site route as
+    "route:<name>": what the corpus calls the winner.
+    """
+
+    id: str
+    version: str
+    generation: str
+    step: str = ""
+
+
+@dataclass
+class Cost:
+    cost_class: CostClass = "free"
+    wall_s: float = 0.0
+    credits: float = 0.0
+
+
+@dataclass(frozen=True)
+class Cursor:
+    """What an opaque next_cursor names (plan 8.4). S2.4 encodes and signs it."""
+
+    entry: str  # cache entry key
+    cached_at: str  # ISO time of the entry, so a refetched entry invalidates the cursor
+    offset: int  # characters of the body already returned
+
+
+# ---------------------------------------------------------------- blocks
+
+
+@dataclass(frozen=True)
+class Price:
+    amount: float
+    currency: str  # ISO 4217
+
+
+@dataclass
+class ProductFacts:
+    price: Price | None = None
+    rating: float | None = None
+    availability: str = ""
+    seller: str = ""
+    delivery: str = ""
+    type: Literal["product_facts"] = "product_facts"
+
+
+@dataclass
+class VariantRow:
+    options: dict[str, str] = field(default_factory=dict)
+    asin: str = ""
+    price: Price | None = None
+    was: Price | None = None
+    availability: str = ""
+
+
+@dataclass
+class Variants:
+    dimensions: list[str] = field(default_factory=list)
+    rows: list[VariantRow] = field(default_factory=list)
+    type: Literal["variants"] = "variants"
+
+
+@dataclass
+class Table:
+    caption: str = ""
+    columns: list[str] = field(default_factory=list)
+    rows: list[list[str]] = field(default_factory=list)
+    type: Literal["table"] = "table"
+
+
+@dataclass(frozen=True)
+class LinkItem:
+    text: str
+    href: str
+
+
+@dataclass
+class Links:
+    items: list[LinkItem] = field(default_factory=list)
+    type: Literal["links"] = "links"
+
+
+@dataclass(frozen=True)
+class ImageItem:
+    src: str
+    alt: str = ""
+    ocr: str = ""
+
+
+@dataclass
+class Images:
+    items: list[ImageItem] = field(default_factory=list)
+    type: Literal["images"] = "images"
+
+
+type Block = ProductFacts | Variants | Table | Links | Images
+BLOCK_TYPES = ("product_facts", "variants", "table", "links", "images")
+
+
+# ---------------------------------------------------------------- envelope
+
+
+# Bumped on any change a reader of the JSON envelope must know about. 1: plan 8.2
+# with engine.step, cached_at, expires_at, tokens_est and "<step>: <outcome>" labels.
+# The JSON Schema resource (S2.4) carries the same number.
+ENVELOPE_SCHEMA_VERSION = 1
+
+
+@dataclass
+class Envelope:
+    url: str
+    final_url: str
+    schema_version: int = ENVELOPE_SCHEMA_VERSION
+    status: Status = "error"
+    title: str = ""
+    engine: EngineRef | None = None
+    content_type: str = ""
+    fetched_at: str = ""
+    from_cache: bool = False
+    cached_at: str | None = None
+    expires_at: str | None = None
+    chars: int = 0  # length of markdown as returned
+    chars_total: int = 0  # before max_chars or sections cut it
+    truncated: bool = False
+    next_cursor: str | None = None
+    tokens_est: int = 0
+    cost: Cost = field(default_factory=Cost)
+    # "<step>: <outcome>" or "<step>: <outcome> (<reason>)", in the order they ran.
+    tiers_tried: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    markdown: str = ""
+    blocks: list[Block] = field(default_factory=list)
+
+
+@dataclass
+class Results:
+    """Multi-URL calls (plan 8.2)."""
+
+    results: list[Envelope] = field(default_factory=list)
