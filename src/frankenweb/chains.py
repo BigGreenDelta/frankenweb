@@ -773,6 +773,9 @@ class ChainResult:
     warnings: list[str] = field(default_factory=list)
     credits: float = 0.0
     cost_class: CostClass = "free"
+    # Set by the core for an answer from the cache: no step ran for this call.
+    from_cache: bool = False
+    cache_age_s: float | None = None
 
     @property
     def tiers_tried(self) -> list[str]:

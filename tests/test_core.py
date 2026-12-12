@@ -79,7 +79,7 @@ def test_fetch_markdown_and_json_and_stats(paths):
     assert r.status_code == 200
     (block,) = r.json()["blocks"]
     assert block.startswith("---\nurl: ") and 'title: "T & Co"' in block
-    assert "truncated: true" in block and "session locked" in block
+    assert "truncated: true" in block and "session locked" not in block  # no session asked
     r2 = client.post("/v0/fetch", json={"url": "https://x.test/p", "format": ["markdown", "json"]})
     md, js = r2.json()["blocks"]
     env = json.loads(js)
