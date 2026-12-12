@@ -134,7 +134,28 @@ def test_fetch_answers_and_records_a_stats_row(stack):
     )
     with urllib.request.urlopen(req, timeout=60) as r:  # noqa: S310
         text = r.read().decode()
-    assert "Example Domain" in text
+    if "Example Domain" not in text:
+        # Report only fixed diagnostic labels. Never attach container logs to CI.
+        logs = stack.logs()
+        labels = (
+            "BrokenProcessPool MemoryError TimeoutError PermissionError ModuleNotFoundError "
+            "FileNotFoundError ImportError AttributeError RuntimeError OSError PicklingError "
+            "UnpicklingError TypeError ValueError SystemError traceback spawn_main resource_tracker "
+            "spawn.py synchronize.py pthread_create OpenBLAS libpython pickle.py"
+        ).split() + [
+            "cannot allocate memory",
+            "can't start new thread",
+            "Resource temporarily unavailable",
+            "No space left",
+            "segmentation fault",
+            "Bad file descriptor",
+            "cannot pickle",
+            "cannot open shared object file",
+            "failed to map segment",
+            "panicked at",
+        ]
+        pytest.fail(f"example fetch failed, diagnostic labels: {[s for s in labels if s in logs]}")
+
     rows = []
     for _ in range(20):  # the recorder writes from a background thread
         rows = json.loads(stack.exec("fw", "stats", "--recent", "1").stdout)

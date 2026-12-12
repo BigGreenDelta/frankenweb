@@ -18,3 +18,14 @@ def test_limits_stop_the_parser_and_recover() -> None:
     with pytest.raises(budget.LimitExceeded):
         budget.run(partial(time.sleep, 2), 0.05)
     assert budget.run(os.getpid, 10) != pid
+
+
+def _memory_failure() -> None:
+    raise MemoryError("synthetic page content")
+
+
+def test_limit_log_names_only_the_failure_kind(caplog: pytest.LogCaptureFixture) -> None:
+    with pytest.raises(budget.LimitExceeded):
+        budget.run(_memory_failure, 10)
+    assert "conversion stopped (MemoryError)" in caplog.text
+    assert "synthetic page content" not in caplog.text

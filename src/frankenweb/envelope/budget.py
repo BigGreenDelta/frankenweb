@@ -6,6 +6,7 @@ call. Spawn a fresh interpreter to avoid inheriting the core's session memory.
 Only stateless conversion adapters and page data cross the process boundary.
 """
 
+import logging
 import multiprocessing
 import queue
 import resource
@@ -56,7 +57,10 @@ def run[T](job: Callable[[], T], seconds: float) -> T:
                 initializer=_set_limits,
             )
         return pool.submit(job).result(timeout=max(0, deadline - time.monotonic()))
-    except TimeoutError, BrokenProcessPool, MemoryError:
+    except (TimeoutError, BrokenProcessPool, MemoryError) as exc:
+        # Keep failures distinguishable in the service log. Native exception
+        # messages and tracebacks may contain page data.
+        logging.getLogger(__name__).warning("conversion stopped (%s)", type(exc).__name__)
         if pool is not None:
             pool.kill_workers()
             pool = None
