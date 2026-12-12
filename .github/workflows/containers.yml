@@ -1,0 +1,71 @@
+name: containers
+
+# Builds the engine images and runs the tests marked `container`.
+# Not a required check.
+
+on:
+  pull_request:
+    paths:
+      - "engines/**"
+      - "tests/engines/**"
+      - ".github/workflows/containers.yml"
+  push:
+    branches: [main]
+    paths:
+      - "engines/**"
+      - "tests/engines/**"
+      - ".github/workflows/containers.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: containers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  firecrawl-local:
+    name: firecrawl-local image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      FW_ENGINE: podman
+      FW_IMAGE: localhost/frankenweb-firecrawl-local:0.1.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - name: uv sync --locked
+        run: uv sync --locked
+      - name: podman version
+        run: podman version
+      - name: build
+        run: |
+          FW_BINARY_OUT="$RUNNER_TEMP/firecrawl-local" bash engines/firecrawl-local/build.sh | tee "$RUNNER_TEMP/build.txt"
+          {
+            echo "### firecrawl-local image"
+            echo '```'
+            echo "runner:         $(nproc) cpus, podman $(podman version --format '{{.Client.Version}}')"
+            grep -E '^(image|build seconds|image bytes|binary bytes|binary sha256):' "$RUNNER_TEMP/build.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: container tests
+        run: uv run pytest -m container tests/engines -v -p no:cacheprovider
+      - name: one HTTPS scrape from the runtime image
+        # The tests serve documents over http; this proves the CA roots work.
+        run: |
+          set -euo pipefail
+          port=3999
+          podman run -d --rm --name fl-https --network host -e FIRECRAWL_LOCAL_PORT=$port "$FW_IMAGE"
+          trap 'podman rm -f fl-https >/dev/null' EXIT
+          for _ in $(seq 30); do
+            bash engines/firecrawl-local/healthcheck.sh $port && break
+            sleep 1
+          done
+          curl -sf -X POST "http://127.0.0.1:$port/v2/scrape" \
+            -H 'Content-Type: application/json' \
+            -d '{"url":"https://example.com/","formats":["markdown"]}' > "$RUNNER_TEMP/https.json"
+          jq -e '.success == true and (.data.markdown | contains("Example Domain"))' "$RUNNER_TEMP/https.json"
+          echo "HTTPS scrape from the runtime image: ok" >> "$GITHUB_STEP_SUMMARY"
