@@ -224,3 +224,35 @@ def test_failures_hand_over_to_the_chain(reply, status, reason):
     res = run(reply)
     assert (res.status, res.reason) == (status, reason)
     assert res.markdown == "" and res.blocks == []
+
+
+@pytest.mark.parametrize(
+    "capture",
+    [
+        _api("/api/v2/things/42/complete", {**THING, "id": 420}),
+        _api("/api/v2/things/42/complete", {"id": 42, "name": "Error"}),
+        _api("/api/v2/things/42/complete", {**THING, "error": True}),
+        _api("/prefix/api/v2/things/42/complete", THING),
+        _api("/api/v2/things/42/complete;other", THING),
+        Captured(
+            "https://wrong.test/api/v2/things/42/complete",
+            200,
+            "application/json",
+            json.dumps(THING).encode(),
+        ),
+    ],
+)
+def test_capture_identity_and_shape_before_selecting_first_answer(capture: Captured) -> None:
+    res = run(browser(capture))
+    assert res.status == "failed" and not res.blocks
+    valid = _api("/api/v2/things/42/complete", {**THING, "name": "Expected"})
+    assert run(browser(capture, valid)).title == "Expected"
+
+
+def test_failed_page_and_unrelated_file_lists() -> None:
+    valid = _api("/api/v2/things/42/complete", THING)
+    assert run(browser(valid, http=503)).status == "failed"
+    assert run(browser(valid, status="failed")).status == "failed"
+    wrong = _api("/api/things/42/files", [{"name": "wrong", "thing_id": 420}])
+    res = run(browser(valid, wrong, _api("/api/things/42/files", FILES)))
+    assert "wrong" not in res.markdown and "AA-Base.stl" in res.markdown

@@ -15,7 +15,7 @@ import json
 import re
 from datetime import datetime
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from ..engines.base import BrowserOpts, Captured, ResponseMatch
 from ..envelope.types import LinkItem, Links, Table
@@ -228,8 +228,32 @@ def thing_blocks(thing: dict, files: list | None) -> list:
 def _json(c: Captured) -> Any:
     try:
         return json.loads(c.body.decode("utf-8", "replace"))
-    except ValueError:
+    except ValueError, RecursionError:
         return None
+
+
+def _complete(value: Any, expected: str) -> bool:
+    if not isinstance(value, dict) or value.get("error") or value.get("errors"):
+        return False
+    name = value.get("name")
+    if str(value.get("id")) != expected or not isinstance(name, str) or not name.strip():
+        return False
+    description = value.get("description_html")
+    return bool(
+        any(type(value.get(key)) is int for _, key in COUNTS)
+        or (isinstance(description, str) and description.strip())
+    )
+
+
+def _file_list(value: Any, expected: str) -> bool:
+    return isinstance(value, list) and all(
+        isinstance(row, dict)
+        and isinstance(row.get("name"), str)
+        and row["name"].strip()
+        and str(row.get("thing_id", expected)) == expected
+        and not row.get("error")
+        for row in value
+    )
 
 
 class ThingiverseRoute:
@@ -242,44 +266,45 @@ class ThingiverseRoute:
 
     async def run(self, ctx: RouteContext) -> RouteResult:
         found = thing_id(ctx.url) or ""
-        complete_re = re.compile(rf"/api/v2/things/{found}/complete(\?|$)")
-        files_re = re.compile(rf"/api/things/{found}/files(\?|$)")
+        complete_path = f"/api/v2/things/{found}/complete"
+        files_path = f"/api/things/{found}/files"
         assert ctx.browser is not None  # needs browser: the runner checks
         opts = BrowserOpts(
             timeout_s=ctx.timeout_s,
             wait=ctx.opts.wait,
-            capture=(
-                ResponseMatch(f"/api/v2/things/{found}/complete", ""),
-                ResponseMatch(f"/api/things/{found}/files", ""),
-            ),
+            capture=(ResponseMatch(complete_path, ""), ResponseMatch(files_path, "")),
             capture_ms=WAIT_MS,
         )
         reply = await ctx.browser.run_page(ctx.url, opts)
-        got: dict[str, Any] = {}
+        thing = files = None
         for c in reply.captured:
-            path = urlparse(c.url).path + ("?" if urlparse(c.url).query else "")
-            key = (
-                "complete"
-                if complete_re.search(path)
-                else "files"
-                if files_re.search(path)
-                else None
-            )
-            if key and c.status == 200 and key not in got:
+            try:
+                parts = urlsplit(c.url)
+            except ValueError:
+                continue
+            if c.status != 200 or f"{parts.scheme}://{parts.netloc.lower()}" != SITE:
+                continue
+            if parts.path == complete_path and thing is None:
                 value = _json(c)
-                if value is not None:
-                    got[key] = value
-        thing = got.get("complete")
-        if reply.http_status == 404 or not isinstance(thing, dict) or not thing.get("name"):
+                if _complete(value, found):
+                    thing = value
+            elif parts.path == files_path and files is None:
+                value = _json(c)
+                if _file_list(value, found):
+                    files = value
+        if (
+            reply.status != "ok"
+            or reply.http_status != 200
+            or self.target(reply.final_url) != ctx.url
+            or thing is None
+        ):
             code = reply.http_status
             why = f"HTTP {code}" if code and code >= 400 else "the page sent no thing data"
             status = "blocked" if reply.status == "blocked" else "failed"
             return RouteResult(status, ctx.browser_id, reason=why)
-        files = got.get("files")
         warnings = []
-        if not isinstance(files, list):
+        if files is None:
             warnings.append("file sizes missing: the page's file list request did not answer")
-            files = None
         return RouteResult(
             "ok",
             ctx.browser_id,
