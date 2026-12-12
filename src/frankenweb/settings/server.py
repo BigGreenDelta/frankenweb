@@ -43,6 +43,7 @@ from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from ..paths import resolve
+from ..readdeadline import REQUEST_DEADLINE_S, deadline_reader
 from . import pages
 
 LOG = logging.getLogger("frankenweb.settings")
@@ -162,7 +163,10 @@ class AdminClient:
         except ValueError:
             parsed = None
         if not isinstance(parsed, dict):
-            parsed = {"ok": False, "error": f"HTTP {resp.status}"}
+            # Every answer of the admin API is a JSON object. Anything else is an
+            # error, even with a 200: the pages read it with .get().
+            status = HTTPStatus.BAD_GATEWAY if resp.status == 200 else resp.status
+            return status, {"ok": False, "error": f"HTTP {resp.status}: not a JSON object"}
         return resp.status, parsed
 
     def get(self, path: str) -> tuple[dict | None, str | None]:
@@ -190,9 +194,11 @@ class SettingsSite:
         port: int = DEFAULT_PORT,
         origins: tuple[str, ...] = (),
         handler_timeout: float = HANDLER_TIMEOUT_S,
+        request_deadline: float = REQUEST_DEADLINE_S,
     ) -> None:
         self.admin = admin
         self.handler_timeout = handler_timeout
+        self.request_deadline = request_deadline
         self.key = secrets.token_bytes(32)  # process memory only; a restart resets tokens
         given = [parse_origin(o) for o in origins]  # before the bind: a bad value binds nothing
         self.server = ThreadingHTTPServer((host, port), _make_handler(self))
@@ -306,6 +312,13 @@ def _make_handler(site: SettingsSite) -> type[BaseHTTPRequestHandler]:
         server_version = "frankenweb-settings"
         sys_version = ""
         timeout = site.handler_timeout
+
+        def setup(self) -> None:
+            super().setup()
+            # One deadline for the whole request, not only per read: a client that
+            # dribbles a header line before each timeout is still cut off.
+            self.rfile.close()
+            self.rfile = deadline_reader(self.connection, site.request_deadline, self.timeout)
 
         def end_headers(self) -> None:
             # Every reply carries the security headers, the stdlib's own error

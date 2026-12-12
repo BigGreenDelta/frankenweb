@@ -149,7 +149,9 @@ def summary(db: Path, days: int = 7, now: float | None = None) -> dict[str, Any]
             out[key] = _grouped(conn, cols, since)
         # engines_tried entries: {step, engine, outcome, wall_s} from the fetch chain;
         # older rows carry {engine, outcome} and sometimes wall_s. A missing value
-        # stays None: it is never shown as a number.
+        # stays None: it is never shown as a number. Only object entries count:
+        # json_extract on a string entry raises "malformed JSON" and would take the
+        # whole summary down.
         attempts = _rows(
             conn,
             "SELECT json_extract(j.value, '$.step') AS step, "
@@ -157,7 +159,7 @@ def summary(db: Path, days: int = 7, now: float | None = None) -> dict[str, Any]
             "json_extract(j.value, '$.outcome') AS outcome, COUNT(*) AS attempts, "
             "ROUND(AVG(json_extract(j.value, '$.wall_s')), 3) AS avg_wall_s "
             "FROM calls, json_each(calls.engines_tried) AS j "
-            "WHERE calls.ts >= ? AND json_valid(calls.engines_tried) "
+            "WHERE calls.ts >= ? AND json_valid(calls.engines_tried) AND j.type = 'object' "
             "GROUP BY step, engine, outcome ORDER BY step, engine, attempts DESC",
             (since,),
         )
