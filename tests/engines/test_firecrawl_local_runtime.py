@@ -318,15 +318,10 @@ def test_real_documents_through_core(
             assert other.client and server.client and other.client.base != server.client.base
             await asyncio.to_thread(runner.compare, replay, report, fetch, fetch, threading.Event())
             assert len(report["cases"]) == 4
-            # The typeset title is uppercase. Keep both the source text and
-            # the corpus's case-sensitive expectation intact until reconciled.
             for side in ("candidate", "live"):
                 assert all(row[side]["status"] == "ok" for row in report["cases"])
-                failed = {
-                    row["id"]: row[side]["failed"] for row in report["cases"] if row[side]["failed"]
-                }
-                assert failed == {"arxiv-pdf-small": ["must_contain"]}
-            assert report["complete"] and report["ok"] and not report["parity_ok"]
+                assert all(not row[side]["failed"] for row in report["cases"])
+            assert report["complete"] and report["ok"] and report["parity_ok"]
         finally:
             await candidate.stop()
         assert other.child.proc and other.child.proc.poll() is not None
