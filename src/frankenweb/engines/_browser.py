@@ -86,6 +86,14 @@ def reply_status(code: int | None) -> ReplyStatus:
     return "ok"
 
 
+def _left_ms(deadline: float) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError
+    # Both drivers interpret zero as disabling their timeout.
+    return max(1.0, left * 1000)
+
+
 class PageBrowser:
     """Base class: subclasses set module ("playwright" or "patchright") and caps."""
 
@@ -137,30 +145,40 @@ class PageBrowser:
             return self._browser
 
     async def _settle(self, page: Any, wait: PageWait | None, deadline: float) -> None:
-        def left_ms() -> float:
-            return max(0.0, deadline - time.monotonic()) * 1000
-
+        timeout = min(LOAD_SETTLE_S * 1000, _left_ms(deadline))
         try:
-            await page.wait_for_load_state("load", timeout=min(LOAD_SETTLE_S * 1000, left_ms()))
+            await page.wait_for_load_state("load", timeout=timeout)
         except Exception:  # noqa: BLE001, S110 - a page that never fires load is still read
             pass
+        _left_ms(deadline)
         if wait is None:
             return
         if wait.selector:
-            await page.wait_for_selector(wait.selector, timeout=left_ms())
+            await page.wait_for_selector(wait.selector, timeout=_left_ms(deadline))
         if wait.text:
             await page.wait_for_function(
                 "t => document.body && document.body.innerText.includes(t)",
                 arg=wait.text,
-                timeout=left_ms(),
+                timeout=_left_ms(deadline),
             )
         if wait.ms:
-            await page.wait_for_timeout(min(float(wait.ms), left_ms()))
+            await page.wait_for_timeout(min(float(wait.ms), _left_ms(deadline)))
 
     async def run_page(
         self, url: str, opts: BrowserOpts, action: PageAction | None = None
     ) -> EngineReply:
         start = time.monotonic()
+        try:
+            async with asyncio.timeout(opts.timeout_s):
+                return await self._run_page(url, opts, action, start)
+        except TimeoutError:
+            return EngineReply(
+                "failed", None, url, error="TimeoutError", wall_s=time.monotonic() - start
+            )
+
+    async def _run_page(
+        self, url: str, opts: BrowserOpts, action: PageAction | None, start: float
+    ) -> EngineReply:
         deadline = start + opts.timeout_s
         browser = await self._ensure()
         major = str(getattr(browser, "version", "") or "140").split(".")[0]
@@ -209,9 +227,7 @@ class PageBrowser:
 
             if opts.capture:
                 page.on("response", on_response)
-            resp = await page.goto(
-                url, wait_until="domcontentloaded", timeout=opts.timeout_s * 1000
-            )
+            resp = await page.goto(url, wait_until="domcontentloaded", timeout=_left_ms(deadline))
             await self._settle(page, opts.wait, deadline)
             if opts.capture and opts.capture_ms:
                 until = min(deadline, time.monotonic() + opts.capture_ms / 1000)
@@ -220,11 +236,12 @@ class PageBrowser:
                     done = all(r.done() for r in reads)
                     if done and (hit[0] if opts.capture_any else want <= hit[0]):
                         break
-                    await asyncio.sleep(POLL_S)
+                    await asyncio.sleep(min(POLL_S, max(0, until - time.monotonic())))
             if action is not None:
                 await action(page)
             if reads:
-                await asyncio.wait(reads, timeout=max(0.1, deadline - time.monotonic()))
+                await asyncio.wait(reads, timeout=_left_ms(deadline) / 1000)
+            _left_ms(deadline)
             html = await page.content()
             code = resp.status if resp is not None else None
             headers = (resp.headers or {}) if resp is not None else {}

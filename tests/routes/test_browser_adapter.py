@@ -415,3 +415,22 @@ def test_proxy_settings():
     assert _browser.proxy_settings("socks5://proxy.test:1080") == {
         "server": "socks5://proxy.test:1080"
     }
+
+
+def test_expired_deadline_never_disables_driver_timeouts() -> None:
+    page = Page(Context(Browser({}), {}))
+    with pytest.raises(TimeoutError):
+        asyncio.run(
+            engine(Api())._settle(page, PageWait(selector="#x", text="x"), time.monotonic() - 1)
+        )
+    assert not page.waits
+
+
+def test_page_deadline_includes_action_and_closes_context() -> None:
+    async def slow(page: Page) -> None:
+        await asyncio.sleep(1)
+
+    api = Api()
+    reply = run(engine(api), BrowserOpts(timeout_s=0.02), slow)
+    assert (reply.status, reply.error) == ("failed", "TimeoutError")
+    assert api.browser.contexts[0].closed
