@@ -51,3 +51,25 @@ def test_browser_node_drops_to_fw_for_good():
     ):
         assert flag in line, flag
     assert 'node="${1%/package/cli.js}/node"' in script
+
+
+def test_the_image_has_playwrights_chromium_libraries_for_its_distro():
+    """The list Playwright itself would install on debian13 (the image's distro),
+    read from the playwright that uv.lock pins: a bump that needs more fails here."""
+    import importlib.util
+
+    spec = importlib.util.find_spec("playwright")
+    assert spec and spec.origin
+    bundle = Path(spec.origin).parent / "driver" / "package" / "lib" / "coreBundle.js"
+    text = bundle.read_text(errors="replace")
+    block = text[text.index('"debian13-x64": {') :]
+    chromium = block[block.index("chromium: [") : block.index("]", block.index("chromium: ["))]
+    wanted = set(re.findall(r'"([^"]+)"', chromium))
+    assert len(wanted) > 10
+    apt = next(
+        b for b in re.findall(r"^RUN (.*?)(?<!\\)$", FINAL, re.M | re.S) if "apt-get install" in b
+    )
+    have = set(apt.replace("\\\n", " ").split())
+    assert wanted <= have, sorted(wanted - have)
+    assert "libatomic1" in have  # the driver's node
+    assert "trixie" in TEXT  # debian13
