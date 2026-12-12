@@ -403,6 +403,42 @@ def test_example_domain_reads_the_body(title: str, body: str, failed: list[str])
     assert failures(CASES["example-domain"], env, [], None) == failed
 
 
+# The first lines firecrawl-local 0.1.1 returns for the recorded arXiv PDF.
+# pdftotext and Docling also give the small-caps title in upper case.
+ARXIV_HEAD = (
+    "Published as a conference paper at ICLR 2015\n\n"
+    "## VERY DEEP CONVOLUTIONAL NETWORKS\n\n### FOR LARGE-SCALE IMAGE RECOGNITION\n\n"
+)
+ARXIV_ABSTRACT = "very deep convolutional networks (up to 19 weight layers)"
+
+
+@pytest.mark.parametrize(
+    ("title", "body", "passes"),
+    [
+        ("", ARXIV_HEAD, True),
+        ("", ARXIV_HEAD.replace("VERY DEEP CONVOLUTIONAL", "Very Deep Convolutional"), False),
+        ("", ARXIV_HEAD.replace("CONVOLUTIONAL", "RECURRENT"), False),
+        ("", ARXIV_ABSTRACT, False),
+        ("VERY DEEP CONVOLUTIONAL NETWORKS", "", False),
+        ("", "", False),
+    ],
+)
+def test_arxiv_small_caps_title(title: str, body: str, passes: bool) -> None:
+    filler = "\n\n".join(f"Section {n}. The networks were evaluated." for n in range(600))
+    env = Envelope(
+        "https://arxiv.org/pdf/1409.1556",
+        "https://arxiv.org/pdf/1409.1556",
+        title=title,
+        markdown=f"{body}{filler}\n",
+        status="ok",
+        content_type="application/pdf",
+        engine=EngineRef("firecrawl-local", "0.1.1", "gen", "docs"),
+    )
+    assert len(env.markdown) >= 20000
+    expected = [] if passes else ["must_contain"]
+    assert failures(CASES["arxiv-pdf-small"], env, [], None) == expected
+
+
 def test_red_checks() -> None:
     case = CASES["amazon-frame-only"]
     env = Envelope(

@@ -548,11 +548,13 @@ cost = "free"
 id = "arxiv-pdf-small"
 kind = "arxiv-pdf"
 url = "https://arxiv.org/pdf/1409.1556"
-note = "A PDF link without .pdf: only the content type says it is a document."
+note = """\
+A PDF link without .pdf: only the content type says it is a document. \
+The title is set in small capitals, so the PDF text layer holds it in upper case."""
 [case.expect]
 status = ["ok"]
 min_chars = 20000
-must_contain = ["Very Deep Convolutional Networks"]
+must_contain = ["VERY DEEP CONVOLUTIONAL NETWORKS"]
 checks = [{ name = "parsed-locally" }]
 winners = ["docs"]
 forbid_steps = ["paid"]

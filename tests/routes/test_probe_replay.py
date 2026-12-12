@@ -58,7 +58,7 @@ def test_description_challenge_and_spend(paths: Paths, credits: int) -> None:
 DOCUMENTS = {
     "govuk-pdf": "Motor Vehicle Block Exemption report",
     "arxiv-pdf-no-ext": "Attention Is All You Need",
-    "arxiv-pdf-small": "Very Deep Convolutional Networks",
+    "arxiv-pdf-small": "VERY DEEP CONVOLUTIONAL NETWORKS",
     "w3c-dummy-pdf": "Dummy PDF file",
     "govuk-docx": "Risk Assessment Template",
 }
