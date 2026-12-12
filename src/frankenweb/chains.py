@@ -500,6 +500,14 @@ def convert_blocks(
     return "", text, "", []
 
 
+def _oversized(reply: EngineReply) -> bool:
+    return (
+        reply.status == "too_large"
+        or len(reply.raw or b"") > budget.MAX_BYTES
+        or len(reply.html or reply.markdown) > budget.MAX_BYTES
+    )
+
+
 def _read_page(
     reply: EngineReply,
     main: MainContent | None,
@@ -789,6 +797,9 @@ class Runner:
                 code = reply.http_status or 404
                 attempts.append(Attempt("http", eid, "not_found", wall, f"HTTP {code}"))
                 return replace(reply, status="not_found")
+            if _oversized(reply):
+                attempts.append(Attempt("http", eid, "error", wall, "response size limit"))
+                return replace(reply, status="too_large")
             ok = reply.raw is not None and reply.status == "ok"
             outcome: judge.Outcome = (
                 "document" if ok else "blocked" if reply.status == "blocked" else "error"
@@ -846,6 +857,13 @@ class Runner:
                     res.cost_class = "paid" if slot.cost == "paid" else "metered"
             return res
 
+        def limited(step: str, engine_id: str, reason: str) -> ChainResult:
+            warnings.append(reason)
+            fallback = best or shell or redirect
+            if fallback:
+                return finish("partial", fallback)
+            return finish("error", None, step=step, engine_id=engine_id)
+
         while queue:
             name = queue.pop(0)
             ran.add(name)
@@ -884,6 +902,8 @@ class Runner:
                 # will happen (and a 404 document never reaches the guard).
                 if name == "docs" and isinstance(slot.engine, DocParser) and doc_bytes is None:
                     doc_bytes = await self._bytes(url, timeout_s, proxy, attempts, opts)
+                    if doc_bytes is not None and doc_bytes.status == "too_large":
+                        return limited("http", attempts[-1].engine, attempts[-1].reason)
                     if doc_bytes is not None and doc_bytes.status == "not_found":
                         # A 404 or 410 is an answer: no parser and no paid step (R1).
                         gone = attempts[-1].engine
@@ -935,6 +955,10 @@ class Runner:
                     "not_found",
                 ):
                     self.health[eid] = {"ok": True, "detail": "answered a fetch", "at": time.time()}
+                if _oversized(reply):
+                    reason = "response size limit"
+                    attempts.append(Attempt(name, eid, "error", wall, reason))
+                    return limited(name, eid, reason)
                 kind = None if shape == "document" else judge.reply_kind(reply)
                 t = replace(self.thresholds, min_chars=min_chars)
                 try:
@@ -943,8 +967,6 @@ class Runner:
                         verdict = judge.judge(reply, "", "", shape, t)
                     else:
                         text = reply.html or reply.markdown
-                        if len(text) > budget.MAX_BYTES or len(reply.raw or b"") > budget.MAX_BYTES:
-                            raise budget.LimitExceeded
                         page = replace(
                             reply,
                             captured=[],
@@ -960,12 +982,7 @@ class Runner:
                 except budget.LimitExceeded:
                     reason = "conversion resource limit"
                     attempts.append(Attempt(name, eid, "error", wall, reason))
-                    warnings.append(reason)
-                    return (
-                        finish("partial", best)
-                        if best
-                        else finish("error", None, step=name, engine_id=eid)
-                    )
+                    return limited(name, eid, reason)
                 except Exception as exc:
                     # A main-content bug is the core's failure, not this engine's: it
                     # still aborts the call, but the row keeps the step that fetched.

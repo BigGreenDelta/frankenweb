@@ -21,7 +21,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
-ReplyStatus = Literal["ok", "blocked", "failed", "not_found"]
+# A response that exceeds max_bytes is terminal, even with paid fallbacks.
+ReplyStatus = Literal["ok", "blocked", "failed", "not_found", "too_large"]
 
 # Cookies as Playwright's storage_state lists them. In memory only, never logged:
 # every field that holds them has repr=False.

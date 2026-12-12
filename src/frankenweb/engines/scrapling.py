@@ -58,6 +58,12 @@ class HttpEngine:
         body = getattr(resp, "body", b"") or b""
         final = str(getattr(resp, "url", url) or url)
         wall = time.monotonic() - start
+        # A truncated document could look like a parse failure and earn a paid retry.
+        if len(body) > opts.max_bytes or (
+            isinstance(body, str) and len(body.encode()) > opts.max_bytes
+        ):
+            outcome: ReplyStatus = "not_found" if status in (404, 410) else "too_large"
+            return EngineReply(outcome, status, final, ctype, wall_s=wall)
         # Raw bytes when asked for (a document reader needs them whatever the type),
         # or when the type is not text.
         if "raw" in opts.want or (
@@ -68,22 +74,14 @@ class HttpEngine:
                 status,
                 final,
                 ctype,
-                raw=bytes(body)[: opts.max_bytes],
+                raw=body.encode() if isinstance(body, str) else bytes(body),
                 wall_s=wall,
-            )
-        if len(body) > opts.max_bytes:
-            return EngineReply(
-                "failed", status, final, ctype, error="text body too large", wall_s=wall
             )
         html = (
             body.decode(getattr(resp, "encoding", None) or "utf-8", errors="replace")
             if isinstance(body, bytes)
             else str(body)
         )
-        if not isinstance(body, bytes) and len(html.encode()) > opts.max_bytes:
-            return EngineReply(
-                "failed", status, final, ctype, error="text body too large", wall_s=wall
-            )
         return EngineReply(
             reply_status(status), status, final, ctype or "text/html", html=html, wall_s=wall
         )

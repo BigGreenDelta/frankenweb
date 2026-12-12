@@ -1141,7 +1141,9 @@ def test_text_fetch_respects_byte_limit(monkeypatch, body):
     monkeypatch.setattr(sf.AsyncFetcher, "get", staticmethod(get))
     http = HttpEngine(EngineContext("h", "0.5.1"))
     reply = asyncio.run(http.fetch(URL, FetchOpts(max_bytes=4)))
-    assert reply.status == "failed" and not reply.html
+    assert reply.status == "too_large" and not reply.html
+    exact = asyncio.run(http.fetch(URL, FetchOpts(max_bytes=5)))
+    assert exact.status == "ok" and len(exact.html.encode()) == 5
 
 
 def test_input_limit_never_escalates_to_paid(monkeypatch):
@@ -1151,7 +1153,7 @@ def test_input_limit_never_escalates_to_paid(monkeypatch):
     res = run(
         full(http=["h"], paid=["p"]), {**slots(http), **slots(paid, cost="paid")}, guard=guard
     )
-    assert res.status == "error" and res.warnings == ["conversion resource limit"]
+    assert res.status == "error" and res.warnings == ["response size limit"]
     assert not paid.calls and not guard.asked
 
 
@@ -1294,3 +1296,57 @@ def test_a_short_render_on_a_hash_route_without_an_http_step_stays_partial_r5() 
     # The same chain on a plain URL: the short render is the page.
     res = run(chains.parse(d), slots(br), url="https://x.test/app")
     assert res.status == "ok" and res.step == "browser"
+
+
+@pytest.mark.parametrize("kind", ["bytes", "multibyte", "raw", "document"])
+def test_http_limit_never_asks_for_paid_fallback(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    from types import SimpleNamespace
+
+    import scrapling.fetchers as sf
+
+    from frankenweb.engines.base import FetchOpts
+    from frankenweb.engines.scrapling import HttpEngine
+
+    limit = FetchOpts().max_bytes
+    # Allocate once per test, not per worker during collection.
+    body = "é" * (limit // 2 + 1) if kind == "multibyte" else b"x" * (limit + 1)
+    ctype = "application/pdf" if kind in ("raw", "document") else "text/html"
+    calls = []
+
+    async def get(url: str, **kw: object) -> SimpleNamespace:
+        calls.append(url)
+        return SimpleNamespace(status=200, headers={"content-type": ctype}, body=body)
+
+    monkeypatch.setattr(sf.AsyncFetcher, "get", staticmethod(get))
+    http = HttpEngine(EngineContext("h", "0.5.1"))
+    paid = FakeFetcher("p", reply=ok())
+    parser = FakeDocParser("d")
+    ledger = Ledger()
+    url = URL + ".pdf" if kind == "document" else URL
+    res = run(
+        full(http=["h"], docs=["d"], paid=["p"]),
+        {**slots(http, parser), **slots(paid, cost="paid")},
+        url=url,
+        guard=ledger,
+    )
+    assert calls == [url] and not parser.seen
+    assert not ledger.asked and not ledger.spends and not paid.calls
+    assert res.status == "error" and res.tiers_tried == ["http: error (response size limit)"]
+    assert res.warnings == ["response size limit"]
+
+
+def test_size_limit_keeps_earlier_partial_page() -> None:
+    http = FakeFetcher("h", reply=ok(SHORT))
+    browser = FakeBrowser("b", reply=EngineReply("too_large", 200, URL))
+    paid = FakeFetcher("p", reply=ok())
+    ledger = Ledger()
+    res = run(
+        full(http=["h"], browser=["b"], paid=["p"]),
+        {**slots(http, browser), **slots(paid, cost="paid")},
+        guard=ledger,
+    )
+    assert res.status == "partial" and res.step == "http" and "Hello" in res.markdown
+    assert res.warnings == ["response size limit"]
+    assert not ledger.asked and not ledger.spends and not paid.calls
