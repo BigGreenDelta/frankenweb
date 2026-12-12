@@ -638,7 +638,8 @@ class Runner:
         """A document's bytes for a DocParser, through a free fetcher of the http step.
 
         Recorded as an http attempt, so the stats row lists the call. A paid or metered
-        fetcher is never used for this: the guard is asked only for whole steps.
+        fetcher is never used for this: the guard is asked only for whole steps. A 404
+        or 410 is returned as it is (status not_found): the caller stops the chain.
         """
         for eid in self.chains.steps["http"].engines:
             slot = self.engines.get(eid)
@@ -655,9 +656,15 @@ class Runner:
                     Attempt("http", eid, "error", time.monotonic() - started, type(exc).__name__)
                 )
                 continue
-            ok = reply.raw is not None and reply.status == "ok"
             wall = reply.wall_s or (time.monotonic() - started)
-            outcome: judge.Outcome = "document" if ok else "error"
+            if reply.status == "not_found" or reply.http_status in judge.FINAL_STATUSES:
+                code = reply.http_status or 404
+                attempts.append(Attempt("http", eid, "not_found", wall, f"HTTP {code}"))
+                return replace(reply, status="not_found")
+            ok = reply.raw is not None and reply.status == "ok"
+            outcome: judge.Outcome = (
+                "document" if ok else "blocked" if reply.status == "blocked" else "error"
+            )
             reason = "bytes for the docs step" if ok else f"no bytes (HTTP {reply.http_status})"
             attempts.append(Attempt("http", eid, outcome, wall, reason))
             if ok:
@@ -742,6 +749,17 @@ class Runner:
                         continue
                 if name == "docs" and isinstance(slot.engine, DocParser) and doc_bytes is None:
                     doc_bytes = await self._bytes(url, timeout_s, proxy, attempts)
+                    if doc_bytes is not None and doc_bytes.status == "not_found":
+                        # A 404 or 410 is an answer: no parser and no paid step (R1).
+                        gone = attempts[-1].engine
+                        return finish(
+                            "error",
+                            None,
+                            step="http",
+                            engine_id=gone,
+                            engine_version=getattr(self.engines[gone].engine, "version", ""),
+                            final_url=doc_bytes.final_url or url,
+                        )
                     if doc_bytes is None:
                         attempts.append(Attempt(name, eid, "error", reason="no document bytes"))
                         continue

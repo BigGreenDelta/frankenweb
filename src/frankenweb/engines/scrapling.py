@@ -3,7 +3,7 @@
 import time
 from typing import Any
 
-from .base import EngineContext, EngineReply, FetchOpts, Health
+from .base import EngineContext, EngineReply, FetchOpts, Health, ReplyStatus
 
 
 class HttpEngine:
@@ -64,7 +64,7 @@ class HttpEngine:
             ctype and not ctype.startswith(("text/", "application/xhtml", "application/xml"))
         ):
             return EngineReply(
-                "ok" if status < 400 else "failed",
+                reply_status(status),
                 status,
                 final,
                 ctype,
@@ -76,12 +76,17 @@ class HttpEngine:
             if isinstance(body, bytes)
             else str(body)
         )
-        if status in (404, 410):
-            st = "not_found"
-        elif status in (401, 403, 429, 503):
-            st = "blocked"
-        elif status >= 400 or not status:
-            st = "failed"
-        else:
-            st = "ok"
-        return EngineReply(st, status, final, ctype or "text/html", html=html, wall_s=wall)
+        return EngineReply(
+            reply_status(status), status, final, ctype or "text/html", html=html, wall_s=wall
+        )
+
+
+def reply_status(status: int) -> ReplyStatus:
+    """The reply status for an HTTP code, the same for text and for raw bytes."""
+    if status in (404, 410):
+        return "not_found"
+    if status in (401, 403, 429, 503):
+        return "blocked"
+    if status >= 400 or not status:
+        return "failed"
+    return "ok"

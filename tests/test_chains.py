@@ -776,3 +776,83 @@ def test_a_document_from_the_paid_step_is_not_fetched_twice_m15():
         "docs: skipped (no engine plays this step)",
     ]
     assert "no document reader" in res.warnings[-1]
+
+
+@pytest.mark.parametrize(
+    ("code", "first"), [(404, "not_found (HTTP 404)"), (410, "not_found (HTTP 410)")]
+)
+def test_a_gone_document_stops_before_the_parser_and_paid_r1(monkeypatch, code, first):
+    """Reviewer P10: the real http engine's bytes fetch gets a 404 for a .pdf URL."""
+    from types import SimpleNamespace
+
+    import scrapling.fetchers as sf
+
+    from frankenweb.engines.scrapling import HttpEngine
+
+    pdf_url = "https://x.test/a.pdf"
+    resp = SimpleNamespace(
+        status=code,
+        headers={"content-type": "text/html"},
+        body=b"<html><body>Not Found</body></html>",
+        url=pdf_url,
+        encoding="utf-8",
+    )
+
+    async def get(url, **kw):
+        return resp
+
+    monkeypatch.setattr(sf.AsyncFetcher, "get", staticmethod(get))
+    http = HttpEngine(EngineContext("h", "0.5.1", {}))
+    parser = FakeDocParser("d")
+    p = FakeFetcher("p", reply=ok(url=pdf_url))
+    guard = AllowAll()
+    engines = {**slots(http, parser), **slots(p, cost="paid")}
+    res = run(full(http=["h"], docs=["d"], paid=["p"]), engines, url=pdf_url, guard=guard)
+    assert res.tiers_tried == [f"http: {first}"]
+    assert res.status == "error" and res.step == "http" and res.engine_id == "h"
+    assert res.engine_version == "0.5.1"
+    assert parser.seen == [] and p.calls == [] and guard.asked == []
+
+
+def test_blocked_document_bytes_are_recorded_as_blocked_r1():
+    pdf_url = "https://x.test/a.pdf"
+    http = FakeFetcher("h", reply=EngineReply("blocked", 403, pdf_url, "text/html", raw=b"no"))
+    parser = FakeDocParser("d")
+    res = run(full(http=["h"], docs=["d"]), slots(http, parser), url=pdf_url)
+    assert res.tiers_tried[:2] == [
+        "http: blocked (no bytes (HTTP 403))",
+        "docs: error (no document bytes)",
+    ]
+    assert parser.seen == []
+
+
+@pytest.mark.parametrize(
+    ("code", "want"),
+    [
+        (200, "ok"),
+        (404, "not_found"),
+        (410, "not_found"),
+        (403, "blocked"),
+        (429, "blocked"),
+        (500, "failed"),
+    ],
+)
+def test_raw_bytes_replies_map_the_status_like_text_replies_r1(monkeypatch, code, want):
+    from types import SimpleNamespace
+
+    import scrapling.fetchers as sf
+
+    from frankenweb.engines.base import FetchOpts
+    from frankenweb.engines.scrapling import HttpEngine
+
+    resp = SimpleNamespace(
+        status=code, headers={"content-type": "application/pdf"}, body=b"%PDF", url=URL
+    )
+
+    async def get(url, **kw):
+        return resp
+
+    monkeypatch.setattr(sf.AsyncFetcher, "get", staticmethod(get))
+    http = HttpEngine(EngineContext("h", "0.5.1", {}))
+    reply = asyncio.run(http.fetch(URL, FetchOpts(want=frozenset({"raw"}))))
+    assert reply.status == want and reply.raw == b"%PDF"
