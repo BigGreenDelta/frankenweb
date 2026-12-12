@@ -116,6 +116,10 @@ APP_CODE_RATIO = 10
 APP_MOUNT_IDS = frozenset({"__next", "__nuxt", "___gatsby", "svelte"})
 APP_MOUNT_ID_PATTERN = r"(?:^|[-_])(?:root|app)(?:[-_]|$)"
 APP_MOUNT_TAGS = frozenset({"div", "main", "section", "article", "body"})
+# At most this many mounts are tracked at once, so every tag, text node and end tag
+# costs at most this much: the pass stays linear on 40,000 nested custom elements. A
+# real page has a handful of mounts, and the outermost decide.
+MAX_OPEN_MOUNTS = 32
 # Script types a browser runs: no type, module, or a JavaScript type. Anything else
 # (JSON, ld+json, import maps, text/html or x-template templates) is data.
 RUNNABLE_SCRIPT_TYPES = ("javascript", "ecmascript")
@@ -295,7 +299,7 @@ class _AppPage(HTMLParser):
         for m in self.open:
             if m[0] == tag:
                 m[1] += 1
-        if label := _mount_label(tag, attrs):
+        if len(self.open) < MAX_OPEN_MOUNTS and (label := _mount_label(tag, attrs)):
             self.open.append([tag, 1, 0, label])
 
     def handle_endtag(self, tag: str) -> None:

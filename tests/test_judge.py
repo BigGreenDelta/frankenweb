@@ -301,20 +301,47 @@ print(f"{time.perf_counter() - started:.3f} {verdict!r}")
 """
 
 
+def timed_script_app(html: str) -> tuple[float, str]:
+    """script_app's own time and verdict, in a subprocess that a timeout can stop."""
+    try:
+        out = subprocess.run(
+            [sys.executable, "-c", TIMED],
+            input=html,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=True,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("script_app ran for more than 20 s")
+    took, verdict = out.stdout.split(maxsplit=1)
+    return float(took), verdict.strip()
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        "<x-a>" * 40_000,  # nested custom elements, never closed
+        "<div id=app>" * 40_000,
+        "<x-a>" * 40_000 + "<b>t</b>" * 40_000,  # and text under all of them
+        "<div id=app>" * 40_000 + "<b>t</b>" * 40_000,
+    ],
+    ids=["custom", "strong", "custom-with-text", "strong-with-text"],
+)
+def test_deeply_nested_mounts_stay_linear(inner: str) -> None:
+    """Every open mount used to be walked on every tag and text node: 80 s on 507 KB."""
+    took, verdict = timed_script_app(app(f"<p>{TEXT}</p>{inner}" + JS))
+    assert took < 5.0, (took, verdict)  # 0.24 s here; the quadratic pass took 20 to 80 s
+
+
 @pytest.mark.parametrize("sep", ["", "\n"])
 def test_many_comments_in_a_mount_do_not_backtrack(sep):
     """The judge runs on the event loop: 30 comments must not take minutes (2^29 splits).
     A subprocess, because a regex holds the GIL: a thread could not time it out."""
     comments = sep.join(["<!---->"] * 30)
     html = app(f'<div id="app">{comments}<p>{"w" * 60}</p></div>' + JS)
-    try:
-        out = subprocess.run(
-            [sys.executable, "-c", TIMED], input=html, capture_output=True, text=True, timeout=20
-        )
-    except subprocess.TimeoutExpired:
-        pytest.fail("script_app backtracked on 30 comments")
-    took, verdict = out.stdout.split(maxsplit=1)
-    assert verdict.strip() == "None" and float(took) < 0.5, out.stdout + out.stderr
+    took, verdict = timed_script_app(html)
+    assert verdict == "None" and took < 0.5, (took, verdict)
 
 
 @pytest.mark.parametrize("key", ["n1", "n2", "n3", "n4", "n5", "n7", "n8"])
