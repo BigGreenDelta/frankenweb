@@ -41,7 +41,6 @@ step, not skipped: one failed probe must not disable it for good.
 import asyncio
 import copy
 import fnmatch
-import html as htmllib
 import json
 import os
 import re
@@ -51,12 +50,13 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 from . import judge
 from .engines.base import (
     BrowserOpts,
     BrowserProvider,
+    Converter,
     DocParser,
     EngineReply,
     Fetcher,
@@ -64,6 +64,9 @@ from .engines.base import (
     MainContent,
     PageWait,
 )
+from .envelope import convert as convert_mod
+from .envelope import normalise
+from .envelope.convert import page_title as page_title  # re-exported (S2.1 interface)
 from .envelope.types import CostClass, Status
 from .paths import Paths
 
@@ -150,7 +153,8 @@ class Chains:
     def engine_ids(self) -> set[str]:
         ids = {e for s in self.steps.values() for e in s.engines}
         ids |= {s.browser for s in self.sites if s.browser}
-        return ids | ({self.main_content} if self.main_content else set())
+        ids |= {self.main_content} if self.main_content else set()
+        return ids | ({self.converter} if self.converter else set())
 
     def site_for(self, url: str) -> Site | None:
         return next((s for s in self.sites if s.matches(url)), None)
@@ -439,30 +443,11 @@ def load(
 
 # ---------------------------------------------------------------- conversion (B2)
 
-# A Markdown link or image target, allowing one level of parentheses (Wikipedia).
-_LINK = re.compile(r"(\]\()((?:[^()\s]|\([^()\s]*\))+)((?:\s+\"[^\"]*\")?\))")
-_BASE_HREF = re.compile(r"<base\s[^>]*href=[\"']([^\"']+)[\"']", re.IGNORECASE)
-_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
-_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
-
 
 def absolute_links(markdown: str, page_url: str, html: str = "") -> str:
-    """B2: resolve every relative link and #fragment against the page URL.
-
-    A bare "#part" becomes "<page path>#part", "../x.html" is resolved from the page
-    path, not from the host root. <base href> wins when the page sets one.
-    """
-    base = page_url
-    if html and (m := _BASE_HREF.search(html[:20000])):
-        base = urljoin(page_url, m.group(1))
-
-    def fix(m: re.Match[str]) -> str:
-        href = m.group(2)
-        if _SCHEME.match(href) or href.startswith("//"):
-            return m.group(0)
-        return f"{m.group(1)}{urljoin(base, href)}{m.group(3)}"
-
-    return _LINK.sub(fix, markdown)
+    """B2: resolve every relative link and #fragment against the page URL, or the
+    page's <base href> when html sets one (frankenweb.envelope.normalise)."""
+    return normalise.absolute_links(markdown, convert_mod.base_url(html, page_url))
 
 
 def _is_html(content_type: str) -> bool:
@@ -470,40 +455,24 @@ def _is_html(content_type: str) -> bool:
     return not ct or "html" in ct
 
 
-def page_title(html: str) -> str:
-    """The page's <title>, unescaped; "" when it has none. The core owns the title:
-    a MainContent engine selects the body only."""
-    m = _TITLE.search(html)
-    return htmllib.unescape(m.group(1)).strip() if m else ""
-
-
-def to_markdown(main: MainContent, html: str, url: str) -> tuple[str, str]:
-    """(title, Markdown) for a page through a main-content engine. Compat until S2.4,
-    outside the MainContent protocol: S2.4 replaces it with select() plus a converter.
-
-    The title is the page's <title>. The Markdown comes from the engine's own one-pass
-    markdown(html, url) when it has one (trafilatura does; it is not part of the
-    protocol). A select-only engine gives its selected HTML as it is (HTML is valid
-    Markdown) until S2.4's converter turns it into Markdown.
-    """
-    one_pass = getattr(main, "markdown", None)
-    md = one_pass(html, url) if callable(one_pass) else main.select(html, url)
-    return page_title(html), md
-
-
-def convert(reply: EngineReply, main: MainContent | None) -> tuple[str, str, str]:
+def convert(
+    reply: EngineReply, main: MainContent | None, converter: Converter | None = None
+) -> tuple[str, str, str]:
     """(title, markdown, html the judge should look at) for a text reply.
 
-    HTML goes through the main-content step; JSON, XML, feeds and plain text come
-    back as they are (pretty JSON); Markdown from Markdown-only engines is kept.
+    HTML goes through the main-content step and the converter
+    (frankenweb.envelope.convert); Markdown from Markdown-only engines goes through
+    the normaliser; JSON, XML, feeds and plain text come back as they are (pretty
+    JSON).
     """
     if reply.html and _is_html(reply.content_type):
         if main is None:
             return "", "", reply.html
-        title, md = to_markdown(main, reply.html, reply.final_url)
-        return title, absolute_links(md, reply.final_url, reply.html), reply.html
+        got = convert_mod.html_to_markdown(reply.html, reply.final_url, main, converter)
+        return got.title, got.markdown, reply.html
     if reply.markdown and not reply.html:
-        return "", absolute_links(reply.markdown, reply.final_url), ""
+        to_md = converter.convert if converter is not None else None
+        return "", normalise.normalise(reply.markdown, reply.final_url, to_md), ""
     text = reply.html
     if not text and reply.raw is not None:
         text = reply.raw.decode("utf-8", errors="replace")
@@ -674,10 +643,12 @@ class Runner:
         health: dict[str, dict] | None = None,
         thresholds: judge.Thresholds | None = None,
         env: Mapping[str, str] | None = None,
+        converter: Converter | None = None,
     ) -> None:
         self.chains = chains
         self.engines = engines
         self.main = main
+        self.converter = converter
         self.guard = guard or DenyAll()
         self.health = health if health is not None else {}
         self.thresholds = thresholds or judge.Thresholds()
@@ -903,7 +874,9 @@ class Runner:
                     self.health[eid] = {"ok": True, "detail": "answered a fetch", "at": time.time()}
                 kind = None if shape == "document" else judge.reply_kind(reply)
                 try:
-                    title, md, html = ("", "", "") if kind else convert(reply, self.main)
+                    title, md, html = (
+                        ("", "", "") if kind else convert(reply, self.main, self.converter)
+                    )
                 except Exception as exc:
                     # A main-content bug is the core's failure, not this engine's: it
                     # still aborts the call, but the row keeps the step that fetched.

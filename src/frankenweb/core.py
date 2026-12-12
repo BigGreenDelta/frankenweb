@@ -112,6 +112,7 @@ class Core:
     recorder: Recorder | None
     fetchers: list[Any] = field(default_factory=list)
     main_content: Any = None
+    converter: Any = None  # S2.4: Converter role
     health: dict[str, dict] = field(default_factory=dict)
     chains: chains_mod.Chains | None = None
     # Every loaded engine by id, with its cost class; one engine may play several roles.
@@ -130,6 +131,7 @@ class Core:
         cfg = config.load(paths)
         costs = {s.id: config.effective_cost(cfg.merged, s.id) or "paid" for s in cfg.specs()}
         mains: dict[str, Any] = {}
+        converters: dict[str, Any] = {}
         for eid, e in sorted(doc["engines"].items()):
             if e.get("run_mode") != "inproc" or not e.get("entry"):
                 continue
@@ -140,7 +142,9 @@ class Core:
             roles = roles_of(engine)
             if "main_content" in roles:
                 mains[eid] = engine
-            if set(roles) - {"main_content"}:
+            if "converter" in roles:  # S2.4: the one HTML to Markdown converter
+                converters[eid] = engine
+            if set(roles) - {"main_content", "converter"}:
                 core.slots[eid] = chains_mod.Slot(engine, costs.get(eid, "paid"))
             if "fetcher" in roles:
                 core.fetchers.append(engine)
@@ -153,11 +157,13 @@ class Core:
         core.thresholds = judge.Thresholds.from_env()
         wanted = core.chains.main_content
         core.main_content = mains.get(wanted) or next(iter(mains.values()), None)
+        wanted = core.chains.converter
+        core.converter = converters.get(wanted) or next(iter(converters.values()), None)
         return core
 
     def engines(self) -> list[Any]:
         seen = {id(e.engine): e.engine for e in self.slots.values()}
-        for e in [*self.fetchers, self.main_content]:
+        for e in [*self.fetchers, self.main_content, self.converter]:
             if e is not None:
                 seen.setdefault(id(e), e)
         return list(seen.values())
@@ -188,7 +194,13 @@ class Core:
             slots.setdefault(f.id, chains_mod.Slot(f))
         plan = self.chains or chains_mod.http_only([f.id for f in self.fetchers])
         return chains_mod.Runner(
-            plan, slots, self.main_content, self.guard, self.health, self.thresholds
+            plan,
+            slots,
+            self.main_content,
+            self.guard,
+            self.health,
+            self.thresholds,
+            converter=self.converter,
         )
 
     async def fetch(

@@ -1,0 +1,152 @@
+"""HTML to Markdown for every engine (plan 8.1): main content, then one converter.
+
+    page HTML -> MainContent.select -> flatten nested <pre> -> Converter.convert
+
+around which the core adds what the converter bake-off (bench/convert/RESULTS.md)
+found it needs:
+
+- Title: the page's <title>. The Markdown format carries it in the front matter
+  (plan 8.3), so a page whose only heading is its <title> still names itself.
+- Nested <pre>: some main-content HTML nests <pre><pre>, and any converter then
+  fences the code twice. Inner <pre> tags are dropped first.
+- Listing pages: on a page like a news front page, main-content selection keeps
+  the text of the items but drops their links. When many links lost that way
+  (links_lost), the whole page goes through the converter's own boilerplate
+  removal instead (Converter.convert_page), which keeps them.
+- Links: resolved against the page URL, or its <base href> when it sets one (B2).
+"""
+
+import html as htmllib
+import re
+from dataclasses import dataclass
+from html.parser import HTMLParser
+from urllib.parse import urljoin
+
+from ..engines.base import Converter, MainContent
+from .normalise import absolute_links, link_targets
+
+_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+_BASE_HREF = re.compile(r"<base\s[^>]*href=[\"']([^\"']+)[\"']", re.I)
+_PRE_TAG = re.compile(r"<(/?)pre\b[^>]*>", re.I)
+
+# Link-loss fallback (see links_lost). Measured on the corpus (PR notes): the
+# listing page loses 84 of the 84 links whose text it kept; the worst article loses
+# 43 of 267 (16 %), the worst short page 7 of 11.
+LOST_MIN = 20  # at least this many links lost ...
+LOST_SHARE = 0.5  # ... and at least this share of the links whose text was kept
+ANCHOR_MIN_CHARS = 12  # shorter anchor texts ("next", "1", "reply") prove nothing
+
+
+@dataclass(frozen=True)
+class Converted:
+    title: str
+    markdown: str
+    whole_page: bool = False  # the link-loss fallback made this Markdown
+
+
+def page_title(html: str) -> str:
+    """The page's <title>, unescaped, whitespace collapsed; "" when it has none."""
+    m = _TITLE.search(html)
+    return " ".join(htmllib.unescape(m.group(1)).split()) if m else ""
+
+
+def base_url(html: str, page_url: str) -> str:
+    """What relative links resolve against: <base href> when the page sets one."""
+    m = _BASE_HREF.search(html[:20000])
+    return urljoin(page_url, htmllib.unescape(m.group(1))) if m else page_url
+
+
+def flatten_pre(html: str) -> str:
+    """Drop every <pre> inside another <pre>, with its matching </pre>.
+
+    A literal "<pre>" in code text is escaped (&lt;pre&gt;), so only tags match.
+    """
+    out: list[str] = []
+    depth = 0
+    last = 0
+    for m in _PRE_TAG.finditer(html):
+        closing = m.group(1) == "/"
+        keep = depth <= 1 if closing else depth == 0
+        out.append(html[last : m.start()])
+        if keep:
+            out.append(m.group(0))
+        depth = max(depth - 1, 0) if closing else depth + 1
+        last = m.end()
+    out.append(html[last:])
+    return "".join(out)
+
+
+class _Anchors(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.found: list[tuple[str, str]] = []
+        self._open: list[list[str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "a":
+            self._open.append([dict(attrs).get("href") or "", ""])
+
+    def handle_data(self, data: str) -> None:
+        if self._open:
+            self._open[-1][1] += data
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "a" and self._open:
+            href, text = self._open.pop()
+            self.found.append((href, text))
+
+
+def _flat(markdown: str) -> str:
+    """Markdown text with link targets cut out, whitespace collapsed."""
+    return " ".join(re.sub(r"\]\([^)]*\)", "]", markdown).split())
+
+
+def links_lost(html: str, markdown: str, base: str) -> tuple[int, int]:
+    """(lost, kept_text): of the page's links whose anchor text made it into the
+    Markdown, how many lost their target on the way.
+
+    Only links with a real target and an anchor text of ANCHOR_MIN_CHARS or more
+    count. A link whose text is gone was dropped as boilerplate, which is fine;
+    one whose text stayed but whose target did not is a lost link.
+    """
+    parser = _Anchors()
+    parser.feed(html)
+    parser.close()
+    targets = set(link_targets(markdown))
+    flat = _flat(markdown)
+    lost = kept = 0
+    for href, raw_text in parser.found:
+        text = " ".join(raw_text.split())
+        if len(text) < ANCHOR_MIN_CHARS or not href or href.startswith(("#", "javascript:")):
+            continue
+        if text in flat:
+            kept += 1
+            if urljoin(base, href.strip()) not in targets:
+                lost += 1
+    return lost, kept
+
+
+def lost_too_many(lost: int, kept: int) -> bool:
+    return lost >= LOST_MIN and lost >= LOST_SHARE * kept
+
+
+def html_to_markdown(
+    html: str, url: str, main: MainContent | None, converter: Converter | None
+) -> Converted:
+    """(title, Markdown) for one page.
+
+    Without a converter the selected HTML stays as it is (HTML is valid Markdown);
+    without a main-content engine the whole page is converted with the converter's
+    own boilerplate removal.
+    """
+    title = page_title(html)
+    base = base_url(html, url)
+    if converter is None:
+        selected = main.select(html, url) if main is not None else html
+        return Converted(title, absolute_links(selected, base))
+    if main is None:
+        return Converted(title, absolute_links(converter.convert_page(html, base), base), True)
+    md = absolute_links(converter.convert(flatten_pre(main.select(html, url)), base), base)
+    if lost_too_many(*links_lost(html, md, base)):
+        return Converted(title, absolute_links(converter.convert_page(html, base), base), True)
+    return Converted(title, md)

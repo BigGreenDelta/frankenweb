@@ -1,0 +1,220 @@
+"""The core's HTML to Markdown glue: title, nested <pre>, base URL, link-loss fallback."""
+
+import asyncio
+
+import pytest
+
+from frankenweb.engines.base import Converter as ConverterRole
+from frankenweb.engines.base import EngineContext, Health, roles_of
+from frankenweb.engines.html_to_markdown import Converter
+from frankenweb.engines.trafilatura import MainContent
+from frankenweb.envelope import convert
+
+MAIN = MainContent(EngineContext("trafilatura", "2.4.0"))
+CONV = Converter(EngineContext("html-to-markdown", "4.0.3"))
+URL = "https://x.test/docs/page.html"
+
+
+class Passthrough:
+    """Main content that selects the whole page: the converter sees what the test wrote."""
+
+    id, version = "pass", "1"
+
+    async def start(self) -> None: ...
+
+    async def stop(self) -> None: ...
+
+    async def health(self) -> Health:
+        return Health(True)
+
+    def select(self, html: str, url: str) -> str:
+        return html
+
+
+class Recording:
+    """A converter that records what it was handed."""
+
+    id, version = "rec", "1"
+
+    def __init__(self, page_md: str = "whole page") -> None:
+        self.calls: list[tuple[str, str, str]] = []
+        self.page_md = page_md
+
+    async def start(self) -> None: ...
+
+    async def stop(self) -> None: ...
+
+    async def health(self) -> Health:
+        return Health(True)
+
+    def convert(self, html: str, base_url: str) -> str:
+        self.calls.append(("convert", html, base_url))
+        return "converted [a](rel.html) [b](#frag)"
+
+    def convert_page(self, html: str, base_url: str) -> str:
+        self.calls.append(("page", html, base_url))
+        return self.page_md
+
+
+def test_the_engine_plays_the_converter_role_only():
+    assert isinstance(CONV, ConverterRole) and roles_of(CONV) == ["converter"]
+    assert asyncio.run(CONV.health()).ok
+    asyncio.run(CONV.start())
+    asyncio.run(CONV.stop())
+
+
+def test_the_engine_converts_with_atx_headings_no_images_and_b2_links():
+    md = CONV.convert(
+        '<h2>T</h2><p><img src="i.png" alt="pic"><a href="#s">s</a> <a href="../up.html">u</a></p>',
+        URL,
+    )
+    assert md.startswith("## T")
+    assert "i.png" not in md
+    assert "(https://x.test/docs/page.html#s)" in md
+    assert "(https://x.test/up.html)" in md
+
+
+def test_the_engine_page_pass_is_the_aggressive_preset():
+    """convert_page drops asides and footers; convert (standard preset) keeps them."""
+    html = (
+        "<html><body><aside>Aside text here</aside><footer>Footer text here</footer>"
+        "<main><p>Body text of the page.</p></main></body></html>"
+    )
+    assert CONV.convert_page(html, URL) == "Body text of the page.\n"
+    md = CONV.convert(html, URL)
+    assert "Aside text here" in md and "Footer text here" in md and "Body text" in md
+
+
+@pytest.mark.parametrize(
+    ("html", "want"),
+    [
+        ("<title>A &amp; B</title>", "A & B"),
+        ("<TITLE lang=en>\n  Two\n lines </TITLE>", "Two lines"),
+        ("<html><body>none</body></html>", ""),
+    ],
+)
+def test_page_title(html, want):
+    assert convert.page_title(html) == want
+
+
+def test_base_url_follows_base_href():
+    assert convert.base_url("<p>x</p>", URL) == URL
+    assert convert.base_url('<base href="/root/">', URL) == "https://x.test/root/"
+    assert convert.base_url("<base href='https://cdn.test/a/'>", URL) == "https://cdn.test/a/"
+    assert convert.base_url('<base href="/a?x=1&amp;y=2">', URL) == "https://x.test/a?x=1&y=2"
+
+
+@pytest.mark.parametrize(
+    ("html", "want"),
+    [
+        ("<pre><pre>a</pre></pre>", "<pre>a</pre>"),
+        ('<pre class="x"><pre lang="py">a\nb</pre></pre>', '<pre class="x">a\nb</pre>'),
+        ("<pre><pre><pre>a</pre></pre></pre>", "<pre>a</pre>"),
+        ("<pre>a</pre><pre>b</pre>", "<pre>a</pre><pre>b</pre>"),
+        ("<p>&lt;pre&gt;</p><PRE><Pre>a</pre></PRE>", "<p>&lt;pre&gt;</p><PRE>a</PRE>"),
+        ("</pre><pre>a</pre>", "</pre><pre>a</pre>"),
+        ("<preview>x</preview>", "<preview>x</preview>"),
+    ],
+)
+def test_flatten_pre(html, want):
+    assert convert.flatten_pre(html) == want
+
+
+def test_nested_pre_is_fenced_once():
+    md = convert.html_to_markdown("<pre><pre>x = 1</pre></pre>", URL, Passthrough(), CONV).markdown
+    assert md.count("```") == 2 or md.count("    x = 1") == 1, md
+    assert "```\n```" not in md
+
+
+def _listing(n: int, kept_text: bool = True) -> str:
+    items = "".join(
+        f'<tr><td><a href="item?id={i}">Story number {i} with a long title</a></td></tr>'
+        for i in range(n)
+    )
+    return f"<html><body><table>{items}</table></body></html>"
+
+
+def test_links_lost_counts_text_kept_without_its_target():
+    html = _listing(3)
+    lost = "Story number 0 with a long title. Story number 1 with a long title."
+    assert convert.links_lost(html, lost, URL) == (2, 2)
+    kept = "[Story number 0 with a long title](https://x.test/docs/item?id=0)"
+    assert convert.links_lost(html, kept, URL) == (0, 1)
+    assert convert.links_lost(html, "nothing", URL) == (0, 0)
+
+
+def test_links_lost_ignores_short_anchors_fragments_and_scripts():
+    html = (
+        '<a href="/a">short</a><a href="#x">A fragment link here</a>'
+        '<a href="javascript:void(0)">A script link here too</a><a>No href at all here</a>'
+        '<a href="/ok">Exactly twelve</a>'
+    )
+    md = "short A fragment link here A script link here too No href at all here Exactly twelve"
+    assert convert.links_lost(html, md, URL) == (1, 1)
+    assert len("Exactly twelve") >= convert.ANCHOR_MIN_CHARS > len("short")
+
+
+@pytest.mark.parametrize(
+    ("lost", "kept", "fallback"),
+    [(20, 40, True), (19, 19, False), (20, 41, False), (84, 84, True), (43, 267, False)],
+)
+def test_lost_too_many_boundaries(lost, kept, fallback):
+    assert convert.lost_too_many(lost, kept) is fallback
+
+
+class TextOnly(Recording):
+    """Keeps every story title and drops every link, as trafilatura does on hn-front."""
+
+    def convert(self, html: str, base_url: str) -> str:
+        self.calls.append(("convert", html, base_url))
+        return " ".join(f"Story number {i} with a long title" for i in range(25))
+
+
+def test_a_listing_page_that_lost_its_links_takes_the_whole_page_pass():
+    html = _listing(25)
+    text_only = TextOnly()
+    got = convert.html_to_markdown(html, URL, Passthrough(), text_only)
+    assert got.whole_page and got.markdown == "whole page"
+    assert [c[0] for c in text_only.calls] == ["convert", "page"]
+    assert text_only.calls[1] == ("page", html, URL)
+
+
+def test_a_page_that_kept_its_links_keeps_the_selection():
+    rec = Recording()
+    got = convert.html_to_markdown(_listing(25), URL, Passthrough(), rec)
+    assert not got.whole_page and [c[0] for c in rec.calls] == ["convert"]
+
+
+def test_the_converter_gets_the_flattened_selection_and_the_base():
+    rec = Recording()
+    html = '<html><head><base href="/b/"><title>T</title></head><pre><pre>x</pre></pre></html>'
+    got = convert.html_to_markdown(html, URL, Passthrough(), rec)
+    kind, seen, base = rec.calls[0]
+    assert kind == "convert" and "<pre><pre>" not in seen and base == "https://x.test/b/"
+    assert got.title == "T"
+    # B2 safety net: links the converter left relative are resolved against the base.
+    assert got.markdown == "converted [a](https://x.test/b/rel.html) [b](https://x.test/b/#frag)"
+
+
+def test_without_a_converter_the_selection_stays_html():
+    got = convert.html_to_markdown("<title>T</title><p>x</p>", URL, Passthrough(), None)
+    assert got.markdown == "<title>T</title><p>x</p>" and got.title == "T"
+    assert not got.whole_page
+
+
+def test_without_main_content_the_whole_page_pass_runs():
+    rec = Recording("[r](rel)")
+    got = convert.html_to_markdown("<p>x</p>", URL, None, rec)
+    assert got.whole_page and got.markdown == "[r](https://x.test/docs/rel)"
+    assert convert.html_to_markdown("<p>x</p>", URL, None, None).markdown == "<p>x</p>"
+
+
+def test_real_engines_end_to_end():
+    html = (
+        "<html><head><title>Guide</title></head><body><nav>menu</nav><article>"
+        + "".join(f"<h2>Part {i}</h2><p>{'word ' * 60}</p>" for i in range(5))
+        + '<p>See <a href="#part-2">part two</a>.</p></article></body></html>'
+    )
+    got = convert.html_to_markdown(html, URL, MAIN, CONV)
+    assert got.title == "Guide" and "## Part 3" in got.markdown and not got.whole_page
+    assert f"({URL}#part-2)" in got.markdown

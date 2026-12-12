@@ -320,6 +320,7 @@ name = "frankenweb"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "html-to-markdown" },
     { name = "scrapling", extra = ["fetchers"] },
     { name = "starlette" },
     { name = "trafilatura" },
@@ -341,9 +342,10 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "html-to-markdown", specifier = "==4.0.3" },
     { name = "scrapling", extras = ["fetchers"], specifier = "==0.5.1" },
     { name = "starlette", specifier = ">=0.47" },
-    { name = "trafilatura", specifier = "==2.3.1" },
+    { name = "trafilatura", specifier = "==2.4.0" },
     { name = "uvicorn", specifier = ">=0.35" },
 ]
 
@@ -444,6 +446,18 @@ wheels = [
 ]
 
 [[package]]
+name = "html-to-markdown"
+version = "4.0.3"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/d8/12/1d5c978c15de415f99e3131cec89ccb58e1fb0a75acbe6ed0d601d0694db/html_to_markdown-4.0.3.tar.gz", hash = "sha256:9f5393d7ed9874aae983208565ea4f1d69b1298b04543f8a81d96add654c1a1e", size = 6250533, upload-time = "2026-12-11T02:45:54.48Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b7/49/29872462a9b0dd590a4c92d4eb01b13afe8892186d93f22b5d30cc37db93/html_to_markdown-4.0.3-cp311-abi3-macosx_15_0_arm64.whl", hash = "sha256:e1989a94b2aa367766a8991c0fbf29ea3e31f5cfc71352f9fa252ef40e13227b", size = 8294688, upload-time = "2026-12-11T02:45:44.367Z" },
+    { url = "https://files.pythonhosted.org/packages/20/04/8b3936c0cc28b55f6eb62d7a561dbf6bc9c6cb04c8f176b19c54bb71e5b4/html_to_markdown-4.0.3-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:e016d6b3cdfcb928207c3f9e14e0d0f5d0154e19f4fe6c989e3a8077bfc20613", size = 8544099, upload-time = "2026-12-11T02:45:46.97Z" },
+    { url = "https://files.pythonhosted.org/packages/a1/65/7f6d7b8de07f69f136a2fedce9b2035249d82b516e8989c502172dcd7cbe/html_to_markdown-4.0.3-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:86eb7a172e2a33daa8b05285a79e6d13d15056fd30e5880646e1b4ec6daf00b8", size = 9043245, upload-time = "2026-12-11T02:45:49.85Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/bd/4f2dbe3427dfd65251a4bb8c539e2ee7bae08643fb36f1d85e8dfd100eb8/html_to_markdown-4.0.3-cp311-abi3-win_amd64.whl", hash = "sha256:9294c9657fe57df3603f2675aec938bae8aa9148f2ab26dff5b6ece23cbf5ffe", size = 9105914, upload-time = "2026-12-11T02:45:52.103Z" },
+]
+
+[[package]]
 name = "htmldate"
 version = "1.11.0"
 source = { registry = "https://pypi.org/simple" }
@@ -530,18 +544,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/19/74/a633ee74eb36c44aa6d1095e7cc5569bebf04342ee146178e2d36600708b/jsonschema_specifications-2025.9.1.tar.gz", hash = "sha256:b540987f239e745613c7a9176f3edb72b832a4ac465cf02712288397832b5e8d", size = 32855, upload-time = "2025-09-08T01:34:59.186Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/41/45/1a4ed80516f02155c51f51e8cedb3c1902296743db0bbc66608a0db2814f/jsonschema_specifications-2025.9.1-py3-none-any.whl", hash = "sha256:98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe", size = 18437, upload-time = "2025-09-08T01:34:57.871Z" },
-]
-
-[[package]]
-name = "justext"
-version = "5.1.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "lxml" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/e0/a4/03eab8668452279883dc4a53a2d525dad8c38934e8b92a28a1824f9503cc/justext-5.1.0.tar.gz", hash = "sha256:0d14724d9f86f0c3f1e9f3ef9aa00e3fd7ce773290ebac40c5a62e4fa4c0e9d8", size = 823789, upload-time = "2026-12-09T19:12:19.152Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/a1/a8/7af7190ef2f3a410ad20b1ec7450a7334fef92c331512df6a6cff44f909c/justext-5.1.0-py3-none-any.whl", hash = "sha256:01961ee7b127cb750282be86f7614df9ae227076ccbb4e03cbfdf42c624e36ef", size = 813327, upload-time = "2026-12-09T19:12:17.537Z" },
 ]
 
 [[package]]
@@ -1091,20 +1093,19 @@ wheels = [
 
 [[package]]
 name = "trafilatura"
-version = "2.3.1"
+version = "2.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
     { name = "charset-normalizer" },
     { name = "courlan" },
     { name = "htmldate" },
-    { name = "justext" },
     { name = "lxml" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c3/e7/d359fcf887675c4305fb1f4548372484a2d8f0bc793dc6f2da3a748c1253/trafilatura-2.3.1.tar.gz", hash = "sha256:2e5557aeab32d33b9da7ff0debbb677a676c5b648a927e50d91b8277011e1105", size = 350794, upload-time = "2026-10-06T19:30:26.202Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a0/64/882e8fc266228bd2290871ea041f80ec41f348bc605dd1c2989f26cc5407/trafilatura-2.4.0.tar.gz", hash = "sha256:79e7e025fd18c14ffe6899549b61516827a53a06e1d82bdac7127202667a5561", size = 435340, upload-time = "2026-11-23T17:52:03.927Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f5/20/e95d135c417aceaa3d34d1b4dff9aceb85e98800480eca1b033933717169/trafilatura-2.3.1-py3-none-any.whl", hash = "sha256:f86bad2ee36f82884e14dee84c83aae0f0ac0127da5c65764e82f3846716b822", size = 158660, upload-time = "2026-10-06T19:30:24.385Z" },
+    { url = "https://files.pythonhosted.org/packages/42/16/7e6a86c1c05481006591e85248c94285fa0c7665340d824cf503b774cc17/trafilatura-2.4.0-py3-none-any.whl", hash = "sha256:49dec72fb60d8bc0bb393a8b447706b511593fe88cfb1fd10d47e35ea2e2bf77", size = 183984, upload-time = "2026-11-23T17:52:00.82Z" },
 ]
 
 [[package]]

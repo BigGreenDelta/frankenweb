@@ -18,6 +18,7 @@ paid = []  # S2.3: firecrawl-cloud, behind the spending guard
 
 [convert]
 main_content = "trafilatura"  # one main-content step for every HTML result
+converter = "html-to-markdown"  # one HTML to Markdown converter (bench/convert)
 
 [chain.default]
 steps = ["http", "browser", "stealth", "vpn", "paid"]

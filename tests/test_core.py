@@ -7,6 +7,7 @@ from starlette.testclient import TestClient
 
 from frankenweb import chains, core, stats
 from frankenweb.engines.base import EngineContext, EngineReply, Fetcher, FetchOpts, Health
+from frankenweb.engines.html_to_markdown import Converter
 from frankenweb.engines.trafilatura import MainContent
 from frankenweb.secrets import TokenHolder
 
@@ -54,7 +55,7 @@ def test_cut_at_block_boundary():
 
 def _core(paths, *fetchers):
     rec = stats.Recorder(paths.stats_db)
-    main = MainContent(EngineContext("trafilatura", "2.3.1"))
+    main = MainContent(EngineContext("trafilatura", "2.4.0"))
     c = core.Core(
         paths=paths,
         generation="gen1",
@@ -62,6 +63,7 @@ def _core(paths, *fetchers):
         recorder=rec,
         fetchers=list(fetchers),
         main_content=main,
+        converter=Converter(EngineContext("html-to-markdown", "4.0.3")),
         slots={f.id: chains.Slot(f, "free") for f in fetchers},
     )
     return c, rec
@@ -156,9 +158,6 @@ class Exploding:
         return Health(True)
 
     def select(self, html: str, url: str) -> str:
-        return html
-
-    def markdown(self, html: str, url: str) -> str:
         raise RuntimeError(f"parser bug on {url}")
 
 
@@ -316,7 +315,7 @@ def test_core_error_log_carries_no_url(paths, caplog):
         r = client.post("/v0/fetch", json={"url": url, "format": "json"})
     rec.close()
     assert r.status_code == 500
-    assert "RuntimeError" in caplog.text and "to_markdown" in caplog.text
+    assert "RuntimeError" in caplog.text and "html_to_markdown" in caplog.text
     assert "secret1" not in caplog.text
 
 
