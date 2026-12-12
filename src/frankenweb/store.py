@@ -300,7 +300,10 @@ def _sync(paths: Paths, activate: str) -> SyncResult:
         try:
             tmp.mkdir(parents=True)
             if binary:
-                doc["engines"][cargo.NAME].update(cargo.install(paths, tmp, gdir, binary))
+                try:
+                    doc["engines"][cargo.NAME].update(cargo.install(paths, tmp, gdir, binary))
+                except (OSError, ValueError) as exc:
+                    raise StoreError(f"cannot install local document build: {exc}") from exc
             shutil.copyfile(lk.path, tmp / lk.path.name)
             (tmp / "resolved.json").write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
             # A changed generation is moved aside and replaced by two renames, so a core

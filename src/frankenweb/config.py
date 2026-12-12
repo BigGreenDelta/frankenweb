@@ -483,7 +483,7 @@ def validate(cfg: Config) -> None:
             problems.append(f"{s.id}: unknown run mode {s.run_mode!r}")
         if s.section == "engines" and s.get("cost") not in COSTS:
             problems.append(f"{s.id}: cost must be one of {sorted(COSTS)}")
-        if kind == "cargo" and s.id == cargo.NAME:
+        if s.id == cargo.NAME:
             if s.section != "engines" or not cargo.supported(s.table):
                 problems.append(f"{s.id}: expected the pinned free server and empty env_allow")
         elif s.enabled and kind not in SUPPORTED:

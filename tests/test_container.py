@@ -185,3 +185,30 @@ def test_token_leaves_no_trace(stack):
     # op calls and core starts write no bytecode into the store: verify still passes
     done = stack.exec("fw", "engines", "verify", check=False)
     assert done.returncode == 0, done.stderr.decode()
+
+
+def test_document_server_drops_privileges_in_image() -> None:
+    """Exercise the actual setpriv and entrypoint with a stand-in that reports its uid."""
+    probe = r"""
+import os, shutil, subprocess, tempfile
+from pathlib import Path
+from frankenweb.documents import DocumentServer
+from frankenweb.kinds import cargo
+from frankenweb.util import tree_sha256
+with tempfile.TemporaryDirectory() as temp:
+    folder = Path(temp)
+    folder.chmod(0o755)
+    recipe = Path(os.environ["FW_DEFAULTS"]) / cargo.RECIPE
+    shutil.copy(recipe / "entrypoint.sh", folder / cargo.LAUNCHER)
+    binary = folder / cargo.NAME
+    binary.write_text("#!/bin/sh\nexec /bin/cat /proc/self/status\n")
+    binary.chmod(0o755)
+    server = DocumentServer(folder, tree_sha256(folder))
+    subprocess.run(server.child.make_argv(), env=server.child.make_env(), check=True, timeout=5)
+"""
+    out = rt_run("run", "--rm", "--network", "none", IMAGE, "/opt/fw/bin/python", "-c", probe)
+    status = dict(line.split(":", 1) for line in out.stdout.decode().splitlines() if ":" in line)
+    assert status["Uid"].split() == ["10003"] * 4
+    assert status["Gid"].split() == ["10003"] * 4
+    assert status["NoNewPrivs"].strip() == "1"
+    assert all(int(status[key], 16) == 0 for key in ("CapEff", "CapPrm", "CapBnd", "CapAmb"))

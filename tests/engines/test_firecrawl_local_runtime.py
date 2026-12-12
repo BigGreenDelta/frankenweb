@@ -1,0 +1,273 @@
+"""Exercise the generation, Core and supervisor together, with no external URLs."""
+
+import asyncio
+import json
+import os
+import shutil
+import time
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from frankenweb import config, documents
+from frankenweb.core import Core
+from frankenweb.documents import DocumentServer
+from frankenweb.engines.base import FetchOpts
+from frankenweb.envelope.types import EngineRef
+from frankenweb.kinds import cargo
+from frankenweb.paths import Paths
+from frankenweb.secrets import TokenHolder
+from frankenweb.util import sha256_file
+
+ROOT = Path(__file__).parents[2]
+BIN = os.environ.get("FIRECRAWL_LOCAL_TEST_BIN", "")
+
+
+@pytest.fixture
+def runtime(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> Paths:
+    for name in ("FIRECRAWL_API_KEY", "SITE_SESSIONS", "FETCH_TIERS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("FW_UNSAFE_SAME_UID_OP", "1")
+    monkeypatch.setenv("PLAYWRIGHT_NODEJS_PATH", "")
+    monkeypatch.setenv("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
+    return replace(paths, defaults=ROOT)
+
+
+def load_core(paths: Paths, binary: Path | None = None, **changes: Any) -> Core:
+    folder = paths.gen_dir / "sample"
+    folder.mkdir(parents=True)
+    entry = dict(
+        kind="cargo", run_mode="server", entry=cargo.ENTRY, resolved=cargo.RESOLVED, cost="free"
+    )
+    if binary:
+        source = paths.local / cargo.NAME
+        source.mkdir()
+        shutil.copyfile(binary, source / cargo.NAME)
+        entry.update(cargo.install(paths, folder, folder, sha256_file(binary)))
+    entry.update(changes)
+    cfg = config.load(paths)
+    converter = cfg.spec("html-to-markdown")
+    http = cfg.spec("scrapling-http")
+    engines = {
+        cargo.NAME: entry,
+        http.id: {
+            "run_mode": "inproc",
+            "entry": http.table["entry"],
+            "resolved": http.table["version"],
+        },
+        converter.id: {
+            "run_mode": "inproc",
+            "entry": converter.table["entry"],
+            "resolved": converter.table["version"],
+        },
+    }
+    (folder / "resolved.json").write_text(json.dumps({"engines": engines}))
+    return Core.load(paths, "sample", TokenHolder(), None)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"resolved": "firecrawl-local 0.2.0"},
+        {"cost": "paid"},
+        {"run_mode": "inproc"},
+        {"entry": "other:Engine"},
+        {"path": "/elsewhere"},
+        {"tree_sha256": ""},
+    ],
+)
+def test_refuse_mismatched_server(runtime: Paths, change: dict[str, str]) -> None:
+    core = load_core(runtime, Path(__file__), **change)
+    assert cargo.NAME not in core.slots
+    assert core.health[cargo.NAME]["ok"] is False
+
+
+@pytest.mark.parametrize("key", [None, "", "fixture"])
+def test_missing_or_key_stays_off(
+    runtime: Paths, monkeypatch: pytest.MonkeyPatch, key: str | None
+) -> None:
+    if key is not None:
+        monkeypatch.setenv("FIRECRAWL_API_KEY", key)
+    core = load_core(runtime, Path(__file__) if key is not None else None)
+    assert cargo.NAME not in core.slots
+    assert core.health[cargo.NAME]["ok"] is False
+    env, _ = asyncio.run(core.fetch_envelope("https://example.invalid/a.pdf"))
+    assert env.tiers_tried == ["docs: skipped (engine not loaded)"]
+
+
+def test_timeout_and_stop(runtime: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    sleeper = runtime.local / "sleeper"
+    sleeper.write_text("#!/bin/sh\nexec /bin/sleep 60\n")
+    monkeypatch.setattr(documents, "START_TIMEOUT_S", 0.6)
+    core = load_core(runtime, sleeper)
+    server = core.slots[cargo.NAME].engine
+    assert isinstance(server, DocumentServer)
+
+    async def check() -> None:
+        start = time.monotonic()
+        await core.start()
+        try:
+            assert time.monotonic() - start < 3
+            proc = server.child.proc
+            assert proc and proc.poll() is None
+            assert os.getpgid(proc.pid) == proc.pid
+            assert not (await server.health()).ok
+            reply = await server.fetch("https://example.invalid/a.pdf", FetchOpts())
+            assert reply.status == "failed"
+        finally:
+            await core.stop()
+        assert proc.poll() is not None
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_interrupted_start_reaps_server_once(
+    runtime: Paths, monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    sleeper = runtime.local / "sleeper"
+    sleeper.write_text("#!/bin/sh\nexec /bin/sleep 60\n")
+    monkeypatch.setattr(documents, "START_TIMEOUT_S", 0.5)
+    core = load_core(runtime, sleeper)
+    server = core.slots[cargo.NAME].engine
+    stop = AsyncMock(wraps=server.stop)
+    monkeypatch.setattr(server, "stop", stop)
+    later = AsyncMock()
+    later.start.side_effect = RuntimeError("startup")
+    core.fetchers.append(later)
+
+    async def check() -> None:
+        async with asyncio.timeout(5):
+            task = asyncio.create_task(core.start())
+            while server.child.proc is None:
+                await asyncio.sleep(0.01)
+            proc = server.child.proc
+            if cancel:
+                task.cancel()
+            with pytest.raises(asyncio.CancelledError if cancel else RuntimeError):
+                await task
+            await core.stop()
+            stop.assert_awaited_once()
+            assert proc.poll() is not None
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        'version = "0.1.2"',
+        'env_allow = ["FIRECRAWL_API_KEY"]',
+        'cost = "paid"',
+        'run = {mode = "server", args = ["other"]}',
+        'base_url = "https://example.invalid"',
+    ],
+)
+def test_local_override_cannot_change_the_server(runtime: Paths, override: str) -> None:
+    (runtime.local / "engines.local.toml").write_text(f"[engines.firecrawl-local]\n{override}\n")
+    with pytest.raises(config.ConfigError, match="pinned free server"):
+        config.load(runtime)
+
+
+@pytest.mark.skipif(not BIN, reason="needs FIRECRAWL_LOCAL_TEST_BIN")
+def test_real_documents_through_core(
+    runtime: Paths,
+    documents: Any,
+    markers: dict[str, str],
+    cloud_stub: Any,
+    serve_routes: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FIRECRAWL_CLOUD", "auto")
+    monkeypatch.setenv("FIRECRAWL_API_URL", cloud_stub.base)
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    files = ROOT / "corpus" / "fixtures"
+    cases = {
+        "govuk-pdf": ("budget.pdf", "Block Exemption", 10000),
+        "arxiv-pdf-small": ("paper", "Very Deep Convolutional Networks", 20000),
+        "govuk-docx": ("template.docx", "Identify the hazards", 150),
+        "w3c-dummy-pdf": ("tiny.pdf", "Dummy PDF file", 1),
+    }
+    routes = {}
+    for case, (path, _, _) in cases.items():
+        fixture = files / case
+        mime = json.loads((fixture / "manifest.json").read_text())["exchanges"][0]["headers"][
+            "content-type"
+        ]
+        routes["GET", "/" + path] = (200, mime, next(fixture.glob("00.*")).read_bytes())
+    corpus = serve_routes(routes)
+    core = load_core(runtime, Path(BIN))
+    server = core.slots[cargo.NAME].engine
+    assert core.slots[cargo.NAME].cost == "free"
+    assert isinstance(server, DocumentServer)
+    production = server.child.make_argv
+
+    def fixture_only() -> list[str]:
+        args = list(production())
+        assert args[-3].endswith("/firecrawl-local-entrypoint") and args[-2] == "--port"
+        assert "--allow-private" not in args
+        return [*args, "--allow-private"]
+
+    monkeypatch.setattr(server.child, "make_argv", fixture_only)
+
+    async def check() -> None:
+        await core.start()
+        try:
+            await core.check_health()
+            assert core.health[cargo.NAME]["ok"], server.child.status()
+            proc = server.child.proc
+            assert proc is not None
+            child_env = Path(f"/proc/{proc.pid}/environ").read_bytes().split(b"\0")
+            assert b"FIRECRAWL_CLOUD=off" in child_env
+            assert not any(v.startswith((b"FIRECRAWL_API_", b"FW_")) for v in child_env)
+            for kind, marker in markers.items():
+                env, result = await core.fetch_envelope(f"{documents.base}/doc/fixture.{kind}")
+                assert env.status == "ok", result.tiers_tried
+                assert env.engine == EngineRef(cargo.NAME, "0.1.1", "sample", "docs")
+                assert env.cost.cost_class == "free" and env.cost.credits == 0
+                assert marker in env.markdown and env.tiers_tried == ["docs: ok"]
+            assert cloud_stub.hits == []
+            assert server.client
+            client = server.client
+            for case, (path, phrase, minimum) in cases.items():
+                env, result = await core.fetch_envelope(f"{corpus.base}/{path}")
+                assert env.status == "ok" and len(env.markdown) >= minimum, case
+                assert phrase.casefold() in env.markdown.casefold()
+                assert env.cost.cost_class == "free" and env.cost.credits == 0
+                assert env.engine == EngineRef(cargo.NAME, "0.1.1", "sample", "docs")
+                assert all(a.step != "paid" for a in result.attempts)
+                if case == "w3c-dummy-pdf":
+                    assert env.markdown == "## Dummy PDF file\n"
+                if case == "govuk-docx":
+                    assert "Risk Assessment Template" in env.markdown
+                    assert "| **Identify the hazards** |" in env.markdown
+            scan_url = f"{documents.base}/doc/scan.pdf"
+            data = (
+                await client._call(
+                    "POST", "/v2/scrape", {"url": scan_url, "formats": ["markdown"]}, 10
+                )
+            ).json()["data"]
+            assert data["metadata"]["numPages"] == 1
+            assert "scanned images" in data["warning"]
+            assert not data["markdown"].strip()
+            env, result = await core.fetch_envelope(scan_url)
+            assert env.status == "error"
+            assert [a.step for a in result.attempts] == ["docs"]
+            assert cloud_stub.hits == []
+            proc.kill()
+            await asyncio.to_thread(proc.wait, 3)
+            assert not (await server.health()).ok
+            async with asyncio.timeout(10):
+                while not (await server.health()).ok:
+                    await asyncio.sleep(0.05)
+            restarted = server.child.proc
+            assert restarted is not None and restarted.pid != proc.pid
+        finally:
+            await core.stop()
+        assert restarted.poll() is not None
+
+    asyncio.run(check())

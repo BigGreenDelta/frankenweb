@@ -32,19 +32,20 @@ import secrets as secrets_mod
 import sys
 import time
 import traceback
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any
 
 from . import cache as cache_mod
 from . import chains as chains_mod
-from . import config, hardening, judge, logs, store
+from . import config, documents, hardening, judge, logs, store
 from . import guard as guard_mod
 from . import routes as routes_mod
 from .engines.base import EngineContext, PageWait, roles_of
 from .envelope import cursor as cursor_mod
 from .envelope.render import InputError, RenderOpts, parse_options, render, restore_cursor, to_json
 from .envelope.types import Cost, EngineRef, Envelope
-from .kinds import browsers
+from .kinds import browsers, cargo
 from .pacing import Pacer
 from .paths import Paths, resolve
 from .secrets import OpError, SessionLocked, TokenHolder
@@ -119,6 +120,7 @@ class Core:
     cache: cache_mod.Cache | None = None
     sessions: OpSessionStore | None = None
     pacer: Pacer | None = None
+    _shutdown: AsyncExitStack = field(default_factory=AsyncExitStack, init=False)
 
     @classmethod
     def load(
@@ -141,6 +143,8 @@ class Core:
         for eid, e in sorted(doc["engines"].items()):
             if e.get("run_mode") != "inproc" or not e.get("entry"):
                 continue
+            if eid == cargo.NAME or e.get("kind") == "cargo":
+                continue
             mod_name, _, cls_name = e["entry"].partition(":")
             engine_cls = getattr(importlib.import_module(mod_name), cls_name)
             version = e["resolved"].split("==")[-1]
@@ -156,6 +160,25 @@ class Core:
             core.slots[eid] = chains_mod.Slot(engine, costs.get(eid, "paid"))
             if "fetcher" in roles:
                 core.fetchers.append(engine)
+        # The document service is optional and must be free in both sources.
+        eid = cargo.NAME
+        entry = doc["engines"].get(eid)
+        if (
+            entry
+            and costs.get(eid) == "free"
+            and cfg.spec(eid).enabled
+            and cfg.spec(eid).kind == "cargo"
+        ):
+            server = documents.load(paths.gen_dir / generation, entry)
+            if server is None:
+                core.health[eid] = {
+                    "ok": False,
+                    "detail": "local build missing or refused",
+                    "at": time.time(),
+                }
+            else:
+                core.slots[eid] = chains_mod.Slot(server, "free")
+                core.fetchers.append(server)
         # Chains name [engines] ids only: a [browsers] entry is a binary, not a step.
         core.chains = chains_mod.load(
             paths,
@@ -203,8 +226,14 @@ class Core:
         return list(seen.values())
 
     async def start(self) -> None:
-        for e in self.engines():
-            await e.start()
+        async with AsyncExitStack() as pending:
+            for e in self.engines():
+                pending.push_async_callback(e.stop)
+                await e.start()
+            self._shutdown = pending.pop_all()
+
+    async def stop(self) -> None:
+        await self._shutdown.aclose()
 
     def paid_ids(self) -> set[str]:
         return {eid for eid, s in self.slots.items() if s.cost in chains_mod.PAID_COSTS}
@@ -693,37 +722,43 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
         tokens.follow(int(fd))
     retention = int(os.environ.get("FW_STATS_RETENTION_DAYS", "180"))
     recorder = Recorder(paths.stats_db, retention)
-    core = Core.load(paths, generation, tokens, recorder)
-    await core.start()
-    health_task = asyncio.get_running_loop().create_task(core.health_loop())
-    sweep_task = asyncio.get_running_loop().create_task(core.sweep_loop())
-    paths.run.mkdir(parents=True, exist_ok=True)
-    paths.core_sock.unlink(missing_ok=True)
-    public = uvicorn.Server(
-        uvicorn.Config(
-            make_app(core, admin=False),
-            host=host,
-            port=port,
-            log_level="warning",
-            access_log=False,
-            log_config=None,  # uvicorn's records go through logs.setup()'s handler
-        )
-    )
-    admin = uvicorn.Server(
-        uvicorn.Config(
-            make_app(core, admin=True),
-            uds=str(paths.core_sock),
-            log_level="warning",
-            access_log=False,
-            log_config=None,
-        )
-    )
-    LOG.info("core of generation %s on %s:%s", generation, host, port)
     try:
-        await asyncio.gather(public.serve(), admin.serve())
+        core = Core.load(paths, generation, tokens, recorder)
+        try:
+            await core.start()
+            paths.run.mkdir(parents=True, exist_ok=True)
+            paths.core_sock.unlink(missing_ok=True)
+            public = uvicorn.Server(
+                uvicorn.Config(
+                    make_app(core, admin=False),
+                    host=host,
+                    port=port,
+                    log_level="warning",
+                    access_log=False,
+                    log_config=None,  # uvicorn's records go through logs.setup()'s handler
+                )
+            )
+            admin = uvicorn.Server(
+                uvicorn.Config(
+                    make_app(core, admin=True),
+                    uds=str(paths.core_sock),
+                    log_level="warning",
+                    access_log=False,
+                    log_config=None,
+                )
+            )
+            LOG.info("core of generation %s on %s:%s", generation, host, port)
+            health_task = asyncio.create_task(core.health_loop())
+            sweep_task = asyncio.create_task(core.sweep_loop())
+            try:
+                await asyncio.gather(public.serve(), admin.serve())
+            finally:
+                health_task.cancel()
+                sweep_task.cancel()
+                await asyncio.gather(health_task, sweep_task, return_exceptions=True)
+        finally:
+            await core.stop()
     finally:
-        health_task.cancel()
-        sweep_task.cancel()
         recorder.close()
 
 

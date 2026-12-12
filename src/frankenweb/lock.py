@@ -122,7 +122,10 @@ def make(paths: Paths, local: bool) -> Path:
 
     for s in cfg.specs():
         if s.kind == "cargo" and s.id == cargo.NAME:
-            engines[s.id] = cargo.lock_entry(paths.defaults)
+            try:
+                engines[s.id] = cargo.lock_entry(paths.defaults)
+            except (OSError, ValueError) as exc:
+                raise LockError(f"invalid document recipe: {exc}") from exc
         elif s.kind == "remote":
             engines[s.id] = {
                 "kind": "remote",
