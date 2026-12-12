@@ -83,6 +83,34 @@ update = "strict"
 run = { mode = "server", protocol = "cdp" }
 enabled = false
 
+# ---- worker group: clashing dependencies, own venv, MCP over stdio ----
+
+# Upstream searxNcrawl, pinned. Its wheel installs a top-level package named
+# crawler and its own crawl4ai and playwright ranges, so it gets a venv of its own
+# and runs as a supervised worker. The adapter (our code) calls its library API:
+# crawler.crawl_page_async as a Fetcher and crawler.search_orchestrator.search as a
+# Searcher. SEARXNG_URL is the only setting it reads from the environment here.
+[engines.searxncrawl]
+kind = "pypi"
+group = "searxncrawl"
+package = "searxncrawl"
+version = "==0.33.2"
+entry = "frankenweb.engines.searxncrawl:Engine"
+licence = "MIT"
+caps = ["search", "js_render"]
+cost = "free"
+update = "minor"
+run = { mode = "worker" }
+# HOME is not passed: the worker gets a private one (frankenweb.workers.client).
+env_allow = ["PATH", "TMPDIR", "LANG", "SEARXNG_URL", "PLAYWRIGHT_BROWSERS_PATH"]
+# crawl4ai imports nltk only for its NLP chunking, which this adapter never uses
+# (the default chunking is RegexChunking). Leaving it out drops a large dependency.
+exclude = ["nltk"]
+# Off until the core wires worker engines in. It stays off by default until workers
+# run under a uid of their own: with the core's uid a worker could signal the core and
+# reach its sockets. Enable it in engines.local.toml to try it.
+enabled = false
+
 # ---- browsers: revisions fixed by the follows package in the core uv.lock ----
 # Installed into the store by fw engines sync, checked against the tree hashes in
 # engines.lock. They wait for the owner's click (update = "strict").
