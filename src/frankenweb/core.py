@@ -22,19 +22,20 @@ import secrets as secrets_mod
 import sys
 import time
 import traceback
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import chains as chains_mod
 from . import config, hardening, judge, store
 from .engines.base import EngineContext, roles_of
+from .envelope import cursor as cursor_mod
+from .envelope.render import InputError, RenderOpts, parse_options, render, to_json
 from .envelope.types import Cost, EngineRef, Envelope
 from .paths import Paths, resolve
 from .secrets import OpError, SessionLocked, TokenHolder
-from .stats import Call, Recorder, domain_of, tokens_est
+from .stats import Call, Recorder, domain_of
 
 LOG = logging.getLogger("frankenweb.core")
-FORMATS = ("markdown", "json")
 HEALTH_EVERY_S = 60.0
 TIMEOUT_RANGE_S = (1.0, 120.0)
 CLIENT_RE = re.compile(r"[a-z0-9._-]{1,40}")
@@ -52,56 +53,6 @@ def session_label(raw: str) -> str:
     if not raw:
         return ""
     return hmac.new(SESSION_KEY, raw.encode(), hashlib.sha256).hexdigest()[:12]
-
-
-FRONT_MATTER_KEYS = (
-    "url",
-    "final_url",
-    "title",
-    "status",
-    "engine",
-    "fetched_at",
-    "chars",
-    "chars_total",
-    "truncated",
-    "warnings",
-)
-
-
-class InputError(ValueError):
-    pass
-
-
-def parse_format(value: Any) -> list[str]:
-    """Required: "markdown", "json", or both as a list. No default."""
-    choices = 'format is required: "markdown", "json", or ["markdown", "json"]'
-    if value is None:
-        raise InputError(choices)
-    items = [value] if isinstance(value, str) else value
-    if not isinstance(items, list) or not items or any(i not in FORMATS for i in items):
-        raise InputError(choices)
-    return list(dict.fromkeys(items))
-
-
-def cut(markdown: str, max_chars: int | None) -> tuple[str, bool]:
-    """Cut at a block boundary (blank line) at or before max_chars."""
-    if not max_chars or len(markdown) <= max_chars:
-        return markdown, False
-    head = markdown[:max_chars]
-    at = head.rfind("\n\n")
-    return (head[:at] if at > max_chars // 2 else head).rstrip() + "\n", True
-
-
-def render(envelope: dict[str, Any], formats: list[str]) -> list[str]:
-    blocks = []
-    for f in formats:
-        if f == "markdown":
-            meta = {k: envelope.get(k) for k in FRONT_MATTER_KEYS}
-            lines = ["---"] + [f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in meta.items()]
-            blocks.append("\n".join(lines) + "\n---\n\n" + envelope.get("markdown", ""))
-        else:
-            blocks.append(json.dumps(envelope, ensure_ascii=False))
-    return blocks
 
 
 @dataclass
@@ -213,6 +164,17 @@ class Core:
         """(envelope as a JSON dict, the chain result) for one URL. attempts, when
         given, is filled as the chain runs, so the caller keeps them on an exception.
         opts: what the caller asked of this request (chains.RequestOpts)."""
+        env, res = await self.fetch_envelope(url, timeout_s, attempts, opts)
+        return to_json(env), res
+
+    async def fetch_envelope(
+        self,
+        url: str,
+        timeout_s: float = 15.0,
+        attempts: list[chains_mod.Attempt] | None = None,
+        opts: chains_mod.RequestOpts | None = None,
+    ) -> tuple[Envelope, Any]:
+        """(Envelope, the chain result): what the cache stores and render() reads."""
         started = time.monotonic()
         res = await self.runner().run(url, timeout_s, attempts, opts)
         env = Envelope(
@@ -230,12 +192,7 @@ class Core:
         if res.engine_id:
             env.engine = EngineRef(res.engine_id, res.engine_version, self.generation, res.step)
         env.chars_total = env.chars = len(env.markdown)
-        out = asdict(env)
-        out["cost"] = {
-            "class": env.cost.cost_class,
-            **{k: v for k, v in out["cost"].items() if k != "cost_class"},
-        }
-        return out, res
+        return env, res
 
 
 def make_app(core: Core, admin: bool):
@@ -273,15 +230,10 @@ def make_app(core: Core, admin: bool):
             url = body.get("url")
             if isinstance(url, str) and url.startswith(("http://", "https://")):
                 call.domain = domain_of(url)
-            formats = parse_format(body.get("format"))
-            call.format = "+".join(formats)
+            render_opts = parse_options(body)  # S2.4: format, max_chars, cursor, fields, sections
+            call.format = "+".join(render_opts.formats)
             if not isinstance(url, str) or not url.startswith(("http://", "https://")):
                 raise InputError("url must be an http(s) URL")
-            max_chars = body.get("max_chars")
-            if max_chars is not None and (
-                not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars < 1
-            ):
-                raise InputError("max_chars must be a positive integer")
             timeout = body.get("timeout", 15)
             lo, hi = TIMEOUT_RANGE_S
             if (
@@ -293,9 +245,15 @@ def make_app(core: Core, admin: bool):
         except InputError as exc:
             call.status = "bad_request"
             return JSONResponse({"error": str(exc)}, status_code=422)
+        if render_opts.cursor is not None:
+            # S2.4 hook: a cursor pages through a cached result. Until the cache (S2.3)
+            # reads it, no result is cached, so every cursor has expired.
+            call.status = "cursor_expired"
+            err = cursor_mod.CursorExpired("the cached result it pages through is gone")
+            return JSONResponse({"error": str(err)}, status_code=410)
         attempts: list[chains_mod.Attempt] = []
         try:
-            return await _fetch_and_render(url, float(timeout), max_chars, formats, call, attempts)
+            return await _fetch_and_render(url, float(timeout), render_opts, call, attempts)
         except Exception as exc:
             # No exception message: it may carry the full URL with its query. The frames
             # and the type are enough to debug; the domain is in the stats row.
@@ -308,28 +266,23 @@ def make_app(core: Core, admin: bool):
     async def _fetch_and_render(
         url: str,
         timeout: float,
-        max_chars: int | None,
-        formats: list[str],
+        render_opts: RenderOpts,
         call: Call,
         attempts: list[chains_mod.Attempt],
     ) -> JSONResponse:
-        env, res = await core.fetch(url, timeout, attempts)
+        env, res = await core.fetch_envelope(url, timeout, attempts)
         # Structured attempts, never parsed from the labels: no reason text reaches the DB.
         call.engines_tried = [a.stats() for a in res.attempts]
         call.cost_class, call.credits = res.cost_class, res.credits
-        if env["engine"]:
-            call.winner, call.winner_version = env["engine"]["id"], env["engine"]["version"]
-        call.status = env["status"]
-        env["markdown"], env["truncated"] = cut(env["markdown"], max_chars)
-        env["chars"] = len(env["markdown"])
-        # The estimate covers the blocks as returned; it leaves out its own few digits.
-        blocks = render(env, formats)
-        env["tokens_est"] = sum(tokens_est(len(b), f) for b, f in zip(blocks, formats, strict=True))
-        blocks = render(env, formats)
-        call.chars = sum(len(b) for b in blocks)
-        call.tokens_est = env["tokens_est"]
-        call.wall_s = env["cost"]["wall_s"]
-        return JSONResponse({"blocks": blocks, "formats": formats})
+        if env.engine:
+            call.winner, call.winner_version = env.engine.id, env.engine.version
+        call.status = env.status
+        # S2.4: render() cuts, filters and pages; entry=None until the cache (S2.3).
+        out = render(env, render_opts, entry=None)
+        call.chars = sum(len(b) for b in out.texts)
+        call.tokens_est = out.tokens_est
+        call.wall_s = env.cost.wall_s
+        return JSONResponse({"blocks": out.texts, "formats": list(out.formats)})
 
     routes = [Route("/health", health), Route("/v0/fetch", fetch, methods=["POST"])]
 

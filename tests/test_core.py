@@ -35,24 +35,6 @@ class FakeFetcher:
         return self.reply
 
 
-@pytest.mark.parametrize("value", [None, "", "html", [], ["markdown", "pdf"], 3])
-def test_format_is_required_and_checked(value):
-    with pytest.raises(core.InputError, match="format is required"):
-        core.parse_format(value)
-
-
-def test_format_choices():
-    assert core.parse_format("json") == ["json"]
-    assert core.parse_format(["markdown", "json", "markdown"]) == ["markdown", "json"]
-
-
-def test_cut_at_block_boundary():
-    text = "a" * 50 + "\n\n" + "b" * 50 + "\n\n" + "c" * 50
-    out, truncated = core.cut(text, 120)
-    assert truncated and out.endswith("b" * 50 + "\n")
-    assert core.cut(text, 10_000) == (text, False)
-
-
 def _core(paths, *fetchers):
     rec = stats.Recorder(paths.stats_db)
     main = MainContent(EngineContext("trafilatura", "2.4.0"))
