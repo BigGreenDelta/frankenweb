@@ -36,6 +36,7 @@ dev = [
     "playwright>=1.66.0",
     "pytest>=8.4",
     "pytest-xdist>=3.8",
+    "python-dotenv==1.2.4",
     "ruff>=0.14",
     "ty>=0.0.1a20",
 ]
@@ -72,9 +73,12 @@ include = ["src", "tests", "scripts", "tools", "corpus", "bench", "spikes"]
 
 [tool.ty.analysis]
 # The bake-off candidates live in bench/convert's own uv project, not in this
-# environment; only these exact modules may stay unresolved here.
+# environment; only these exact modules may stay unresolved here. crawler is the
+# searxncrawl package: it lives only in that engine group's venv (frankenweb.workers).
 allowed-unresolved-imports = [
     "bs4",
+    "crawler",
+    "crawler.**",
     "crawl4ai.**",
     "html2text",
     "html_to_markdown",
