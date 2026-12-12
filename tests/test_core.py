@@ -255,13 +255,17 @@ def test_client_and_session_headers_are_bounded(paths):
 
 
 def test_core_error_log_carries_no_url(paths, caplog):
-    """Nit: the 500 log line names the error type and frames, never the full URL."""
-    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
+    """Nit: the 500 log line names the error type and frames, never the full URL.
+
+    The exception message carries the request URL, as many real ones do, so a handler
+    that logs the message fails here (X1)."""
+    url = "https://x.test/p?q=secret1"
+    ok = FakeFetcher("http", EngineReply("ok", 200, url, "text/html", html=PAGE))
     c, rec = _core(paths, ok)
     c.main_content = Exploding()
     client = TestClient(core.make_app(c, admin=False), raise_server_exceptions=False)
     with caplog.at_level("ERROR"):
-        r = client.post("/v0/fetch", json={"url": "https://x.test/p?q=secret1", "format": "json"})
+        r = client.post("/v0/fetch", json={"url": url, "format": "json"})
     rec.close()
     assert r.status_code == 500
     assert "RuntimeError" in caplog.text and "to_markdown" in caplog.text
