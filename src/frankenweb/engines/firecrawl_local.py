@@ -84,6 +84,7 @@ def loopback_base(spec: dict[str, Any]) -> tuple[str, int] | None:
 class Answer:
     status: int
     body: bytes
+    too_large: bool = False
 
     def json(self) -> dict[str, Any]:
         try:
@@ -151,7 +152,7 @@ class FirecrawlLocal:
             conn.request(method, path, body=data, headers=headers)
             resp = conn.getresponse()
             chunks: list[bytes] = []
-            left = MAX_ANSWER
+            left = MAX_ANSWER + 1  # distinguish an exact fit from a clipped JSON answer
             while left > 0:
                 if time.monotonic() >= deadline:
                     raise TimeoutError("firecrawl-local deadline passed")
@@ -162,6 +163,8 @@ class FirecrawlLocal:
                 left -= len(chunk)
             if time.monotonic() >= deadline:
                 raise TimeoutError("firecrawl-local deadline passed")
+            if not left:
+                return Answer(resp.status, b"", too_large=True)
             return Answer(resp.status, b"".join(chunks))
         except (OSError, http.client.HTTPException) as exc:
             if time.monotonic() >= deadline:  # the watchdog cut it
@@ -245,11 +248,12 @@ class FirecrawlLocal:
             return failed(f"firecrawl-local: {type(exc).__name__}")
         except OSError as exc:  # TimeoutError included
             return failed(f"firecrawl-local: {type(exc).__name__}")
-        return self.reply(url, answer, document="raw" in opts.want, wall=self.clock() - started)
+        return self.reply(url, answer, opts, wall=self.clock() - started)
 
-    def reply(self, url: str, answer: Answer, document: bool, wall: float) -> EngineReply:
-        """An EngineReply from a /v2/scrape answer. document: the docs step, which takes
-        only what Firecrawl Local parsed as a document."""
+    def reply(self, url: str, answer: Answer, opts: FetchOpts, wall: float) -> EngineReply:
+        """The docs step accepts only what Firecrawl Local parsed as a document."""
+        if answer.too_large:
+            return EngineReply("too_large", None, url, wall_s=wall)
         top = answer.json()
         if answer.status != 200 or not top.get("success"):
             code = top.get("code") or top.get("error") or ""
@@ -267,14 +271,16 @@ class FirecrawlLocal:
         status = meta.get("statusCode") if isinstance(meta.get("statusCode"), int) else None
         final = str(meta.get("url") or meta.get("sourceURL") or url)
         ctype = str(meta.get("contentType") or "")
-        if data.get("blocked"):
-            return EngineReply("blocked", status, final, ctype, error="blocked", wall_s=wall)
         if status in (404, 410):
             return EngineReply("not_found", status, final, ctype, wall_s=wall)
+        if len(markdown) > opts.max_bytes or len(markdown.encode()) > opts.max_bytes:
+            return EngineReply("too_large", status, final, ctype, wall_s=wall)
+        if data.get("blocked"):
+            return EngineReply("blocked", status, final, ctype, error="blocked", wall_s=wall)
         if status is not None and status >= 400:
             kind: Any = "blocked" if status in (401, 403, 429, 503) else "failed"
             return EngineReply(kind, status, final, ctype, error=f"HTTP {status}", wall_s=wall)
-        if document:
+        if "raw" in opts.want:
             problem = document_problem(data, meta, markdown)
             if problem is not None:
                 return EngineReply("failed", status, final, ctype, error=problem, wall_s=wall)

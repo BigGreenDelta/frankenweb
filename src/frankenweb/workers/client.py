@@ -55,7 +55,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import secrets, supervisor
-from .host import MAX_FRAME, PROTOCOL_VERSIONS
+from .host import FRAME_TOO_LARGE, MAX_FRAME, PROTOCOL_VERSIONS
 
 BOOT = (
     "import sys\n"
@@ -86,6 +86,10 @@ def drop_argv() -> tuple[list[str], pwd.struct_passwd | None]:
 
 class WorkerError(RuntimeError):
     """The worker answered with an error."""
+
+
+class WorkerFrameTooLarge(WorkerError):
+    """A request or response exceeded the wire limit."""
 
 
 class WorkerDown(WorkerError):
@@ -270,7 +274,7 @@ class Rpc:
 
     def _enqueue(self, data: bytes, timeout_s: float, fut: concurrent.futures.Future | None):
         if len(data) > self.max_frame:
-            raise WorkerError("call larger than the frame limit")
+            raise WorkerFrameTooLarge("call larger than the frame limit")
         with self._cv:
             if self.closed:
                 raise WorkerGone(self.close_reason or "worker exited")
@@ -383,6 +387,8 @@ class Rpc:
 def _result(msg: dict[str, Any]) -> dict[str, Any]:
     if "error" in msg:
         err = msg["error"] if isinstance(msg["error"], dict) else {}
+        if err.get("code") == FRAME_TOO_LARGE:
+            raise WorkerFrameTooLarge("answer larger than the frame limit")
         raise WorkerError(f"worker error {err.get('code')}: {str(err.get('message'))[:300]}")
     result = msg.get("result")
     if not isinstance(result, dict):

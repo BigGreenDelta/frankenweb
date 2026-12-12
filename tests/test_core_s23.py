@@ -15,7 +15,10 @@ from frankenweb import cache as cache_mod
 from frankenweb import chains, core, logs, stats
 from frankenweb.engines import fakes
 from frankenweb.engines.base import EngineContext, EngineReply
+from frankenweb.engines.html_to_markdown import Converter
 from frankenweb.engines.trafilatura import MainContent
+from frankenweb.envelope import cursor, schema
+from frankenweb.envelope.types import Cursor
 from frankenweb.guard import Budget, BudgetGuard, Ledger
 from frankenweb.secrets import TokenHolder
 from frankenweb.sessions import OpSessionStore, refs_from
@@ -74,7 +77,8 @@ def make_core(paths, *engines, reader: TokenHolder | None = None, site_session: 
         tokens=reader,
         recorder=rec,
         fetchers=list(engines),
-        main_content=MainContent(EngineContext("trafilatura", "2.3.1")),
+        main_content=MainContent(EngineContext("trafilatura", "2.4.0")),
+        converter=Converter(EngineContext("html-to-markdown", "4.0.3")),
         chains=plan,
         slots={e.id: chains.Slot(e, "free") for e in engines},
     )
@@ -500,7 +504,7 @@ def test_no_paid_call_without_allow_and_one_spent_each(step, kind, cost, url, ou
     runner = chains.Runner(
         plan,
         {"free": chains.Slot(free, "free"), "p": chains.Slot(eng, cost)},
-        MainContent(EngineContext("trafilatura", "2.3.1")),
+        MainContent(EngineContext("trafilatura", "2.4.0")),
         Seq(g),
     )
     asyncio.run(runner.run(url, 5))
@@ -792,6 +796,182 @@ def test_login_expiry_denies_a_private_cache_hit(paths, monkeypatch: pytest.Monk
         reader.set(None)
 
 
+@pytest.mark.parametrize("over", [0, 1], ids=["exact", "past"])
+@pytest.mark.parametrize("form", ["literal", "entities", "inline", "bdi", "custom"])
+def test_session_echo_is_masked_before_clipping(
+    paths, monkeypatch: pytest.MonkeyPatch, over: int, form: str
+) -> None:
+    import html
+    import sqlite3
+    import zlib
+
+    from frankenweb.envelope.blocks import TEXT_MAX
+    from frankenweb.envelope.convert import TITLE_MAX
+
+    marker = CANARY if form == "literal" else CANARY.replace("-", "&#x2d;")
+    title = "T" * (TITLE_MAX + over - len(CANARY))
+    label = "L" * (TEXT_MAX + over - len(CANARY))
+    control = "Unrelated label " + "x" * (TEXT_MAX - len("Unrelated label "))
+    tag = {"inline": "b", "bdi": "bdi", "custom": "demo-text"}.get(form)
+    reflected = marker.replace("session", f"<{tag}>session</{tag}>") if tag else marker
+    echo = label + reflected
+    article = (
+        f'<p><a href="/item?echo={marker}">{echo}</a>'
+        f'<a href="/control">{control}</a></p>'
+        f'<img src="/photo" alt="{label}{marker}">'
+        f"<table><caption>{echo}</caption><tr><th>{echo}</th></tr>"
+        f"<tr><td>{echo}</td></tr></table>"
+    )
+    body = PAGE.replace("Item", title + reflected).replace("</article>", article + "</article>")
+    http = fakes.FakeFetcher("http", reply=ok(ITEM + "?echo=" + marker, body))
+    c, rec = make_core(paths, http, site_session="aliexpress")
+    # Keep every tag, including the caption and image, for the real converter.
+    c.main_content = None
+    client = TestClient(core.make_app(c, admin=False))
+    seen = []
+    run = chains.budget.run
+
+    def inspect_job(job, seconds):
+        page = job.args[0]
+        seen.append(html.unescape(page.html + page.final_url))
+        return run(job, seconds)
+
+    monkeypatch.setattr(chains.budget, "run", inspect_job)
+    outputs = []
+
+    def read(**options):
+        response = client.post(
+            "/v0/fetch",
+            json={
+                "url": ITEM,
+                "format": ["markdown", "json"],
+                "fields": ["meta", "body", "blocks"],
+                "max_chars": 100,
+                **options,
+            },
+        )
+        assert response.status_code == 200
+        md, js = response.json()["blocks"]
+        assert title + "<secret>" in md and label + "<secret>" in md
+        assert control in md
+        outputs.extend([md, js])
+        return json.loads(js)
+
+    try:
+        first = read()
+        hit = read()
+        more = read(cursor=first["next_cursor"], fresh=True)
+        with sqlite3.connect(c.cache.path) as db:
+            [(blob,)] = db.execute("SELECT body FROM entries")
+        stored = zlib.decompress(blob).decode()
+        recorded = rows(paths, rec)
+        assert first["next_cursor"] and more["markdown"] != first["markdown"]
+        assert http.calls == [ITEM] and len(seen) == 1
+        assert [r["cache_hit"] for r in recorded] == [0, 1, 1]
+        for text in [*outputs, stored, json.dumps(recorded), *seen]:
+            for fragment in (CANARY, CANARY[:-1], CANARY[:-2], CANARY[:12]):
+                assert fragment not in html.unescape(text)
+        for env in (first, hit, more, json.loads(stored)):
+            assert env["title"] == title + "<secret>" and len(env["title"]) <= TITLE_MAX
+            blocks = {block["type"]: block for block in env["blocks"]}
+            links = blocks["links"]["items"]
+            table = blocks["table"]
+            assert links[1]["text"] == control
+            for text in (
+                links[0]["text"],
+                blocks["images"]["items"][0]["alt"],
+                table["caption"],
+                table["columns"][0],
+                table["rows"][0][0],
+            ):
+                assert text == label + "<secret>" and len(text) <= TEXT_MAX
+    finally:
+        rec.close()
+        c.sessions.forget()
+
+
+def test_mask_preserves_unrelated_markup_and_field_caps() -> None:
+    from frankenweb.envelope.blocks import TEXT_MAX, generic_blocks
+    from frankenweb.envelope.convert import TITLE_MAX, page_title
+    from frankenweb.envelope.types import Links
+
+    mask = logs.CookieMask(STATE["cookies"])
+    plain = "Page &amp; more <b>text</b> 13, ID 123 and &lt;secret&gt;"
+    assert mask.for_conversion(plain) == plain
+    encoded = CANARY.replace("-", "&#45;")
+    masked = mask.for_conversion(f'<img alt="&quot;&gt;&lt;img {encoded}">')
+    assert masked.count("<img") == 1 and CANARY not in masked
+    assert mask(masked).endswith('&lt;img <secret>">')
+    long_title = "t" * (TITLE_MAX + 1)
+    long_text = "x" * (TEXT_MAX + 1)
+    source = f'<title>{long_title}</title><a href="/control">{long_text}</a>'
+    cleaned = mask.for_conversion(source)
+    assert page_title(cleaned) == long_title[:-1]
+    (links,) = generic_blocks(cleaned, ITEM)
+    assert isinstance(links, Links) and links.items[0].text == long_text[:-2] + "…"
+
+
+def test_visible_mask_handles_nested_tags_and_bounds_its_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mask = logs.CookieMask(STATE["cookies"])
+    source = (
+        '<a title="one > two">left &amp; '
+        + CANARY[:6]
+        + '<bdi><demo-item lang="en">'
+        + CANARY[6:17]
+        + "</demo-item><!--join--></bdi>"
+        + CANARY[17:]
+        + " &lt;right&gt;</a>"
+    )
+    control = source.replace(CANARY[:6], "unrelated")
+    assert mask.for_conversion(control) == control
+    cleaned = mask(mask.for_conversion(source))
+    assert cleaned == (
+        '<a title="one > two">left &amp; <secret><bdi><demo-item lang="en">'
+        "</demo-item><!--join--></bdi> &lt;right&gt;</a>"
+    )
+    monkeypatch.setattr(logs, "_TEXT_NODES_MAX", 2)
+    with pytest.raises(chains.budget.LimitExceeded):
+        mask.for_conversion(source)
+
+
+def test_masking_cannot_bypass_the_byte_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    mask = logs.CookieMask(STATE["cookies"])
+    # Original UTF-8 exceeds the limit, but the masked version would fit.
+    monkeypatch.setattr(chains.budget, "MAX_BYTES", len(CANARY) + 1)
+    with pytest.raises(chains.budget.LimitExceeded):
+        chains._conversion_page(ok(body="é" + CANARY), mask)
+    # Conversely a short, identified preference expands when masked.
+    text = "_hvn_login=13"
+    monkeypatch.setattr(chains.budget, "MAX_BYTES", len(text))
+    with pytest.raises(chains.budget.LimitExceeded):
+        chains._conversion_page(ok(body=text), mask)
+
+
+@pytest.mark.parametrize("kind", ["markdown", "raw"])
+def test_conversion_jobs_exclude_reflections_in_alternate_inputs(kind: str) -> None:
+    from frankenweb.engines.base import Captured
+
+    mask = logs.CookieMask(STATE["cookies"])
+    url = ITEM + "?echo=" + CANARY
+    text = "Example " + CANARY
+    page = EngineReply(
+        "ok",
+        200,
+        url,
+        f"text/plain; echo={CANARY}",
+        markdown=text if kind == "markdown" else "",
+        raw=text.encode() if kind == "raw" else None,
+        captured=[Captured(url, 200, "text/plain", text.encode())],
+        error=CANARY,
+    )
+    masked = chains._conversion_page(page, mask)
+    assert not masked.captured and not masked.error
+    assert CANARY not in repr(masked)
+    assert mask(masked.markdown or (masked.raw or b"").decode()) == "Example <secret>"
+
+
 @pytest.mark.parametrize("clear", [True, False])
 def test_reflections_scrubbed_before_render_and_compression(paths, clear: bool) -> None:
     import sqlite3
@@ -940,59 +1120,198 @@ def test_route_fallback_reuse_veto_and_signed_in_recovery(
         logs.REDACTOR.clear()
 
 
-def test_cursor_without_renderer_never_fetches(paths, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(core, "CURSORS", None)
+@pytest.mark.parametrize("kind", ["raw", "document", "adapter", "converted", "metered"])
+def test_core_stops_on_size_limits_and_records_only_actual_spend(
+    paths, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    url = ITEM + ".pdf" if kind == "document" else ITEM
+    reply = EngineReply("too_large", 200, url)
+    if kind in {"raw", "document"}:
+        monkeypatch.setattr(chains.budget, "MAX_BYTES", 8)
+        reply = replace(DOC, final_url=url)
+    elif kind == "converted":
+        reply = ok()
+
+        def limit(*args: object) -> None:
+            raise chains.budget.LimitExceeded
+
+        monkeypatch.setattr(chains.budget, "run", limit)
+    elif kind == "metered":
+        reply = replace(reply, credits=2.5)
+    http = fakes.FakeFetcher("http", reply=reply)
+    parser, paid = fakes.FakeDocParser("parser"), fakes.FakeFetcher("cloud", reply=ok())
+    c, rec = make_core(paths, http)
+    guard = Ledgered({"http": True, "parser": True, "cloud": True})
+    c.guard = guard
+    assert c.chains is not None
+    c.chains.steps["docs"] = chains.Step("docs", ("parser",))
+    c.chains.steps["paid"] = chains.Step("paid", ("cloud",))
+    c.chains.chains["default"] = chains.Chain("default", ("http", "paid"), 0)
+    c.slots["parser"] = chains.Slot(parser, "metered")
+    c.slots["cloud"] = chains.Slot(paid, "paid")
+    if kind == "metered":
+        c.slots["http"].cost = "metered"
+    result = post(TestClient(core.make_app(c, admin=False)), url=url)
+    assert http.calls == [url] and not parser.calls and not paid.calls and not guard.open
+    assert result["status"] == "error" and len(result["tiers_tried"]) == 1
+    assert "limit" in result["warnings"][0] and not result["next_cursor"] and not c.cache.size()
+    (row,) = rows(paths, rec)
+    (attempt,) = row["engines_tried"]
+    assert attempt["engine"] == "http" and attempt["outcome"] == "error"
+    assert row["credits"] == result["cost"]["credits"] == (2.5 if kind == "metered" else 0)
+    assert [(action, eid) for action, eid, _ in guard.log] == (
+        [("allow", "http"), ("spent", "http")] if kind == "metered" else []
+    )
+
+
+def test_cached_sections_rejoin_across_formats_and_ttl_grace(paths) -> None:
+    import jsonschema
+
+    http = fakes.FakeFetcher("http", reply=ok(body=PAGE.replace("Part 3", f"Part 3 {CANARY}")))
+    c, rec = make_core(paths, http, site_session="aliexpress")
+    now = [1_800_000_000.0]
+    c.cache.clock = lambda: now[0]
+    client = TestClient(core.make_app(c, admin=False))
+    request = {"url": ITEM, "sections": ["Part 3"], "max_chars": 97}
+    first = post(client, **request)
+    assert first["next_cursor"] and not first["from_cache"]
+    whole = post(client, url=ITEM, sections=["Part 3"])
+    assert whole["from_cache"] and "<secret>" in whole["markdown"]
+    assert "Part 4" not in whole["markdown"]
+    pointer = first["next_cursor"]
+    ref = cursor.decode(pointer).entry
+    hit = c.cache.entry(ref, first["cached_at"])
+    assert CANARY not in json.dumps(hit.envelope)
+    assert "Part 4" in hit.envelope["markdown"] and not hit.envelope["truncated"]
+    validator = jsonschema.Draft202012Validator(schema.envelope_schema())
+    validator.validate(hit.envelope)
+    parts = [first["markdown"]]
+    now[0] += 1800
+    assert c.cache.get(hit.key) is None
+    while pointer:
+        assert len(parts) < 10
+        response = client.post(
+            "/v0/fetch",
+            json={**request, "format": ["markdown", "json"], "cursor": pointer, "fresh": True},
+        )
+        assert response.status_code == 200 and CANARY not in response.text
+        md, js = response.json()["blocks"]
+        page = json.loads(js)
+        validator.validate(page)
+        assert page["from_cache"] and not page["cost"]["credits"]
+        assert md.split("\n---\n\n", 1)[1] == page["markdown"]
+        parts.append(page["markdown"])
+        pointer = page["next_cursor"]
+        if pointer:
+            assert cursor.decode(pointer).entry == ref
+    assert "".join(parts) == whole["markdown"]
+    now[0] += cache_mod.CURSOR_GRACE_S
+    for fresh in (False, True):
+        response = client.post(
+            "/v0/fetch",
+            json={**request, "format": "json", "cursor": first["next_cursor"], "fresh": fresh},
+        )
+        assert response.status_code == 410
+    assert http.calls == [ITEM]
+    recorded = rows(paths, rec)
+    assert [r["status"] for r in recorded] == ["ok"] * (len(parts) + 1) + ["cursor_expired"] * 2
+    assert all(r["cache_hit"] and not r["engines_tried"] for r in recorded[1:-2])
+    assert CANARY not in json.dumps(recorded)
+    c.sessions.forget()
+
+
+def test_old_page_expires_after_eviction_and_same_second_replacement(paths) -> None:
+    http = fakes.FakeFetcher("http", reply=ok)
+    c, rec = make_core(paths, http)
+    now = [1_800_000_000.0]
+    c.cache.clock = lambda: now[0]
+    client = TestClient(core.make_app(c, admin=False))
+    first = post(client, url=ITEM, max_chars=60)
+    old = cursor.decode(first["next_cursor"])
+    c.cache.max_bytes = c.cache.size() * 3 // 2
+    now[0] += 0.1
+    other = ITEM + "?other"
+    post(client, url=other)
+    assert c.cache.get(cache_mod.make_key(ITEM)) is None
+    assert c.cache.get(cache_mod.make_key(other)) is not None
+    c.cache.close()
+    assert c.chains is not None
+    c.cache = cache_mod.Cache(paths.cache, c.chains, clock=lambda: now[0])
+    http.reply = ok(body=PAGE.replace("word", "fresh"))
+    new = post(client, url=ITEM, max_chars=60)
+    latest = cursor.decode(new["next_cursor"])
+    assert old.cached_at == latest.cached_at and old.entry != latest.entry
+    for fresh in (False, True):
+        response = client.post(
+            "/v0/fetch",
+            json={"url": ITEM, "format": "json", "cursor": first["next_cursor"], "fresh": fresh},
+        )
+        assert response.status_code == 410 and "fresh fresh" not in response.text
+    suffix = post(client, url=ITEM, cursor=new["next_cursor"], fresh=True)
+    assert suffix["from_cache"] and "fresh fresh" in suffix["markdown"]
+    assert http.calls == [ITEM, other, ITEM]
+    assert [r["status"] for r in rows(paths, rec)] == ["ok"] * 3 + ["cursor_expired"] * 2 + ["ok"]
+
+
+def test_cursor_bound_to_different_sections_or_past_end_is_bad_input(paths) -> None:
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http)
     client = TestClient(core.make_app(c, admin=False))
+    first = post(client, url=ITEM, max_chars=80)
+    pointer = cursor.decode(first["next_cursor"])
+    past = cursor.encode(replace(pointer, offset=first["chars_total"] + 1))
     for fresh in (False, True):
-        response = client.post(
-            "/v0/fetch", json={"url": ITEM, "format": "json", "cursor": "opaque", "fresh": fresh}
-        )
-        assert response.status_code == 410
-    assert not http.calls
-    assert [r["status"] for r in rows(paths, rec)] == ["cursor_expired"] * 2
+        for changes in ({"cursor": first["next_cursor"], "sections": ["Part 1"]}, {"cursor": past}):
+            response = client.post(
+                "/v0/fetch", json={"url": ITEM, "format": "json", "fresh": fresh, **changes}
+            )
+            assert response.status_code == 422
+    assert http.calls == [ITEM]
+    assert [r["status"] for r in rows(paths, rec)] == ["ok"] + ["bad_request"] * 4
+
+
+def test_token_change_during_cursor_read_invalidates_the_hit(
+    paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reader = Reader()
+    http = fakes.FakeFetcher("http", reply=ok())
+    c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
+    client = TestClient(core.make_app(c, admin=False))
+    first = post(client, url=ITEM, max_chars=50)
+    pointer = cursor.decode(first["next_cursor"])
+    entry = c.cache.entry
+
+    def rotate(ref: str, cached_at: str) -> cache_mod.Hit:
+        assert (ref, cached_at) == (pointer.entry, pointer.cached_at)
+        hit = entry(ref, cached_at)
+        reader.set(b"replacement")
+        return hit
+
+    monkeypatch.setattr(c.cache, "entry", rotate)
+    response = client.post(
+        "/v0/fetch", json={"url": ITEM, "format": "json", "cursor": first["next_cursor"]}
+    )
+    reader.set(None)
+    assert response.status_code == 410 and "Part 4" not in response.text
+    assert http.calls == [ITEM]
+    assert [r["status"] for r in rows(paths, rec)] == ["ok", "cursor_expired"]
 
 
 def test_paging_is_bound_to_the_request_and_version(paths, monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
-
-    from frankenweb.envelope.types import Cursor
-
-    # Supply only the renderer boundary until S2.4 lands.
-    cursors: dict[str, Cursor] = {}
-
-    def decode(raw: str) -> Cursor:
-        if raw not in cursors:
-            raise ValueError("bad cursor")
-        return cursors[raw]
-
-    def render(env: dict, opts: dict, entry: str) -> SimpleNamespace:
-        assert entry and len(entry) == 81
-        if "cursor" in opts:
-            assert entry == cursors[opts["cursor"]].entry
-        cursors["page"] = Cursor(entry, env["cached_at"], 5)
-        return SimpleNamespace(texts=[json.dumps(env)], formats=["json"], tokens_est=1)
-
-    monkeypatch.setattr(core, "CURSORS", SimpleNamespace(decode=decode, BadCursor=ValueError))
-    monkeypatch.setattr(
-        core,
-        "RENDERER",
-        SimpleNamespace(parse_options=dict, from_json=dict, restore_cursor=dict, render=render),
-    )
     reader = Reader()
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http, reader=reader)
     c.sessions.refs.update(refs_from({"other": ("op://example/test/state", ("aliexpress.com",))}))
     client = TestClient(core.make_app(c, admin=False))
     request = {"url": ITEM, "session": "aliexpress", "format": "json", "wait_ms": 1}
-    post(client, **request)
-    original = cursors["page"]
-    assert original.entry.partition(".")[2]
+    first = post(client, **request, max_chars=100)
+    original = cursor.decode(first["next_cursor"])
+    assert len(original.entry) == 81 and original.offset == first["chars"]
+    pointer = first["next_cursor"]
     expected = ["ok"]
 
     def page(status: int, **changes) -> None:
-        data = {**request, "cursor": "page", "fresh": True, **changes}
+        data = {**request, "cursor": pointer, "fresh": True, **changes}
         response = client.post("/v0/fetch", json=data)
         assert response.status_code == status
         expected.append({410: "cursor_expired", 422: "bad_request", 200: "ok"}[status])
@@ -1010,15 +1329,15 @@ def test_paging_is_bound_to_the_request_and_version(paths, monkeypatch: pytest.M
         page(410, url=ITEM + "?other")
         page(410, wait_ms=2)
         page(410, wait_for="#other")
+        m.setattr(c.sessions, "current", lambda *_: False)
+        page(410)
     assert http.calls == [ITEM] and reader.reads == 2
-    post(client, **request, fresh=True)
+    new = post(client, **request, fresh=True, max_chars=100)
     expected.append("ok")
-    latest = cursors["page"]
-    assert latest.entry != original.entry
-    cursors["page"] = original
+    assert cursor.decode(new["next_cursor"]).entry != original.entry
     page(410, fresh=False)
     page(410)
-    cursors["page"] = latest
+    pointer = new["next_cursor"]
     page(200)
     reader.set(b"replacement")
     page(410)
@@ -1029,14 +1348,11 @@ def test_paging_is_bound_to_the_request_and_version(paths, monkeypatch: pytest.M
     reader.set(None)
 
 
-@pytest.mark.parametrize("damage", ["schema", "body", "missing", "nested", "eviction", "route"])
-def test_cursor_does_not_refetch_bad_or_ineligible_entries(
-    paths, damage: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from types import SimpleNamespace
-
-    from frankenweb.envelope.types import Cursor
-
+@pytest.mark.parametrize(
+    "damage",
+    ["schema", "body", "missing", "nested", "eviction", "route", "prices", "sku", "amount"],
+)
+def test_cursor_does_not_refetch_bad_or_ineligible_entries(paths, damage: str) -> None:
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http)
     key = cache_mod.make_key(ITEM, cache_variant="session" if damage == "route" else "")
@@ -1047,18 +1363,20 @@ def test_cursor_does_not_refetch_bad_or_ineligible_entries(
         del env["engine"]
     if damage == "nested":
         del env["engine"]["version"]
-        if core.RENDERER is None:
-            # The full decoder would supply a default, hiding the damaged row.
-            def restore(data: dict) -> dict:
-                if "version" not in data["engine"]:
-                    raise ValueError("incomplete cached engine")
-                return data
+    if damage in {"prices", "sku", "amount"}:
+        from dataclasses import asdict
 
-            monkeypatch.setattr(
-                core,
-                "RENDERER",
-                SimpleNamespace(parse_options=dict, from_json=dict, restore_cursor=restore),
-            )
+        from frankenweb.envelope.types import Price, VariantRow, Variants
+
+        row = VariantRow(price=Price(3.5, "USD"), sku="001")
+        block = asdict(Variants(prices="Listed", rows=[row]))
+        env["blocks"] = [block]
+        if damage == "prices":
+            del block["prices"]
+        elif damage == "sku":
+            del block["rows"][0]["sku"]
+        else:
+            block["rows"][0]["price"]["amount"] = True
     hit = c.cache.put(key, env)
     if damage == "body":
         with c.cache._conn as db:
@@ -1066,11 +1384,7 @@ def test_cursor_does_not_refetch_bad_or_ineligible_entries(
     if damage == "eviction":
         c.cache.discard(key)
     pointer = Cursor(hit.ref, hit.cached_at, 1)
-    if core.CURSORS is None:
-        monkeypatch.setattr(core, "CURSORS", SimpleNamespace(decode=lambda raw: pointer))
-        encoded = "page"
-    else:
-        encoded = core.CURSORS.encode(pointer)
+    encoded = cursor.encode(pointer)
     client = TestClient(core.make_app(c, admin=False))
     for fresh in (True, False):
         response = client.post(

@@ -1,5 +1,5 @@
-"""Result envelope types (plan 8.2). Data only: rendering, cutting, cursors and the
-JSON Schema resource belong to S2.4.
+"""Result envelope types (plan 8.2). Data only: rendering, cutting and cursors are in
+render.py, sections.py and cursor.py; the JSON Schema resource is schema.py.
 
 dataclasses.asdict(envelope) gives the JSON shape of plan 8.2 but for one rename,
 which the caller does (core.Core.fetch today): Cost.cost_class is "class" in JSON
@@ -43,11 +43,17 @@ class Cost:
 
 @dataclass(frozen=True)
 class Cursor:
-    """What an opaque next_cursor names (plan 8.4). S2.4 encodes and signs it."""
+    """What an opaque next_cursor names (plan 8.4); cursor.py encodes it.
 
-    entry: str  # cache entry key
+    Stateless: it names the cache entry, the entry's cached_at and an offset, and
+    the reader looks the entry up again. No secret key: a checksum catches a
+    damaged cursor, but the caller must authorize its key before cache access.
+    """
+
+    entry: str  # Hit.ref: key plus version, never a URL, session name or cookie
     cached_at: str  # ISO time of the entry, so a refetched entry invalidates the cursor
-    offset: int  # characters of the body already returned
+    offset: int  # characters of the (section-filtered) body already returned
+    sections: str = ""  # digest of the sections filter the offset counts in; "" for none
 
 
 # ---------------------------------------------------------------- blocks
@@ -73,7 +79,7 @@ class ProductFacts:
 @dataclass
 class VariantRow:
     options: dict[str, str] = field(default_factory=dict)
-    asin: str = ""
+    asin: str = ""  # Amazon's id of the variant
     price: Price | None = None
     was: Price | None = None
     availability: str = ""

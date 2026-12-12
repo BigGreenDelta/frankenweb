@@ -26,11 +26,23 @@ health = { kind = "fetch", url = "https://example.com/", expect = "Example Domai
 kind = "pypi"
 group = "core"
 package = "trafilatura"
-version = "==2.3.1"
+version = "==2.4.0"
 entry = "frankenweb.engines.trafilatura:MainContent"
 licence = "Apache-2.0"
 caps = ["main_content"]
 cost = "free"
+
+# The one HTML to Markdown converter for every engine (plan 8.1; bench/convert).
+[engines.html-to-markdown]
+kind = "pypi"
+group = "core"
+package = "html-to-markdown"
+version = "==4.0.3"
+entry = "frankenweb.engines.html_to_markdown:Converter"
+licence = "MIT"
+caps = ["converter"]
+cost = "free"
+update = "patch"
 
 # Browsers in-process (S2.2). The driver and the browsers they launch come from the
 # generation's store ([browsers] below); the core points them there before any

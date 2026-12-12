@@ -1,6 +1,6 @@
-"""trafilatura as the main-content step and HTML to Markdown converter.
-
-S2 runs a bake-off for the converter; this is the starting default.
+"""trafilatura as the main-content step (plan 8.1): page HTML in, main-content HTML
+out. The converter bake-off (bench/convert) kept it as the default; the core's
+converter turns its HTML into Markdown.
 """
 
 from .base import EngineContext, Health
@@ -20,11 +20,11 @@ class MainContent:
         return None
 
     async def health(self) -> Health:
-        md = self.markdown(
+        html = self.select(
             "<html><title>t</title><body><p>hello world</p></body></html>",
             "https://example.invalid/",
         )
-        return Health("hello world" in md)
+        return Health("hello world" in html)
 
     def select(self, html: str, url: str) -> str:
         """The main content as HTML, links and tables kept (plan section 7).
@@ -38,26 +38,6 @@ class MainContent:
             trafilatura.extract(
                 html,
                 output_format="html",
-                include_links=True,
-                include_tables=True,
-                include_comments=False,
-                favor_recall=True,
-            )
-            or ""
-        )
-
-    def markdown(self, html: str, url: str) -> str:
-        """Select and convert in one pass, for chains.to_markdown until S2.4. Not part
-        of the MainContent protocol."""
-        import trafilatura
-
-        # No url= here: trafilatura resolves links against the host root, so
-        # "#part" and "../x.html" lose the page path (B2). The core resolves them
-        # against the page URL (chains.absolute_links).
-        return (
-            trafilatura.extract(
-                html,
-                output_format="markdown",
                 include_links=True,
                 include_tables=True,
                 include_comments=False,

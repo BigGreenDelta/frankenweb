@@ -10,19 +10,20 @@ worker that is not up.
 import asyncio
 import dataclasses
 import time
-from typing import Any
+from typing import Any, get_args
 
 from ..engines.base import (
     EngineContext,
     EngineReply,
     FetchOpts,
     Health,
+    ReplyStatus,
     SearchHit,
     SearchQuery,
 )
-from .client import Worker, WorkerError, WorkerSpec
+from .client import Worker, WorkerError, WorkerFrameTooLarge, WorkerSpec
 
-STATUSES = {"ok", "blocked", "failed", "not_found"}
+STATUSES = frozenset(get_args(ReplyStatus))
 CALL_GRACE_S = 10.0  # the worker enforces the fetch timeout; this covers its own overhead
 
 
@@ -113,6 +114,8 @@ class WorkerEngine:
             data = await self.worker.call(
                 "engine_fetch", {"url": url, **opts_json(opts)}, opts.timeout_s + CALL_GRACE_S
             )
+        except WorkerFrameTooLarge:
+            return EngineReply("too_large", None, url, wall_s=time.monotonic() - started)
         except WorkerError as exc:
             return EngineReply(
                 "failed", None, url, error=str(exc)[:500], wall_s=time.monotonic() - started

@@ -25,6 +25,7 @@ Environment:
 import asyncio
 import os
 import re
+import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -188,6 +189,7 @@ class RapidOcr:
         self._local = threading.local()
         self._pool: ThreadPoolExecutor | None = None
         self._pool_lock = threading.Lock()
+        self._health: Health | None = None
         self.max_pixels = _limit(self._env, "OCR_MAX_PIXELS", DEFAULT_MAX_PIXELS)
         self.max_slices = _limit(self._env, "OCR_MAX_SLICES", DEFAULT_MAX_SLICES)
         self.recognise: Callable[[bytes, float | None], list[str]] = self._recognise
@@ -198,7 +200,19 @@ class RapidOcr:
         return workers(self._env)
 
     async def start(self) -> None:
-        return None
+        # Probe once before the core accepts requests. A failed native OpenCV
+        # import can leave cv2 at the front of sys.path, causing spawned page
+        # converters to load cv2/typing in place of the standard library.
+        if self._health is not None:
+            return
+        path = sys.path.copy()
+        try:
+            import rapidocr_onnxruntime  # noqa: F401
+        except (ImportError, OSError) as exc:
+            sys.path[:] = path
+            self._health = Health(False, f"OCR runtime unavailable ({type(exc).__name__})")
+        else:
+            self._health = Health(True)
 
     async def stop(self) -> None:
         with self._pool_lock:
@@ -207,11 +221,9 @@ class RapidOcr:
             pool.shutdown(wait=False, cancel_futures=True)
 
     async def health(self) -> Health:
-        try:
-            import rapidocr_onnxruntime  # noqa: F401
-        except ImportError:
-            return Health(False, "rapidocr_onnxruntime is not installed")
-        return Health(True)
+        await self.start()
+        assert self._health is not None
+        return self._health
 
     def _engine(self) -> Any:
         engine = getattr(self._local, "engine", None)
@@ -278,6 +290,8 @@ class RapidOcr:
         start = time.monotonic()
         if not mime.startswith("image/"):
             return EngineReply("failed", None, url, mime, error="not an image")
+        if self._health is not None and not self._health.ok:
+            return EngineReply("failed", None, url, mime, error=self._health.detail)
         loop = asyncio.get_running_loop()
         try:
             lines = await loop.run_in_executor(self._get_pool(), self.recognise, raw, deadline)

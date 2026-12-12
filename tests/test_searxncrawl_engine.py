@@ -127,12 +127,32 @@ def test_fetch_keeps_upstream_error_text_without_a_code(up):
     assert r["status"] == "failed" and r["error"] == "net::ERR_NAME_NOT_RESOLVED"
 
 
-def test_fetch_cuts_to_max_bytes(up):
+@pytest.mark.parametrize(
+    ("html", "markdown", "code", "expected"),
+    [
+        ("ééé", "ok", 200, "too_large"),
+        ("ok", "ééé", 200, "too_large"),
+        ("abcdef", "abcdef", 403, "too_large"),
+        ("abcdef", "", 404, "not_found"),
+        ("", "abcdef", 410, "not_found"),
+    ],
+)
+def test_oversized_body_drops_both_formats_and_stops(
+    up, html: str, markdown: str, code: int, expected: str
+) -> None:
     fake, mod = up
-    fake.doc = Doc(html="é" * 100, markdown="x" * 100)
-    r = _fetch(mod, max_bytes=11)
-    assert r["markdown"] == "x" * 11
-    assert r["html"] == "é" * 5  # never half a character
+    fake.doc = Doc(html=html, markdown=markdown, metadata={"status_code": code})
+    r = _fetch(mod, max_bytes=5)
+    assert r["status"] == expected and r["http_status"] == code
+    assert r["html"] == r["markdown"] == ""
+
+
+def test_fetch_preserves_each_format_at_the_byte_limit(up) -> None:
+    fake, mod = up
+    fake.doc = Doc(html="éé!", markdown="12345")
+    r = _fetch(mod, max_bytes=5)
+    assert r["status"] == "ok" and r["html"] == "éé!" and r["markdown"] == "12345"
+    assert _fetch(mod, max_bytes=0)["status"] == "too_large"
 
 
 def test_fetch_refuses_a_proxy_and_cookies_without_crawling(up):

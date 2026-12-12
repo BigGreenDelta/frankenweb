@@ -142,7 +142,9 @@ def test_route_blocks_reach_the_envelope_and_the_stats_row(paths, amazon_quiet):
     env = json.loads(r.json()["blocks"][0])
     assert env["status"] == "ok" and env["engine"]["step"] == "route:amazon-variants"
     kinds = [b["type"] for b in env["blocks"]]
-    assert kinds == ["product_facts", "variants"]
+    assert kinds[:2] == ["product_facts", "variants"]
+    assert kinds.count("links") == 1 and "table" in kinds
+    assert set(kinds[2:]) <= {"links", "images", "table"}
     assert env["blocks"][0]["price"] == {"amount": 17.19, "currency": "GBP"}
     assert len(env["blocks"][1]["rows"]) == 2
     rec.close()

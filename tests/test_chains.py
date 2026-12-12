@@ -8,6 +8,7 @@ import pytest
 from frankenweb import chains, judge
 from frankenweb.engines.base import EngineContext, EngineReply, Health
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
+from frankenweb.engines.html_to_markdown import Converter
 from frankenweb.engines.trafilatura import MainContent
 
 REPO = Path(__file__).resolve().parents[1]
@@ -17,7 +18,8 @@ ARTICLE = (
     + "".join(f"<h2>Part {i}</h2><p>{'word ' * 60}</p>" for i in range(8))
     + "</article></body></html>"
 )
-MAIN = MainContent(EngineContext("trafilatura", "2.3.1"))
+MAIN = MainContent(EngineContext("trafilatura", "2.4.0"))
+CONV = Converter(EngineContext("html-to-markdown", "4.0.3"))
 URL = "https://x.test/p"
 
 
@@ -217,6 +219,7 @@ def test_absolute_links_fix_b2():
 
 
 def run(c: chains.Chains, engines: dict, url: str = URL, **kw) -> chains.ChainResult:
+    kw.setdefault("converter", CONV)
     return asyncio.run(chains.Runner(c, engines, MAIN, env=kw.pop("env", {}), **kw).run(url, 5))
 
 
@@ -347,6 +350,20 @@ def test_binary_body_stops_the_chain():
     assert res.status == "error" and br.calls == [] and "binary content" in res.warnings[-1]
 
 
+class MetadataOnly:
+    id, version = "m", "1"
+
+    async def start(self) -> None: ...
+
+    async def stop(self) -> None: ...
+
+    async def health(self) -> Health:
+        return Health(True)
+
+    def select(self, html: str, url: str) -> str:
+        return "<p>" + "From metadata only. " * 40 + "</p>"
+
+
 def test_shell_goes_to_a_browser_and_falls_back_to_partial():
     shell_html = "<html><body><div id='app'></div></body></html>"
     meta_md_page = ok(
@@ -357,40 +374,34 @@ def test_shell_goes_to_a_browser_and_falls_back_to_partial():
     )
     del shell_html
 
-    class Main:
-        id, version = "m", "1"
-
-        async def start(self) -> None: ...
-
-        async def stop(self) -> None: ...
-
-        async def health(self) -> Health:
-            return Health(True)
-
-        def select(self, html: str, url: str) -> str:
-            return html
-
-        def markdown(self, html: str, url: str) -> str:
-            return "From metadata only. " * 40
-
     http, br = FakeFetcher("h", reply=meta_md_page), FakeBrowser("b", reply=ok())
     res = asyncio.run(
-        chains.Runner(full(http=["h"], browser=["b"]), slots(http, br), Main(), env={}).run(URL)
+        chains.Runner(
+            full(http=["h"], browser=["b"]), slots(http, br), MetadataOnly(), env={}, converter=CONV
+        ).run(URL)
     )
     assert res.step == "browser" and res.status == "ok"
     assert res.tiers_tried[0].startswith("http: shell (empty app root")
     failing = FakeBrowser("b")
     res = asyncio.run(
-        chains.Runner(full(http=["h"], browser=["b"]), slots(http, failing), Main(), env={}).run(
-            URL
-        )
+        chains.Runner(
+            full(http=["h"], browser=["b"]),
+            slots(http, failing),
+            MetadataOnly(),
+            env={},
+            converter=CONV,
+        ).run(URL)
     )
     assert res.status == "partial" and res.step == "http"
     assert res.warnings[-1].startswith("Incomplete page: empty app root")
     assert res.warnings[-1].endswith("; browser did not render more")
     # No engine plays a rendering step: still a shell, kept as partial, never ok (D2),
     # and the warning names no step the chain does not have.
-    res = asyncio.run(chains.Runner(full(http=["h"]), slots(http), Main(), env={}).run(URL))
+    res = asyncio.run(
+        chains.Runner(full(http=["h"]), slots(http), MetadataOnly(), env={}, converter=CONV).run(
+            URL
+        )
+    )
     assert res.status == "partial" and res.warnings[-1].startswith("Incomplete page: empty app")
     assert res.warnings[-1].endswith("; this chain has no step that renders pages")
 
@@ -589,7 +600,9 @@ def test_text_typed_document_reaches_the_parser_as_bytes_n3(monkeypatch):
 
 
 class TableMain:
-    """Main content with fixed markdown per HTML, else the real extractor."""
+    """Main content with fixed markdown per HTML, else the real extractor. The
+    runner() helper pairs it with TableConverter, which turns a page it knows into
+    the fixed Markdown."""
 
     id, version = "table", "1"
 
@@ -604,12 +617,27 @@ class TableMain:
         return Health(True)
 
     def select(self, html: str, url: str) -> str:
-        return html
+        return html if html in self.pages else MAIN.select(html, url)
 
-    def markdown(self, html: str, url: str) -> str:
-        if html in self.pages:
-            return self.pages[html]
-        return MAIN.markdown(html, url)
+
+class TableConverter:
+    id, version = "table-conv", "1"
+
+    def __init__(self, pages: dict[str, str]) -> None:
+        self.pages = pages
+
+    async def start(self) -> None: ...
+
+    async def stop(self) -> None: ...
+
+    async def health(self) -> Health:
+        return Health(True)
+
+    def convert(self, html: str, base_url: str) -> str:
+        return self.pages[html] if html in self.pages else CONV.convert(html, base_url)
+
+    def convert_page(self, html: str, base_url: str) -> str:
+        return self.pages[html] if html in self.pages else CONV.convert_page(html, base_url)
 
 
 APP_ROOT = "<html><head><title>T</title></head><body><div id='app'></div></body></html>"
@@ -619,6 +647,7 @@ SHORT = "<html><body><p>Hello there, a short page.</p></body></html>"
 
 def runner(c: chains.Chains, engines: dict, main, **kw) -> chains.ChainResult:
     """run() with another main-content engine."""
+    kw.setdefault("converter", TableConverter(main.pages) if isinstance(main, TableMain) else CONV)
     return asyncio.run(chains.Runner(c, engines, main, env={}, **kw).run(URL, 5))
 
 
@@ -910,7 +939,7 @@ def test_request_opts_reach_every_engine_call_and_the_guard():
     guard = Ledger()
     c = full(http=["h"], browser=["b"], paid=["p"])
     engines = {**slots(http, browser), **slots(br, cost="paid")}
-    runner = chains.Runner(c, engines, MAIN, guard=guard, env={})
+    runner = chains.Runner(c, engines, MAIN, guard=guard, env={}, converter=CONV)
     res = asyncio.run(runner.run(URL, 5, None, opts))
     assert res.step == "paid" and res.status == "ok"
     assert http.opts[0].wait == wait and browser.opts[0].wait == wait and br.opts[0].wait == wait
@@ -919,7 +948,7 @@ def test_request_opts_reach_every_engine_call_and_the_guard():
     assert req.cost == "paid" and req.estimate is None
     # No options: the engines get no wait, the guard gets the defaults.
     guard = Ledger()
-    asyncio.run(chains.Runner(c, engines, MAIN, guard=guard, env={}).run(URL, 5))
+    asyncio.run(chains.Runner(c, engines, MAIN, guard=guard, env={}, converter=CONV).run(URL, 5))
     assert http.opts[-1].wait is None and guard.asked[0].opts == chains.RequestOpts()
 
 
@@ -1021,7 +1050,9 @@ def test_request_opts_reach_the_document_bytes_fetch():
     pdf = EngineReply("ok", 200, pdf_url, "application/pdf", raw=b"%PDF-1.7 x")
     http, parser = FakeFetcher("h", reply=pdf), FakeDocParser("d")
     opts = chains.RequestOpts(wait=PageWait(ms=1))
-    runner = chains.Runner(full(http=["h"], docs=["d"]), slots(http, parser), MAIN, env={})
+    runner = chains.Runner(
+        full(http=["h"], docs=["d"]), slots(http, parser), MAIN, env={}, converter=CONV
+    )
     res = asyncio.run(runner.run(pdf_url, 5, None, opts))
     assert res.step == "docs" and http.opts[0].want == {"raw"}
     assert http.opts[0].wait == PageWait(ms=1)
@@ -1078,17 +1109,55 @@ def test_a_select_only_engine_plays_main_content():
     from frankenweb.engines.base import roles_of
 
     assert isinstance(SelectOnly(), MainContentRole) and roles_of(SelectOnly()) == ["main_content"]
-    title, md = chains.to_markdown(SelectOnly(), "<title>T &amp; U</title><p>x</p>", URL)
-    assert title == "T & U" and md.startswith("<p>chosen words")
     res = runner(full(http=["h"]), slots(FakeFetcher("h", reply=ok())), SelectOnly())
     assert res.status == "ok" and res.title == "A" and "chosen words" in res.markdown
+    assert "<p>" not in res.markdown and f"[x]({URL}#x)" in res.markdown  # converted, B2
 
 
-def test_to_markdown_uses_an_engines_one_pass_markdown():
-    """trafilatura's markdown() is used, not select(): the corpus Markdown stays as it was."""
-    title, md = chains.to_markdown(MAIN, ARTICLE, URL)
-    assert title == "A" and md == MAIN.markdown(ARTICLE, URL) and "## Part 3" in md
+def test_the_selection_goes_through_the_converter():
+    """select() then the converter: the corpus pipeline of bench/convert (trafilatura+h2m)."""
+    res = run(full(http=["h"]), slots(FakeFetcher("h", reply=ok())))
+    assert res.title == "A" and "## Part 3" in res.markdown
+    assert res.markdown == CONV.convert(MAIN.select(ARTICLE, URL), URL)
     assert chains.page_title("<html><body>no title</body></html>") == ""
+
+
+def test_without_a_converter_the_selection_stays_html():
+    res = runner(
+        full(http=["h"]), slots(FakeFetcher("h", reply=ok())), SelectOnly(), converter=None
+    )
+    assert res.markdown.startswith("<p>chosen words")
+
+
+@pytest.mark.parametrize("body", [b"12345", "a😀"])
+def test_text_fetch_respects_byte_limit(monkeypatch, body):
+    from types import SimpleNamespace
+
+    import scrapling.fetchers as sf
+
+    from frankenweb.engines.base import FetchOpts
+    from frankenweb.engines.scrapling import HttpEngine
+
+    async def get(url, **kw):
+        return SimpleNamespace(status=200, headers={"content-type": "text/html"}, body=body)
+
+    monkeypatch.setattr(sf.AsyncFetcher, "get", staticmethod(get))
+    http = HttpEngine(EngineContext("h", "0.5.1"))
+    reply = asyncio.run(http.fetch(URL, FetchOpts(max_bytes=4)))
+    assert reply.status == "too_large" and not reply.html
+    exact = asyncio.run(http.fetch(URL, FetchOpts(max_bytes=5)))
+    assert exact.status == "ok" and len(exact.html.encode()) == 5
+
+
+def test_input_limit_never_escalates_to_paid(monkeypatch):
+    monkeypatch.setattr(chains.budget, "MAX_BYTES", 100)
+    http, paid = FakeFetcher("h", reply=ok()), FakeFetcher("p", reply=ok())
+    guard = AllowAll()
+    res = run(
+        full(http=["h"], paid=["p"]), {**slots(http), **slots(paid, cost="paid")}, guard=guard
+    )
+    assert res.status == "error" and res.warnings == ["response size limit"]
+    assert not paid.calls and not guard.asked
 
 
 def test_a_short_page_after_a_browser_shell_stays_partial():
@@ -1230,3 +1299,100 @@ def test_a_short_render_on_a_hash_route_without_an_http_step_stays_partial_r5() 
     # The same chain on a plain URL: the short render is the page.
     res = run(chains.parse(d), slots(br), url="https://x.test/app")
     assert res.status == "ok" and res.step == "browser"
+
+
+@pytest.mark.parametrize("kind", ["bytes", "multibyte", "raw", "document"])
+def test_http_limit_never_asks_for_paid_fallback(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    from types import SimpleNamespace
+
+    import scrapling.fetchers as sf
+
+    from frankenweb.engines.base import FetchOpts
+    from frankenweb.engines.scrapling import HttpEngine
+
+    limit = FetchOpts().max_bytes
+    # Allocate once per test, not per worker during collection.
+    body = "é" * (limit // 2 + 1) if kind == "multibyte" else b"x" * (limit + 1)
+    ctype = "application/pdf" if kind in ("raw", "document") else "text/html"
+    calls = []
+
+    async def get(url: str, **kw: object) -> SimpleNamespace:
+        calls.append(url)
+        return SimpleNamespace(status=200, headers={"content-type": ctype}, body=body)
+
+    monkeypatch.setattr(sf.AsyncFetcher, "get", staticmethod(get))
+    http = HttpEngine(EngineContext("h", "0.5.1"))
+    paid = FakeFetcher("p", reply=ok())
+    parser = FakeDocParser("d")
+    ledger = Ledger()
+    url = URL + ".pdf" if kind == "document" else URL
+    res = run(
+        full(http=["h"], docs=["d"], paid=["p"]),
+        {**slots(http, parser), **slots(paid, cost="paid")},
+        url=url,
+        guard=ledger,
+    )
+    assert calls == [url] and not parser.seen
+    assert not ledger.asked and not ledger.spends and not paid.calls
+    assert res.status == "error" and res.tiers_tried == ["http: error (response size limit)"]
+    assert res.warnings == ["response size limit"]
+
+
+@pytest.mark.parametrize("url", [URL, URL + ".pdf"])
+def test_oversized_raw_reply_stops_before_metered_parser(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    # An engine can return ok without enforcing the byte limit itself.
+    raw = b"%PDF-1.7 oversized"
+    monkeypatch.setattr(chains.budget, "MAX_BYTES", len(raw) - 1)
+    http = FakeFetcher("h", reply=EngineReply("ok", 200, url, "application/pdf", raw=raw))
+    parser, paid, ledger = FakeDocParser("d"), FakeFetcher("p", reply=ok()), Ledger()
+    res = run(
+        full(http=["h"], docs=["d"], paid=["p"]),
+        {**slots(http), **slots(parser, cost="metered"), **slots(paid, cost="paid")},
+        url=url,
+        guard=ledger,
+    )
+    assert http.calls == [url]
+    assert not ledger.asked and not ledger.spends and not parser.calls and not paid.calls
+    assert res.status == "error" and res.tiers_tried == ["http: error (response size limit)"]
+    assert res.warnings == ["response size limit"]
+
+
+def test_size_limit_keeps_earlier_partial_page() -> None:
+    http = FakeFetcher("h", reply=ok(SHORT))
+    browser = FakeBrowser("b", reply=EngineReply("too_large", 200, URL))
+    paid = FakeFetcher("p", reply=ok())
+    ledger = Ledger()
+    res = run(
+        full(http=["h"], browser=["b"], paid=["p"]),
+        {**slots(http, browser), **slots(paid, cost="paid")},
+        guard=ledger,
+    )
+    assert res.status == "partial" and res.step == "http" and "Hello" in res.markdown
+    assert res.warnings == ["response size limit"]
+    assert not ledger.asked and not ledger.spends and not paid.calls
+
+
+def test_converter_without_selector_uses_the_whole_page() -> None:
+    html = ARTICLE.replace("</article>", '<a href="more">More details</a></article>')
+    http = FakeFetcher("h", reply=ok(html))
+    paid = FakeFetcher("p", reply=ok())
+    ledger = Ledger()
+    runner = chains.Runner(
+        full(http=["h"], paid=["p"]),
+        {**slots(http), **slots(paid, cost="paid")},
+        None,
+        guard=ledger,
+        converter=CONV,
+    )
+    res = asyncio.run(runner.run(URL))
+    assert res.step == "http" and res.status == "ok" and res.title == "A"
+    assert res.markdown == CONV.convert_page(html, URL)
+    assert "Part 3" in res.markdown
+    (links,) = res.blocks
+    assert links.type == "links" and links.items[0].href == "https://x.test/more"
+    assert not paid.calls and not ledger.asked and not ledger.spends
+    assert chains.convert_blocks(ok(html), None, None) == ("", "", html, [])

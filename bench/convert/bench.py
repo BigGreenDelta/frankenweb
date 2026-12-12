@@ -31,8 +31,8 @@ RESULTS_JSON = HERE / "results.json"
 OUT_DIR = HERE / "out"
 NPM_LOCK = HERE / "js" / "package-lock.json"
 START, END = "<!-- bench:table:start -->", "<!-- bench:table:end -->"
-# Everything the scores depend on besides the converters. results.json stores
-# their digest, so a test fails when they change without a re-run.
+# The digest covers scoring and fixture-loading code plus the expectations.
+# It excludes fixture bodies, conversion pipelines and installed packages.
 SCORER_FILES = (
     HERE / "score.py",
     HERE / "fixtures.py",

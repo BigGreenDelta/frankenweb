@@ -135,6 +135,21 @@ def test_browser_passes_health(stack, browser):
     assert stack.exec("fw", "engines", "verify", check=False).returncode == 0
 
 
+def test_generation_can_load_ocr_and_keep_standard_typing(stack: Stack) -> None:
+    py = _resolved(stack)["groups"]["core"]["venv"] + "/bin/python"
+    probe = """
+import asyncio, sys
+from frankenweb.engines.base import EngineContext
+from frankenweb.engines.rapidocr import RapidOcr
+from importlib.machinery import PathFinder
+engine = RapidOcr(EngineContext("rapidocr", "test"))
+asyncio.run(engine.start())
+assert asyncio.run(engine.health()).ok
+assert PathFinder.find_spec("typing").origin == sys.modules["typing"].__file__
+"""
+    stack.exec(py, "-I", "-B", "-c", probe)
+
+
 def test_the_driver_and_browser_run_as_fw_without_capabilities(stack):
     py = _resolved(stack)["groups"]["core"]["venv"] + "/bin/python"
     procs = json.loads(stack.exec(py, "-I", "-B", "-c", LAUNCH_AND_LIST).stdout)

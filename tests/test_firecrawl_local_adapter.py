@@ -169,9 +169,28 @@ def test_not_running_is_remembered_for_a_while():
 
 def test_the_answer_size_is_bounded_across_multiple_reads(fake, monkeypatch):
     monkeypatch.setattr(fl, "CHUNK", 7)
-    monkeypatch.setattr(fl, "MAX_ANSWER", 100)
-    answer = engine(fake)._request("POST", "/v2/scrape", {}, 3)
-    assert answer.body == json.dumps(PDF).encode()[:100]
+    e = engine(fake)
+    url = "https://papers.example/a.pdf"
+    size = len(json.dumps(PDF).encode())
+    monkeypatch.setattr(fl, "MAX_ANSWER", size)
+    assert run(e.fetch(url, DOCS)).status == "ok"
+    monkeypatch.setattr(fl, "MAX_ANSWER", size - 1)
+    reply = run(e.fetch(url, DOCS))
+    assert reply.status == "too_large" and not reply.markdown
+
+
+def test_oversized_markdown_is_terminal_before_document_checks(fake):
+    url = "https://papers.example/a.pdf"
+    data = page(engine="local-document")
+    data["data"]["markdown"] = "ééé"
+    fake.scrape = (200, data)
+    e = engine(fake)
+    assert run(e.fetch(url, replace(DOCS, max_bytes=6))).status == "ok"
+    data["data"]["metadata"]["engine"] = "local-pdf"  # too little text for a scanned PDF
+    reply = run(e.fetch(url, replace(DOCS, max_bytes=5)))
+    assert reply.status == "too_large" and not reply.markdown
+    data["data"]["metadata"]["statusCode"] = 404
+    assert run(e.fetch(url, replace(DOCS, max_bytes=5))).status == "not_found"
 
 
 def test_health_rechecks_even_a_recently_healthy_service(fake):

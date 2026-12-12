@@ -8,8 +8,10 @@ Roles (plan section 7). One engine may play several; the core registers it once 
   its action. Server engines (Obscura over CDP) connect with a pinned Playwright
   client and pass its Page. The core never imports Playwright: Page is opaque here.
 - DocParser: raw document bytes (PDF, Office) in, Markdown out.
-- MainContent: page HTML in, main-content HTML out (select). A converter turns it
-  into Markdown (S2.4's bake-off); the core takes the title from the page.
+- MainContent: page HTML in, main-content HTML out (select). The core takes the
+  title from the page.
+- Converter: HTML in, Markdown out (convert), one for every engine (plan 8.1). The
+  bake-off in bench/convert chose html-to-markdown.
 - Searcher: a query in, ranked hits out.
 
 Engines know nothing about sites, budgets, sessions, the envelope or MCP.
@@ -21,7 +23,8 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
-ReplyStatus = Literal["ok", "blocked", "failed", "not_found"]
+# A response that exceeds max_bytes is terminal, even with paid fallbacks.
+ReplyStatus = Literal["ok", "blocked", "failed", "not_found", "too_large"]
 
 # Cookies as Playwright's storage_state lists them. In memory only, never logged:
 # every field that holds them has repr=False.
@@ -215,16 +218,33 @@ class DocParser(Engine, Protocol):
 @runtime_checkable
 class MainContent(Engine, Protocol):
     """Main-content selection (plan section 7): page HTML in, the main-content HTML
-    out. One converter (plan 8.1) turns that into Markdown; the core owns the title
-    (the page's <title>).
-
-    select is all the role requires. Until S2.4 the core goes through the free helper
-    chains.to_markdown, which uses an engine's own one-pass markdown(html, url) when
-    it has one; that method is not part of this protocol.
+    out. One Converter (plan 8.1) turns that into Markdown; the core owns the title
+    (the page's <title>) and the glue (frankenweb.envelope.convert).
     """
 
     def select(self, html: str, url: str) -> str:
         """The main-content part of html, as HTML; "" when nothing was found."""
+        ...
+
+
+@runtime_checkable
+class Converter(Engine, Protocol):
+    """HTML to Markdown (plan 8.1): the same converter for every engine's HTML.
+
+    Both methods resolve relative links and bare #fragments against base_url (B2)
+    and leave images out (alt text of linked images may stay).
+    """
+
+    def convert(self, html: str, base_url: str) -> str:
+        """Main-content HTML (a MainContent selection) to Markdown."""
+        ...
+
+    def convert_page(self, html: str, base_url: str) -> str:
+        """A whole page to Markdown with the converter's own boilerplate removal.
+
+        The core uses it when the main-content selection kept the text of a listing
+        page but dropped its links (frankenweb.envelope.convert.links_lost).
+        """
         ...
 
 
@@ -238,6 +258,7 @@ ROLES: dict[str, type] = {
     "browser": BrowserProvider,
     "doc_parser": DocParser,
     "main_content": MainContent,
+    "converter": Converter,
     "searcher": Searcher,
 }
 

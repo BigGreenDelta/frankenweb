@@ -19,6 +19,7 @@ import pytest
 from frankenweb import chains
 from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
+from frankenweb.engines.html_to_markdown import Converter
 from frankenweb.engines.trafilatura import MainContent
 
 REPO = Path(__file__).resolve().parents[1]
@@ -27,7 +28,8 @@ BASE = tomllib.loads((REPO / "chains.toml").read_text())
 FIXTURES = REPO / "corpus" / "fixtures"
 CASES = {c["id"]: c for c in CORPUS["case"]}
 REPLAYED = sorted(i for i in CASES if (FIXTURES / i / "manifest.json").is_file())
-MAIN = MainContent(EngineContext("trafilatura", "2.3.1"))
+MAIN = MainContent(EngineContext("trafilatura", "2.4.0"))
+CONV = Converter(EngineContext("html-to-markdown", "4.0.3"))
 
 
 def corpus_steps() -> set[str]:
@@ -99,7 +101,9 @@ def replay(case_id: str, guard: chains.Guard | None = None):
     c = chains.parse(d)
     engines = {e.id: chains.Slot(e, "free") for e in (http, browser, stealth, docs)}
     engines["fake-paid"] = chains.Slot(paid, "paid")
-    res = asyncio.run(chains.Runner(c, engines, MAIN, guard, env={}).run(CASES[case_id]["url"], 5))
+    res = asyncio.run(
+        chains.Runner(c, engines, MAIN, guard, env={}, converter=CONV).run(CASES[case_id]["url"], 5)
+    )
     return res, {"http": http, "browser": browser, "stealth": stealth, "docs": docs, "paid": paid}
 
 
@@ -143,7 +147,9 @@ def test_docs_case_keeps_the_fragment_path_b2():
     res, _ = replay("python-docs-asyncio-task")
     links = [part.split(")")[0] for part in res.markdown.split("](")[1:]]
     assert links and not [h for h in links if h.startswith("#")]
-    assert "https://docs.python.org/3/library/asyncio-task.html#coroutines" in links
+    # A bare href="#asyncio.create_task" in the page; trafilatura 2.4 drops the sidebar
+    # table of contents (#coroutines and the like), which is boilerplate.
+    assert "https://docs.python.org/3/library/asyncio-task.html#asyncio.create_task" in links
     assert "https://docs.python.org/3/glossary.html#term-coroutine" in links
     assert not [h for h in links if h.startswith("https://docs.python.org#")]
 
@@ -176,7 +182,12 @@ def test_replayed_case_on_the_shipped_chains(case_id):
     d["steps"]["http"] = "http-replay"
     guard = Recording()
     runner = chains.Runner(
-        chains.parse(d), {"http-replay": chains.Slot(Replay(case_id), "free")}, MAIN, guard, env={}
+        chains.parse(d),
+        {"http-replay": chains.Slot(Replay(case_id), "free")},
+        MAIN,
+        guard,
+        env={},
+        converter=CONV,
     )
     res = asyncio.run(runner.run(case["url"], 5))
     assert guard.asked == []
@@ -235,13 +246,13 @@ def test_paid_runs_only_when_no_free_step_returned_the_page(case_id):
 
 def test_a_shell_with_no_rendering_step_is_partial_and_says_so_d2():
     """FETCH_TIERS=http: the http shell is kept as partial; the warning names no browser."""
-    case = CASES["amazon-variants-2d"]
+    case = CASES["thingiverse-benchy"]
     d = copy.deepcopy(BASE)
     d["steps"]["http"] = "http-replay"
     c = chains.apply_env(chains.parse(d), {"FETCH_TIERS": "http"})
     assert c.plan(case["url"])[0].steps == ("http",)
-    engines = {"http-replay": chains.Slot(Replay("amazon-variants-2d"), "free")}
-    res = asyncio.run(chains.Runner(c, engines, MAIN, env={}).run(case["url"], 5))
+    engines = {"http-replay": chains.Slot(Replay("thingiverse-benchy"), "free")}
+    res = asyncio.run(chains.Runner(c, engines, MAIN, env={}, converter=CONV).run(case["url"], 5))
     assert res.status == "partial" and res.step == "http"
     assert res.warnings[-1].startswith("Incomplete page: ")
     assert res.warnings[-1].endswith("; this chain has no step that renders pages")
@@ -256,7 +267,9 @@ def shipped(http: FakeFetcher) -> chains.Runner:
     """The repo chains.toml as it deploys: only the http step has an engine."""
     d = copy.deepcopy(BASE)
     d["steps"]["http"] = http.id
-    return chains.Runner(chains.parse(d), {http.id: chains.Slot(http, "free")}, MAIN, env={})
+    return chains.Runner(
+        chains.parse(d), {http.id: chains.Slot(http, "free")}, MAIN, env={}, converter=CONV
+    )
 
 
 def test_example_com_is_ok_on_the_shipped_chains():
@@ -296,7 +309,9 @@ def test_a_short_app_shell_gets_a_browser():
         "fake-browser", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=article)
     )
     engines = {e.id: chains.Slot(e, "free") for e in (http, browser)}
-    res = asyncio.run(chains.Runner(chains.parse(d), engines, MAIN, env={}).run(SHOP_URL, 5))
+    res = asyncio.run(
+        chains.Runner(chains.parse(d), engines, MAIN, env={}, converter=CONV).run(SHOP_URL, 5)
+    )
     assert browser.calls == [SHOP_URL]
     assert res.status == "ok" and res.step == "browser", res.tiers_tried
 
@@ -313,7 +328,9 @@ def test_a_short_render_after_a_shell_stays_partial():
         "fake-browser", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=early)
     )
     engines = {e.id: chains.Slot(e, "free") for e in (http, browser)}
-    res = asyncio.run(chains.Runner(chains.parse(d), engines, MAIN, env={}).run(SHOP_URL, 5))
+    res = asyncio.run(
+        chains.Runner(chains.parse(d), engines, MAIN, env={}, converter=CONV).run(SHOP_URL, 5)
+    )
     assert browser.calls == [SHOP_URL] and res.tiers_tried[1].startswith("browser: thin")
     assert res.status == "partial" and res.step == "browser", res.tiers_tried
     assert res.warnings[-1] == "short page: no step returned more than this"
@@ -383,7 +400,11 @@ def http_browser_paid(key: str, rendered: str | None = None):
     engines = {e.id: chains.Slot(e, "free") for e in (http, browser)}
     engines["fake-paid"] = chains.Slot(paid, "paid")
     guard = AllowAll()
-    res = asyncio.run(chains.Runner(chains.parse(d), engines, MAIN, guard, env={}).run(SHOP_URL, 5))
+    res = asyncio.run(
+        chains.Runner(chains.parse(d), engines, MAIN, guard, env={}, converter=CONV).run(
+            SHOP_URL, 5
+        )
+    )
     return res, paid, guard
 
 
@@ -429,7 +450,9 @@ def test_only_a_rendered_page_replaces_the_http_shell_at_equal_length(key: str) 
     engines = {e.id: chains.Slot(e, "free") for e in (fixture_fetcher(key), browser, vpn)}
     engines["fake-paid"] = chains.Slot(paid, "paid")
     guard = AllowAll()
-    runner = chains.Runner(chains.parse(d), engines, MAIN, guard, env={"VPN": "http://127.0.0.1:1"})
+    runner = chains.Runner(
+        chains.parse(d), engines, MAIN, guard, env={"VPN": "http://127.0.0.1:1"}, converter=CONV
+    )
     res = asyncio.run(runner.run(SHOP_URL, 5))
     vpn_try = [a for a in res.attempts if a.step == "vpn"]
     assert vpn_try and vpn_try[0].outcome == "thin", res.tiers_tried
@@ -474,7 +497,7 @@ def test_inline_code_alone_only_warrants_free_recovery(key: str, mode: str) -> N
         "p": chains.Slot(paid, "paid"),
     }
     guard = AllowAll()
-    runner = chains.Runner(chains.parse(d), engines, MAIN, guard, env={})
+    runner = chains.Runner(chains.parse(d), engines, MAIN, guard, env={}, converter=CONV)
     res = asyncio.run(runner.run(SHOP_URL, 5))
     assert "inline script" in res.tiers_tried[0]
     assert guard.asked == [] and paid.calls == []
@@ -482,9 +505,9 @@ def test_inline_code_alone_only_warrants_free_recovery(key: str, mode: str) -> N
     if mode == "full":
         assert res.step == "browser" and res.status == "ok" and "New content" in res.markdown
     else:
-        assert res.step == "http" and res.markdown.endswith(".")
+        assert res.step == "http" and res.markdown.rstrip("\n").endswith(".")
         if mode == "shorter":
-            assert res.attempts[1].reason == f"thin page ({len(res.markdown) - 1} chars)"
+            assert res.attempts[1].reason == f"thin page ({len(res.markdown.strip()) - 1} chars)"
 
 
 @pytest.mark.parametrize("key", ["f1", "f2", "g1", "g2", "g3"])

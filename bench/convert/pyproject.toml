@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Converter bake-off: HTML to Markdown main-content candidates on the offline corpus."
 requires-python = ">=3.14"
 dependencies = [
+    "beautifulsoup4==4.15.0",
     "crawl4ai==0.9.6",
     "html-to-markdown==4.0.3",
     "html2text==2025.4.15",

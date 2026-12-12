@@ -7,6 +7,7 @@ from starlette.testclient import TestClient
 
 from frankenweb import chains, core, stats
 from frankenweb.engines.base import EngineContext, EngineReply, Fetcher, FetchOpts, Health
+from frankenweb.engines.html_to_markdown import Converter
 from frankenweb.engines.trafilatura import MainContent
 from frankenweb.paths import Paths
 from frankenweb.secrets import TokenHolder
@@ -35,27 +36,9 @@ class FakeFetcher:
         return self.reply
 
 
-@pytest.mark.parametrize("value", [None, "", "html", [], ["markdown", "pdf"], 3])
-def test_format_is_required_and_checked(value):
-    with pytest.raises(core.InputError, match="format is required"):
-        core.parse_format(value)
-
-
-def test_format_choices():
-    assert core.parse_format("json") == ["json"]
-    assert core.parse_format(["markdown", "json", "markdown"]) == ["markdown", "json"]
-
-
-def test_cut_at_block_boundary():
-    text = "a" * 50 + "\n\n" + "b" * 50 + "\n\n" + "c" * 50
-    out, truncated = core.cut(text, 120)
-    assert truncated and out.endswith("b" * 50 + "\n")
-    assert core.cut(text, 10_000) == (text, False)
-
-
 def _core(paths, *fetchers):
     rec = stats.Recorder(paths.stats_db)
-    main = MainContent(EngineContext("trafilatura", "2.3.1"))
+    main = MainContent(EngineContext("trafilatura", "2.4.0"))
     c = core.Core(
         paths=paths,
         generation="gen1",
@@ -63,6 +46,7 @@ def _core(paths, *fetchers):
         recorder=rec,
         fetchers=list(fetchers),
         main_content=main,
+        converter=Converter(EngineContext("html-to-markdown", "4.0.3")),
         slots={f.id: chains.Slot(f, "free") for f in fetchers},
     )
     return c, rec
@@ -191,9 +175,6 @@ class Exploding:
         return Health(True)
 
     def select(self, html: str, url: str) -> str:
-        return html
-
-    def markdown(self, html: str, url: str) -> str:
         raise RuntimeError(f"parser bug on {url}")
 
 
@@ -351,7 +332,7 @@ def test_core_error_log_carries_no_url(paths, caplog):
         r = client.post("/v0/fetch", json={"url": url, "format": "json"})
     rec.close()
     assert r.status_code == 500
-    assert "RuntimeError" in caplog.text and "to_markdown" in caplog.text
+    assert "RuntimeError" in caplog.text and "html_to_markdown" in caplog.text
     assert "secret1" not in caplog.text
 
 
@@ -360,9 +341,18 @@ TRAFILATURA_TOML = """
 kind = "pypi"
 group = "core"
 package = "trafilatura"
-version = "==2.3.1"
+version = "==2.4.0"
 entry = "frankenweb.engines.trafilatura:MainContent"
 licence = "Apache-2.0"
+cost = "free"
+
+[engines.html-to-markdown]
+kind = "pypi"
+group = "core"
+package = "html-to-markdown"
+version = "==4.0.3"
+entry = "frankenweb.engines.html_to_markdown:Converter"
+licence = "MIT"
 cost = "free"
 """
 
@@ -389,7 +379,9 @@ min_chars = 0
 def _loadable(paths, make_gen):
     engines_toml = paths.defaults / "engines.toml"
     engines_toml.write_text(engines_toml.read_text() + TRAFILATURA_TOML)
-    (paths.defaults / "chains.toml").write_text(CHAINS_TOML)
+    (paths.defaults / "chains.toml").write_text(
+        CHAINS_TOML.replace("[chain.default]", 'converter = "html-to-markdown"\n[chain.default]')
+    )
     entry = {"run_mode": "inproc", "kind": "pypi", "group": "core"}
     make_gen(
         "g1",
@@ -404,8 +396,13 @@ def _loadable(paths, make_gen):
                 },
                 "trafilatura": {
                     **entry,
-                    "resolved": "trafilatura==2.3.1",
+                    "resolved": "trafilatura==2.4.0",
                     "entry": "frankenweb.engines.trafilatura:MainContent",
+                },
+                "html-to-markdown": {
+                    **entry,
+                    "resolved": "html-to-markdown==4.0.3",
+                    "entry": "frankenweb.engines.html_to_markdown:Converter",
                 },
             },
         },
@@ -418,11 +415,20 @@ def test_load_wires_roles_chains_and_costs(paths, make_gen, monkeypatch):
     monkeypatch.delenv("FETCH_TIERS", raising=False)
     _loadable(paths, make_gen)
     c = core.Core.load(paths, "g1", TokenHolder(), None)
-    assert set(c.slots) == {"http", "trafilatura"} and c.slots["http"].cost == "free"
+    assert (
+        set(c.slots) == {"http", "trafilatura", "html-to-markdown"}
+        and c.slots["http"].cost == "free"
+    )
     assert [f.id for f in c.fetchers] == ["http"] and c.main_content.id == "trafilatura"
     assert c.chains is not None and c.chains.chains["default"].steps == ("http", "browser", "paid")
     assert isinstance(c.guard, chains.DenyAll)
-    assert len(c.engines()) == 2
+    assert c.converter is c.slots["html-to-markdown"].engine
+    assert c.runner().converter is c.converter and c.runner().main is c.main_content
+    assert len(c.engines()) == 3
+    # A converter the chains name but the generation did not load stops the core.
+    (paths.local / "chains.local.toml").write_text('[convert]\nconverter = "trafilatura"\n')
+    with pytest.raises(chains.ChainError, match="converter trafilatura: not loaded as a converter"):
+        core.Core.load(paths, "g1", TokenHolder(), None)
     # chains.local.toml merges in; a typo there stops the core at boot.
     (paths.local / "chains.local.toml").write_text("[chain.default]\nmin_chars = 50\n")
     merged = core.Core.load(paths, "g1", TokenHolder(), None).chains
@@ -451,7 +457,7 @@ def test_paid_main_content_cannot_run_as_selection_fallback_or_probe(
     assert c.paid_ids() == {"trafilatura"} and c.main_content is None
     main = c.slots["trafilatura"].engine
     monkeypatch.setattr(main, "health", lambda: pytest.fail("paid probe"))
-    monkeypatch.setattr(main, "markdown", lambda *_: pytest.fail("paid conversion"))
+    monkeypatch.setattr(main, "select", lambda *_: pytest.fail("paid conversion"))
     c.slots["http"].engine = FakeFetcher(
         "http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE)
     )
@@ -463,6 +469,28 @@ def test_paid_main_content_cannot_run_as_selection_fallback_or_probe(
     with pytest.raises(chains.ChainError, match="main_content"):
         assert c.chains is not None
         chains.Runner(c.chains, c.slots, main)
+
+
+@pytest.mark.parametrize("cost", ["paid", "metered"])
+def test_converter_requires_an_unguarded_free_role(
+    paths, make_gen, monkeypatch: pytest.MonkeyPatch, cost: str
+) -> None:
+    _loadable(paths, make_gen)
+    (paths.local / "engines.local.toml").write_text(
+        f'[engines.html-to-markdown]\ncost = "{cost}"\n'
+    )
+    with pytest.raises(chains.ChainError, match="convert.converter"):
+        core.Core.load(paths, "g1", TokenHolder(), None)
+    (paths.defaults / "chains.toml").write_text(CHAINS_TOML)
+    c = core.Core.load(paths, "g1", TokenHolder(), None)
+    assert c.converter is None and c.paid_ids() == {"html-to-markdown"}
+    converter = c.slots["html-to-markdown"].engine
+    monkeypatch.setattr(converter, "health", lambda: pytest.fail("paid probe"))
+    asyncio.run(c.check_health())
+    assert c.health["html-to-markdown"]["ok"] is None
+    assert c.chains is not None
+    with pytest.raises(chains.ChainError, match="convert.converter"):
+        chains.Runner(c.chains, c.slots, c.main_content, converter=converter)
 
 
 def test_paid_engine_never_runs_through_the_core(paths):
@@ -516,7 +544,7 @@ def _paid_setup(
         'schema = 1\n[defaults]\nupdate = "patch"\n'
         + eng("cloud", http_e, "scrapling[fetchers]", "0.5.1", "BSD-3-Clause", "paid")
         + eng("scrapling-http", http_e, "scrapling[fetchers]", "0.5.1", "BSD-3-Clause", "free")
-        + eng("trafilatura", main_e, "trafilatura", "2.3.1", "Apache-2.0", "free")
+        + eng("trafilatura", main_e, "trafilatura", "2.4.0", "Apache-2.0", "free")
         + repo_extra
     )
     (paths.defaults / "chains.toml").write_text(
@@ -541,7 +569,7 @@ def _paid_setup(
                 "cloud": entry,
                 "scrapling-http": entry,
                 "brw": entry,
-                "trafilatura": {**entry, "resolved": "trafilatura==2.3.1", "entry": main_e},
+                "trafilatura": {**entry, "resolved": "trafilatura==2.4.0", "entry": main_e},
             },
         },
     )
@@ -737,3 +765,181 @@ def test_core_fetch_passes_the_request_opts_to_the_chain(paths):
     rec.close()
     assert res.step == "paid" and env["status"] == "ok"
     assert seen[0].opts is opts and blocked.opts[0].wait == PageWait(ms=100)
+
+
+# ---------------------------------------------------------------- S2.4 render hook
+
+
+def test_render_options_reach_the_answer(paths):
+    """fields, sections and max_chars go through envelope.render; the row counts the
+    text as returned."""
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=PAGE))
+    c, rec = _core(paths, ok)
+    client = TestClient(core.make_app(c, admin=False))
+    r = client.post(
+        "/v0/fetch",
+        json={"url": "https://x.test/p", "format": "json", "fields": ["meta"]},
+    )
+    env = json.loads(r.json()["blocks"][0])
+    assert "markdown" not in env and "blocks" not in env and env["chars_total"] > 400
+    r = client.post(
+        "/v0/fetch",
+        json={"url": "https://x.test/p", "format": "json", "sections": ["Part 3"]},
+    )
+    env = json.loads(r.json()["blocks"][0])
+    assert env["markdown"].startswith("## Part 3\n") and "Part 4" not in env["markdown"]
+    r = client.post(
+        "/v0/fetch",
+        json={"url": "https://x.test/p", "format": ["json", "markdown"], "max_chars": 100},
+    )
+    assert r.json()["formats"] == ["markdown", "json"]
+    md, js = r.json()["blocks"]
+    env = json.loads(js)
+    assert env["truncated"] and env["chars"] <= 100 and env["next_cursor"] is None  # no cache
+    rec.close()
+    rows = stats.recent(paths.stats_db, 10)
+    assert rows[0]["chars"] == len(md) + len(js) and rows[0]["tokens_est"] == env["tokens_est"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"fields": ["nope"]},
+        {"sections": []},
+        {"max_chars": 0},
+        {"cursor": "fw1.x.y", "fresh": True},
+        {"cursor": "fw1.x.y"},
+        {"cursor": "fw1.\ud800.x"},
+        {"sections": ["\ud800"]},
+        {"fields": ["\ud800"]},
+    ],
+)
+def test_bad_render_options_are_input_errors_with_a_row(paths, extra):
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=PAGE))
+    c, rec = _core(paths, ok)
+    r = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch", content=json.dumps({"url": "https://x.test/p", "format": "json", **extra})
+    )
+    rec.close()
+    assert r.status_code == 422 and ok.calls == 0
+    (row,) = stats.recent(paths.stats_db, 10)
+    assert row["status"] == "bad_request"
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_a_cursor_expired_without_the_cache_and_nothing_is_fetched(paths, fresh):
+    from frankenweb.envelope import cursor
+    from frankenweb.envelope.types import Cursor
+
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=PAGE))
+    c, rec = _core(paths, ok)
+    cur = cursor.encode(Cursor("1" * 64 + "." + "2" * 16, "2026-12-12T09:00:00Z", 10))
+    r = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch",
+        json={"url": "https://x.test/p", "format": "markdown", "cursor": cur, "fresh": fresh},
+    )
+    rec.close()
+    assert r.status_code == 410 and r.json()["error"].startswith("cursor expired: ")
+    assert "fresh=true" in r.json()["error"] and ok.calls == 0
+    (row,) = stats.recent(paths.stats_db, 10)
+    assert row["status"] == "cursor_expired" and row["format"] == "markdown"
+    assert row["domain"] == "x.test"
+
+
+def test_generic_blocks_reach_the_envelope(paths):
+    page = PAGE.replace(
+        "</article>",
+        "<p>"
+        + "Some words of the closing part. " * 10
+        + 'See <a href="/more">the longer guide here</a> for the rest.</p>'
+        "<table><tr><th>k</th><th>v</th></tr><tr><td>a</td><td>1</td></tr></table></article>",
+    )
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=page))
+    c, rec = _core(paths, ok)
+    r = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch", json={"url": "https://x.test/p", "format": ["markdown", "json"]}
+    )
+    rec.close()
+    md, js = r.json()["blocks"]
+    env = json.loads(js)
+    assert {
+        "type": "links",
+        "items": [{"text": "the longer guide here", "href": "https://x.test/more"}],
+    } in env["blocks"]
+    assert {"type": "table", "caption": "", "columns": ["k", "v"], "rows": [["a", "1"]]} in env[
+        "blocks"
+    ]
+    assert "### Links" not in md and "### Table" not in md  # both repeat the body
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        '<base href="http://[">',
+        '<a href="http://[">a long anchor label</a>',
+        '<base href="/' + "x" * 5000 + '/">',
+    ],
+    ids=["base", "anchor", "oversized"],
+)
+def test_malformed_page_urls_keep_readable_text(paths, tag):
+    html = PAGE.replace("<article>", "<article>" + tag)
+    fetcher = FakeFetcher(
+        "http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=html)
+    )
+    c, rec = _core(paths, fetcher)
+    response = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch", json={"url": "https://x.test/p", "format": "json"}
+    )
+    rec.close()
+    assert response.status_code == 200
+    env = json.loads(response.json()["blocks"][0])
+    assert env["status"] == "ok" and "Part 3" in env["markdown"]
+    if len(tag) > 4096:
+        assert "skipped oversized URL" in env["warnings"]
+    assert stats.recent(paths.stats_db, 1)[0]["status"] == "ok"
+
+
+@pytest.mark.parametrize("tag", ["<a>", "<title>"])
+def test_health_during_malformed_page_conversion(paths, tag, monkeypatch):
+    import threading
+
+    import httpx
+
+    # Hold completion until /health responds even on machines that can
+    # finish the malformed input in less than the 10 ms probe delay.
+    health = threading.Event()
+    run = chains.budget.run
+
+    def gated(job, seconds):
+        result = run(job, seconds)
+        assert health.wait(5), "the event loop was blocked by conversion"
+        return result
+
+    monkeypatch.setattr(chains.budget, "run", gated)
+
+    url = "https://x.test/p"
+    html = PAGE.replace("<title>T &amp; Co</title>", "") + tag * 12000
+    fetcher = FakeFetcher("http", EngineReply("ok", 200, url, "text/html", html=html))
+    c, rec = _core(paths, fetcher)
+
+    async def probe() -> None:
+        transport = httpx.ASGITransport(app=core.make_app(c, admin=False))
+        async with httpx.AsyncClient(transport=transport, base_url="https://x.test/") as client:
+            page = asyncio.create_task(
+                client.post("/v0/fetch", json={"url": url, "format": "json"})
+            )
+            await asyncio.sleep(0.01)
+            assert fetcher.calls == 1
+            assert (await client.get("/health")).status_code == 200
+            assert not page.done(), "health waited for conversion"
+            health.set()
+            result = await page
+            assert (
+                result.status_code == 200
+                and "Part 3" in json.loads(result.json()["blocks"][0])["markdown"]
+            )
+
+    try:
+        asyncio.run(probe())
+    finally:
+        rec.close()

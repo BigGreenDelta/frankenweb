@@ -1,0 +1,467 @@
+"""Rendering an Envelope for the caller (plan 8.3): Envelope in, text blocks out.
+
+Rendering happens after the cache and never refetches. The cache (S2.3) stores the
+Envelope and calls render() for every answer, with the versioned Hit.ref, so another
+format, other fields or sections, or the next page all come from the stored
+result. render() never changes the Envelope it is given.
+
+Request options (parse_options), all checked strictly:
+
+- format, required: "markdown", "json", or ["markdown", "json"]. Both give two text
+  blocks, the Markdown first.
+- max_chars: 1 to 20,000,000 characters of the Markdown body only. Use fields
+  to exclude blocks. The page ends at a block boundary
+  (sections.cut); truncated says more is left, next_cursor points at it.
+- cursor: a next_cursor from an earlier answer: the next page of the same result.
+- fields: which parts come back: "meta", "body", "blocks", or "blocks.<type>".
+  Default: all. "url" and "schema_version" always come back, and the paging keys
+  (chars, chars_total, truncated, next_cursor) come with either meta or body.
+- sections: keep only the Markdown sections whose heading matches (sections.select).
+
+A page after the first (a cursor page) leaves the blocks out, since the first page
+had them, unless fields names them.
+
+The Markdown format leaves out blocks that repeat the body: the links block, and a
+table block whose cells are all in the body, show only when fields names them
+(_shown). The JSON format always carries them.
+
+The Markdown format is YAML front matter, the body, then the blocks as Markdown
+tables. Front matter values are JSON, which YAML reads as it is.
+"""
+
+import dataclasses
+import json
+import math
+import types
+import typing
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field
+from typing import Any, Literal
+
+from ..stats import tokens_est
+from . import cursor as cursor_mod
+from . import sections as sections_mod
+from .types import BLOCK_TYPES, ENVELOPE_SCHEMA_VERSION, Cost, Cursor, Envelope
+
+type Format = Literal["markdown", "json"]
+FORMATS: tuple[Format, ...] = ("markdown", "json")
+GROUPS = ("meta", "body", "blocks")
+FIELD_CHOICES = GROUPS + tuple(f"blocks.{t}" for t in BLOCK_TYPES)
+ALWAYS = ("url", "schema_version")
+PAGING = ("chars", "chars_total", "truncated", "next_cursor")
+BODY = ("markdown", *PAGING)
+FRONT_MATTER = (
+    "url",
+    "final_url",
+    "title",
+    "status",
+    "engine",
+    "fetched_at",
+    "from_cache",
+    "chars",
+    "chars_total",
+    "truncated",
+    "next_cursor",
+    "tokens_est",
+    "cost",
+    "warnings",
+)
+OPTION_KEYS = ("format", "max_chars", "cursor", "fields", "sections")
+LIST_MAX = 32  # entries in fields or sections
+NAME_MAX = 200
+PAGE_MAX = 20_000_000
+WARNING_MAX = 1024
+
+
+class InputError(ValueError):
+    """A request option is missing or wrong: the caller's mistake (a bad_request row)."""
+
+
+@dataclass(frozen=True)
+class RenderOpts:
+    formats: tuple[Format, ...]
+    max_chars: int | None = None
+    cursor: str | None = None
+    fields: tuple[str, ...] | None = None  # None: everything
+    sections: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True)
+class Rendered:
+    texts: list[str]  # one text block per format, Markdown first
+    formats: tuple[Format, ...]
+    chars: int  # body characters in this answer
+    chars_total: int  # body characters before sections and max_chars
+    truncated: bool
+    next_cursor: str | None
+    tokens_est: int  # of the texts as returned
+    warnings: list[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------- options
+
+
+def parse_format(value: Any) -> tuple[Format, ...]:
+    """Required: "markdown", "json", or both as a list. No default. Both: Markdown first."""
+    choices = 'format is required: "markdown", "json", or ["markdown", "json"]'
+    if value == "markdown":
+        return ("markdown",)
+    if value == "json":
+        return ("json",)
+    if value in (["markdown", "json"], ["json", "markdown"]):
+        return FORMATS
+    raise InputError(choices)
+
+
+def _str_list(value: Any, name: str) -> tuple[str, ...]:
+    if (
+        not isinstance(value, list)
+        or not value
+        or len(value) > LIST_MAX
+        or not all(isinstance(v, str) and v for v in value)
+    ):
+        raise InputError(f"{name} must be a list of 1 to {LIST_MAX} non-empty strings")
+    for item in value:
+        if len(item) > NAME_MAX:
+            raise InputError(f"a {name} entry is at most {NAME_MAX} characters")
+        if not item.strip():
+            raise InputError(f"{name} must be non-empty")
+        try:
+            item.encode()
+        except UnicodeEncodeError:
+            raise InputError(f"{name} must contain valid Unicode") from None
+    return tuple(dict.fromkeys(value))
+
+
+def parse_options(body: Mapping[str, Any]) -> RenderOpts:
+    """The rendering options of one request. Keys other than OPTION_KEYS are not
+    looked at (the caller checks the rest of its request)."""
+    formats = parse_format(body.get("format"))
+    max_chars = body.get("max_chars")
+    if max_chars is not None and (
+        not isinstance(max_chars, int)
+        or isinstance(max_chars, bool)
+        or not 1 <= max_chars <= PAGE_MAX
+    ):
+        raise InputError(f"max_chars must be an integer from 1 to {PAGE_MAX}")
+    cursor = body.get("cursor")
+    if cursor is not None:
+        if not isinstance(cursor, str) or not cursor:
+            raise InputError("cursor must be the next_cursor string of an earlier answer")
+        try:
+            cursor_mod.decode(cursor)
+        except cursor_mod.BadCursor as exc:
+            raise InputError(str(exc)) from None
+    fields = body.get("fields")
+    if fields is not None:
+        fields = _str_list(fields, "fields")
+        unknown = [f for f in fields if f not in FIELD_CHOICES]
+        if unknown:
+            raise InputError(f"unknown fields {unknown[0]!r}; choices: {', '.join(FIELD_CHOICES)}")
+    sections = body.get("sections")
+    if sections is not None:
+        sections = _str_list(sections, "sections")
+    return RenderOpts(formats, max_chars, cursor, fields, sections)
+
+
+# ---------------------------------------------------------------- JSON shape
+
+
+def to_json(env: Envelope) -> dict[str, Any]:
+    """The JSON envelope of plan 8.2: asdict, with Cost.cost_class as "class"."""
+    out = asdict(env)
+    cost = out["cost"]
+    out["cost"] = {"class": cost.pop("cost_class"), **cost}
+    return out
+
+
+def _value(tp: Any, raw: Any, where: str, complete: bool) -> Any:
+    """raw (parsed JSON) as the type tp of a types.py field. Strict: a wrong shape
+    is a ValueError naming where."""
+    if isinstance(tp, typing.TypeAliasType):
+        return _value(tp.__value__, raw, where, complete)
+    origin, args = typing.get_origin(tp), typing.get_args(tp)
+    if origin in (types.UnionType, typing.Union):
+        if raw is None and type(None) in args:
+            return None
+        members = [a for a in args if a is not type(None)]
+        if len(members) == 1:
+            return _value(members[0], raw, where, complete)
+        kinds = {_literal_type(m): m for m in members}
+        if (
+            not isinstance(raw, dict)
+            or not isinstance(raw.get("type"), str)
+            or raw["type"] not in kinds
+        ):
+            raise ValueError(f"{where}: not one of {sorted(k for k in kinds if k)}")
+        return _value(kinds[raw["type"]], raw, where, complete)
+    if origin is list:
+        if not isinstance(raw, list):
+            raise ValueError(f"{where}: a list expected")
+        return [_value(args[0], v, f"{where}[{i}]", complete) for i, v in enumerate(raw)]
+    if origin is dict:
+        if not isinstance(raw, dict):
+            raise ValueError(f"{where}: an object expected")
+        return {
+            _value(args[0], k, where, complete): _value(args[1], v, f"{where}.{k}", complete)
+            for k, v in raw.items()
+        }
+    if origin is Literal:
+        if raw not in args:
+            raise ValueError(f"{where}: {raw!r} is not one of {list(args)}")
+        return raw
+    if dataclasses.is_dataclass(tp) and isinstance(tp, type):
+        return _object(tp, raw, where, complete)
+    if tp is float and isinstance(raw, int | float) and not isinstance(raw, bool):
+        if isinstance(raw, float) and not math.isfinite(raw):
+            raise ValueError(f"{where}: finite number expected")
+        return raw
+    if tp in (str, int, bool) and type(raw) is tp:
+        if isinstance(raw, str):
+            raw.encode()
+        return raw
+    raise ValueError(f"{where}: {type(raw).__name__} is not {getattr(tp, '__name__', tp)}")
+
+
+def _literal_type(cls: Any) -> str:
+    hint = typing.get_type_hints(cls).get("type")
+    return typing.get_args(hint)[0] if typing.get_origin(hint) is Literal else ""
+
+
+def _object(cls: type, raw: Any, where: str, complete: bool) -> Any:
+    if not isinstance(raw, dict) or not all(isinstance(k, str) for k in raw):
+        raise ValueError(f"{where}: an object expected")
+    hints = typing.get_type_hints(cls)
+    names = {f.name: f for f in dataclasses.fields(typing.cast(Any, cls))}
+    json_names = {("class" if (cls, n) == (Cost, "cost_class") else n): n for n in names}
+    unknown = sorted(set(raw) - set(json_names))
+    if unknown:
+        raise ValueError(f"{where}: unknown keys {unknown}")
+    # Validate before construction. Defaults would hide missing data such
+    # as the price source or a variant's identifier on a cached page.
+    if complete and (missing := json_names.keys() - raw.keys()):
+        raise ValueError(f"{where}: missing keys {sorted(missing)}")
+    kw = {
+        json_names[k]: _value(hints[json_names[k]], v, f"{where}.{k}", complete)
+        for k, v in raw.items()
+    }
+    try:
+        return cls(**kw)
+    except TypeError as exc:  # a required field is missing
+        raise ValueError(f"{where}: {exc}") from None
+
+
+def from_json(doc: dict[str, Any], *, complete: bool = False) -> Envelope:
+    """The Envelope of a full JSON envelope (to_json output): the cache's way back.
+    from_json(to_json(env)) == env. With complete=True every object must contain all its
+    fields. Otherwise omitted fields take defaults. Unknown keys and wrong types fail."""
+    if (
+        not isinstance(doc, dict)
+        or doc.get("schema_version", ENVELOPE_SCHEMA_VERSION) != ENVELOPE_SCHEMA_VERSION
+    ):
+        raise ValueError("unsupported envelope schema_version")
+    return _object(Envelope, doc, "envelope", complete)
+
+
+def restore_cursor(doc: dict[str, Any]) -> Envelope:
+    """Decode a cursor hit. A corrupt entry expires without falling back to a fetch."""
+    try:
+        return from_json(doc, complete=True)
+    except ValueError:
+        raise cursor_mod.CursorExpired("invalid cached envelope") from None
+
+
+def _keys(fields: tuple[str, ...] | None) -> tuple[set[str], set[str] | None]:
+    """(top-level keys to keep, block types to keep; None for all)."""
+    every = {f for f in Envelope.__dataclass_fields__}
+    if fields is None:
+        return every, None
+    keep = set(ALWAYS)
+    if "meta" in fields:
+        keep |= every - {"markdown", "blocks"}
+    if "body" in fields:
+        keep |= set(BODY)
+    kinds: set[str] | None = None
+    if "blocks" not in fields:
+        kinds = {f.split(".", 1)[1] for f in fields if f.startswith("blocks.")}
+    if kinds is None or kinds:
+        keep.add("blocks")
+    return keep, kinds
+
+
+# ---------------------------------------------------------------- Markdown shape
+
+
+def _cell(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, dict):
+        if set(value) == {"amount", "currency"}:
+            return f"{value['amount']} {value['currency']}"
+        value = ", ".join(f"{k}: {v}" for k, v in value.items())
+    elif isinstance(value, list):
+        value = ", ".join(str(v) for v in value)
+    text = " ".join(str(value).split())
+    return text.replace("\\", "\\\\").replace("|", "\\|")
+
+
+def _table(columns: list[str], rows: list[list[Any]]) -> str:
+    lines = [
+        "| " + " | ".join(_cell(c) for c in columns) + " |",
+        "| " + " | ".join("---" for _ in columns) + " |",
+    ]
+    lines += ["| " + " | ".join(_cell(v) for v in row) + " |" for row in rows]
+    return "\n".join(lines)
+
+
+def block_markdown(block: dict[str, Any]) -> str:
+    """One block as a heading and a Markdown table."""
+    kind = block["type"]
+    if kind == "product_facts":
+        rows = [[k, v] for k, v in block.items() if k != "type" and v not in (None, "")]
+        return "### Product facts\n\n" + _table(["field", "value"], rows)
+    if kind == "variants":
+        dims = list(block["dimensions"])
+        ids = [k for k in ("asin", "sku") if any(r[k] for r in block["rows"])]
+        cols = [*dims, *ids, "price", "was", "availability"]
+        rows = [
+            [
+                *(r["options"].get(d, "") for d in dims),
+                *(r[k] for k in ids),
+                r["price"],
+                r["was"],
+                r["availability"],
+            ]
+            for r in block["rows"]
+        ]
+        heading = "### Variants\n\n"
+        if block.get("prices"):
+            heading += f"Prices: {_cell(block['prices'])}\n\n"
+        return heading + _table(cols, rows)
+    if kind == "table":
+        head = f"### Table: {_cell(block['caption'])}" if block["caption"] else "### Table"
+        width = max([len(block["columns"]), *(len(r) for r in block["rows"])] or [0])
+        cols = list(block["columns"]) + [""] * (width - len(block["columns"]))
+        rows = [list(r) + [""] * (width - len(r)) for r in block["rows"]]
+        return f"{head}\n\n" + (_table(cols, rows) if width else "(empty)")
+    if kind == "links":
+        return "### Links\n\n" + _table(
+            ["text", "href"], [[i["text"], i["href"]] for i in block["items"]]
+        )
+    if kind == "images":
+        return "### Images\n\n" + _table(
+            ["alt", "src", "ocr"], [[i["alt"], i["src"], i["ocr"]] for i in block["items"]]
+        )
+    raise ValueError(f"unknown block type {kind!r}")
+
+
+def _shown(block: dict[str, Any], named: set[str], body: str) -> bool:
+    """Whether the Markdown format shows a block that the JSON format carries.
+
+    A links block repeats the body's own links, so it shows only when fields names
+    it. A table block whose every cell is already in the body (the converter wrote
+    the same table) is left out unless named; a route's table shows.
+    """
+    kind = block["type"]
+    if kind in named:
+        return True
+    if kind == "links":
+        return False
+    if kind == "table":
+        cells = [c for row in [block["columns"], *block["rows"]] for c in row if c]
+        return not cells or not all(c in body for c in cells)
+    return True
+
+
+def _markdown(doc: dict[str, Any], named: set[str], body: str) -> str:
+    # next_cursor only when there is a next page.
+    meta = [k for k in FRONT_MATTER if k in doc and (k != "next_cursor" or doc[k])]
+    parts = []
+    if meta:
+        lines = [f"{k}: {json.dumps(doc[k], ensure_ascii=False, allow_nan=False)}" for k in meta]
+        parts.append("---\n" + "\n".join(lines) + "\n---\n")
+    if "markdown" in doc:
+        parts.append(doc["markdown"])
+    shown = [b for b in doc.get("blocks", []) if _shown(b, named, body)]
+    if shown:
+        parts.append("## Blocks\n\n" + "\n\n".join(block_markdown(b) for b in shown))
+    # Front matter has its own separator, even for an empty page. Never
+    # append a newline to the body itself. It may end halfway through a word.
+    if shown and len(parts) > 1 and parts[-2] and not parts[-2].endswith("\n"):
+        parts[-1] = "\n" + parts[-1]
+    return "\n".join(parts)
+
+
+# ---------------------------------------------------------------- render
+
+
+def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendered:
+    """Render env as opts ask. entry: Hit.ref of the stored result (S2.3), for
+    next_cursor; None when env was not cached, and then no cursor is given out.
+
+    Raises cursor.CursorExpired when opts.cursor pages through another entry or an
+    older copy of this one, and cursor.BadCursor when it was made for other sections.
+    """
+    full = env.markdown
+    warnings = list(env.warnings)
+    body = full
+    if opts.sections:
+        body, missing = sections_mod.select(full, opts.sections)
+        if missing:
+            names = ", ".join(json.dumps(m, ensure_ascii=False, allow_nan=False) for m in missing)
+            heads = sections_mod.outline(full)
+            known = "; headings: " + " | ".join(heads) if heads else "; the page has no headings"
+            warnings.append(f"no section matches {names}{known}"[:WARNING_MAX])
+    skey = cursor_mod.sections_key(opts.sections)
+    start = 0
+    if opts.cursor is not None:
+        c = cursor_mod.decode(opts.cursor)
+        cursor_mod.check(c, entry, env.cached_at, skey)
+        if c.offset > len(body):
+            raise cursor_mod.BadCursor("cursor points past the end of this result")
+        start = c.offset
+    end = sections_mod.cut(body, start, opts.max_chars)
+    page = body[start:end]
+    more = end < len(body)
+    next_cursor = None
+    if more and entry is not None and env.cached_at:
+        next_cursor = cursor_mod.encode(Cursor(entry, env.cached_at, end, skey))
+
+    doc = to_json(env)
+    doc.update(
+        markdown=page,
+        chars=len(page),
+        chars_total=len(full),
+        truncated=more,
+        next_cursor=next_cursor,
+        warnings=warnings,
+    )
+    keep, kinds = _keys(opts.fields)
+    if start > 0 and opts.fields is None:
+        keep.discard("blocks")  # the first page had them
+    doc = {k: v for k, v in doc.items() if k in keep}
+    if "blocks" in doc and kinds is not None:
+        doc["blocks"] = [b for b in doc["blocks"] if b["type"] in kinds]
+
+    named = set(BLOCK_TYPES) if opts.fields and "blocks" in opts.fields else set()
+    named |= {f.split(".", 1)[1] for f in opts.fields or () if f.startswith("blocks.")}
+    flat_body = " ".join(full.split()) if "markdown" in opts.formats and doc.get("blocks") else ""
+
+    def texts() -> list[str]:
+        out = []
+        for f in opts.formats:
+            if f == "markdown":
+                out.append(_markdown(doc, named, flat_body))
+            else:
+                out.append(json.dumps(doc, ensure_ascii=False, allow_nan=False))
+        return out
+
+    # tokens_est covers the texts as returned; it leaves out its own few digits.
+    if "tokens_est" in doc:
+        doc["tokens_est"] = 0
+    first = texts()
+    est = sum(tokens_est(len(t), f) for t, f in zip(first, opts.formats, strict=True))
+    if "tokens_est" in doc:
+        doc["tokens_est"] = est
+        first = texts()
+    return Rendered(first, opts.formats, len(page), len(full), more, next_cursor, est, warnings)

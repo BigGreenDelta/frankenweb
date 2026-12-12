@@ -49,24 +49,27 @@ free engines only.
 import asyncio
 import copy
 import fnmatch
-import html as htmllib
 import json
+import logging
 import math
 import os
 import posixpath
 import re
 import time
 import tomllib
+import traceback
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import partial as bind
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import unquote, urlsplit
 
-from . import judge
+from . import judge, logs
 from .engines.base import (
     BrowserOpts,
     BrowserProvider,
+    Converter,
     Cookies,
     DocParser,
     EngineReply,
@@ -76,6 +79,9 @@ from .engines.base import (
     PageWait,
     ParseOpts,
 )
+from .envelope import budget, normalise
+from .envelope import convert as convert_mod
+from .envelope.convert import page_title as page_title  # re-exported (S2.1 interface)
 from .envelope.types import Block, CostClass, Cursor, Status
 from .hosts import canonical_host
 from .paths import Paths
@@ -216,7 +222,8 @@ class Chains:
     def engine_ids(self) -> set[str]:
         ids = {e for s in self.steps.values() for e in s.engines}
         ids |= {s.browser for s in self.sites if s.browser}
-        return ids | ({self.main_content} if self.main_content else set())
+        ids |= {self.main_content} if self.main_content else set()
+        return ids | ({self.converter} if self.converter else set())
 
     def site_for(self, url: str) -> Site | None:
         return next((s for s in self.sites if s.matches(url)), None)
@@ -620,30 +627,11 @@ def load(
 
 # ---------------------------------------------------------------- conversion (B2)
 
-# A Markdown link or image target, allowing one level of parentheses (Wikipedia).
-_LINK = re.compile(r"(\]\()((?:[^()\s]|\([^()\s]*\))+)((?:\s+\"[^\"]*\")?\))")
-_BASE_HREF = re.compile(r"<base\s[^>]*href=[\"']([^\"']+)[\"']", re.IGNORECASE)
-_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
-_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
-
 
 def absolute_links(markdown: str, page_url: str, html: str = "") -> str:
-    """B2: resolve every relative link and #fragment against the page URL.
-
-    A bare "#part" becomes "<page path>#part", "../x.html" is resolved from the page
-    path, not from the host root. <base href> wins when the page sets one.
-    """
-    base = page_url
-    if html and (m := _BASE_HREF.search(html[:20000])):
-        base = urljoin(page_url, m.group(1))
-
-    def fix(m: re.Match[str]) -> str:
-        href = m.group(2)
-        if _SCHEME.match(href) or href.startswith("//"):
-            return m.group(0)
-        return f"{m.group(1)}{urljoin(base, href)}{m.group(3)}"
-
-    return _LINK.sub(fix, markdown)
+    """B2: resolve every relative link and #fragment against the page URL, or the
+    page's <base href> when html sets one (frankenweb.envelope.normalise)."""
+    return normalise.absolute_links(markdown, convert_mod.base_url(html, page_url))
 
 
 def _is_html(content_type: str) -> bool:
@@ -651,40 +639,37 @@ def _is_html(content_type: str) -> bool:
     return not ct or "html" in ct
 
 
-def page_title(html: str) -> str:
-    """The page's <title>, unescaped; "" when it has none. The core owns the title:
-    a MainContent engine selects the body only."""
-    m = _TITLE.search(html)
-    return htmllib.unescape(m.group(1)).strip() if m else ""
+def convert(
+    reply: EngineReply, main: MainContent | None, converter: Converter | None = None
+) -> tuple[str, str, str]:
+    """(title, markdown, html the judge should look at); convert_blocks without the
+    blocks."""
+    return convert_blocks(reply, main, converter)[:3]
 
 
-def to_markdown(main: MainContent, html: str, url: str) -> tuple[str, str]:
-    """(title, Markdown) for a page through a main-content engine. Compat until S2.4,
-    outside the MainContent protocol: S2.4 replaces it with select() plus a converter.
+def convert_blocks(
+    reply: EngineReply,
+    main: MainContent | None,
+    converter: Converter | None = None,
+    warnings: list[str] | None = None,
+) -> tuple[str, str, str, list[Block]]:
+    """(title, markdown, html the judge should look at, generic blocks) for a text reply.
 
-    The title is the page's <title>. The Markdown comes from the engine's own one-pass
-    markdown(html, url) when it has one (trafilatura does; it is not part of the
-    protocol). A select-only engine gives its selected HTML as it is (HTML is valid
-    Markdown) until S2.4's converter turns it into Markdown.
-    """
-    one_pass = getattr(main, "markdown", None)
-    md = one_pass(html, url) if callable(one_pass) else main.select(html, url)
-    return page_title(html), md
-
-
-def convert(reply: EngineReply, main: MainContent | None) -> tuple[str, str, str]:
-    """(title, markdown, html the judge should look at) for a text reply.
-
-    HTML goes through the main-content step; JSON, XML, feeds and plain text come
-    back as they are (pretty JSON); Markdown from Markdown-only engines is kept.
+    HTML goes through the main-content step and the converter
+    (frankenweb.envelope.convert), which also gives the generic blocks; Markdown from
+    Markdown-only engines goes through the normaliser; JSON, XML, feeds and plain
+    text come back as they are (pretty JSON).
     """
     if reply.html and _is_html(reply.content_type):
-        if main is None:
-            return "", "", reply.html
-        title, md = to_markdown(main, reply.html, reply.final_url)
-        return title, absolute_links(md, reply.final_url, reply.html), reply.html
+        if main is None and converter is None:
+            return "", "", reply.html, []
+        got = convert_mod.html_to_markdown(reply.html, reply.final_url, main, converter)
+        if warnings is not None:
+            warnings.extend(got.warnings)
+        return got.title, got.markdown, reply.html, list(got.blocks)
     if reply.markdown and not reply.html:
-        return "", absolute_links(reply.markdown, reply.final_url), ""
+        to_md = converter.convert if converter is not None else None
+        return "", normalise.normalise(reply.markdown, reply.final_url, to_md, warnings), "", []
     text = reply.html
     if not text and reply.raw is not None:
         text = reply.raw.decode("utf-8", errors="replace")
@@ -693,7 +678,71 @@ def convert(reply: EngineReply, main: MainContent | None) -> tuple[str, str, str
             text = json.dumps(json.loads(text), indent=1, ensure_ascii=False)
         except ValueError:
             pass
-    return "", text, ""
+    return "", text, "", []
+
+
+def _oversized(reply: EngineReply) -> bool:
+    return (
+        reply.status == "too_large"
+        or len(reply.raw or b"") > budget.MAX_BYTES
+        or len(reply.html or reply.markdown) > budget.MAX_BYTES
+    )
+
+
+def _conversion_page(reply: EngineReply, mask: logs.CookieMask | None) -> EngineReply:
+    """Only the selected body and sanitized metadata go to the conversion subprocess."""
+    page = replace(
+        reply,
+        captured=[],
+        error="",
+        markdown="" if reply.html else reply.markdown,
+        raw=None if reply.html or reply.markdown else reply.raw,
+    )
+    if mask is None:
+        return page
+    # Check the original bytes too. A replacement can shrink the page.
+    budget.check_size(page.html or page.markdown)
+    clean = mask.for_conversion
+    raw = page.raw
+    if raw is not None:
+        raw = clean(raw.decode("utf-8", errors="replace")).encode()
+        if len(raw) > budget.MAX_BYTES:
+            raise budget.LimitExceeded
+    masked = replace(
+        page,
+        html=clean(page.html),
+        markdown=clean(page.markdown),
+        raw=raw,
+        final_url=clean(page.final_url),
+        content_type=clean(page.content_type),
+    )
+    budget.check_size(masked.html or masked.markdown)
+    return masked
+
+
+def _read_page(
+    reply: EngineReply,
+    main: MainContent | None,
+    converter: Converter | None,
+    shape: judge.StepShape,
+    thresholds: judge.Thresholds,
+) -> tuple[str, str, list[Block], list[str], judge.Verdict]:
+    warnings: list[str] = []
+    try:
+        budget.check_size(reply.html or reply.markdown)
+        title, md, html, blocks = convert_blocks(reply, main, converter, warnings)
+        budget.check_size(md)
+        return title, md, blocks, warnings, judge.judge(reply, md, html, shape, thresholds)
+    except budget.LimitExceeded, MemoryError:
+        raise
+    except Exception as exc:
+        # Only frame names and type may cross the boundary for diagnostics.
+        frames = " ".join(frame.name for frame in traceback.extract_tb(exc.__traceback__))
+        raise _ConversionError(f"{type(exc).__name__} {frames}") from None
+
+
+class _ConversionError(RuntimeError):
+    pass
 
 
 # ---------------------------------------------------------------- the guard
@@ -837,6 +886,7 @@ class _Got:
     title: str
     markdown: str
     verdict: judge.Verdict
+    blocks: list[Block]
 
 
 @dataclass
@@ -883,6 +933,8 @@ class Runner:
         health: dict[str, dict] | None = None,
         thresholds: judge.Thresholds | None = None,
         env: Mapping[str, str] | None = None,
+        converter: Converter | None = None,
+        mask: logs.CookieMask | None = None,
         routes: Mapping[str, Route] | None = None,
         sessions: SessionStore | None = None,
         pacer: Pacer | None = None,
@@ -893,16 +945,39 @@ class Runner:
         self.resolved = resolved
         self.chains = chains
         self.pacer = pacer
+        self.mask = mask
         self.engines = engines
-        if main is not None and any(
-            slot.engine is main and slot.cost in PAID_COSTS for slot in engines.values()
-        ):
-            raise ChainError("convert.main_content: paid or metered engine")
+        for role, engine in (("main_content", main), ("converter", converter)):
+            if engine is not None and any(
+                slot.engine is engine and slot.cost in PAID_COSTS for slot in engines.values()
+            ):
+                raise ChainError(f"convert.{role}: paid or metered engine")
         self.main = main
+        self.converter = converter
         self.guard = guard or DenyAll()
         self.health = health if health is not None else {}
         self.thresholds = thresholds or judge.Thresholds()
         self.env = os.environ if env is None else env
+
+    async def convert_page(self, html: str, url: str, *, timeout_s: float) -> convert_mod.Converted:
+        """RouteContext callback for a full page. Keep title, body and generic blocks
+        together so a route can append its own typed facts without converting twice.
+        """
+        deadline = time.monotonic() + timeout_s
+
+        def convert() -> convert_mod.Converted:
+            budget.check_size(html)
+            clean = self.mask.for_conversion if self.mask else None
+            job = bind(
+                convert_mod.html_to_markdown,
+                clean(html) if clean else html,
+                clean(url) if clean else url,
+                self.main,
+                self.converter,
+            )
+            return budget.run(job, deadline - time.monotonic())
+
+        return await asyncio.to_thread(convert)
 
     def _slots(self, step: Step, site: Site | None) -> tuple[list[str], list[Attempt]]:
         ids = list(step.engines)
@@ -1010,6 +1085,9 @@ class Runner:
                 code = reply.http_status or 404
                 attempts.append(Attempt("http", eid, "not_found", wall, f"HTTP {code}"))
                 return replace(reply, status="not_found")
+            if _oversized(reply):
+                attempts.append(Attempt("http", eid, "error", wall, "response size limit"))
+                return replace(reply, status="too_large")
             ok = reply.raw is not None and reply.status == "ok"
             outcome: judge.Outcome = (
                 "document" if ok else "blocked" if reply.status == "blocked" else "error"
@@ -1091,7 +1169,7 @@ class Runner:
                 return res
             if extra is not None:
                 res.markdown = extra.markdown + ("\n" + res.markdown if res.markdown else "")
-                res.blocks.extend(extra.blocks)
+                res.blocks[:0] = extra.blocks
                 res.warnings.extend(extra.warnings)
                 res.no_cache |= extra.no_cache
                 res.cache_variant = extra.cache_variant or res.cache_variant
@@ -1133,13 +1211,13 @@ class Runner:
             "browser" in route.needs and not browser_id
         ):
             return None
-        main = self.main
+        deadline = time.monotonic() + timeout_s
 
-        def to_md(html: str, page_url: str) -> tuple[str, str]:
-            if main is None:
-                return page_title(html), ""
-            title, md = to_markdown(main, html, page_url)
-            return title, absolute_links(md, page_url, html)
+        async def convert(html: str, page_url: str) -> convert_mod.Converted:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise budget.LimitExceeded
+            return await self.convert_page(html, page_url, timeout_s=remaining)
 
         return RouteContext(
             url=route.target(url) or url,
@@ -1155,7 +1233,8 @@ class Runner:
             resolved=self.resolved,
             pacer=self.pacer,
             session=opts.session or site.session,
-            convert=to_md,
+            convert=convert,
+            mask=self.mask.for_conversion if self.mask else None,
             thresholds=replace(self.thresholds, min_chars=self.chains.plan(url)[0].min_chars),
         )
 
@@ -1163,6 +1242,8 @@ class Runner:
         self, route: Route, ctx: RouteContext, url: str, attempts: list[Attempt]
     ) -> RouteResult | None:
         """The route's result, recorded as one attempt; None when it raised."""
+        from .routes.base import RouteResult
+
         step = f"route:{route.name}"
         if route.target(url) is None:
             attempts.append(
@@ -1173,6 +1254,14 @@ class Runner:
         try:
             async with asyncio.timeout(ctx.timeout_s):
                 done = await route.run(ctx)
+                budget.check_size(done.markdown)
+        except budget.LimitExceeded:
+            done = RouteResult(
+                "final",
+                ctx.browser_id or ctx.fetcher_id,
+                reason="route resource limit",
+                no_cache=True,
+            )
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - a route's bug: the chain still runs
@@ -1189,8 +1278,6 @@ class Runner:
         if done.final_url and done.final_url != url:
             destination = self.chains.site_for(done.final_url)
             if destination and destination.chain == () and destination.route != route.name:
-                from .routes.base import RouteResult
-
                 done = RouteResult(
                     "final",
                     done.engine_id,
@@ -1269,6 +1356,7 @@ class Runner:
     ) -> ChainResult:
         """The chain itself. skip: steps a route already ran in effect. blocked: a
         route was turned away (the vpn step may run)."""
+        mask = self.mask or (logs.CookieMask(cookies) if cookies else None)
         doc_kind = judge.document_url(url)
         chain, site = self.chains.plan(url, document=doc_kind is not None)
         queue = paid_last(chain.steps)
@@ -1298,10 +1386,17 @@ class Runner:
                 res.engine_version = getattr(slot.engine, "version", "")
                 res.final_url = got.reply.final_url or url
                 res.content_type = got.reply.content_type
-                res.title, res.markdown = got.title, got.markdown
+                res.title, res.markdown, res.blocks = got.title, got.markdown, got.blocks
                 res.html = got.reply.html
             res.cost_class, res.credits = total_cost(attempts)
             return res
+
+        def limited(step: str, engine_id: str, reason: str) -> ChainResult:
+            warnings.append(reason)
+            fallback = best or shell or redirect
+            if fallback:
+                return finish("partial", fallback)
+            return finish("error", None, step=step, engine_id=engine_id)
 
         while queue:
             name = queue.pop(0)
@@ -1344,6 +1439,8 @@ class Runner:
                 # will happen (and a 404 document never reaches the guard).
                 if name == "docs" and isinstance(slot.engine, DocParser) and doc_bytes is None:
                     doc_bytes = await self._bytes(url, timeout_s, proxy, attempts, opts, cookies)
+                    if doc_bytes is not None and doc_bytes.status == "too_large":
+                        return limited("http", attempts[-1].engine, attempts[-1].reason)
                     if doc_bytes is not None and doc_bytes.status == "not_found":
                         # A 404 or 410 is an answer: no parser and no paid step (R1).
                         gone = attempts[-1].engine
@@ -1413,17 +1510,35 @@ class Runner:
                     "not_found",
                 ):
                     self.health[eid] = {"ok": True, "detail": "answered a fetch", "at": time.time()}
+                if _oversized(reply):
+                    reason = "response size limit"
+                    attempt.reason = reason
+                    return limited(name, eid, reason)
                 kind = None if shape == "document" else judge.reply_kind(reply)
+                t = replace(self.thresholds, min_chars=min_chars)
                 try:
-                    title, md, html = ("", "", "") if kind else convert(reply, self.main)
+                    if kind or reply.status != "ok":
+                        title, md, blocks = "", "", []
+                        verdict = judge.judge(reply, "", "", shape, t)
+                    else:
+                        reply = await asyncio.to_thread(_conversion_page, reply, mask)
+                        job = bind(_read_page, reply, self.main, self.converter, shape, t)
+                        title, md, blocks, notes, verdict = await asyncio.to_thread(
+                            budget.run, job, timeout_s
+                        )
+                        warnings.extend(notes)
+                except budget.LimitExceeded:
+                    reason = "conversion resource limit"
+                    attempt.reason = reason
+                    return limited(name, eid, reason)
                 except Exception as exc:
                     # A main-content bug is the core's failure, not this engine's: it
                     # still aborts the call, but the row keeps the step that fetched.
+                    if isinstance(exc, _ConversionError):
+                        logging.getLogger(__name__).error("conversion failed in %s", exc)
                     attempt.reason = f"main content: {type(exc).__name__}"
                     raise
-                t = replace(self.thresholds, min_chars=min_chars)
-                verdict = judge.judge(reply, md, html, shape, t)
-                got = _Got(name, eid, reply, title, md, verdict)
+                got = _Got(name, eid, reply, title, md, verdict, blocks)
                 attempt.outcome, attempt.reason = verdict.outcome, verdict.reason
                 if verdict.kind == "ok":
                     return finish("ok", got)

@@ -58,13 +58,6 @@ def _header(headers: Any, name: str) -> str:
     return ""
 
 
-def _cut(text: str, max_bytes: int) -> str:
-    data = text.encode()
-    if len(data) <= max_bytes:
-        return text
-    return data[:max_bytes].decode(errors="ignore")
-
-
 def _failed(url: str, error: str, started: float) -> dict[str, Any]:
     return {
         "status": "failed",
@@ -89,13 +82,20 @@ def reply_from_doc(url: str, doc: Any, max_bytes: int, started: float) -> dict[s
     else:
         status = "failed"
     error = "" if status == "ok" else (doc.error_message or (f"HTTP {http}" if http else "failed"))
+    html, markdown = doc.html or "", doc.markdown or ""
+    # A clipped page can look incomplete and trigger a paid retry. As for HTTP,
+    # keep 404 and 410 terminal and discard both formats if either exceeds the cap.
+    if any(len(text) > max_bytes or len(text.encode()) > max_bytes for text in (html, markdown)):
+        html = markdown = ""
+        if status != "not_found":
+            status, error = "too_large", "response size limit"
     return {
         "status": status,
         "http_status": http,
         "final_url": doc.final_url or url,
         "content_type": _header(doc.headers, "content-type"),
-        "html": _cut(doc.html or "", max_bytes),
-        "markdown": _cut(doc.markdown or "", max_bytes),
+        "html": html,
+        "markdown": markdown,
         "error": str(error)[:500],
         "wall_s": time.monotonic() - started,
     }
@@ -112,7 +112,7 @@ async def fetch(args: dict[str, Any]) -> dict[str, Any]:
     if args.get("cookies"):
         return _failed(url, "searxncrawl cannot take cookies without a file", started)
     timeout = args.get("timeout_s") or DEFAULT_TIMEOUT_S
-    max_bytes = args.get("max_bytes") or 20_000_000
+    max_bytes = args.get("max_bytes", 20_000_000)
     if not isinstance(timeout, int | float) or not isinstance(max_bytes, int):
         raise EngineError("timeout_s and max_bytes must be numbers")
     try:

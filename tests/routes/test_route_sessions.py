@@ -185,8 +185,10 @@ def test_private_sheet_fresh_fallback_and_recovery(
 
             first = post()
             assert "your own" in first["markdown"] and not first["from_cache"]
-            assert [b["type"] for b in first["blocks"]] == ["product_facts", "variants"]
-            assert all("your own" in b["prices"] for b in first["blocks"])
+            kinds = [b["type"] for b in first["blocks"]]
+            assert kinds[:2] == ["product_facts", "variants"]
+            assert kinds.count("links") == 1 and set(kinds[2:]) <= {"links", "images", "table"}
+            assert all("your own" in b["prices"] for b in first["blocks"][:2])
             assert http.opts[0].cookies and http.opts[1].cookies
             session = lookups[0]
             assert session is not None
@@ -242,7 +244,7 @@ def test_private_swatch_requires_its_own_applicable_login(
         for repeat in (False, True):
             env, result = asyncio.run(app.fetch(uk.URL_1D, opts=opts))
             assert result.from_cache is repeat and result.cache_variant == "session"
-            facts, variants = env["blocks"]
+            facts, variants = env["blocks"][:2]
             assert "your own" in facts["prices"] and facts["price"]["amount"] == 17.19
             assert len(variants["rows"]) == 2
             if verified:
@@ -471,3 +473,84 @@ def test_private_session_ocr_keys_and_locked_cursor(paths: Paths) -> None:
         before = reader.reads
         _, failed = asyncio.run(app.fetch(url, opts=chains.RequestOpts(fresh=True)))
         assert reader.reads == before + 1 and failed.no_cache and not failed.cache_variant
+
+
+def test_private_route_masks_before_page_and_product_clipping(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from frankenweb.engines.base import EngineContext
+    from frankenweb.engines.html_to_markdown import Converter
+
+    marker = "synthetic-session-reference"
+    split = marker.replace("session", "<bdi>session</bdi>")
+
+    def echo(cap: int) -> str:
+        return "x" * (cap + 1 - len(marker)) + split
+
+    html = (
+        f"<title>{echo(1024)}</title>"
+        '<span id="nav-link-accountList-nav-line-1">Hello, Pat</span>'
+        '<div id="productTitle">Widget</div><span id="priceblock_ourprice">£17.19</span>'
+        f'<span id="sellerProfileTriggerId">{echo(120)}</span>'
+        f'<div id="deliveryBlockMessage">{echo(160)}</div>'
+        f'<a href="/details">{echo(300)}</a>' + "<p>More product details</p>" * 20
+    )
+    http = uk.Page(html)
+    runner = uk.runner(http, FakeBrowser("patchright-stealth"))
+    reader = Reader([dict(uk.COOKIES[0], value=marker)])
+    timeouts = []
+    original = chains.Runner.convert_page
+
+    async def track(self, html, url, *, timeout_s):
+        timeouts.append(timeout_s)
+        return await original(self, html, url, timeout_s=timeout_s)
+
+    monkeypatch.setattr(chains.Runner, "convert_page", track)
+    with combined(paths, runner, reader) as (app, entries, _, pace):
+        app.main_content = None
+        app.converter = Converter(EngineContext("html-to-markdown", "4.0.3"))
+        with TestClient(core.make_app(app, admin=False)) as client:
+            opts = {
+                "url": uk.URL_1D,
+                "format": ["markdown", "json"],
+                "fields": ["meta", "body", "blocks"],
+                "timeout": 10,
+                "max_chars": 100,
+            }
+            for i in range(3):
+                response = client.post("/v0/fetch", json=opts)
+                assert response.status_code == 200
+                md, data = response.json()["blocks"]
+                env = json.loads(data)
+                assert env["engine"]["step"] == "route:amazon-variants"
+                assert env["from_cache"] is bool(i)
+                assert marker[:12] not in md + data
+                assert env["title"].endswith("<secret>")
+                facts, links = env["blocks"]
+                assert facts["seller"].endswith("<secret>") and facts["delivery"].endswith(
+                    "<secret>"
+                )
+                assert "your own" in facts["prices"]
+                assert links["items"][0]["text"].endswith("<secret>")
+                assert md.count("### Links") == 1 and "https://www.amazon.co.uk/details" in md
+                if i == 1:
+                    opts.update(cursor=env["next_cursor"], fresh=True)
+            assert entries.size() > 0 and http.calls == pace.calls == [uk.URL_1D]
+            assert len(timeouts) == 1 and 0 < timeouts[0] < 10
+
+
+def test_private_description_masks_before_parse_limit(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = "synthetic-session-reference"
+    login = [dict(ali.COOKIES[0], value=marker)]
+    url = ali.url(ali.A)
+    browser = ali.Browser(ali.page(ali.pdp_capture(ali.A)), after=login)
+    runner, http = ali.shipped_runner(browser)
+    body = "<p>Visible " + marker
+    monkeypatch.setattr(ali.ae, "DESC_PARSE_CHARS", len(body) - 1)
+    http.reply = EngineReply("ok", 200, url, "text/html", raw=body.encode())
+    with combined(paths, runner, Reader(login)) as (app, entries, _, _):
+        env, _ = asyncio.run(app.fetch(url))
+        assert entries.size() > 0 and "your own" in env["markdown"]
+        assert "Visible <secret>" in env["markdown"] and marker[:12] not in json.dumps(env)

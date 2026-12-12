@@ -12,6 +12,7 @@ from frankenweb import chains, routes
 from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser
 from frankenweb.engines.trafilatura import MainContent
+from frankenweb.envelope.convert import Converted, html_to_markdown
 from frankenweb.envelope.types import ProductFacts, Variants
 from frankenweb.routes import amazon
 from frankenweb.routes.base import Session
@@ -50,8 +51,8 @@ def test_product_shell():
     assert not amazon.product_shell(URL_1D, PAGE_1D)
 
 
-def to_md(html: str, url: str) -> tuple[str, str]:
-    return chains.page_title(html), chains.to_markdown(MAIN, html, url)[1]
+async def to_md(html: str, url: str) -> Converted:
+    return html_to_markdown(html, url, MAIN, None)
 
 
 def run(fetcher, url: str = URL_1D, sessions=None, session: str = ""):
@@ -292,7 +293,9 @@ def test_frame_from_http_skips_http_and_stealth_page_is_enriched():
     assert res.status == "ok" and res.step == "stealth"
     assert res.markdown.startswith("## Product facts (from page markup)")
     assert "logged out (this step sends no session)" in res.markdown
-    assert [type(b) for b in res.blocks] == [ProductFacts, Variants]
+    assert [type(b) for b in res.blocks[:2]] == [ProductFacts, Variants]
+    assert [b.type for b in res.blocks].count("links") == 1
+    assert all(b.type in ("links", "images", "table") for b in res.blocks[2:])
     assert all(
         "logged out" in b.prices for b in res.blocks if isinstance(b, (ProductFacts, Variants))
     )
