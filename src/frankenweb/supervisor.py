@@ -12,9 +12,18 @@ PDEATHSIG reaches the direct child only. In the container, init and the
 container end with the launcher, so grandchildren go too; on a bare host, a
 grandchild of a killed launcher can outlive it (the launcher's subreaper
 covers the core's orphans while the launcher lives).
+
+A descendant can leave the group: Playwright starts Chromium detached (setsid),
+in a session and group of its own. kill_group therefore also signals every live
+descendant of the child (a /proc walk by parent pid) and their groups. The walk
+sees only an unbroken chain: once a process in it has exited (the child crashed,
+or a driver died before its browser), its orphans belong to the nearest
+subreaper. In the stack that is the launcher, whose reaper kills them within 2 s;
+a bare run without the launcher leaves them to init.
 """
 
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -28,7 +37,20 @@ PR_SET_PDEATHSIG = 1
 DEFAULT_ENV_ALLOW = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ")
 # Never passed to an engine child, even when its allowlist names them: secrets reach
 # engines only in a call body over a pipe.
-SECRET_WORDS = ("PASSWORD", "TOKEN", "SECRET", "KEY", "AUTH", "CREDENTIAL", "COOKIE", "SESSION")
+SECRET_WORDS = (
+    "PASSWORD",
+    "PASSWD",
+    "TOKEN",
+    "SECRET",
+    "KEY",
+    "AUTH",
+    "CREDENTIAL",
+    "COOKIE",
+    "SESSION",
+    "PRIVATE",
+    "CERT",
+)
+USERINFO = re.compile(r"[a-z][a-z0-9+.-]*://[^/?#@]*@", re.IGNORECASE)  # scheme://user:pass@
 DENY_PREFIXES = ("OP_", "FW_")
 
 
@@ -50,11 +72,15 @@ def least_env(allow: Sequence[str], extra: Mapping[str, str] | None = None) -> d
 def engine_env(allow: Sequence[str], forced: Mapping[str, str] | None = None) -> dict[str, str]:
     """An engine child's environment: the allowlist minus anything that looks secret.
 
-    `forced` values are ours (a private HOME, switches) and win over the allowlist."""
+    A name like a secret, an OP_ or FW_ name, or a URL value with credentials in it
+    (scheme://user:pass@host) is dropped. `forced` values are ours (a private HOME,
+    switches) and win over the allowlist."""
     env = {
         k: v
         for k, v in least_env(allow).items()
-        if not k.upper().startswith(DENY_PREFIXES) and not any(w in k.upper() for w in SECRET_WORDS)
+        if not k.upper().startswith(DENY_PREFIXES)
+        and not any(w in k.upper() for w in SECRET_WORDS)
+        and not USERINFO.search(v)
     }
     if forced:
         env.update(forced)
@@ -84,24 +110,74 @@ def spawn(
     )
 
 
+def descendants(pid: int) -> set[int]:
+    """Every live process below pid (by parent pid), whatever its session or group."""
+    children: dict[int, list[int]] = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat", "rb") as f:
+                ppid = int(f.read().rsplit(b")", 1)[1].split()[1])
+        except OSError, ValueError, IndexError:
+            continue
+        children.setdefault(ppid, []).append(int(entry))
+    found: set[int] = set()
+    todo = [pid]
+    while todo:
+        for child in children.get(todo.pop(), ()):
+            if child not in found:
+                found.add(child)
+                todo.append(child)
+    return found
+
+
+def _signal_all(groups: set[int], pids: set[int], sig: int) -> None:
+    own = os.getpgrp()
+    for pgid in groups:
+        if pgid > 1 and pgid != own:
+            try:
+                os.killpg(pgid, sig)
+            except ProcessLookupError, PermissionError:
+                pass
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError, PermissionError:
+            pass
+
+
 def kill_group(proc: subprocess.Popen, grace_s: float = 5.0) -> None:
-    """SIGTERM the child's process group, then SIGKILL what is left."""
+    """SIGTERM the child's process group and every live descendant, then SIGKILL them.
+
+    The grace is the child's: the SIGKILL follows as soon as the child itself has
+    exited, so a grandchild gets its SIGTERM but in practice no time to clean up."""
     if proc.poll() is not None:
-        _reap_group(proc.pid)
+        _reap_group(proc.pid)  # its orphans are the nearest subreaper's (module docstring)
         return
+    tree = descendants(proc.pid)
+    groups = {proc.pid} | {_pgid(p) for p in tree}
     try:
         os.killpg(proc.pid, signal.SIGTERM)
     except ProcessLookupError:
         return
+    _signal_all(groups - {proc.pid}, tree, signal.SIGTERM)
     try:
         proc.wait(timeout=grace_s)
     except subprocess.TimeoutExpired:
         pass
-    _reap_group(proc.pid)
+    _signal_all(groups, tree, signal.SIGKILL)
     try:
         proc.wait(timeout=grace_s)
     except subprocess.TimeoutExpired:
         pass
+
+
+def _pgid(pid: int) -> int:
+    try:
+        return os.getpgid(pid)
+    except ProcessLookupError:
+        return 0
 
 
 def _reap_group(pgid: int) -> None:
@@ -134,6 +210,7 @@ class Managed:
     failed_starts: int = 0
     _started_at: float = 0.0
     _up_since: float = 0.0
+    _kill_reason: str = ""
     _stop: threading.Event = field(default_factory=threading.Event)
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _thread: threading.Thread | None = None
@@ -145,8 +222,11 @@ class Managed:
         self._thread.start()
 
     def stop(self) -> None:
-        self._stop.set()
+        # The child's PDEATHSIG fires when the loop thread that started it exits, and
+        # the loop exits once _stop is set. The lock keeps it alive until kill_group has
+        # walked the child's tree: a child killed first orphans its setsid descendants.
         with self._lock:
+            self._stop.set()
             if self.proc is not None:
                 kill_group(self.proc)
             self.state = "stopped"
@@ -156,6 +236,14 @@ class Managed:
     def restart(self) -> None:
         self.stop()
         self.start()
+
+    def kill(self, proc: subprocess.Popen, reason: str) -> None:
+        """Kill a child from outside the loop (a wedged or broken channel). If it is the
+        current child, the reason is its exit reason and the exit counts as a failed start."""
+        with self._lock:
+            if proc is self.proc and proc.poll() is None:
+                self._kill_reason = reason[:500]
+        kill_group(proc, grace_s=0.5)
 
     def _launch(self) -> subprocess.Popen:
         fds: list[int] = []
@@ -176,6 +264,13 @@ class Managed:
                 os.close(fd)
 
     def _loop(self) -> None:
+        try:
+            self._run()
+        finally:
+            with self._lock:  # wait out a stop() that is still killing (see stop)
+                pass
+
+    def _run(self) -> None:
         last_health = 0.0
         while not self._stop.is_set():
             with self._lock:
@@ -183,7 +278,9 @@ class Managed:
                     return
                 if self.proc is None or self.proc.poll() is not None:
                     if self.proc is not None:
-                        if not self.last_error.startswith(("health", "never healthy")):
+                        if self._kill_reason:
+                            self.last_error, self._kill_reason = self._kill_reason, ""
+                        elif not self.last_error.startswith(("health", "never healthy")):
                             self.last_error = f"exited with {self.proc.returncode}"
                         kill_group(self.proc)
                         if self._up_since and time.monotonic() - self._up_since >= self.stable_s:

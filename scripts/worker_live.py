@@ -29,7 +29,7 @@ def _spec() -> tuple[WorkerSpec, dict]:
     paths = resolve()
     doc = store.resolved(paths)
     allow = config.load(paths, use_local=False).spec(ENGINE).get("env_allow", ())
-    return spec_for(paths.store, paths.data, doc, ENGINE, MODULE, allow), doc
+    return spec_for(paths.store, paths.run, doc, ENGINE, MODULE, allow), doc
 
 
 async def _run(what: str, arg: str) -> bool:

@@ -235,6 +235,7 @@ def test_worker_env_is_an_allowlist_without_secrets(tmp_path, monkeypatch):
         "SEARXNG_URL",
         "HOME",
         "PLAYWRIGHT_AUTO_INSTALL",
+        "PYTHON_DOTENV_DISABLED",
     }
     assert env["SEARXNG_URL"] == "http://searx.test:8080"
     assert env["HOME"] == str(tmp_path / "w" / "home")  # ours, not the allowlisted one
@@ -257,11 +258,16 @@ def test_engine_env_drops_secret_names_even_when_allowed(monkeypatch):
     monkeypatch.setenv("SOME_SESSION_ID", "s")
     monkeypatch.setenv("Lower_Token", "t")
     monkeypatch.setenv("LANG", "C.UTF-8")
-    env = supervisor.engine_env(
-        ("OP_CONNECT_HOST", "FW_STORE", "SOME_SESSION_ID", "Lower_Token", "LANG"),
-        {"HOME": "/h"},
-    )
-    assert env == {"LANG": "C.UTF-8", "HOME": "/h"}
+    monkeypatch.setenv("DB_PASSWD", "p")
+    monkeypatch.setenv("PRIVATE_PEM", "k")
+    monkeypatch.setenv("CLIENT_CERT", "c")
+    monkeypatch.setenv("SEARXNG_URL", "https://user:pass@searx.test/")
+    monkeypatch.setenv("PROXY_URL", "socks5://u@p.test:1080")
+    monkeypatch.setenv("PLAIN_URL", "https://searx.test/?q=a@b")
+    names = ("OP_CONNECT_HOST", "FW_STORE", "SOME_SESSION_ID", "Lower_Token", "LANG")
+    names += ("DB_PASSWD", "PRIVATE_PEM", "CLIENT_CERT", "SEARXNG_URL", "PROXY_URL", "PLAIN_URL")
+    env = supervisor.engine_env(names, {"HOME": "/h"})
+    assert env == {"LANG": "C.UTF-8", "PLAIN_URL": "https://searx.test/?q=a@b", "HOME": "/h"}
 
 
 def test_spawn_keeps_stdin_closed_by_default():
@@ -402,8 +408,10 @@ def test_errors_carry_no_arguments(tmp_path, capfd):
 # --- the RPC reader ---------------------------------------------------------------------------
 
 
-def _talker(line: bytes) -> subprocess.Popen:
-    code = f"import sys,time; sys.stdin.readline(); sys.stdout.buffer.write({line!r}); "
+def _talker(line: bytes | str) -> subprocess.Popen:
+    """Answers the first frame with `line` (bytes, or a Python expression for one)."""
+    line = repr(line) if isinstance(line, bytes) else line
+    code = f"import sys,time; sys.stdin.readline(); sys.stdout.buffer.write({line}); "
     code += "sys.stdout.flush(); time.sleep(30)"
     return supervisor.spawn(
         [sys.executable, "-c", code], {}, stdin=subprocess.PIPE, stdout=subprocess.PIPE
@@ -417,12 +425,12 @@ def _talker(line: bytes) -> subprocess.Popen:
 def test_a_worker_that_breaks_the_protocol_is_killed(line, why):
     proc = _talker(line)
     rpc = Rpc(proc, max_frame=1000)
-    _rid, fut = rpc.request("ping", {})
+    _rid, fut = rpc.request("ping", {}, 10.0)
     with pytest.raises(WorkerGone, match=why):
         fut.result(timeout=10)
     assert proc.wait(timeout=10) is not None
     with pytest.raises(WorkerGone):
-        rpc.request("ping", {})
+        rpc.request("ping", {}, 10.0)
 
 
 def test_answers_go_to_their_own_callers():
@@ -438,8 +446,8 @@ def test_answers_go_to_their_own_callers():
     )
     rpc = Rpc(proc)
     try:
-        _a, fa = rpc.request("x", {"n": 1})
-        _b, fb = rpc.request("x", {"n": 2})
+        _a, fa = rpc.request("x", {"n": 1}, 10.0)
+        _b, fb = rpc.request("x", {"n": 2}, 10.0)
         assert fa.result(timeout=10)["result"]["n"] == 1
         assert fb.result(timeout=10)["result"]["n"] == 2
     finally:
@@ -540,6 +548,8 @@ def test_engine_rejects_a_worker_spec_for_another_module(tmp_path):
         {"status": "ok", "http_status": True},
         {"status": "ok", "html": 5},
         {"status": "ok", "markdown": None},
+        {"status": []},
+        {"status": {"ok": 1}},
     ],
 )
 def test_reply_from_json_is_strict(data):
@@ -574,15 +584,18 @@ def test_spec_for_uses_the_group_venv_and_the_store_wheel(tmp_path):
         },
     }
     spec = client.spec_for(
-        tmp_path / "s", tmp_path / "d", doc, "searxncrawl", "m", ("PATH", "SEARXNG_URL")
+        tmp_path / "s", tmp_path / "r", doc, "searxncrawl", "m", ("PATH", "SEARXNG_URL")
     )
     assert spec.python == Path("/s/engines/group-searxncrawl/k/bin/python")
     assert spec.code_path == (
         str(tmp_path / "s/cas/sha256/ab" / ("ab" * 32) / "frankenweb-0.1.0-py3-none-any.whl"),
     )
     assert spec.wheel_sha256 == "ab" * 32
-    assert spec.state_dir == tmp_path / "d" / "workers" / "searxncrawl"
+    assert spec.state_dir == tmp_path / "r" / "workers" / "searxncrawl"  # the run dir
     assert WorkerSpec.from_dict(spec.as_dict()) == spec
+    no_digest = {k: v for k, v in spec.as_dict().items() if k != "wheel_sha256"}
+    with pytest.raises(KeyError, match="wheel_sha256"):
+        WorkerSpec.from_dict(no_digest)
     with pytest.raises(ValueError, match="does not run as a worker"):
         client.spec_for(tmp_path, tmp_path, doc, "http", "m", ())
 
@@ -645,3 +658,297 @@ def test_searxncrawl_engine_runs_its_worker_module_in_a_worker(tmp_path, monkeyp
             await e.stop()
 
     _run(go())
+
+
+# --- review fixes: a wedged worker never blocks the core (F1) ----------------------------------
+
+
+def test_a_worker_that_stops_reading_never_blocks_the_loop(tmp_path):
+    """The engine hangs in a sync call, so the host stops reading its input, and a
+    1 MiB call cannot go into the pipe. The core's event loop keeps running, the call
+    fails by its deadline, and the wedged worker is killed and counted as a failed
+    start (review probe P1)."""
+    w = _started(_spec(tmp_path, health_every_s=60.0))
+    try:
+        first = w.status()["pid"]
+        beats: list[float] = []
+
+        async def go() -> float:
+            async def heartbeat() -> None:
+                while True:
+                    beats.append(time.monotonic())
+                    await asyncio.sleep(0.05)
+
+            hb = asyncio.create_task(heartbeat())
+            hang = asyncio.create_task(w.call("engine_fetch", {"url": "fake://hang"}, 1.0))
+            await asyncio.sleep(0.3)
+            t0 = time.monotonic()
+            with pytest.raises((WorkerGone, WorkerTimeout)):
+                await w.call("engine_fetch", {"url": "fake://ok", "pad": "a" * (1 << 20)}, 1.0)
+            took = time.monotonic() - t0
+            with pytest.raises((WorkerGone, WorkerTimeout)):
+                await hang
+            await asyncio.sleep(0.2)
+            hb.cancel()
+            return took
+
+        took = _run(go())
+        assert took < 2.5
+        assert max(b - a for a, b in zip(beats, beats[1:], strict=False)) < 0.5  # never blocked
+        assert _wait_for(lambda: w.state == "up" and w.status()["pid"] not in (None, first))
+        assert w.managed.failed_starts == 1
+        assert "stopped reading its input" in w.managed.last_error
+    finally:
+        w.stop()
+
+
+def test_health_sees_a_wedged_worker(tmp_path):
+    """No call is waiting: the health check's own frame finds the worker wedged."""
+    w = _started(_spec(tmp_path, health_every_s=0.3, call_timeout_s=1.0))
+    try:
+        first = w.status()["pid"]
+        _run(_fire_and_forget(w, "fake://hang"))
+        assert _wait_for(lambda: w.status()["pid"] not in (None, first) and w.state == "up", 30)
+        assert w.managed.failed_starts == 1
+    finally:
+        w.stop()
+
+
+async def _fire_and_forget(w: Worker, url: str) -> None:
+    with pytest.raises(WorkerTimeout):
+        await w.call("engine_fetch", {"url": url}, 0.3)
+
+
+def test_a_full_queue_breaks_the_channel_without_blocking():
+    proc = supervisor.spawn(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        {},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    rpc = Rpc(proc, max_queue=1 << 16)
+    t0 = time.monotonic()
+    with pytest.raises(WorkerGone, match="queue full"):
+        for _ in range(64):
+            rpc.request("x", {"pad": "a" * 40_000}, 30.0)
+    assert time.monotonic() - t0 < 1.0
+    assert proc.wait(timeout=10) is not None
+
+
+# --- review fixes: malformed answers stay inside the contract (N1) -----------------------------
+
+
+def test_a_deeply_nested_frame_is_a_protocol_break():
+    proc = _talker('b"[" * 200_000 + b"]" * 200_000 + b"\\n"')
+    rpc = Rpc(proc)
+    _rid, fut = rpc.request("ping", {}, 10.0)
+    with pytest.raises(WorkerGone, match="not JSON"):
+        fut.result(timeout=10)
+    assert proc.wait(timeout=10) is not None
+
+
+def test_a_deep_frame_from_a_worker_kills_it_at_once(tmp_path):
+    w = _started(_spec(tmp_path, health_every_s=60.0))
+    try:
+        first = w.status()["pid"]
+        t0 = time.monotonic()
+        with pytest.raises(WorkerGone, match="not JSON"):
+            _run(w.call("engine_fetch", {"url": "fake://raw-deep"}, 10.0))
+        assert time.monotonic() - t0 < 3
+        assert _wait_for(lambda: w.state == "up" and w.status()["pid"] not in (None, first))
+        assert "not JSON" in w.managed.last_error and w.managed.failed_starts == 1
+    finally:
+        w.stop()
+
+
+def test_a_deeply_nested_tool_answer_is_a_worker_error():
+    text = "[" * 200_000 + "]" * 200_000
+    with pytest.raises(WorkerError, match="not JSON"):
+        client.tool_answer({"result": {"content": [{"type": "text", "text": text}]}})
+
+
+# --- review fixes: children that leave the group, SIGTERM to grandchildren (N2, N3) ------------
+
+
+def test_stop_kills_a_detached_child(tmp_path):
+    """Playwright starts Chromium with setsid: its own session and group."""
+    w = _started(_spec(tmp_path))
+    try:
+        child = int(_run(w.call("engine_fetch", {"url": "fake://setsid"}))["html"])
+        assert _alive(child) and os.getpgid(child) == child
+    finally:
+        w.stop()
+    assert _wait_for(lambda: not _alive(child), 10)
+
+
+def test_grandchildren_get_a_sigterm_before_the_sigkill(tmp_path):
+    marker = tmp_path / "term-marker"
+    w = _started(_spec(tmp_path))
+    try:
+        child = int(
+            _run(w.call("engine_fetch", {"url": "fake://term-child", "marker": str(marker)}))[
+                "html"
+            ]
+        )
+        assert _alive(child)
+    finally:
+        w.stop()
+    assert _wait_for(lambda: not _alive(child), 10)
+    assert marker.read_bytes() == b"term"
+
+
+ORPHANED_DETACHED = """
+import ctypes, json, os, subprocess, sys, time
+sys.path.insert(0, {src!r})
+from frankenweb.launcher import Launcher
+from frankenweb.paths import resolve
+ctypes.CDLL("libc.so.6").prctl(36, 1, 0, 0, 0)  # what the launcher does
+core = subprocess.run(
+    [sys.executable, "-c", {core!r}], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True
+)
+child = int(core.stdout.split()[-1])
+with open(f"/proc/{{child}}/stat") as f:
+    adopted = int(f.read().rsplit(")", 1)[1].split()[1]) == os.getpid()
+killed = Launcher(resolve(), "127.0.0.1", 0, subreaper=True).reap_orphans()
+print(json.dumps({{"adopted": adopted, "killed": killed == [child]}}), flush=True)
+"""
+
+CRASHING_CORE = """
+import asyncio, dataclasses, os, sys, time
+from pathlib import Path
+sys.path[:0] = [{src!r}, {fake!r}]
+os.environ["FAKE_MODE"] = ""
+from frankenweb.workers.client import Worker, WorkerGone, WorkerSpec
+spec = WorkerSpec(name="fake", python=Path(sys.executable), module="fw_fake_worker",
+    code_path=({src!r}, {fake!r}), state_dir=Path({state!r}), env_allow=("PATH", "FAKE_MODE"),
+    backoff_s=(0.05,), health_every_s=0.3)
+w = Worker(spec)
+w.start()
+while w.state != "up":
+    time.sleep(0.05)
+child = asyncio.run(w.call("engine_fetch", {{"url": "fake://setsid"}}))["html"]
+try:
+    asyncio.run(w.call("engine_fetch", {{"url": "fake://crash"}}))
+except WorkerGone:
+    pass
+w.stop()
+print(child)
+"""
+
+
+def test_a_detached_orphan_of_a_crashed_worker_is_reaped(paths, tmp_path, monkeypatch):
+    """A worker that exits on its own cannot take a setsid child with it: the child is
+    orphaned to the nearest subreaper, the launcher, whose reaper kills it."""
+    src = str(Path(__file__).parent.parent / "src")
+    for k in ("store", "run", "data", "cache"):
+        monkeypatch.setenv(f"FW_{k.upper()}", str(getattr(paths, k)))
+    core = CRASHING_CORE.format(src=src, fake=FAKE_DIR, state=str(tmp_path / "w"))
+    out = subprocess.run(
+        [sys.executable, "-c", ORPHANED_DETACHED.format(src=src, core=core)],
+        capture_output=True,
+        timeout=60,
+        check=True,
+    ).stdout
+    assert json.loads(out) == {"adopted": True, "killed": True}
+
+
+# --- review fixes: an outer cancel reaches the worker (N4) -------------------------------------
+
+
+def test_a_cancelled_caller_cancels_the_call_in_the_worker(tmp_path):
+    w = _started(_spec(tmp_path))
+    try:
+
+        async def go() -> dict:
+            t = asyncio.create_task(w.call("engine_fetch", {"url": "fake://slow"}, 20.0))
+            await asyncio.sleep(0.5)
+            t.cancel()
+            await asyncio.gather(t, return_exceptions=True)
+            return await w.call("engine_info", {})
+
+        _run(go())
+        assert _wait_for(lambda: _run(w.call("engine_info", {}))["cancelled"] == 1, 5)
+        assert w._rpc is not None and not w._rpc._pending
+    finally:
+        w.stop()
+
+
+# --- review fixes: smaller gaps (N6) -----------------------------------------------------------
+
+
+def test_a_wheel_without_a_digest_is_refused(tmp_path):
+    wheel = tmp_path / "core.whl"
+    wheel.write_bytes(b"a wheel")
+    w = _started(_spec(tmp_path, max_starts=1, code_path=(str(wheel), SRC, FAKE_DIR)))
+    try:
+        assert w.state == "down" and "no recorded sha256" in w.managed.last_error
+    finally:
+        w.stop()
+
+
+def test_no_call_while_the_worker_is_not_up_even_with_a_live_channel(tmp_path):
+    w = _started(_spec(tmp_path, health_every_s=60.0))
+    try:
+        assert w._rpc is not None and w._rpc.initialized
+        w.managed.state = "starting"
+        with pytest.raises(WorkerDown, match="is starting"):
+            _run(w.call("engine_info", {}))
+    finally:
+        w.stop()
+
+
+def test_the_host_never_sends_a_frame_over_the_limit(monkeypatch):
+    from frankenweb.workers import host
+
+    monkeypatch.setattr(host, "MAX_FRAME", 200)
+    r, wfd = os.pipe()
+    try:
+        host.Host(object(), wfd).send({"jsonrpc": "2.0", "id": 7, "result": {"x": "a" * 500}})
+        msg = json.loads(os.read(r, 1000))
+    finally:
+        os.close(r)
+        os.close(wfd)
+    assert msg == {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "error": {"code": -32603, "message": "answer larger than the frame limit"},
+    }
+
+
+# --- review fixes: no .env reaches the worker (F2) ---------------------------------------------
+
+
+def test_the_worker_state_dir_is_fresh_each_start(tmp_path):
+    w = _started(_spec(tmp_path, health_every_s=60.0))
+    try:
+        info = _run(w.call("engine_info", {}))
+        assert info["env"]["PYTHON_DOTENV_DISABLED"] == "1"
+        assert info["env"]["HOME"] == str(tmp_path / "w" / "home")
+        stop = tmp_path / "w" / "cwd" / ".env"
+        assert info["cwd"] == str(stop.parent)
+        assert stop.read_bytes() == b"" and stop.stat().st_mode & 0o777 == 0o400
+        (tmp_path / "w" / "home" / "left-over").write_text("x")
+        first = w.status()["pid"]
+        os.kill(first, 9)
+        assert _wait_for(lambda: w.state == "up" and w.status()["pid"] not in (None, first))
+        assert not (tmp_path / "w" / "home" / "left-over").exists()
+    finally:
+        w.stop()
+
+
+def test_a_dotenv_above_the_worker_is_never_read(tmp_path):
+    """crawl4ai calls a bare load_dotenv() at import; under -c it walks up from the cwd.
+    Each assertion fails when its own fix is gone: the env switch, the stopper file."""
+    state = tmp_path / "a" / "b" / "w"
+    for d in (tmp_path, tmp_path / "a", tmp_path / "a" / "b"):
+        d.mkdir(exist_ok=True)
+        (d / ".env").write_text("FW_DOTENV_CANARY=1\nYDC_API_KEY=ydc_canary\n")
+    w = _started(_spec(tmp_path, "dotenv", state_dir=state))
+    try:
+        assert w.state == "up", w.status()
+        info = _run(w.call("engine_info", {}))
+    finally:
+        w.stop()
+    assert info["env"]["PYTHON_DOTENV_DISABLED"] == "1"  # dotenv loads nothing
+    assert info["dotenv_found"] == str(state / "cwd" / ".env")  # the walk ends at the stopper
+    assert "FW_DOTENV_CANARY" not in info["env"] and "YDC_API_KEY" not in info["env"]

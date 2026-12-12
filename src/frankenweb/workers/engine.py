@@ -45,7 +45,8 @@ def reply_from_json(url: str, data: Any, wall_s: float) -> EngineReply:
     http = data.get("http_status")
     texts = {k: data.get(k, "") for k in ("final_url", "content_type", "html", "markdown", "error")}
     if (
-        status not in STATUSES
+        not isinstance(status, str)
+        or status not in STATUSES
         or not (http is None or (isinstance(http, int) and not isinstance(http, bool)))
         or not all(isinstance(v, str) for v in texts.values())
     ):

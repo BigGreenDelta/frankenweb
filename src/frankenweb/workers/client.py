@@ -13,23 +13,33 @@ It speaks MCP over stdio (see host.py).
 - The code path is the core wheel from the store (its sha256 is checked before
   every start); the group venv does not hold our package.
 - The environment is an allowlist (supervisor.engine_env): never a secret, never
-  an FW_ or OP_ variable. HOME is a private directory under the data dir and the
-  working directory is the worker's own, so a library that reads or writes ~ or
-  ./.env sees only its own files. PLAYWRIGHT_AUTO_INSTALL is off: browsers come
-  from the store, never from a download at first use.
+  an FW_ or OP_ variable. HOME and the working directory sit in a dedicated
+  directory under the run dir that is emptied before every start, so a library
+  that reads or writes ~ sees only its own files. PLAYWRIGHT_AUTO_INSTALL is off:
+  browsers come from the store, never from a download at first use.
+- No .env file reaches the worker. crawl4ai calls a bare load_dotenv() at import,
+  which walks up from the working directory and loads the first .env it finds,
+  past the allowlist. PYTHON_DOTENV_DISABLED=1 switches python-dotenv off, and an
+  empty, read-only .env in the working directory ends the walk for any dotenv
+  version.
 - Only fds 0, 1 and 2 are open in the child. stderr is inherited (an undrained
   pipe would block the worker); call arguments never reach it.
 """
 
 import asyncio
+import collections
 import concurrent.futures
+import contextlib
 import hashlib
 import itertools
 import json
+import os
+import select
 import shutil
 import subprocess
 import threading
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -43,7 +53,9 @@ BOOT = (
     "from frankenweb.workers.host import main\n"
     "main(sys.argv[2])\n"
 )
-FORCED_ENV = {"PLAYWRIGHT_AUTO_INSTALL": "false"}
+FORCED_ENV = {"PLAYWRIGHT_AUTO_INSTALL": "false", "PYTHON_DOTENV_DISABLED": "1"}
+MAX_QUEUE = MAX_FRAME  # bytes queued for a worker that is not reading
+NOTIFY_S = 10.0  # a notification must be in the pipe within this
 
 
 class WorkerError(RuntimeError):
@@ -70,7 +82,7 @@ class WorkerSpec:
     code_path: tuple[str, ...]
     state_dir: Path
     env_allow: tuple[str, ...] = ()
-    wheel_sha256: str = ""  # checked against code_path[0] before every start when set
+    wheel_sha256: str = ""  # checked against code_path[0] before every start; a .whl needs one
     call_timeout_s: float = 30.0
     start_timeout_s: float = 120.0
     health_every_s: float = 60.0
@@ -98,7 +110,7 @@ class WorkerSpec:
             code_path=tuple(str(p) for p in d["code_path"]),
             state_dir=Path(d["state_dir"]),
             env_allow=tuple(str(k) for k in d.get("env_allow", ())),
-            wheel_sha256=str(d.get("wheel_sha256", "")),
+            wheel_sha256=str(d["wheel_sha256"]),
         )
 
 
@@ -112,22 +124,56 @@ def _settle(fut: concurrent.futures.Future, result: Any = None, exc: BaseExcepti
         pass  # the caller gave up first (timeout, cancel)
 
 
-class Rpc:
-    """JSON-RPC over the child's pipes. Thread-safe; one reader thread per process."""
+@dataclass
+class _Out:
+    data: bytes
+    deadline: float  # monotonic: the frame must be in the pipe by then, or the worker is wedged
+    fut: concurrent.futures.Future | None = None  # a request's: skipped once its caller gave up
 
-    def __init__(self, proc: subprocess.Popen, max_frame: int = MAX_FRAME) -> None:
+
+class Rpc:
+    """JSON-RPC over the child's pipes. Thread-safe, and nothing in it blocks the caller.
+
+    A reader thread reads answers. A writer thread owns the child's stdin, made
+    non-blocking: callers only queue frames (bounded by `max_queue` bytes), so the
+    core's event loop never waits on a pipe. A worker that stops reading (a sync hang
+    in its engine) is a broken channel: a frame not in the pipe by its call's deadline,
+    or a full queue, kills the worker's group and fails every open call. A protocol
+    break on the way back does the same. `on_break(reason)` does the kill (the
+    supervisor's, so the reason is recorded and the start counted)."""
+
+    def __init__(
+        self,
+        proc: subprocess.Popen,
+        max_frame: int = MAX_FRAME,
+        max_queue: int = MAX_QUEUE,
+        on_break: Callable[[str], None] | None = None,
+    ) -> None:
+        if proc.stdin is None or proc.stdout is None:
+            raise ValueError("the worker needs pipes on stdin and stdout")
         self.proc = proc
         self.max_frame = max_frame
+        self.max_queue = max_queue
+        self.on_break = on_break
         self.initialized = False
         self.closed = False
         self.close_reason = ""
+        self._broken = False
         self._ids = itertools.count(1)
         self._pending: dict[int, concurrent.futures.Future] = {}
         self._lock = threading.Lock()
-        self._wlock = threading.Lock()
-        self._reader = threading.Thread(target=self._read, name="worker-rpc", daemon=True)
+        self._cv = threading.Condition()
+        self._out: collections.deque[_Out] = collections.deque()
+        self._queued = 0
+        self._stdin = proc.stdin
+        self._wfd = proc.stdin.fileno()
+        os.set_blocking(self._wfd, False)
+        self._reader = threading.Thread(target=self._read, name="worker-rpc-read", daemon=True)
+        self._writer = threading.Thread(target=self._write, name="worker-rpc-write", daemon=True)
         self._reader.start()
+        self._writer.start()
 
+    # --- reading --------------------------------------------------------------------
     def _read(self) -> None:
         out = self.proc.stdout
         reason = "worker exited"
@@ -138,52 +184,119 @@ class Rpc:
                     break
                 if len(line) > self.max_frame or not line.endswith(b"\n"):
                     reason = "worker broke the protocol: frame over the limit"
-                    self._kill()
+                    self._break(reason)
                     break
                 try:
                     msg = json.loads(line)
-                except ValueError:
+                except ValueError, RecursionError:
                     reason = "worker broke the protocol: not JSON"
-                    self._kill()
+                    self._break(reason)
                     break
                 if not isinstance(msg, dict):
                     continue
                 rid = msg.get("id")
                 with self._lock:
-                    fut = self._pending.pop(rid, None) if isinstance(rid, int) else None
+                    fut = self._pending.pop(rid, None) if type(rid) is int else None
                 if fut is not None:
                     _settle(fut, msg)
         except OSError, ValueError:
             pass
+        except Exception as exc:  # noqa: BLE001 - any other failure is a protocol break
+            reason = f"worker broke the protocol: {type(exc).__name__}"
+            self._break(reason)
         finally:
             self._fail_all(reason)
 
-    def _kill(self) -> None:
+    # --- writing --------------------------------------------------------------------
+    def _write(self) -> None:
+        poller = select.poll()
+        poller.register(self._wfd, select.POLLOUT)
+        try:
+            while True:
+                with self._cv:
+                    while not self._out and not self.closed:
+                        self._cv.wait()
+                    if self.closed:
+                        return
+                    item = self._out.popleft()
+                    self._queued -= len(item.data)
+                if item.fut is not None and item.fut.done():
+                    continue  # its caller gave up before it was sent
+                view = memoryview(item.data)
+                while view:
+                    left = item.deadline - time.monotonic()
+                    if left <= 0:
+                        self._break("worker stopped reading its input")
+                        return
+                    if not poller.poll(min(left, 0.5) * 1000):
+                        if self.closed:
+                            return
+                        continue
+                    try:
+                        view = view[os.write(self._wfd, view) :]
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        return  # the worker is gone; the reader reports it
+        finally:
+            with contextlib.suppress(OSError):
+                self._stdin.close()
+
+    def _enqueue(self, data: bytes, timeout_s: float, fut: concurrent.futures.Future | None):
+        if len(data) > self.max_frame:
+            raise WorkerError("call larger than the frame limit")
+        with self._cv:
+            if self.closed:
+                raise WorkerGone(self.close_reason or "worker exited")
+            full = self._queued + len(data) > self.max_queue
+            if not full:
+                self._out.append(_Out(data, time.monotonic() + timeout_s, fut))
+                self._queued += len(data)
+                self._cv.notify()
+        if full:  # the caller may be the event loop: the kill runs in a thread
+            self._break("worker stopped reading its input: queue full", wait=False)
+            raise WorkerGone("worker stopped reading its input: queue full")
+
+    @staticmethod
+    def _frame(msg: dict[str, Any]) -> bytes:
+        return (json.dumps(msg, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+
+    # --- breaking -------------------------------------------------------------------
+    def _break(self, reason: str, wait: bool = True) -> None:
+        """Kill the worker and fail every open call: the channel cannot be trusted.
+
+        Only the first break kills. With wait=False the kill runs in a thread of its
+        own (it waits for the child), and the open calls fail at once."""
+        with self._lock:
+            first, self._broken = not self._broken, True
+        if first:
+            kill = self.on_break or self._kill
+            if wait:
+                kill(reason)
+            else:
+                threading.Thread(target=kill, args=(reason,), daemon=True).start()
+        self._fail_all(reason)
+
+    def _kill(self, _reason: str) -> None:
         supervisor.kill_group(self.proc, grace_s=0.5)
 
     def _fail_all(self, reason: str) -> None:
         with self._lock:
             self.closed = True
-            self.close_reason = reason
+            self.close_reason = self.close_reason or reason
             pending, self._pending = self._pending, {}
+        with self._cv:
+            self._out.clear()
+            self._queued = 0
+            self._cv.notify_all()
         for fut in pending.values():
-            _settle(fut, exc=WorkerGone(reason))
+            _settle(fut, exc=WorkerGone(self.close_reason))
 
-    def _send(self, msg: dict[str, Any]) -> None:
-        data = (json.dumps(msg, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
-        if len(data) > self.max_frame:
-            raise WorkerError("call larger than the frame limit")
-        stdin = self.proc.stdin
-        if stdin is None:
-            raise WorkerGone("worker has no stdin")
-        with self._wlock:
-            try:
-                stdin.write(data)
-                stdin.flush()
-            except (OSError, ValueError) as exc:
-                raise WorkerGone(f"worker stdin closed: {type(exc).__name__}") from None
-
-    def request(self, method: str, params: dict[str, Any]) -> tuple[int, concurrent.futures.Future]:
+    # --- calls ----------------------------------------------------------------------
+    def request(
+        self, method: str, params: dict[str, Any], timeout_s: float
+    ) -> tuple[int, concurrent.futures.Future]:
+        """Queue a request; never blocks. `timeout_s` also bounds its time in the queue."""
         fut: concurrent.futures.Future = concurrent.futures.Future()
         with self._lock:
             if self.closed:
@@ -191,28 +304,29 @@ class Rpc:
             rid = next(self._ids)
             self._pending[rid] = fut
         try:
-            self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
-        except Exception:
+            data = self._frame({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+            self._enqueue(data, timeout_s, fut)
+        except BaseException:
             with self._lock:
                 self._pending.pop(rid, None)
             raise
         return rid, fut
 
-    def notify(self, method: str, params: dict[str, Any]) -> None:
-        self._send({"jsonrpc": "2.0", "method": method, "params": params})
+    def notify(self, method: str, params: dict[str, Any], timeout_s: float = NOTIFY_S) -> None:
+        self._enqueue(
+            self._frame({"jsonrpc": "2.0", "method": method, "params": params}), timeout_s, None
+        )
 
     def cancel(self, rid: int, reason: str) -> None:
         with self._lock:
             fut = self._pending.pop(rid, None)
         if fut is not None:
             fut.cancel()
-        try:
+        with contextlib.suppress(WorkerError):
             self.notify("notifications/cancelled", {"requestId": rid, "reason": reason})
-        except WorkerError:
-            pass
 
     def call_blocking(self, method: str, params: dict[str, Any], timeout_s: float) -> dict:
-        rid, fut = self.request(method, params)
+        rid, fut = self.request(method, params, timeout_s)
         try:
             return fut.result(timeout=timeout_s)
         except concurrent.futures.TimeoutError:
@@ -236,11 +350,8 @@ class Rpc:
         self.initialized = True
 
     def close(self) -> None:
-        if self.proc.stdin is not None:
-            try:
-                self.proc.stdin.close()
-            except OSError:
-                pass
+        """No more calls; the writer closes stdin (it owns the fd) and exits."""
+        self._fail_all("worker channel closed")
 
 
 def _result(msg: dict[str, Any]) -> dict[str, Any]:
@@ -266,7 +377,7 @@ def tool_answer(msg: dict[str, Any]) -> Any:
         raise WorkerError(text[:500])
     try:
         return json.loads(text)
-    except ValueError:
+    except ValueError, RecursionError:
         raise WorkerError("worker answer is not JSON") from None
 
 
@@ -292,7 +403,7 @@ class Worker:
             health=self._health,
             on_start=self._bind,
             pipes=True,
-            cwd=str(spec.state_dir / "cwd"),
+            cwd=str(spec.state_dir / "cwd"),  # emptied and made again by _argv
             max_starts=spec.max_starts,
             backoff_s=spec.backoff_s,
             health_every_s=spec.health_every_s,
@@ -303,12 +414,18 @@ class Worker:
     # --- process ------------------------------------------------------------------
     def _argv(self) -> list[str]:
         s = self.spec
+        if s.code_path and s.code_path[0].endswith(".whl") and not s.wheel_sha256:
+            raise OSError(f"{s.code_path[0]} has no recorded sha256")
         if s.wheel_sha256 and sha256_of(Path(s.code_path[0])) != s.wheel_sha256:
             raise OSError(f"{s.code_path[0]} does not match its recorded sha256")
-        for sub in ("home", "cwd"):
-            (s.state_dir / sub).mkdir(parents=True, exist_ok=True)
+        if s.state_dir.is_symlink():
+            raise OSError(f"{s.state_dir} is a symlink")
+        shutil.rmtree(s.state_dir, ignore_errors=True)  # empty before every start
         for d in (s.state_dir, s.state_dir / "home", s.state_dir / "cwd"):
+            d.mkdir(mode=0o700, parents=True, exist_ok=True)
             d.chmod(0o700)
+        stop = s.state_dir / "cwd" / ".env"  # ends a dotenv walk here: empty, read-only
+        stop.touch(mode=0o400)
         no_pyc = s.state_dir / "no-pycache"
         shutil.rmtree(no_pyc, ignore_errors=True)
         if any(":" in p or not Path(p).is_absolute() for p in s.code_path):
@@ -333,7 +450,7 @@ class Worker:
         )
 
     def _bind(self, proc: subprocess.Popen) -> None:
-        old, self._rpc = self._rpc, Rpc(proc)
+        old, self._rpc = self._rpc, Rpc(proc, on_break=lambda why: self.managed.kill(proc, why))
         if old is not None:
             old.close()
 
@@ -385,12 +502,15 @@ class Worker:
         """Call one tool. Fails at once, without waiting, when the worker is not up."""
         rpc = self._ready()
         timeout = timeout_s if timeout_s is not None else self.spec.call_timeout_s
-        rid, fut = rpc.request("tools/call", _tool(tool, args))
+        rid, fut = rpc.request("tools/call", _tool(tool, args), timeout)
         try:
             msg = await asyncio.wait_for(asyncio.wrap_future(fut), timeout)
         except TimeoutError:
             rpc.cancel(rid, "timeout")
             raise WorkerTimeout(f"{tool}: no answer in {timeout:g} s") from None
+        except asyncio.CancelledError:
+            rpc.cancel(rid, "cancelled")  # the caller moved on: stop the work in the worker
+            raise
         return tool_answer(msg)
 
 
@@ -400,13 +520,17 @@ def _tool(name: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
 
 def spec_for(
     store: Path,
-    data: Path,
+    run: Path,
     resolved_doc: dict[str, Any],
     engine_id: str,
     module: str,
     env_allow: Sequence[str],
 ) -> WorkerSpec:
-    """A worker spec from a generation's resolved.json: group venv plus the core wheel."""
+    """A worker spec from a generation's resolved.json: group venv plus the core wheel.
+
+    Worker engines stay disabled by default until workers run under a uid of their
+    own: with the core's uid a worker could signal the core and reach the launcher's
+    control socket and the core's admin socket (PR 15 review, D3)."""
     entry = resolved_doc["engines"][engine_id]
     if entry.get("run_mode") != "worker":
         raise ValueError(f"{engine_id} does not run as a worker")
@@ -419,7 +543,7 @@ def spec_for(
         python=venv / "bin" / "python",
         module=module,
         code_path=(str(wheel_path),),
-        state_dir=data / "workers" / engine_id,
+        state_dir=run / "workers" / engine_id,
         env_allow=tuple(env_allow),
         wheel_sha256=digest,
     )

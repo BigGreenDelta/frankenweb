@@ -22,6 +22,38 @@ if MODE == "crash_on_start":
     raise SystemExit(5)
 if MODE == "print":
     print("library noise on stdout at import")  # must not reach the protocol
+DOTENV_FOUND = ""
+if MODE == "dotenv":  # what crawl4ai does at import (crawl4ai/config.py)
+    import dotenv
+
+    DOTENV_FOUND = dotenv.find_dotenv()
+    dotenv.load_dotenv()
+
+TERM_CHILD = """
+import os, signal, sys
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+signal.signal(signal.SIGTERM, lambda *_: (os.write(fd, b"term"), os._exit(0)))
+print("ready", flush=True)
+while True:
+    signal.pause()
+"""
+
+
+def _protocol_fd() -> int:
+    """The host's private write fd: the only pipe above 2 open for writing."""
+    import fcntl
+
+    for fd in sorted(int(f) for f in os.listdir("/proc/self/fd")):
+        if fd <= 2:
+            continue
+        try:
+            if os.readlink(f"/proc/self/fd/{fd}").startswith("pipe:") and (
+                fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_WRONLY
+            ):
+                return fd
+        except OSError:
+            continue
+    raise RuntimeError("no protocol fd")
 
 
 def info() -> dict[str, Any]:
@@ -43,6 +75,7 @@ def info() -> dict[str, Any]:
         "dont_write_bytecode": sys.flags.dont_write_bytecode,
         "pycache_prefix": sys.pycache_prefix,
         "cancelled": STATE["cancelled"],
+        "dotenv_found": DOTENV_FOUND,
     }
 
 
@@ -66,6 +99,22 @@ async def fetch(args: dict[str, Any]) -> dict[str, Any]:
         except asyncio.CancelledError:
             STATE["cancelled"] += 1
             raise
+    if url == "fake://hang":  # a sync hang: the host stops reading its input
+        time.sleep(3600)
+    if url == "fake://raw-deep":  # one deeply nested frame straight onto the wire
+        os.write(_protocol_fd(), ("[" * 200000 + "]" * 200000 + "\n").encode())
+        return {"status": "ok", "http_status": 200, "final_url": url}
+    if url == "fake://setsid":  # a detached child, like Playwright's Chromium
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True
+        )
+        return {"status": "ok", "http_status": 200, "final_url": url, "html": str(child.pid)}
+    if url == "fake://term-child":  # a child that leaves a marker on SIGTERM
+        child = subprocess.Popen(
+            [sys.executable, "-c", TERM_CHILD, args["marker"]], stdout=subprocess.PIPE
+        )
+        assert child.stdout is not None and child.stdout.readline() == b"ready\n"
+        return {"status": "ok", "http_status": 200, "final_url": url, "html": str(child.pid)}
     if url == "fake://grandchild":
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         return {"status": "ok", "http_status": 200, "final_url": url, "html": str(child.pid)}
