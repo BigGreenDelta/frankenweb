@@ -130,9 +130,15 @@ async def fetch(args: dict[str, Any]) -> dict[str, Any]:
         os.write(_protocol_fd(), ("[" * 200000 + "]" * 200000 + "\n").encode())
         return {"status": "ok", "http_status": 200, "final_url": url}
     if url == "fake://setsid":  # a detached child, like Playwright's Chromium
-        child = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True
+        # Require the final SIGKILL, even after its parent has exited.
+        code = (
+            "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('ready', flush=True); time.sleep(60)"
         )
+        child = subprocess.Popen(
+            [sys.executable, "-c", code], stdout=subprocess.PIPE, start_new_session=True
+        )
+        assert child.stdout is not None and child.stdout.readline() == b"ready\n"
         return {"status": "ok", "http_status": 200, "final_url": url, "html": str(child.pid)}
     if url == "fake://term-child":  # a child that leaves a marker on SIGTERM
         child = subprocess.Popen(

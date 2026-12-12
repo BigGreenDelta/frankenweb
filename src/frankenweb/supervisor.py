@@ -282,7 +282,8 @@ class Managed:
             with self._lock:
                 if self._stop.is_set():
                     return
-                if self.proc is None or self.proc.poll() is not None:
+                launch = self.proc is None or self.proc.poll() is not None
+                if launch:
                     if self.proc is not None:
                         if self._kill_reason:
                             self.last_error, self._kill_reason = self._kill_reason, ""
@@ -296,10 +297,15 @@ class Managed:
                     if self.failed_starts >= self.max_starts:
                         self.state = "down"
                         return
-                    if self.failed_starts:
-                        delay = self.backoff_s[min(self.failed_starts, len(self.backoff_s)) - 1]
-                        if self._stop.wait(delay):
-                            return
+            if launch:
+                # stop() must be able to take the lock and interrupt this wait.
+                if self.failed_starts:
+                    delay = self.backoff_s[min(self.failed_starts, len(self.backoff_s)) - 1]
+                    if self._stop.wait(delay):
+                        return
+                with self._lock:
+                    if self._stop.is_set():
+                        return
                     self.state = "starting"
                     try:
                         self._started_at = time.monotonic()
