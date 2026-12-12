@@ -926,3 +926,124 @@ def test_route_fallback_reuse_veto_and_signed_in_recovery(
     finally:
         rec.close()
         logs.REDACTOR.clear()
+
+
+def test_cursor_without_renderer_never_fetches(paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(core, "CURSORS", None)
+    http = fakes.FakeFetcher("http", reply=ok())
+    c, rec = make_core(paths, http)
+    client = TestClient(core.make_app(c, admin=False))
+    for fresh in (False, True):
+        response = client.post(
+            "/v0/fetch", json={"url": ITEM, "format": "json", "cursor": "opaque", "fresh": fresh}
+        )
+        assert response.status_code == 410
+    assert not http.calls
+    assert [r["status"] for r in rows(paths, rec)] == ["cursor_expired"] * 2
+
+
+def test_paging_is_bound_to_the_request_and_version(paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from frankenweb.envelope.types import Cursor
+
+    # Supply only the renderer boundary until S2.4 lands.
+    cursors: dict[str, Cursor] = {}
+
+    def decode(raw: str) -> Cursor:
+        if raw not in cursors:
+            raise ValueError("bad cursor")
+        return cursors[raw]
+
+    def render(env: dict, opts: dict, entry: str) -> SimpleNamespace:
+        assert entry and len(entry) == 81
+        if "cursor" in opts:
+            assert entry == cursors[opts["cursor"]].entry
+        cursors["page"] = Cursor(entry, env["cached_at"], 5)
+        return SimpleNamespace(texts=[json.dumps(env)], formats=["json"], tokens_est=1)
+
+    monkeypatch.setattr(core, "CURSORS", SimpleNamespace(decode=decode, BadCursor=ValueError))
+    monkeypatch.setattr(
+        core, "RENDERER", SimpleNamespace(parse_options=dict, from_json=dict, render=render)
+    )
+    reader = Reader()
+    http = fakes.FakeFetcher("http", reply=ok())
+    c, rec = make_core(paths, http, reader=reader)
+    c.sessions.refs.update(refs_from({"other": ("op://example/test/state", ("aliexpress.com",))}))
+    client = TestClient(core.make_app(c, admin=False))
+    request = {"url": ITEM, "session": "aliexpress", "format": "json", "wait_ms": 1}
+    post(client, **request)
+    original = cursors["page"]
+    assert original.entry.partition(".")[2]
+    expected = ["ok"]
+
+    def page(status: int, **changes) -> None:
+        data = {**request, "cursor": "page", "fresh": True, **changes}
+        response = client.post("/v0/fetch", json=data)
+        assert response.status_code == status
+        expected.append({410: "cursor_expired", 422: "bad_request", 200: "ok"}[status])
+        if status == 200:
+            assert json.loads(response.json()["blocks"][0])["from_cache"]
+
+    page(200)
+    page(422, cursor="malformed")
+    page(422, cursor=None)
+    with monkeypatch.context() as m:
+        m.setattr(c.cache, "entry", lambda *_: pytest.fail("foreign cache lookup"))
+        page(410, session="other")
+        page(410, session="")
+        page(410, ocr=True)
+        page(410, url=ITEM + "?other")
+        page(410, wait_ms=2)
+        page(410, wait_for="#other")
+    assert http.calls == [ITEM] and reader.reads == 2
+    post(client, **request, fresh=True)
+    expected.append("ok")
+    latest = cursors["page"]
+    assert latest.entry != original.entry
+    cursors["page"] = original
+    page(410, fresh=False)
+    page(410)
+    cursors["page"] = latest
+    page(200)
+    reader.set(b"replacement")
+    page(410)
+    assert len(http.calls) == 2
+    recorded = rows(paths, rec)
+    assert [r["status"] for r in recorded] == expected
+    assert sum(r["cache_hit"] for r in recorded) == 2
+    reader.set(None)
+
+
+@pytest.mark.parametrize("damage", ["schema", "body", "missing", "eviction", "route"])
+def test_cursor_does_not_refetch_bad_or_ineligible_entries(
+    paths, damage: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from frankenweb.envelope.types import Cursor
+
+    http = fakes.FakeFetcher("http", reply=ok())
+    c, rec = make_core(paths, http)
+    key = cache_mod.make_key(ITEM, cache_variant="session" if damage == "route" else "")
+    env, _ = asyncio.run(c.fetch(ITEM))
+    if damage == "schema":
+        env["schema_version"] = 2
+    if damage == "missing":
+        del env["engine"]
+    hit = c.cache.put(key, env)
+    if damage == "body":
+        with c.cache._conn as db:
+            db.execute("UPDATE entries SET body = ?", (b"broken",))
+    if damage == "eviction":
+        c.cache.discard(key)
+    pointer = Cursor(hit.ref, hit.cached_at, 1)
+    monkeypatch.setattr(core, "CURSORS", SimpleNamespace(decode=lambda raw: pointer))
+    client = TestClient(core.make_app(c, admin=False))
+    for fresh in (True, False):
+        response = client.post(
+            "/v0/fetch", json={"url": ITEM, "format": "json", "cursor": "page", "fresh": fresh}
+        )
+        assert response.status_code == 410
+    assert http.calls == [ITEM]
+    assert [r["status"] for r in rows(paths, rec)] == ["cursor_expired"] * 2

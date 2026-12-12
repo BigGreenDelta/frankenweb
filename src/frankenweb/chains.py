@@ -68,7 +68,7 @@ from .engines.base import (
     PageWait,
     ParseOpts,
 )
-from .envelope.types import Block, CostClass, Status
+from .envelope.types import Block, CostClass, Cursor, Status
 from .hosts import canonical_host
 from .paths import Paths
 from .sessions.sites import SITES, live_cookies
@@ -688,6 +688,8 @@ class RequestOpts:
     fresh: bool = False
     # OCR scanned documents (S2.3: the docs step and the cache key).
     ocr: bool = False
+    # A decoded page request can only read the exact eligible cache entry.
+    cursor: Cursor | None = None
     # Who answers a spending question for this request (S2.3). None: nobody can be
     # asked, the guard decides alone. Not compared, not in repr.
     approver: Approver | None = field(default=None, repr=False, compare=False)
@@ -810,6 +812,7 @@ class ChainResult:
     # Set by the core for an answer from the cache: no step ran for this call.
     from_cache: bool = False
     cache_age_s: float | None = None
+    cache_ref: str | None = None  # exact Hit.ref returned by the read or write
     no_cache: bool = False  # a route can veto caching even on a successful handover
     cache_variant: str = ""  # "session" for a route's signed-in sheet
     blocks: list[Block] = field(default_factory=list)

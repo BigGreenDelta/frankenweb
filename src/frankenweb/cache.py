@@ -195,6 +195,8 @@ class Cache:
             self._conn.execute("UPDATE entries SET used_at = ? WHERE key = ?", (now, key))
             self._conn.commit()
         envelope = json.loads(zlib.decompress(body))
+        if not isinstance(envelope, dict) or envelope.get("cached_at") != iso(cached_at):
+            return None
         age = max(0.0, now - cached_at)
         return Hit(key, envelope, iso(cached_at), iso(expires), age, version)
 
