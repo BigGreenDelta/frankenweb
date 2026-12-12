@@ -440,7 +440,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument(
         "--admin-socket",
-        default=str(resolve().run / ADMIN_SOCKET),
         help="the launcher's admin API socket (default: <run dir>/admin.sock)",
     )
     ap.add_argument(
@@ -458,7 +457,9 @@ def main(argv: list[str] | None = None) -> int:
     env_origins = [o.strip() for o in os.environ.get("FW_SETTINGS_ORIGINS", "").split(",")]
     try:
         site = SettingsSite(
-            AdminClient(args.admin_socket),
+            # resolve() only without the flag: it needs a home directory, and compose
+            # runs this site as a uid with no passwd entry.
+            AdminClient(args.admin_socket or str(resolve().run / ADMIN_SOCKET)),
             args.host,
             args.port,
             tuple(args.allow_origin + [o for o in env_origins if o]),

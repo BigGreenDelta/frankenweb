@@ -163,6 +163,19 @@ def test_bind_is_loopback_unless_deploy_widens_it(monkeypatch):
     assert seen["origins"] == ("http://192.0.2.10:9561", "http://fw.example:9561")
 
 
+def test_a_given_socket_needs_no_home(monkeypatch):
+    """Compose runs the site as a uid with no passwd entry and maybe no HOME."""
+
+    def no_home():
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(srv, "resolve", no_home)
+    monkeypatch.delenv("FW_SETTINGS_BIND", raising=False)
+    with pytest.raises(RuntimeError):
+        srv.main([])
+    assert srv.main(["--admin-socket", "/x/admin.sock", "--allow-origin", "bad"]) == 2
+
+
 def test_a_bad_bind_is_a_clean_error(capsys):
     assert srv.main(["--host", "no such host.invalid", "--port", "0"]) == 2
     assert capsys.readouterr().err.startswith("error: cannot listen on")
