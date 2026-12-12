@@ -89,7 +89,6 @@ class Page:
         return "<html><body>" + "x" * 100 + "</body></html>"
 
 
-
 class Context:
     def __init__(self, browser: "Browser", kw: dict) -> None:
         self.browser, self.kw = browser, kw

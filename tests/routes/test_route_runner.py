@@ -1,0 +1,217 @@
+"""The runner's site-route hook with a scripted route: config checks, outcomes, hand-over."""
+
+import asyncio
+import copy
+import tomllib
+
+import pytest
+from routefakes import REPO
+
+from frankenweb import chains, routes
+from frankenweb.engines.base import EngineContext, EngineReply
+from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
+from frankenweb.engines.trafilatura import MainContent
+from frankenweb.envelope.types import Links, LinkItem
+from frankenweb.routes.base import RouteResult
+
+BASE = tomllib.loads((REPO / "chains.toml").read_text())
+MAIN = MainContent(EngineContext("trafilatura", "2.3.1"))
+URL = "https://site.test/item/1"
+ARTICLE = (
+    "<html><head><title>A</title></head><body><article>"
+    + "<p>"
+    + "word " * 400
+    + "</p></article></body></html>"
+)
+
+
+class Scripted:
+    name = "scripted"
+    needs = frozenset({"fetcher"})
+
+    def __init__(
+        self, result: RouteResult | Exception, needs=frozenset({"fetcher"}), applies: bool = True
+    ) -> None:
+        self.result, self.needs, self.applies = result, needs, applies
+        self.contexts: list = []
+
+    def target(self, url: str) -> str | None:
+        return "https://site.test/canonical" if self.applies else None
+
+    async def run(self, ctx):
+        self.contexts.append(ctx)
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+class Enriching(Scripted):
+    async def enrich(self, ctx, html, final_url):
+        return RouteResult(
+            "ok",
+            markdown="## Extra",
+            blocks=[Links([LinkItem("x", "https://x.test")])],
+            warnings=["enriched"],
+        )
+
+
+@pytest.fixture(autouse=True)
+def scripted_known(monkeypatch):
+    monkeypatch.setattr(routes, "ROUTES", {**routes.ROUTES, "scripted": Scripted})
+
+
+def doc(site: dict | None = None, **steps) -> dict:
+    d = copy.deepcopy(BASE)
+    d["steps"].update(
+        {"http": ["h"], "browser": [], "stealth": ["b"], "docs": ["ocr"], "paid": ["p"], **steps}
+    )
+    d["site"] = [{"match": "site.test/item/*", "route": "scripted", **(site or {})}]
+    return d
+
+
+def runner(route, d: dict | None = None, http=None, browser=None, sessions=None):
+    http = http or FakeFetcher("h", reply=EngineReply("ok", 200, URL, "text/html", html=ARTICLE))
+    browser = browser or FakeBrowser(
+        "b", reply=EngineReply("ok", 200, URL, "text/html", html=ARTICLE)
+    )
+    ocr = FakeDocParser("ocr")
+    ocr.caps = frozenset({"ocr"})  # type: ignore[attr-defined]
+    paid = FakeFetcher("p", reply=EngineReply("ok", 200, URL, "text/html", html=ARTICLE))
+    engines = {
+        "h": chains.Slot(http, "free"),
+        "b": chains.Slot(browser, "free"),
+        "ocr": chains.Slot(ocr, "free"),
+        "p": chains.Slot(paid, "paid"),
+    }
+    r = chains.Runner(
+        chains.parse(d or doc()),
+        engines,
+        MAIN,
+        env={},
+        routes={"scripted": route},
+        sessions=sessions,
+    )
+    return r, http, browser, paid
+
+
+def go(r, url: str = URL, **kw):
+    return asyncio.run(r.run(url, 5, opts=chains.RequestOpts(**kw)))
+
+
+def test_route_config_is_checked():
+    d = doc()
+    d["site"][0]["route"] = "nope"
+    with pytest.raises(chains.ChainError, match=r"site\[0\]\.route: unknown route"):
+        chains.parse(d)
+    d = doc({"route": "aliexpress-item"})
+    with pytest.raises(chains.ChainError, match="browser"):
+        chains.parse(d)
+
+
+def test_ok_route_answers_and_gets_only_free_engines():
+    route = Scripted(
+        RouteResult(
+            "ok",
+            "h",
+            title="T",
+            markdown="[a](/rel)",
+            blocks=[Links([])],
+            final_url="https://site.test/canonical",
+            cache_variant="session",
+        )
+    )
+    store = object()
+    r, http, browser, paid = runner(route, doc({"browser": "b", "session": "shop"}), sessions=store)
+    res = go(r)
+    assert res.status == "ok" and res.step == "route:scripted" and res.engine_id == "h"
+    assert res.tiers_tried == ["route:scripted: ok"]
+    assert res.markdown == "[a](https://site.test/rel)" and res.blocks == [Links([])]
+    assert res.cache_variant == "session" and http.calls == [] and paid.calls == []
+    (ctx,) = route.contexts
+    assert ctx.url == "https://site.test/canonical"
+    assert (ctx.fetcher_id, ctx.browser_id, ctx.ocr_id) == ("h", "b", "ocr")
+    assert ctx.sessions is store and ctx.session == "shop"
+    assert go(r, session="other") and route.contexts[-1].session == "other"
+
+
+def test_a_paid_engine_is_never_handed_to_a_route():
+    route = Scripted(RouteResult("ok", "p", markdown="x"))
+    r, *_ = runner(route, doc(http=["p"]))
+    res = go(r)
+    assert res.tiers_tried[0] == "route:scripted: skipped (no free engine for the route)"
+    assert route.contexts == []
+
+
+def test_failed_route_hands_over_with_its_warnings_and_no_cache():
+    route = Scripted(
+        RouteResult("failed", "h", reason="no data", warnings=["route said so"], no_cache=True)
+    )
+    r, http, *_ = runner(route)
+    res = go(r)
+    assert res.tiers_tried[:2] == ["route:scripted: error (no data)", "http: ok"]
+    assert res.status == "ok" and res.step == "http" and res.warnings[0] == "route said so"
+    assert res.no_cache and http.calls == [URL]
+
+
+def test_blocked_route_skips_the_steps_it_ran():
+    route = Scripted(RouteResult("blocked", "h", reason="frame", tried=frozenset({"http"})))
+    r, http, browser, _ = runner(route)
+    res = go(r)
+    assert res.tiers_tried[:4] == [
+        "route:scripted: blocked (frame)",
+        "http: skipped (the site route asked already)",
+        "browser: skipped (no engine plays this step)",
+        "stealth: ok",
+    ]
+    assert http.calls == [] and browser.calls == [URL] and res.step == "stealth"
+
+
+@pytest.mark.parametrize(
+    ("block", "status", "outcome"), [(True, "blocked", "blocked"), (False, "error", "error")]
+)
+def test_final_route_stops_the_chain(block, status, outcome):
+    route = Scripted(RouteResult("final", "b", reason="slider", block=block, warnings=["w"]))
+    r, http, browser, paid = runner(route, doc({"browser": "b"}))
+    res = go(r)
+    assert res.status == status and res.tiers_tried == [f"route:scripted: {outcome} (slider)"]
+    assert res.warnings == ["w", "scripted: slider"] and res.markdown == "" and res.blocks == []
+    assert http.calls == browser.calls == paid.calls == []
+
+
+def test_crashing_route_is_an_error_attempt_and_the_chain_runs():
+    route = Scripted(KeyError("https://site.test/secret"))
+    r, *_ = runner(route)
+    res = go(r)
+    assert res.tiers_tried[:2] == ["route:scripted: error (KeyError)", "http: ok"]
+    assert "secret" not in " ".join(res.tiers_tried)
+
+
+def test_route_that_does_not_apply_or_needs_a_missing_browser_is_skipped():
+    r, *_ = runner(Scripted(RouteResult("ok"), applies=False))
+    assert go(r).tiers_tried[0] == "route:scripted: skipped (the route does not read this page)"
+    r, *_ = runner(
+        Scripted(RouteResult("ok"), needs=frozenset({"browser"})), doc({"browser": "b"}, stealth=[])
+    )
+    route = Scripted(RouteResult("ok"), needs=frozenset({"browser"}))
+    d = doc({"browser": "b"})
+    r, *_ = runner(route, d)
+    r.engines.pop("b")
+    assert go(r).tiers_tried[0] == "route:scripted: skipped (no free engine for the route)"
+
+
+def test_unloaded_route_and_document_urls():
+    r, *_ = runner(Scripted(RouteResult("ok")))
+    r.routes.clear()
+    assert go(r).tiers_tried[0] == "route:scripted: skipped (route not loaded)"
+    route = Scripted(RouteResult("ok", markdown="never"))
+    r, *_ = runner(route)
+    res = go(r, "https://site.test/item/report.pdf")
+    assert not [a for a in res.attempts if a.step.startswith("route:")] and route.contexts == []
+
+
+def test_enricher_adds_to_a_page_the_chain_found():
+    route = Enriching(RouteResult("failed", "h", reason="no"))
+    r, *_ = runner(route)
+    res = go(r)
+    assert res.markdown.startswith("## Extra\n") and res.warnings[-1] == "enriched"
+    assert res.blocks == [Links([LinkItem("x", "https://x.test")])]
