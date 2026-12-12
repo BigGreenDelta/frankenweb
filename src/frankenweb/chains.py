@@ -44,6 +44,7 @@ import copy
 import fnmatch
 import html as htmllib
 import json
+import math
 import os
 import re
 import time
@@ -713,12 +714,13 @@ class Guard(Protocol):
     Every allow() that allows is followed by exactly one spent() for the same request
     object once the engine call is over, before the page is judged. credits is the
     reply's credits, or None when the call raised (its cost is unknown). A denied
-    request gets no spent().
+    request gets no spent(). The guard may return the amount actually charged,
+    including the reservation retained when the cost was unknown.
     """
 
     async def allow(self, req: GuardRequest) -> Decision: ...
 
-    async def spent(self, req: GuardRequest, credits: float | None) -> None: ...
+    async def spent(self, req: GuardRequest, credits: float | None) -> float | None: ...
 
 
 class DenyAll:
@@ -760,6 +762,9 @@ class Attempt:
     wall_s: float = 0.0
     reason: str = ""  # built here from counts, codes and type names only: never a URL
 
+    cost_class: CostClass = "free"
+    credits: float = 0.0
+
     def label(self) -> str:
         return f"{self.step}: {self.outcome}" + (f" ({self.reason})" if self.reason else "")
 
@@ -770,6 +775,13 @@ class Attempt:
             "outcome": self.outcome,
             "wall_s": round(self.wall_s, 3),
         }
+
+
+def total_cost(attempts: list[Attempt]) -> tuple[CostClass, float]:
+    """Include unsuccessful calls. The most expensive class describes the request."""
+    classes = {a.cost_class for a in attempts}
+    cost: CostClass = "paid" if "paid" in classes else "metered" if "metered" in classes else "free"
+    return cost, sum(a.credits for a in attempts)
 
 
 @dataclass
@@ -993,9 +1005,7 @@ class Runner:
                 res.final_url = got.reply.final_url or url
                 res.content_type = got.reply.content_type
                 res.title, res.markdown = got.title, got.markdown
-                res.credits = got.reply.credits
-                if slot.cost in PAID_COSTS:
-                    res.cost_class = "paid" if slot.cost == "paid" else "metered"
+            res.cost_class, res.credits = total_cost(attempts)
             return res
 
         while queue:
@@ -1059,6 +1069,10 @@ class Runner:
                         declined = decision.reason
                         continue
                 started = time.monotonic()
+                attempt = Attempt(name, eid, "error")
+                attempts.append(attempt)
+                if guarded is not None:
+                    attempt.cost_class = "metered" if slot.cost == "metered" else "paid"
                 credits: float | None = None
                 try:
                     reply = await self._call(
@@ -1068,17 +1082,20 @@ class Runner:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 - one engine's bug is that engine's failure
-                    attempts.append(
-                        Attempt(name, eid, "error", time.monotonic() - started, type(exc).__name__)
-                    )
+                    attempt.wall_s = time.monotonic() - started
+                    attempt.reason = type(exc).__name__
                     warnings.append(f"{eid}: {type(exc).__name__}")
                     blocked_seen = True
                     continue
                 finally:
                     # Exactly one spent() per allowed call: None when the call raised.
                     if guarded is not None:
-                        await self.guard.spent(guarded, credits)
+                        charged = await self.guard.spent(guarded, credits)
+                        amount = charged if charged is not None else credits
+                        if type(amount) in (int, float) and math.isfinite(amount):
+                            attempt.credits = max(0.0, amount)
                 wall = reply.wall_s or (time.monotonic() - started)
+                attempt.wall_s = wall
                 if self.health.get(eid, {}).get("ok") is False and reply.status in (
                     "ok",
                     "not_found",
@@ -1090,13 +1107,12 @@ class Runner:
                 except Exception as exc:
                     # A main-content bug is the core's failure, not this engine's: it
                     # still aborts the call, but the row keeps the step that fetched.
-                    reason = f"main content: {type(exc).__name__}"
-                    attempts.append(Attempt(name, eid, "error", wall, reason))
+                    attempt.reason = f"main content: {type(exc).__name__}"
                     raise
                 t = replace(self.thresholds, min_chars=min_chars)
                 verdict = judge.judge(reply, md, html, shape, t)
                 got = _Got(name, eid, reply, title, md)
-                attempts.append(Attempt(name, eid, verdict.outcome, wall, verdict.reason))
+                attempt.outcome, attempt.reason = verdict.outcome, verdict.reason
                 if verdict.kind == "ok":
                     return finish("ok", got)
                 if verdict.kind == "not_found":

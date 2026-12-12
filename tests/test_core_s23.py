@@ -852,3 +852,38 @@ def test_op_details_are_private_on_read_failure(paths, monkeypatch: pytest.Monke
     assert post(client, url=ITEM)["warnings"] == ["session aliexpress: read failed"]
     assert CANARY not in client.get("/v0/sessions").text
     rec.close()
+
+
+@pytest.mark.parametrize("winner", ["paid", "free", "none", "raises", "conversion"])
+def test_charges_across_attempts_and_failed_calls(paths, winner: str) -> None:
+    metered = fakes.FakeFetcher("first", reply=replace(BLOCK, credits=2.5))
+    last = fakes.FakeFetcher("last", reply=replace(ok(), credits=1.5 if winner != "free" else 0))
+    if winner == "raises":
+        last = fakes.FakeFetcher("last", reply=RuntimeError("unknown cost"))
+    c, rec = make_core(paths, metered, *([] if winner == "none" else [last]))
+    c.slots["first"].cost = "metered"
+    if winner not in ("none", "free"):
+        c.slots["last"].cost = "paid"
+    if winner == "conversion":
+        from test_core import Exploding
+
+        c.main_content = Exploding()
+    ledger = Ledger(paths.data / "spend.sqlite")
+    c.guard = BudgetGuard(Budget(20, 5), ledger, clock=lambda: 0)
+    client = TestClient(core.make_app(c, admin=False))
+    amount = {"none": 2.5, "free": 2.5, "paid": 4, "conversion": 4, "raises": 7.5}[winner]
+    cost = "metered" if winner in ("none", "free") else "paid"
+    if winner == "conversion":
+        assert client.post("/v0/fetch", json={"url": ITEM, "format": "json"}).status_code == 500
+    else:
+        env = post(client, url=ITEM)
+        assert (env["cost"]["credits"], env["cost"]["class"]) == (amount, cost)
+    if winner in ("paid", "free"):
+        hit = post(client, url=ITEM)
+        assert hit["from_cache"] and hit["cost"]["credits"] == 0
+    assert ledger.total("1970-01-01") == amount
+    first, *rest = rows(paths, rec)
+    assert (first["credits"], first["cost_class"]) == (amount, cost)
+    assert [(r["credits"], r["cost_class"]) for r in rest] == (
+        [(0, "free")] if winner in ("paid", "free") else []
+    )

@@ -242,13 +242,15 @@ class BudgetGuard:
             self._pending[id(req)] = (req, est, day)
         return Decision(True, f"up to {est:g} credits")
 
-    async def spent(self, req: GuardRequest, credits: float | None) -> None:
+    async def spent(self, req: GuardRequest, credits: float | None) -> float | None:
         try:
-            self._settle(req, credits)
+            return self._settle(req, credits)
         except Exception as exc:  # noqa: BLE001 - never fail the runner after the call
             LOG.error("guard could not record spend: %s", type(exc).__name__)
 
-    def _settle(self, req: GuardRequest, credits: float | None) -> None:
+            return None
+
+    def _settle(self, req: GuardRequest, credits: float | None) -> float:
         entry = self._pending.pop(id(req), None)
         if entry is None:
             # A call that was never allowed: a runner bug. Count the worst case.
@@ -263,6 +265,7 @@ class BudgetGuard:
             amount = max(got, 0.0)
         # The reservation is already in the ledger, on the day it was allowed.
         self._count(day, amount - reserved, int(entry is not None))
+        return amount
 
 
 def make_guard(budget: Budget | None, ledger_path: Path | None) -> Guard:

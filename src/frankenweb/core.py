@@ -442,6 +442,7 @@ def make_app(core: Core, admin: bool):
             frames = "".join(traceback.format_tb(exc.__traceback__))
             LOG.error("fetch failed inside the core: %s\n%s", type(exc).__name__, frames)
             call.status = "error"
+            call.cost_class, call.credits = chains_mod.total_cost(attempts)
             call.engines_tried = [a.stats() for a in attempts]  # the steps that did run
             return JSONResponse({"error": "internal error"}, status_code=500)
 
