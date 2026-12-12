@@ -8,6 +8,11 @@ FW_TOKEN_FD descriptor). The core puts it only into the environment of each
 call ends (opreap also kills the daemon op forks). It is never in argv, a
 file, the compose config, a log or the cache.
 
+Every process that holds it is non-dumpable with RLIMIT_CORE 0 (see
+hardening); op and its daemon inherit both across exec. Swap is the one way
+left to disk: the stack assumes a host without swap for the container, or
+encrypted swap.
+
 Pipe frames: 4-byte big-endian length, then the token. Length 0 clears it.
 """
 

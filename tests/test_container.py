@@ -59,6 +59,10 @@ class Stack:
             "run",
             "-d",
             "--init",
+            # Only so the canary scan below can read /proc/<pid>/environ of processes
+            # that hold the token: they are non-dumpable, which hides it from plain root.
+            "--cap-add",
+            "SYS_PTRACE",
             "--name",
             self.tag,
             "-p",
@@ -147,6 +151,7 @@ def test_token_leaves_no_trace(stack):
     procs = stack.exec(
         "sh", "-c", "for p in /proc/[0-9]*; do cat $p/environ $p/cmdline 2>/dev/null; done"
     ).stdout
+    assert b"FW_STORE=" in procs, "the scan could not read the launcher's environment"
     assert canary.encode() not in procs, "a process holds the token in its environment or argv"
     stack.exec("fw", "secrets", "lock")
     assert (
