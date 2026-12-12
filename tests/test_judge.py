@@ -391,3 +391,47 @@ def test_only_scripts_a_browser_runs_count(kind, runs):
 
 def test_a_text_html_template_is_not_code_j13():
     assert judge.script_app(script_app_page("j13")) is None
+
+
+def test_a_data_script_after_a_runnable_one_is_not_code_m18():
+    html = app(
+        f'<script src="/a.js"></script><p>{TEXT}</p>'
+        '<script type="application/json">' + "x" * 1000 + "</script>"
+    )
+    assert judge.script_app(html) is None
+
+
+SCRIPT_APP_TABLE = {
+    "j1": None,
+    "j2": "script app (12 chars shown in <body>, 2 scripts)",
+    # J3 and J8 are whole pages: known false positives of the inline-code rule. The
+    # chain keeps them from the paid step when a browser renders the same page.
+    "j3": "script app (1340 chars of inline script, 122 chars shown in <body>)",
+    "j4": "script app (0 chars shown in <body>, 1 scripts)",
+    "j5": None,
+    "j6": None,
+    "j7": None,
+    "j8": "script app (2053 chars of inline script, 122 chars shown in <body>)",
+    "j9": "script app (22 chars shown in <body>, 1 scripts)",
+    "j10": "script app (3100 chars of inline script, 136 chars shown in <body>)",
+    "j11": None,
+    "j12": None,
+    "j13": None,
+    "n1": "script app (empty mount #root, 311 chars shown in <body>)",
+    "n2": "script app (empty mount #q-app, 123 chars shown in <body>)",
+    "n3": "script app (empty mount #react-root, 123 chars shown in <body>)",
+    "n4": "script app (empty mount <my-app>, 123 chars shown in <body>)",
+    "n5": "script app (empty mount #root, 123 chars shown in <body>)",
+    "n6": None,
+    "n7": "script app (empty mount #root, 60 chars shown in <body>)",
+    "n8": "script app (empty mount #ROOT, 60 chars shown in <body>)",
+}
+
+
+def test_every_script_app_fixture_has_a_verdict():
+    assert {f.stem for f in SCRIPT_APP_PAGES.glob("*.html")} == set(SCRIPT_APP_TABLE)
+
+
+@pytest.mark.parametrize("key", sorted(SCRIPT_APP_TABLE))
+def test_script_app_fixture_table(key):
+    assert judge.script_app(script_app_page(key)) == SCRIPT_APP_TABLE[key]
