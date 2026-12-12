@@ -35,6 +35,11 @@ from .base import (
 
 LOAD_SETTLE_S = 5.0  # the load event, at most this long after domcontentloaded
 POLL_S = 0.1
+# Page-wide limits in addition to the per-body limit. Both drivers buffer
+# response.body() and page.content() before returning them. These limits bound
+# retained bodies and pending reads, not the browser's own network buffers.
+MAX_CAPTURES = 32
+MAX_CAPTURE_BYTES = 20_000_000
 COOKIE_KEYS = ("name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite")
 UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -191,7 +196,14 @@ class PageBrowser:
         )
         captured: list[Captured] = []
         reads: list[asyncio.Task] = []
-        hit: list[set[int]] = [set()]
+        hit: set[int] = set()
+        remaining = MAX_CAPTURE_BYTES
+        reading = asyncio.Lock()
+        listening = True
+
+        def exhausted() -> bool:
+            return len(reads) >= MAX_CAPTURES or remaining <= 0
+
         try:
             cookies = cookie_list(opts.cookies)
             if cookies:
@@ -211,20 +223,39 @@ class PageBrowser:
             # Response hook and task registration follow the maintainer's
             # crawler/site_routes.py changes in fork commit 7ec3d32.
             def on_response(response: Any) -> None:
+                if not listening or exhausted():
+                    return
                 ctype = str((response.headers or {}).get("content-type", ""))
                 which = [i for i, m in enumerate(opts.capture) if matches(m, response.url, ctype)]
                 if not which:
                     return
 
                 async def read() -> None:
-                    try:
-                        body = await response.body()
-                    except Exception:  # noqa: BLE001 - a redirect or a closed page has no body
-                        body = b""
-                    captured.append(
-                        Captured(response.url, response.status, ctype, body[: opts.max_bytes])
-                    )
-                    hit[0].update(which)
+                    nonlocal remaining
+                    # Check the budget in arrival order and never ask the
+                    # driver for several potentially large bodies at once.
+                    async with reading:
+                        if remaining <= 0:
+                            return
+                        length = (response.headers or {}).get("content-length")
+                        if length is not None:
+                            try:
+                                if int(length) > remaining:
+                                    return
+                            except ValueError:
+                                return
+                        try:
+                            body = await response.body()
+                        except Exception:  # noqa: BLE001 - redirects can have no body
+                            body = b""
+                        if len(body) > remaining:
+                            remaining = 0
+                            return
+                        remaining -= len(body)
+                        captured.append(
+                            Captured(response.url, response.status, ctype, body[: opts.max_bytes])
+                        )
+                        hit.update(which)
 
                 reads.append(asyncio.ensure_future(read()))
 
@@ -237,11 +268,12 @@ class PageBrowser:
                 want = set(range(len(opts.capture)))
                 while time.monotonic() < until:
                     done = all(r.done() for r in reads)
-                    if done and (hit[0] if opts.capture_any else want <= hit[0]):
+                    if done and (exhausted() or (hit if opts.capture_any else want <= hit)):
                         break
                     await asyncio.sleep(min(POLL_S, max(0, until - time.monotonic())))
             if action is not None:
                 await action(page)
+            listening = False
             if reads:
                 await asyncio.wait(reads, timeout=_left_ms(deadline) / 1000)
             _left_ms(deadline)
@@ -267,6 +299,7 @@ class PageBrowser:
                 wall_s=time.monotonic() - start,
             )
         finally:
+            listening = False
             for r in reads:
                 if not r.done():
                     r.cancel()

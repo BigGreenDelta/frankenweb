@@ -280,6 +280,32 @@ def test_capture_waits_for_every_match_and_keeps_bodies():
     ]
 
 
+@pytest.mark.parametrize(("count", "budget"), [(3, 100), (10, 8), (10, 7)])
+def test_capture_bounds_pending_reads_and_total_bytes(
+    monkeypatch: pytest.MonkeyPatch, count: int, budget: int
+) -> None:
+    monkeypatch.setattr(_browser, "MAX_CAPTURES", count)
+    monkeypatch.setattr(_browser, "MAX_CAPTURE_BYTES", budget)
+    reads: list[int] = []
+
+    class Tracked(Response):
+        async def body(self) -> bytes:
+            reads.append(int(self.url.rsplit("/", 1)[1]))
+            await asyncio.sleep(0)
+            return b"data"
+
+    responses = [Tracked(f"https://shop.test/api/{i}") for i in range(20)]
+    responses[0].headers["content-length"] = "101"
+    api = Api({"responses": [(0.0, r) for r in responses]})
+    opts = BrowserOpts(
+        timeout_s=2, capture=(ResponseMatch("/api/"), ResponseMatch("/missing")), capture_ms=5000
+    )
+    reply = run(engine(api), opts)
+    assert reply.status == "ok"
+    assert reads == [1, 2]
+    assert [c.body for c in reply.captured] == [b"data"] * min(2, budget // 4)
+
+
 def test_capture_any_returns_on_the_first_match():
     api = Api(
         {
