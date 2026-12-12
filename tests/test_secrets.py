@@ -91,27 +91,38 @@ def test_opreap_refuses_to_run_without_a_token_frame(tmp_path):
     assert not marker.exists()
 
 
-def _op_file(tmp_path: Path, mode: int) -> Path:
-    op = tmp_path / "op"
-    op.write_text("#!/bin/sh\n")
-    op.chmod(mode)
-    return op
+def _user(name: str, uid: int, home: str = "/home/fwop"):
+    import pwd
+
+    return pwd.struct_passwd((name, "x", uid, uid, "", home, "/usr/sbin/nologin"))
 
 
-def test_op_separation_needs_setuid_to_another_user(tmp_path, monkeypatch):
-    plain = _op_file(tmp_path, 0o755)
-    assert "not setuid" in (secrets.op_separation(plain) or "")
-    own = _op_file(tmp_path, 0o4755)  # setuid to ourselves: no separation
-    assert "not to a user of its own" in (secrets.op_separation(own) or "")
-    monkeypatch.setattr(secrets.os, "getuid", lambda: own.stat().st_uid + 1)
-    assert secrets.op_separation(own) is None  # owned by another uid, setuid
-    monkeypatch.setattr(secrets.os, "getuid", lambda: 4242)
-    root_owned = tmp_path / "rootop"
-    root_owned.write_text("")
-    monkeypatch.setattr(
-        Path, "stat", lambda self, **_kw: os.stat_result((0o104755, 0, 0, 1, 0, 0, 0, 0, 0, 0))
-    )
-    assert "uid 0" in (secrets.op_separation(root_owned) or "")
+def _as_root_with(monkeypatch, users: dict[str, int], op: str | None = "/usr/local/bin/op"):
+    monkeypatch.setattr(secrets.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(secrets.shutil, "which", lambda _name: op)
+
+    def getpwnam(name):
+        if name not in users:
+            raise KeyError(name)
+        return _user(name, users[name])
+
+    monkeypatch.setattr(secrets.pwd, "getpwnam", getpwnam)
+
+
+def test_op_is_separated_only_as_root_with_its_own_user(monkeypatch):
+    monkeypatch.delenv(secrets.OP_USER_ENV, raising=False)
+    monkeypatch.setattr(secrets.shutil, "which", lambda _name: "/usr/local/bin/op")
+    monkeypatch.setattr(secrets.os, "geteuid", lambda: 1000)
+    assert "caller's uid" in (secrets.op_separation() or "")
+    _as_root_with(monkeypatch, {"fwop": 10002})
+    assert secrets.op_separation() is None
+    _as_root_with(monkeypatch, {})
+    assert "no user 'fwop'" in (secrets.op_separation() or "")
+    _as_root_with(monkeypatch, {"fwop": 0})
+    assert "is root" in (secrets.op_separation() or "")
+    _as_root_with(monkeypatch, {"other": 10003})
+    monkeypatch.setenv(secrets.OP_USER_ENV, "other")
+    assert secrets.op_separation() is None
 
 
 def test_a_missing_op_is_separated(monkeypatch):
@@ -120,33 +131,49 @@ def test_a_missing_op_is_separated(monkeypatch):
     assert secrets.browser_gate({}) is None
 
 
-def test_browser_gate_refuses_a_same_uid_op_unless_accepted(tmp_path, monkeypatch):
-    op = _op_file(tmp_path, 0o755)
-    monkeypatch.setattr(secrets.shutil, "which", lambda _name: str(op))
+def test_browser_gate_refuses_a_same_uid_op_unless_accepted(monkeypatch):
+    monkeypatch.setattr(secrets.shutil, "which", lambda _name: "/usr/bin/op")
+    monkeypatch.setattr(secrets.os, "geteuid", lambda: 1000)
     assert "browsers stay off" in (secrets.browser_gate({}) or "")
     assert secrets.browser_gate({secrets.UNSAFE_SAME_UID_OP: "1"}) is None
     assert secrets.browser_gate({secrets.UNSAFE_SAME_UID_OP: "yes"}) is not None
-    op.chmod(0o4755)
-    monkeypatch.setattr(secrets.os, "getuid", lambda: op.stat().st_uid + 1)
+    _as_root_with(monkeypatch, {"fwop": 10002})
     assert secrets.browser_gate({}) is None
 
 
-def test_op_gets_the_op_users_home_when_separated(tmp_path, monkeypatch):
-    import pwd
+def test_opreap_switches_op_to_its_user_as_root(monkeypatch):
+    from frankenweb import opreap
 
-    op = _op_file(tmp_path, 0o4755)
-    monkeypatch.setattr(secrets.shutil, "which", lambda _name: str(op))
+    monkeypatch.delenv(secrets.OP_USER_ENV, raising=False)
+    monkeypatch.setattr(opreap.os, "geteuid", lambda: 1000)
+    assert opreap.op_user() is None  # not root: no switch possible
+    monkeypatch.setattr(opreap.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(opreap.pwd, "getpwnam", lambda name: _user(name, 10002))
+    user = opreap.op_user()
+    assert user is not None and user.pw_uid == 10002
+    env, switch = opreap.child_setup(user, {"HOME": "/root", "PATH": "/bin"}, bytearray(b"ops_x"))
+    assert switch == {"user": 10002, "group": 10002, "extra_groups": []}
+    assert env["HOME"] == "/home/fwop" and env["TMPDIR"] == "/home/fwop/tmp"
+    assert env[secrets.TOKEN_ENV] == "ops_x" and env["PATH"] == "/bin"
+    env, switch = opreap.child_setup(None, {"HOME": "/home/me"}, bytearray(b"ops_x"))
+    assert switch == {} and env["HOME"] == "/home/me"
+    monkeypatch.setattr(opreap.pwd, "getpwnam", lambda name: _user(name, 0))
+    with pytest.raises(KeyError):
+        opreap.op_user()  # never root
+
+    def missing(name):
+        raise KeyError(name)
+
+    monkeypatch.setattr(opreap.pwd, "getpwnam", missing)
+    with pytest.raises(KeyError):
+        opreap.op_user()
+
+
+def test_op_env_passes_the_op_user_through(monkeypatch):
     h = secrets.TokenHolder()
     h.set(b"ops_x")
-    monkeypatch.setenv("HOME", "/home/someone")
-    assert h.op_env()["HOME"] == "/home/someone"  # not separated: the caller's home
-    monkeypatch.setattr(secrets.os, "getuid", lambda: op.stat().st_uid + 1)
-    monkeypatch.setattr(
-        secrets.pwd,
-        "getpwuid",
-        lambda uid: pwd.struct_passwd(("fwop", "x", uid, uid, "", "/home/fwop", "/bin/false")),
-    )
-    assert h.op_env()["HOME"] == "/home/fwop"
+    monkeypatch.setenv(secrets.OP_USER_ENV, "someone")
+    assert h.op_env()[secrets.OP_USER_ENV] == "someone"
 
 
 def test_op_daemon_does_not_outlive_the_call(tmp_path, monkeypatch):

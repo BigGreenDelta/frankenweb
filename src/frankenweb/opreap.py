@@ -16,26 +16,42 @@ It is never in this process's own environment: exec resets the dumpable flag,
 so a token passed in the environment would be readable by any process of the
 same uid (a browser, in the container) until the interpreter had started.
 
-In the container, op is setuid to its own user (deploy/Containerfile): an exec
-that changes the effective uid leaves the process non-dumpable, and its real
-uid differs from its effective one, so no process of the core's uid can read
-op's environment during a call.
+In the container (root, no CAP_SYS_PTRACE) op runs as its own user, fwop
+(FW_OP_USER): uid, gid and groups all switch before the exec, with HOME and
+TMPDIR in fwop's private home. The core's uid (root without CAP_SYS_PTRACE)
+cannot read another uid's /proc/<pid>/environ, and the browsers run as fw with
+no capabilities (frankenweb.kinds.browsers), so neither reads the token during
+a call. As root, a missing op user is an error: op never runs as root. Not as
+root (a plain `uv run`), op runs under the caller's uid; secrets.op_separation()
+reports that, and browsers stay off there.
 
     python -I -m frankenweb.opreap <parent-pid> <timeout-seconds> op <args...>  < frame
 """
 
 import os
+import pwd
 import signal
 import subprocess
 import sys
 from pathlib import Path
 
 from . import hardening
-from .secrets import TOKEN_ENV, read_frame, wipe
+from .secrets import DEFAULT_OP_USER, OP_USER_ENV, TOKEN_ENV, read_frame, wipe
 
 PR_SET_CHILD_SUBREAPER = 36
 PR_SET_PDEATHSIG = 1
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+def op_user() -> pwd.struct_passwd | None:
+    """The user op runs as: None when we are not root (no switch is possible)."""
+    if os.geteuid() != 0:
+        return None
+    name = os.environ.get(OP_USER_ENV) or DEFAULT_OP_USER
+    user = pwd.getpwnam(name)  # KeyError when missing: the caller refuses to run op
+    if user.pw_uid == 0 or user.pw_gid == 0:
+        raise KeyError(f"{name} is root")
+    return user
 
 
 def children(pid: int) -> list[int]:
@@ -50,6 +66,20 @@ def children(pid: int) -> list[int]:
         if int(fields[1]) == pid:
             found.append(int(stat.parent.name))
     return found
+
+
+def child_setup(
+    user: pwd.struct_passwd | None, env: dict[str, str], token: bytearray
+) -> tuple[dict[str, str], dict]:
+    """op's environment and the Popen arguments that switch it to its user."""
+    switch: dict = {}
+    if user is not None:
+        env["HOME"] = user.pw_dir
+        env["TMPDIR"] = os.path.join(user.pw_dir, "tmp")  # not /tmp: no one can squat it
+        env["USER"] = env["LOGNAME"] = user.pw_name
+        switch = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []}
+    env[TOKEN_ENV] = token.decode()
+    return env, switch
 
 
 def reap_all() -> int:
@@ -106,13 +136,18 @@ def main(argv: list[str]) -> int:
         return 125
     token = bytearray(got)
     del got
+    try:
+        user = op_user()
+    except KeyError as exc:
+        wipe(token)
+        print(f"opreap: no user to run op as ({exc}); refusing to run it as root", file=sys.stderr)
+        return 125
     code = 125
     try:
         if not stopped:
-            env = dict(os.environ)
-            env[TOKEN_ENV] = token.decode()
+            env, switch = child_setup(user, dict(os.environ), token)
             wipe(token)
-            proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL)
+            proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, **switch)
             del env
             if stopped:  # a signal landed between the check and the assignment
                 proc.kill()

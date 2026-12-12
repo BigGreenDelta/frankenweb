@@ -45,7 +45,11 @@ def rt_run(
 
 
 class Stack:
-    def __init__(self) -> None:
+    def __init__(self, caps: tuple[str, ...] = ("SYS_PTRACE",)) -> None:
+        # SYS_PTRACE only so the canary scan can read /proc/<pid>/environ of processes
+        # that hold the token: they are non-dumpable, which hides it from plain root.
+        # A stack without it runs the core with the capabilities compose gives it.
+        self.caps = caps
         self.tag = f"fwtest-{secrets.token_hex(4)}"
         self.volumes = {k: f"{self.tag}-{k}" for k in MOUNTS}
         self.url = ""
@@ -59,10 +63,7 @@ class Stack:
             "run",
             "-d",
             "--init",
-            # Only so the canary scan below can read /proc/<pid>/environ of processes
-            # that hold the token: they are non-dumpable, which hides it from plain root.
-            "--cap-add",
-            "SYS_PTRACE",
+            *[a for cap in self.caps for a in ("--cap-add", cap)],
             "--name",
             self.tag,
             "-p",
@@ -98,11 +99,11 @@ class Stack:
         raise AssertionError(f"core never became healthy:\n{self.logs()}")
 
     def exec(
-        self, *cmd: str, stdin: bytes | None = None, check: bool = True, user: str = ""
+        self, *cmd: str, stdin: bytes | None = None, check: bool = True, opts: tuple[str, ...] = ()
     ) -> subprocess.CompletedProcess:
-        """Run in the container as the image's user (fw), or as `user` ("0" for root)."""
-        who = ["--user", user] if user else []
-        return rt_run("exec", "-i", *who, self.tag, *cmd, stdin=stdin, check=check)
+        """Run in the container as root with its capabilities; opts such as
+        ("--user", "fw") or ("--privileged",) change that."""
+        return rt_run("exec", "-i", *opts, self.tag, *cmd, stdin=stdin, check=check)
 
     def logs(self) -> str:
         done = rt_run("logs", self.tag, check=False)
@@ -151,10 +152,7 @@ def test_token_leaves_no_trace(stack):
     # op runs with the canary (it fails to sign in; that is fine) and may fork its daemon
     stack.exec("fw", "secrets", "status", "--check", check=False)
     procs = stack.exec(
-        "sh",
-        "-c",
-        "for p in /proc/[0-9]*; do cat $p/environ $p/cmdline 2>/dev/null; done",
-        user="0",  # root with SYS_PTRACE: the token holders are fw and non-dumpable
+        "sh", "-c", "for p in /proc/[0-9]*; do cat $p/environ $p/cmdline 2>/dev/null; done"
     ).stdout
     # FW_TOKEN_FD is only in the core's environment, and the core is non-dumpable.
     assert b"FW_TOKEN_FD=" in procs, "the scan could not read the core's environment"
@@ -175,7 +173,6 @@ def test_token_leaves_no_trace(stack):
             "sh",
             "-c",
             f"grep -rl --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev {canary} / || true",
-            user="0",
         )
         .stdout.decode()
         .split()

@@ -11,14 +11,15 @@ of any process but op.
 
 The launcher, the core and opreap are non-dumpable with RLIMIT_CORE 0 (see
 hardening), so a process of the same uid cannot read their memory. op is the
-one process with the token in its environment. In the container it runs under
-its own uid: the image installs it setuid to the `fwop` user, so the exec makes
-it non-dumpable and its effective uid is not the core's. No process of the
-core's uid (the core, its engines, the browsers they launch) can read
-/proc/<op>/environ during a call. `op_separation()` says whether that holds;
-browsers refuse to launch where it does not (a plain `uv run` on a desktop,
-where op runs under the caller's uid). Swap is the one way left to disk: the
-stack assumes a host without swap for the container, or encrypted swap.
+one process with the token in its environment. In the container the core runs
+as root without CAP_SYS_PTRACE and opreap runs op as its own user (fwop): a
+process of the core's uid cannot read another uid's /proc/<pid>/environ, and the
+browsers the core's engines launch run as fw with no capabilities
+(frankenweb.kinds.browsers), so they cannot either. `op_separation()` says
+whether that holds; browsers refuse to launch where it does not (a plain `uv
+run` on a desktop, where op runs under the caller's uid). Swap is the one way
+left to disk: the stack assumes a host without swap for the container, or
+encrypted swap.
 
 Pipe frames: 4-byte big-endian length, then the token. Length 0 clears it.
 """
@@ -27,7 +28,6 @@ import json
 import os
 import pwd
 import shutil
-import stat
 import struct
 import subprocess
 import sys
@@ -94,6 +94,8 @@ def clean_token(raw: bytes) -> bytes:
 
 
 UNSAFE_SAME_UID_OP = "FW_UNSAFE_SAME_UID_OP"
+OP_USER_ENV = "FW_OP_USER"  # also read by opreap
+DEFAULT_OP_USER = "fwop"
 
 
 def op_binary() -> Path | None:
@@ -101,33 +103,24 @@ def op_binary() -> Path | None:
     return Path(found) if found else None
 
 
-def op_separation(op: Path | None = None) -> str | None:
-    """None when op runs under a uid of its own (setuid to a user that is neither us
-    nor root), else why not. A missing op is separated: no call can put the token
-    in anyone's environment."""
-    op = op or op_binary()
-    if op is None:
+def op_separation() -> str | None:
+    """None when op runs under a uid of its own, else why not.
+
+    Only root can switch op to its user (FW_OP_USER, default fwop); opreap refuses
+    to run op as root when that user is missing. A missing op is separated: no call
+    can put the token in anyone's environment."""
+    if op_binary() is None:
         return None
+    if os.geteuid() != 0:
+        return "op runs under the caller's uid (only root can run it as its own user)"
+    name = os.environ.get(OP_USER_ENV) or DEFAULT_OP_USER
     try:
-        st = op.stat()
-    except OSError as exc:
-        return f"cannot stat {op}: {type(exc).__name__}"
-    if not st.st_mode & stat.S_ISUID:
-        return f"{op} is not setuid, so op runs under the caller's uid"
-    if st.st_uid in {os.getuid(), 0}:
-        return f"{op} is setuid to uid {st.st_uid}, not to a user of its own"
+        user = pwd.getpwnam(name)
+    except KeyError:
+        return f"there is no user {name!r} to run op as"
+    if user.pw_uid == 0 or user.pw_gid == 0:
+        return f"user {name!r} is root"
     return None
-
-
-def op_home(op: Path | None = None) -> str | None:
-    """The op user's home, where op keeps its config dir, when op is separated."""
-    op = op or op_binary()
-    if op is None or op_separation(op) is not None:
-        return None
-    try:
-        return pwd.getpwuid(op.stat().st_uid).pw_dir
-    except KeyError, OSError:
-        return None
 
 
 def browser_gate(environ: dict[str, str] | None = None) -> str | None:
@@ -206,9 +199,8 @@ class TokenHolder:
         if not self.loaded:
             raise SessionLocked("session locked: no service account token loaded")
         env = {k: os.environ[k] for k in allow if k in os.environ}
-        home = op_home()
-        if home:
-            env["HOME"] = home  # op's config dir, owned by the op user
+        if OP_USER_ENV in os.environ:
+            env[OP_USER_ENV] = os.environ[OP_USER_ENV]
         env.setdefault("HOME", "/tmp")  # noqa: S108 - op wants a home for its config dir
         # No cache: with caching on, op starts a background daemon that inherits this
         # environment, token included, and outlives the call and the lock.

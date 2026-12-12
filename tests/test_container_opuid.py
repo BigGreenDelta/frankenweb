@@ -1,16 +1,16 @@
 """The op uid gate, against the built image (marker `container`).
 
-A browser runs under the core's uid (fw). During an op call the service account
-token sits in op's environment, so no fw process may be able to read
-/proc/<op>/environ. The image installs op setuid to its own user (fwop): the
-exec makes op non-dumpable, and its effective uid is not fw.
+During an op call the service account token sits in op's environment. The core
+runs as root with the container's default capabilities (no CAP_SYS_PTRACE) and
+the browsers run as fw with none, so neither may read /proc/<op>/environ. opreap
+runs op as fwop. This stack mirrors compose: no added capabilities.
 
-The probe runs as fw with no capabilities, like the core. It starts opreap the
-way the core does (token frame on stdin) around a stand-in for op: a copy of
-sleep with op's owner and mode, so the call stays open while the probe reads.
-Two controls make a pass mean something: root with SYS_PTRACE finds the canary
-in the same process (the token is there), and the same probe reads it from a
-stand-in without the setuid bit (op under the core's uid, as before the gate).
+The probes run with the core's credentials (root, default capabilities) and the
+browser's (fw, none). They start opreap the way the core does (token frame on
+stdin) around a stand-in for op (sleep), so the call stays open while they read.
+Two controls make a pass mean something: an exec with every capability finds
+the canary in the same process (the token is there), and without the uid switch
+(opreap started by fw, which cannot switch) the probe reads it.
 """
 
 import json
@@ -24,12 +24,13 @@ pytestmark = pytest.mark.container
 
 FW_UID = "10001"
 FWOP_UID = "10002"
-STANDINS = "/usr/local/libexec/fwtest"
+NO_CAPS = "0000000000000000"
 
 PROBE = r"""
 import json, os, subprocess, sys, time
 from frankenweb import opreap, secrets
-standin, canary, out, hold = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
+canary, out, hold = sys.argv[1], sys.argv[2], float(sys.argv[3])
+standin = "/usr/bin/sleep"
 p = subprocess.Popen(
     [*secrets.opreap_python(), "-m", "frankenweb.opreap", str(os.getpid()), "60", standin, "60"],
     stdin=subprocess.PIPE,
@@ -67,42 +68,35 @@ p.wait(15)
 
 @pytest.fixture(scope="module")
 def stack():
-    s = Stack()
+    s = Stack(caps=())
     try:
         s.up()
-        s.exec(
-            "sh",
-            "-c",
-            f"mkdir -p {STANDINS}"
-            f" && install -o fwop -g fw -m 4750 /usr/bin/sleep {STANDINS}/op-setuid"
-            f" && install -o fw -g fw -m 0755 /usr/bin/sleep {STANDINS}/op-plain",
-            user="0",
-        )
         yield s
     finally:
         s.down()
 
 
-def _probe(stack: Stack, standin: str, canary: str, hold: float) -> dict:
+def _probe(stack: Stack, canary: str, hold: float, user: str = "") -> dict:
+    """Start an opreap call as `user` (default root, like the core) and read the
+    stand-in's environment as that same user, during the call."""
     out = f"/tmp/probe-{secrets.token_hex(4)}.json"  # noqa: S108 - inside the test container
+    who = ["--user", user] if user else []
     rt_run(
         "exec",
         "-d",
-        "--user",
-        "fw",
+        *who,
         stack.tag,
         "/opt/fw/bin/python",
         "-I",
         "-c",
         PROBE,
-        f"{STANDINS}/{standin}",
         canary,
         out,
         str(hold),
     )
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
-        done = stack.exec("cat", out, check=False, user="0")
+        done = stack.exec("cat", out, check=False)
         if done.returncode == 0 and done.stdout:
             return json.loads(done.stdout)
         time.sleep(0.2)
@@ -110,69 +104,80 @@ def _probe(stack: Stack, standin: str, canary: str, hold: float) -> dict:
 
 
 def _status(stack: Stack, pid: int | str) -> dict[str, list[str]]:
-    text = stack.exec("cat", f"/proc/{pid}/status", user="0").stdout.decode()
+    text = stack.exec("cat", f"/proc/{pid}/status").stdout.decode()
     return {ln.split(":")[0]: ln.split()[1:] for ln in text.splitlines() if ":" in ln}
 
 
-def test_image_installs_op_setuid_to_its_own_user(stack):
-    got = stack.exec("stat", "-c", "%U %G %a", "/usr/local/bin/op").stdout.decode().split()
-    assert got == ["fwop", "fw", "4750"]
-    assert stack.exec("id", "-u").stdout.decode().strip() == FW_UID  # the image's user
-
-
-def test_launcher_and_core_run_as_fw_without_capabilities(stack):
+def test_the_core_has_no_ptrace_capability(stack):
     pids = stack.exec(
         "sh",
         "-c",
         "for p in /proc/[0-9]*; do"
         " if tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -qE 'fw-launcher|frankenweb.core';"
         " then echo ${p#/proc/}; fi; done",
-        user="0",
     ).stdout.split()
     assert len(pids) >= 2, "launcher and core not found"
     for pid in pids:
         st = _status(stack, pid.decode())
-        assert st["Uid"] == [FW_UID] * 4, pid
-        assert st["CapEff"] == ["0000000000000000"], pid
+        assert not int(st["CapEff"][0], 16) & (1 << 19), (pid, st["CapEff"])  # CAP_SYS_PTRACE
 
 
-def test_core_uid_cannot_read_ops_environment_during_a_call(stack):
+def test_core_and_browser_uids_cannot_read_ops_environment_during_a_call(stack):
     canary = f"ops_CANARY{secrets.token_hex(16)}"
-    res = _probe(stack, "op-setuid", canary, hold=10)
-    # The probe has the core's credentials: uid fw, no capabilities.
-    assert res["self_uid"] == int(FW_UID)
-    assert res["self_capeff"] == "0000000000000000"
+    res = _probe(stack, canary, hold=10)
+    assert res["self_uid"] == 0  # the core's uid
+    assert not int(res["self_capeff"], 16) & (1 << 19)  # and its capabilities
     assert res["child"], "the stand-in did not start"
-    # Real uid fw (the caller), effective, saved and fs uid fwop.
-    assert res["uids"] == [FW_UID, FWOP_UID, FWOP_UID, FWOP_UID]
+    assert res["uids"] == [FWOP_UID] * 4  # op runs as fwop: real, effective, saved, fs
     assert res["read"] == "EACCES", res
-    assert res["read_opreap"] == "EACCES", res  # opreap: non-dumpable, and no token in its env
-    # Control 1: the token is in that process's environment (root with SYS_PTRACE).
-    env = stack.exec("cat", f"/proc/{res['child']}/environ", user="0").stdout
+    assert res["read_opreap"] == "EACCES", res  # opreap: non-dumpable
+    child = res["child"]
+    # The browser's uid: fw, no capabilities.
+    browser = stack.exec(
+        "/opt/fw/bin/python",
+        "-I",
+        "-c",
+        "import sys\n"
+        "caps = [l.split()[1] for l in open('/proc/self/status') if l.startswith('CapEff:')][0]\n"
+        "try:\n"
+        "    open(f'/proc/{sys.argv[1]}/environ', 'rb').read(); r = 'ok'\n"
+        "except OSError as exc:\n"
+        "    r = type(exc).__name__\n"
+        "print(caps, r)",
+        str(child),
+        opts=("--user", "fw"),
+    ).stdout.split()
+    assert browser == [NO_CAPS.encode(), b"PermissionError"]
+    # Control 1: the token is in that process's environment (every capability).
+    env = stack.exec("cat", f"/proc/{child}/environ", opts=("--privileged",)).stdout
     assert canary.encode() in env
-    opreap_env = stack.exec("cat", f"/proc/{res['opreap']}/environ", user="0").stdout
-    assert canary.encode() not in opreap_env
+    opreap_env = stack.exec("cat", f"/proc/{res['opreap']}/environ", opts=("--privileged",)).stdout
+    assert opreap_env and canary.encode() not in opreap_env
 
 
-def test_the_probe_reads_the_token_from_op_under_the_core_uid(stack):
-    """Control 2: without the setuid bit (op under fw, as before the gate) the same
-    probe reads the token. This is the mutant the gate kills."""
+def test_without_the_uid_switch_the_probe_reads_the_token(stack):
+    """Control 2: started by fw (who cannot switch uids), opreap runs the stand-in
+    under the caller's own uid, as before the gate, and the same probe reads the
+    token. This is the mutant the gate kills."""
     canary = f"ops_CANARY{secrets.token_hex(16)}"
-    res = _probe(stack, "op-plain", canary, hold=0)
+    res = _probe(stack, canary, hold=0, user="fw")
     assert res["uids"] == [FW_UID] * 4
     assert res["read"] == "ok" and res["read_canary"] is True, res
 
 
-def test_the_real_op_runs_setuid_and_reaches_its_token_check(stack):
-    """op under fwop starts, finds its config dir and rejects the canary token: a
-    setup problem (config dir, permissions) would show as a different error."""
+def test_the_real_op_runs_as_fwop_and_reaches_its_token_check(stack):
+    """op as fwop starts, finds its config and temporary dirs and rejects the canary
+    token: a setup problem (dirs, permissions) shows as a different error."""
     canary = f"ops_CANARY{secrets.token_hex(16)}"
     stack.exec("fw", "secrets", "load", stdin=canary.encode())
     out = json.loads(stack.exec("fw", "secrets", "status", "--check", check=False).stdout)
     op = json.dumps(out.get("op"))
     print("op with a canary token said:", op)
-    assert "op whoami failed" in op or "error" in op.lower()
-    for bad in ("permission denied", "operation not permitted", "not owned"):
+    assert "op whoami failed" in op
+    for bad in ("permission denied", "operation not permitted", "not owned", "safely access"):
         assert bad not in op.lower(), op
     assert canary not in op
     stack.exec("fw", "secrets", "lock")
+    # Whatever op made in its home belongs to fwop.
+    others = stack.exec("find", "/home/fwop", "-not", "-user", "fwop").stdout
+    assert others == b"", others
