@@ -295,14 +295,15 @@ def shared_group_problems(cfg: Config) -> list[str]:
     """A pypi group is one venv. When it holds an engine that must stay across a process
     boundary (copyleft), every engine in it must be a server or service: a worker or
     in-process engine would run with the copyleft package installed beside it. Disabled
-    engines count, because the group's lock installs them too."""
+    engines count, because the group's lock installs them too, and so do pypi entries of
+    every section (browsers included)."""
     by_group: dict[str, list[EngineSpec]] = {}
     for s in cfg.specs():
-        if s.section == "engines" and s.kind == "pypi":
+        if s.kind == "pypi":
             by_group.setdefault(s.group, []).append(s)
     problems = []
     for group, specs in sorted(by_group.items()):
-        bound = [s.id for s in specs if not inproc_ok(str(s.get("licence", "")))]
+        bound = [s.id for s in specs if s.get("licence") and not inproc_ok(str(s.get("licence")))]
         near = [s.id for s in specs if s.in_core or s.run_mode not in BOUNDARY_MODES]
         if bound and near and len(specs) > 1:
             problems.append(

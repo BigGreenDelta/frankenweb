@@ -215,3 +215,14 @@ def test_release_tag_with_a_moving_part_is_refused(paths, tag):
 def test_fixed_release_tags_are_accepted(paths, tag):
     _local(paths, f'[engines.bin]\ntag = "{tag}"\n')
     config.load(paths)
+
+
+def test_a_browser_package_counts_in_a_copyleft_group(paths):
+    """D2: the lock installs pypi entries of every section into the group venv."""
+    browser = (
+        '[browsers.b]\nkind = "pypi"\ngroup = "shared"\npackage = "b"\n'
+        'version = "==1.0.0"\nentry = "x:Y"\nlicence = "MIT"\n'
+    )
+    _local(paths, _pypi("a", "shared", "AGPL-3.0-only", "server") + browser)
+    with pytest.raises(config.ConfigError, match="group shared"):
+        config.load(paths)
