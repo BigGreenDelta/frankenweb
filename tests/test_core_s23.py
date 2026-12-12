@@ -1045,11 +1045,15 @@ def test_cursor_does_not_refetch_bad_or_ineligible_entries(
     if damage == "eviction":
         c.cache.discard(key)
     pointer = Cursor(hit.ref, hit.cached_at, 1)
-    monkeypatch.setattr(core, "CURSORS", SimpleNamespace(decode=lambda raw: pointer))
+    if core.CURSORS is None:
+        monkeypatch.setattr(core, "CURSORS", SimpleNamespace(decode=lambda raw: pointer))
+        encoded = "page"
+    else:
+        encoded = core.CURSORS.encode(pointer)
     client = TestClient(core.make_app(c, admin=False))
     for fresh in (True, False):
         response = client.post(
-            "/v0/fetch", json={"url": ITEM, "format": "json", "cursor": "page", "fresh": fresh}
+            "/v0/fetch", json={"url": ITEM, "format": "json", "cursor": encoded, "fresh": fresh}
         )
         assert response.status_code == 410
     assert http.calls == [ITEM]

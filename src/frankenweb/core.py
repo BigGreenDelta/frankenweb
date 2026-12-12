@@ -552,7 +552,9 @@ def make_app(core: Core, admin: bool):
         call.status = env["status"]
         if RENDERER is not None and CURSORS is not None:
             try:
-                page = RENDERER.render(RENDERER.from_json(env), render_opts, entry=res.cache_ref)
+                page = await asyncio.to_thread(
+                    RENDERER.render, RENDERER.from_json(env), render_opts, entry=res.cache_ref
+                )
             except CURSORS.CursorExpired:
                 raise cache_mod.EntryGone from None
             except CURSORS.BadCursor as exc:
