@@ -29,10 +29,12 @@ import logging
 import os
 import re
 import secrets as secrets_mod
+import signal
 import sys
 import time
 import traceback
-from contextlib import AsyncExitStack
+from collections.abc import Generator
+from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any
 
@@ -747,6 +749,13 @@ def cookie_summary(raw: bytes) -> dict[str, Any]:
 async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
     import uvicorn
 
+    class Listener(uvicorn.Server):
+        # Uvicorn normally reinstalls and re-raises SIGTERM after serving.
+        # Both listeners must finish before the one shared Core shuts down.
+        @contextmanager
+        def capture_signals(self) -> Generator[None]:
+            yield
+
     bearer = AccessKey.receive()
 
     tokens = TokenHolder()
@@ -763,7 +772,7 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
         await core.start()
         paths.run.mkdir(parents=True, exist_ok=True)
         paths.core_sock.unlink(missing_ok=True)
-        public = uvicorn.Server(
+        public = Listener(
             uvicorn.Config(
                 make_app(core, admin=False, bearer=bearer),
                 proxy_headers=False,
@@ -774,7 +783,7 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
                 log_config=None,  # uvicorn's records go through logs.setup()'s handler
             )
         )
-        admin = uvicorn.Server(
+        admin = Listener(
             uvicorn.Config(
                 make_app(core, admin=True),
                 uds=str(paths.core_sock),
@@ -783,6 +792,14 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
                 log_config=None,
             )
         )
+
+        def shutdown() -> None:
+            public.should_exit = admin.should_exit = True
+
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, shutdown)
+            cleanup.callback(loop.remove_signal_handler, sig)
         LOG.info("core of generation %s on %s:%s", generation, host, port)
         health_task = asyncio.create_task(core.health_loop())
         sweep_task = asyncio.create_task(core.sweep_loop())

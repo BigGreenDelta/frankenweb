@@ -114,7 +114,16 @@ min_chars=0
     assert FD not in supervisor.engine_env([FD])
     # Use the development interpreter against the synthetic generations.
     script = """from frankenweb import core,paths,store
+from frankenweb.engines.searxng import Remote
 import sys
+stop_core, stop_remote = core.Core.stop, Remote.stop
+async def stopped(self):
+    await stop_core(self)
+    print("stopped core", self.generation, flush=True)
+async def remote_stopped(self):
+    await stop_remote(self)
+    print("stopped remote", flush=True)
+core.Core.stop, Remote.stop = stopped, remote_stopped
 core.main(["--require-mcp-handoff","--port",sys.argv[1],"--generation",
            store.read_pointer(paths.resolve(),"current")])"""
     launcher = Launcher(
@@ -210,6 +219,9 @@ core.main(["--require-mcp-handoff","--port",sys.argv[1],"--generation",
     logs = str(capfd.readouterr()).encode()
     assert token not in logs and b"private result marker" not in logs
     assert b"Python programming language" not in logs
+    assert logs.count(b"stopped core " + one.encode()) == 1
+    assert logs.count(b"stopped core " + two.encode()) == 1
+    assert logs.count(b"stopped remote") == 1
     for path in paths.data.rglob("*"):
         if path.is_file():
             assert token not in path.read_bytes()
