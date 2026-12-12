@@ -38,6 +38,13 @@ while True:
     signal.pause()
 """
 
+TERM_ORPHAN = """
+import subprocess, sys
+child = subprocess.Popen([sys.executable, "-c", sys.argv[1], sys.argv[2]], stdout=subprocess.PIPE)
+assert child.stdout.readline() == b"ready\\n"
+print(child.pid)
+"""
+
 
 def _protocol_fd() -> int:
     """The host's private write fd: the only pipe above 2 open for writing."""
@@ -115,6 +122,22 @@ async def fetch(args: dict[str, Any]) -> dict[str, Any]:
         )
         assert child.stdout is not None and child.stdout.readline() == b"ready\n"
         return {"status": "ok", "http_status": 200, "final_url": url, "html": str(child.pid)}
+    if url == "fake://term-orphan":  # same group, but its parent is gone: only killpg reaches it
+        mid = subprocess.run(
+            [sys.executable, "-c", TERM_ORPHAN, TERM_CHILD, args["marker"]],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,  # the orphan keeps stderr: no wait for its EOF
+            check=True,
+        )
+        return {"status": "ok", "http_status": 200, "final_url": url, "html": mid.stdout.decode()}
+    if url == "fake://child-fds":  # what an engine's own child inherits
+        out = subprocess.run(
+            [sys.executable, "-c", "import os; print(sorted(os.listdir('/proc/self/fd')))"],
+            capture_output=True,
+            close_fds=False,
+            check=True,
+        )
+        return {"status": "ok", "http_status": 200, "final_url": url, "html": out.stdout.decode()}
     if url == "fake://grandchild":
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         return {"status": "ok", "http_status": 200, "final_url": url, "html": str(child.pid)}

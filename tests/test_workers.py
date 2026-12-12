@@ -797,6 +797,30 @@ def test_grandchildren_get_a_sigterm_before_the_sigkill(tmp_path):
     assert marker.read_bytes() == b"term"
 
 
+def test_a_same_group_orphan_gets_a_sigterm_too(tmp_path):
+    """Its parent exited, so no tree walk finds it: only the group signal does."""
+    marker = tmp_path / "orphan-marker"
+    w = _started(_spec(tmp_path))
+    try:
+        reply = _run(w.call("engine_fetch", {"url": "fake://term-orphan", "marker": str(marker)}))
+        orphan = int(reply["html"])
+        assert _alive(orphan) and os.getpgid(orphan) == w.status()["pid"]
+        assert orphan not in supervisor.descendants(w.status()["pid"])
+    finally:
+        w.stop()
+    assert _wait_for(lambda: not _alive(orphan), 10)
+    assert marker.read_bytes() == b"term"
+
+
+def test_the_engines_children_never_inherit_the_protocol(tmp_path):
+    w = _started(_spec(tmp_path))
+    try:
+        fds = _run(w.call("engine_fetch", {"url": "fake://child-fds"}))["html"]
+    finally:
+        w.stop()
+    assert json.loads(fds.replace("'", '"')) == ["0", "1", "2", "3"]  # 3: its own listdir
+
+
 ORPHANED_DETACHED = """
 import ctypes, json, os, subprocess, sys, time
 sys.path.insert(0, {src!r})
