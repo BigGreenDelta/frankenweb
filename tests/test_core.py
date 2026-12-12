@@ -388,6 +388,10 @@ def test_load_wires_roles_chains_and_costs(paths, make_gen, monkeypatch):
     assert c.converter.id == "html-to-markdown" and "html-to-markdown" not in c.slots
     assert c.runner().converter is c.converter and c.runner().main is c.main_content
     assert len(c.engines()) == 3
+    # A converter the chains name but the generation did not load stops the core.
+    (paths.local / "chains.local.toml").write_text('[convert]\nconverter = "trafilatura"\n')
+    with pytest.raises(chains.ChainError, match="converter trafilatura: not loaded as a converter"):
+        core.Core.load(paths, "g1", TokenHolder(), None)
     # chains.local.toml merges in; a typo there stops the core at boot.
     (paths.local / "chains.local.toml").write_text("[chain.default]\nmin_chars = 50\n")
     merged = core.Core.load(paths, "g1", TokenHolder(), None).chains

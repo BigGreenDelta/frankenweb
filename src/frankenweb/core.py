@@ -109,7 +109,12 @@ class Core:
         wanted = core.chains.main_content
         core.main_content = mains.get(wanted) or next(iter(mains.values()), None)
         wanted = core.chains.converter
+        if wanted and wanted not in converters:
+            # S2.4: without its converter the core would serve selected HTML as Markdown.
+            raise chains_mod.ChainError(f"[convert] converter {wanted}: not loaded as a converter")
         core.converter = converters.get(wanted) or next(iter(converters.values()), None)
+        if core.main_content is not None and core.converter is None:
+            LOG.warning("no converter loaded: pages are served as selected HTML")
         return core
 
     def engines(self) -> list[Any]:
