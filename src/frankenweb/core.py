@@ -119,6 +119,7 @@ class Core:
     cache: cache_mod.Cache | None = None
     sessions: OpSessionStore | None = None
     pacer: Pacer | None = None
+    generation_free: frozenset[str] = frozenset()
 
     @classmethod
     def load(
@@ -138,14 +139,16 @@ class Core:
         core.browser_problem = browsers.prepare_environ(doc)
         if core.browser_problem:
             LOG.warning("browser engines off: %s", core.browser_problem)
-        # The cost class is not in resolved.json yet: read it from the config. An
-        # engine the config does not know counts as paid, so only the guard runs it.
+        # A rollback can pair an older generation with a different current config.
+        core.generation_free = frozenset(
+            eid for eid, e in doc["engines"].items() if e.get("cost") == "free"
+        )
         cfg = config.load(paths)
         costs = {s.id: config.effective_cost(cfg.merged, s.id) or "paid" for s in cfg.specs()}
         mains: dict[str, Any] = {}
         converters: dict[str, Any] = {}
         for eid, e in sorted(doc["engines"].items()):
-            if staging and (costs.get(eid) != "free" or e.get("cost") != "free"):
+            if staging and (costs.get(eid) != "free" or eid not in core.generation_free):
                 continue
             if e.get("run_mode") != "inproc" or not e.get("entry"):
                 continue

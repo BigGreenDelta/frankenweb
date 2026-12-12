@@ -3,17 +3,20 @@
 import asyncio
 import hmac
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from .. import cache, chains
+from .. import cache, chains, config
+from ..engines.base import EngineReply
 from ..routes import reddit
 from ..stats import Call, domain_of, tokens_est
 from . import DEFAULT_BUDGET, Case, load
@@ -21,6 +24,42 @@ from .score import failures
 
 if TYPE_CHECKING:
     from ..core import Core
+
+
+class ReportedSpend(BaseException):
+    """Stop even inside optional route helpers which recover from ordinary exceptions."""
+
+    def __init__(self, engine: str, credits: float) -> None:
+        self.engine = engine
+        self.credits = credits
+
+
+def checked_engine(engine: Any) -> SimpleNamespace:
+    """Expose just the engine's actual roles. Check each reply before any fallback."""
+
+    def checked(
+        method: Callable[..., Awaitable[EngineReply]],
+    ) -> Callable[..., Awaitable[EngineReply]]:
+        async def call(*args: Any, **kwargs: Any) -> EngineReply:
+            reply = await method(*args, **kwargs)
+            if reply.credits != 0:
+                raise ReportedSpend(engine.id, reply.credits)
+            return reply
+
+        return call
+
+    view = SimpleNamespace(
+        id=engine.id,
+        version=engine.version,
+        start=engine.start,
+        stop=engine.stop,
+        health=engine.health,
+        caps=getattr(engine, "caps", ()),
+    )
+    for name in ("fetch", "run_page", "parse", "parse_until"):
+        if method := getattr(engine, name, None):
+            setattr(view, name, checked(method))
+    return view
 
 
 def isolated(core: Core, case: Case) -> Core:
@@ -37,16 +76,24 @@ def isolated(core: Core, case: Case) -> Core:
         if reddit.classify(case["url"]) != ("listing", ref):
             raise ValueError("listing arguments disagree with URL")
         routes[reddit.NAME] = reddit.RedditRoute(limit=args["limit"])
-    slots = {key: s for key, s in core.slots.items() if s.cost == "free"}
+    current = config.load(core.paths).merged
+    slots = {
+        key: chains.Slot(checked_engine(s.engine), "free")
+        for key, s in core.slots.items()
+        if key in core.generation_free
+        and s.cost == "free"
+        and s.engine.id == key
+        and config.effective_cost(current, key) == "free"
+    }
     for engine in (core.main_content, core.converter):
-        if engine and engine.id not in slots:
+        if engine and (engine.id not in slots or core.slots[engine.id].engine is not engine):
             raise ValueError("conversion engine must be free")
     return replace(
         core,
         guard=chains.DenyAll(),
         cache=None,
         health=dict(core.health),
-        sessions=None if case.get("session", "none") == "none" else core.sessions,
+        sessions=None,
         slots=slots,
         fetchers=[],
         routes=routes,
@@ -66,6 +113,17 @@ async def probe(core: Core, case: Case, call: Call, attempts: list[chains.Attemp
     )
     reader = isolated(core, case)
     with ExitStack() as stack:
+        if session != "none" and core.sessions:
+            reader.sessions = core.sessions.isolated()
+            stack.callback(reader.sessions.close)
+            task = asyncio.current_task()
+            loop = asyncio.get_running_loop()
+            if task:
+
+                def invalidate() -> None:
+                    loop.call_soon_threadsafe(task.cancel)
+
+                stack.callback(core.tokens.on_change(invalidate))
         if any(c["name"] == "paginates" for c in case["expect"].get("checks", [])):
             if not reader.chains or session != "none":
                 raise ValueError("pagination requires a public case")
@@ -73,7 +131,23 @@ async def probe(core: Core, case: Case, call: Call, attempts: list[chains.Attemp
             reader.cache = cache.Cache(Path(folder), reader.chains)
             stack.callback(reader.cache.close)
         async with asyncio.timeout(DEFAULT_BUDGET):
-            env, res = await reader.fetch_envelope(url, DEFAULT_BUDGET, attempts, opts)
+            try:
+                env, res = await reader.fetch_envelope(url, DEFAULT_BUDGET, attempts, opts)
+            except ReportedSpend as spend:
+                call.status = "error"
+                attempts.append(
+                    chains.Attempt(
+                        "corpus", spend.engine, "error", cost_class="paid", credits=spend.credits
+                    )
+                )
+                return {
+                    "generation": core.generation,
+                    "id": case["id"],
+                    "status": "error",
+                    "wall_s": 0,
+                    "failed": ["cost"],
+                    "stop": None,
+                }
             bad = await asyncio.to_thread(failures, case, env, attempts, res.cache_ref)
     call.status, call.chars, call.tokens_est = (
         env.status,

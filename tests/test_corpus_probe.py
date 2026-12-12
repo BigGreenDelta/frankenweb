@@ -10,7 +10,7 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 from test_chains_corpus import BASE, CONV, MAIN, Replay
 
-from frankenweb import chains, routes, stats
+from frankenweb import chains, logs, routes, stats
 from frankenweb.core import Core, make_app
 from frankenweb.corpus import CHECKS, load
 from frankenweb.corpus.probe import case_route, isolated, probe
@@ -29,6 +29,7 @@ from frankenweb.envelope.types import (
 from frankenweb.paths import Paths
 from frankenweb.routes import aliexpress, amazon
 from frankenweb.secrets import TokenHolder
+from frankenweb.sessions.store import OpSessionStore, refs_from
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = load(ROOT)
@@ -38,12 +39,23 @@ PATH = "/v0/corpus/case"
 
 def reader(paths: Paths, http: FakeFetcher) -> Core:
     paths.run.mkdir(exist_ok=True)
+    http.id = "scrapling-http"
     cfg = {**BASE, "steps": {**BASE["steps"], "http": [http.id, "meter"], "paid": ["last"]}}
     return Core(
         replace(paths, defaults=ROOT),
         "gen",
         TokenHolder(),
         None,
+        generation_free=frozenset(
+            (
+                http.id,
+                MAIN.id,
+                CONV.id,
+                "patchright-stealth",
+                "firecrawl-local",
+                "playwright-page",
+            )
+        ),
         main_content=MAIN,
         converter=CONV,
         routes=routes.load(),
@@ -148,12 +160,9 @@ def test_slider(paths: Paths) -> None:
 
 def test_sessions_and_prices(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
     core = reader(paths, FakeFetcher("http"))
-    monkeypatch.setattr(core, "sessions", object())
     signed = CASES["aliexpress-item-a"]
     guest = CASES["aliexpress-item-a-logged-out"]
-    assert (
-        isolated(core, signed).sessions is core.sessions and isolated(core, guest).sessions is None
-    )
+    assert isolated(core, guest).sessions is None
     assert CHECKS == {s["name"] for c in CASES.values() for s in c["expect"].get("checks", [])}
     price = Price(1, "GBP")
     rows = [VariantRow({}, price=price, sku=str(n)) for n in range(2)]
@@ -173,6 +182,138 @@ def test_sessions_and_prices(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> N
     assert failures(signed, env, [], None) == ["blocks"]
     env.markdown = aliexpress.session_line(aliexpress.NO_SESSION)
     assert check(env, guest["expect"]["checks"][0], None)
+
+
+@pytest.mark.parametrize("record", ["metered", "paid", "free-remote", None, "free"])
+@pytest.mark.parametrize("staging", [True, False])
+def test_both_cost_sources(
+    paths: Paths, make_gen, monkeypatch: pytest.MonkeyPatch, record: str | None, staging: bool
+) -> None:
+    from test_core import CHAINS_TOML
+
+    from frankenweb.engines import scrapling
+
+    http = FakeFetcher("http")
+    monkeypatch.setattr(scrapling, "HttpEngine", lambda _: http)
+    (paths.defaults / "chains.toml").write_text(
+        CHAINS_TOML.replace('main_content = "trafilatura"', "")
+    )
+    spec = {
+        "entry": "frankenweb.engines.scrapling:HttpEngine",
+        "run_mode": "inproc",
+        "resolved": "x==1",
+    }
+    if record:
+        spec["cost"] = record
+    make_gen("gen", {"genid": "gen", "engines": {"http": spec}, "groups": {}})
+    core = Core.load(paths, "gen", TokenHolder(), None, staging=staging)
+    core.guard = Permissive()
+    try:
+        case = CASES["device-report-blocked"]
+        assert ("http" in core.slots) == (not staging or record == "free")
+        assert ("http" in isolated(core, case).slots) == (record == "free")
+        if record == "free":
+            (paths.local / "engines.local.toml").write_text(
+                'schema = 1\n[engines.http]\ncost = "paid"\n'
+            )
+        asyncio.run(probe(core, case, stats.Call("crawl"), []))
+        assert not http.calls
+    finally:
+        if core.cache:
+            core.cache.close()
+
+
+@pytest.mark.parametrize("key", ["device-report-blocked", "amazon-frame-only"])
+def test_credits_abort_even_on_failed_reply(paths: Paths, key: str) -> None:
+    http = FakeFetcher("http", reply=EngineReply("failed", 500, "", credits=2))
+    core = reader(paths, http)
+    fallback = FakeBrowser("patchright-stealth")
+    core.slots[fallback.id] = chains.Slot(fallback, "free")
+    attempts: list[chains.Attempt] = []
+    result = asyncio.run(probe(core, CASES[key], stats.Call("crawl"), attempts))
+    assert result["failed"] == ["cost"] and chains.total_cost(attempts) == ("paid", 2)
+    assert len(http.calls) == 1 and not fallback.calls
+    core.generation_free -= {MAIN.id}
+    with pytest.raises(ValueError, match="conversion"):
+        isolated(core, CASES[key])
+
+
+def jar(value: str) -> bytes:
+    return json.dumps(
+        {
+            "cookies": [
+                {"name": "_hvn_login", "value": value, "domain": ".aliexpress.com", "path": "/"}
+            ]
+        }
+    ).encode()
+
+
+@pytest.mark.parametrize("fail", [True, False])
+def test_probe_preserves_live_session(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch, fail: bool
+) -> None:
+    core = reader(paths, FakeFetcher("http"))
+    watch = logs.Redactor()
+    core.tokens.set(b"synthetic")
+    refs = refs_from({}, "aliexpress=op://synthetic")
+    store = core.sessions = OpSessionStore(refs, core.tokens, watch=watch)
+    values = iter([jar("live-marker"), b"invalid" if fail else jar("probe-marker")])
+    monkeypatch.setattr(core.tokens, "read", lambda _: next(values))
+    live = asyncio.run(store.get("aliexpress"))
+    assert live and store.current(live)
+
+    masks = []
+
+    def check_masks(url: str) -> EngineReply:
+        masks.append((watch.scrub("live-marker"), watch.scrub("probe-marker")))
+        return EngineReply("failed", 500, url)
+
+    from types import SimpleNamespace
+
+    async def cookies() -> list:
+        return []
+
+    browser = FakeBrowser(
+        "patchright-stealth",
+        reply=check_masks,
+        page=SimpleNamespace(context=SimpleNamespace(cookies=cookies)),
+    )
+    core.slots[browser.id] = chains.Slot(browser, "free")
+    asyncio.run(probe(core, CASES["aliexpress-item-a"], stats.Call("crawl"), []))
+    assert masks == [("<secret>", "probe-marker" if fail else "<secret>")]
+    assert store.current(live) and asyncio.run(store.get("aliexpress")) is live
+    assert "live-marker" not in watch.scrub("live-marker")
+    assert watch.scrub("probe-marker") == "probe-marker"
+    assert len(core.tokens._on_change) == 1
+
+
+@pytest.mark.parametrize("replacement", [None, b"rotated"])
+def test_probe_cancels_on_token_change(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch, replacement: bytes | None
+) -> None:
+    core = reader(paths, FakeFetcher("http"))
+    core.tokens.set(b"synthetic")
+    core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
+    monkeypatch.setattr(core.tokens, "read", lambda _: jar("probe-marker"))
+
+    async def run() -> None:
+        started = asyncio.Event()
+
+        async def stalled(*args, **kwargs) -> None:
+            started.set()
+            await asyncio.Event().wait()
+
+        browser = FakeBrowser("patchright-stealth")
+        monkeypatch.setattr(browser, "run_page", stalled)
+        core.slots[browser.id] = chains.Slot(browser, "free")
+        task = asyncio.create_task(probe(core, CASES["aliexpress-item-a"], stats.Call("crawl"), []))
+        await asyncio.wait_for(started.wait(), 2)
+        core.tokens.set(replacement)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+        assert len(core.tokens._on_change) == 1
+
+    asyncio.run(run())
 
 
 def test_red_checks() -> None:
