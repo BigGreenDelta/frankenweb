@@ -37,7 +37,14 @@ class Page(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
-        self.wfile.write(b"<html><body><p>Worker fetch succeeded.</p></body></html>")
+        # Crawl4AI classifies a near-empty response as an anti-bot challenge.
+        self.wfile.write(b"<html><body><article><h1>Worker fetch succeeded</h1>")
+        for i in range(1, 21):
+            self.wfile.write(
+                f"<p>Observation {i}. The browser loaded this page from the local test "
+                f"server and extracted the contents of paragraph {i}.</p>".encode()
+            )
+        self.wfile.write(b"</article></body></html>")
 
     def log_message(self, format: str, *args: object) -> None:
         pass

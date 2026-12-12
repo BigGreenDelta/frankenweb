@@ -1016,7 +1016,10 @@ def test_the_supervisor_loads_fork_hooks_before_it_forks():
 # --- the drop: no engine code runs privileged ----------------------------------------------
 
 
-def test_a_worker_runs_with_no_new_privs_and_its_parent_death_signal(tmp_path):
+def test_a_worker_runs_with_no_new_privs_and_its_parent_death_signal(tmp_path, monkeypatch):
+    # A uid change clears the signal. Start without it here too, so a same-uid
+    # host cannot pass just by inheriting the supervisor's setting.
+    monkeypatch.setattr(supervisor, "_pdeathsig", lambda: None)
     w = _started(_spec(tmp_path))
     try:
         info = _run(w.call("engine_info", {}))
