@@ -14,7 +14,7 @@ from typing import Any
 
 from . import config as config_mod
 from .kinds import browsers as browsers_kind
-from .kinds import github_release, pypi
+from .kinds import cargo, github_release, pypi
 from .paths import Paths
 from .tomlw import dumps
 from .util import atomic_write, sha256_bytes, sha256_file
@@ -121,7 +121,12 @@ def make(paths: Paths, local: bool) -> Path:
             }
 
     for s in cfg.specs():
-        if s.kind == "remote":
+        if s.kind == "cargo" and s.id == cargo.NAME:
+            try:
+                engines[s.id] = cargo.lock_entry(paths.defaults)
+            except (OSError, ValueError) as exc:
+                raise LockError(f"invalid document recipe: {exc}") from exc
+        elif s.kind == "remote":
             engines[s.id] = {
                 "kind": "remote",
                 "resolved": str(s.table.get("base_url", "")),

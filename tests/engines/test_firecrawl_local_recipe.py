@@ -142,9 +142,9 @@ def test_the_repo_entry_starts_the_entrypoint_and_passes_the_shape_check() -> No
     repo_toml = (HERE.parent.parent / "engines.toml").read_text()
     entry = tomllib.loads(repo_toml)["engines"]["firecrawl-local"]
     assert entry["run"]["args"][0] == "{bin}/firecrawl-local-entrypoint"
-    assert entry["run"]["mode"] == "server" and entry["enabled"] is False
+    assert entry["run"]["mode"] == "server" and entry["enabled"] is True
     assert entry["licence"].startswith("AGPL")
-    block = README.split("## Proposal for S1", 1)[1].split("```toml", 1)[1].split("```", 1)[0]
+    block = README.split("## Locked server", 1)[1].split("```toml", 1)[1].split("```", 1)[0]
     assert tomllib.loads(block)["engines"]["firecrawl-local"] == entry
 
 
@@ -154,14 +154,23 @@ def test_readme_says_the_container_port_comes_from_the_env() -> None:
     assert "FIRECRAWL_LOCAL_PORT" in (HERE / "healthcheck.sh").read_text()
 
 
-def test_readme_lock_proposal_pins_inputs_not_the_binary() -> None:
-    proposal = README.split("## Proposal for S1", 1)[1].split("\n## ", 1)[0]
-    assert "PROPOSAL ONLY" in proposal
-    lock = proposal.split("```toml", 2)[2].split("```", 1)[0]
-    assert "PROPOSAL ONLY" in proposal
-    for field in ("kind", "resolved", "update", "builder_image", "runtime_image"):
-        assert re.search(rf"^{field} = ", lock, re.M), field
+def test_lock_pins_inputs_and_matches_builder_manifest() -> None:
+    import hashlib
+    import tomllib
+
+    from frankenweb.kinds import cargo
+
+    lock = tomllib.loads((REPO / "engines.lock").read_text())["engines"][cargo.NAME]
+    assert lock == cargo.lock_entry(REPO)
+    assert lock["resolved"] == "firecrawl-local 0.1.1"
     assert "binary_sha256" not in lock
     args = build_args()
-    assert args["RUST_IMAGE"] in lock
-    assert args["RUNTIME_IMAGE"] in lock
+    assert args["RUST_IMAGE"] == lock["builder_image"]
+    assert args["RUNTIME_IMAGE"] == lock["runtime_image"]
+    assert lock["crate_sha256"] == CRATE_SHA256
+    assert lock["cargo_lock_sha256"] == CARGO_LOCK_SHA256
+    manifest = "".join(
+        f"{hashlib.sha256((HERE / name).read_bytes()).hexdigest()}  {name}\n"
+        for name in ("Containerfile", "entrypoint.sh", "healthcheck.sh", "build.sh")
+    )
+    assert hashlib.sha256(manifest.encode()).hexdigest() == lock["recipe_sha256"]

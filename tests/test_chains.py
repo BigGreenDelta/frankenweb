@@ -46,7 +46,7 @@ def test_repo_chains_toml_is_valid_and_names_known_engines():
     c = chains.parse(BASE, engine_ids=ids)
     assert set(c.steps) == set(chains.STEP_NAMES)
     assert c.chains["default"].steps == ("http", "browser", "stealth", "vpn", "paid")
-    assert c.chains["documents"] == chains.Chain("documents", ("docs", "paid"), 0)
+    assert c.chains["documents"] == chains.Chain("documents", ("docs",), 0)
     assert c.steps["vpn"] == chains.Step(
         "vpn", ("scrapling-http",), "env:FETCH_VPN_PROXY", "blocked_seen"
     )
@@ -180,7 +180,7 @@ def test_env_knobs():
     assert t.order == ("stealth", "http", "paid", "docs")
     plan, _ = t.plan(URL)
     assert plan.steps == ("stealth", "http", "paid")  # in FETCH_TIERS order
-    assert t.plan("https://x.test/a.pdf", document=True)[0].steps == ("paid", "docs")
+    assert t.plan("https://x.test/a.pdf", document=True)[0].steps == ("docs",)
     assert chains.apply_env(c, {}) == c
     for env, err in (
         ({"FETCH_TIERS": "http,turbo"}, "FETCH_TIERS"),
@@ -752,7 +752,10 @@ def test_a_short_document_from_the_paid_step_is_judged_as_a_document_m46():
         "p", reply=EngineReply("ok", 200, pdf_url, "application/pdf", html="<p>Form A.</p>")
     )
     guard = AllowAll()
-    res = run(full(paid=["p"]), slots(p, cost="paid"), url=pdf_url, guard=guard)
+    custom = doc()
+    custom["chain"]["documents"]["steps"] = ["docs", "paid"]
+    custom["steps"]["paid"] = ["p"]
+    res = run(chains.parse(custom), slots(p, cost="paid"), url=pdf_url, guard=guard)
     assert guard.asked == [("paid", "p", "paid")] and len(p.calls) == 1
     assert res.step == "paid" and res.status == "ok" and "Form A." in res.markdown
 
