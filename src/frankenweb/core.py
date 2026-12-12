@@ -294,6 +294,10 @@ def make_app(core: Core, admin: bool):
             call.format = "+".join(formats)
             if not isinstance(url, str) or not url.startswith(("http://", "https://")):
                 raise InputError("url must be an http(s) URL")
+            ocr = body.get("ocr", False)
+            if not isinstance(ocr, bool):
+                raise InputError("ocr must be true or false")
+            opts = chains_mod.RequestOpts(ocr=ocr)
             max_chars = body.get("max_chars")
             if max_chars is not None and (
                 not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars < 1
@@ -312,7 +316,9 @@ def make_app(core: Core, admin: bool):
             return JSONResponse({"error": str(exc)}, status_code=422)
         attempts: list[chains_mod.Attempt] = []
         try:
-            return await _fetch_and_render(url, float(timeout), max_chars, formats, call, attempts)
+            return await _fetch_and_render(
+                url, float(timeout), max_chars, formats, call, attempts, opts
+            )
         except Exception as exc:
             # No exception message: it may carry the full URL with its query. The frames
             # and the type are enough to debug; the domain is in the stats row.
@@ -329,8 +335,9 @@ def make_app(core: Core, admin: bool):
         formats: list[str],
         call: Call,
         attempts: list[chains_mod.Attempt],
+        opts: chains_mod.RequestOpts,
     ) -> JSONResponse:
-        env, res = await core.fetch(url, timeout, attempts)
+        env, res = await core.fetch(url, timeout, attempts, opts)
         # Structured attempts, never parsed from the labels: no reason text reaches the DB.
         call.engines_tried = [a.stats() for a in res.attempts]
         call.cost_class, call.credits = res.cost_class, res.credits

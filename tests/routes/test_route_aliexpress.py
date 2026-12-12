@@ -414,6 +414,43 @@ def test_ocr_reads_description_images():
     assert imgs.items[0].ocr == "Size chart 40 cm\nMade of steel"
 
 
+def test_fetch_ocr_requires_explicit_boolean_and_keeps_price_context(paths) -> None:
+    from starlette.testclient import TestClient
+
+    from frankenweb import core
+    from frankenweb.secrets import TokenHolder
+
+    browser = Browser(page(pdp_capture(WELCOME)))
+    runner, _ = shipped_runner(browser)
+    parser = OcrParser("rapidocr", markdown="Size chart")
+    app = core.Core(
+        paths=paths,
+        generation="test",
+        tokens=TokenHolder(),
+        recorder=None,
+        chains=runner.chains,
+        slots={
+            "scrapling-http": chains.Slot(Desc(WELCOME), "free"),
+            browser.id: chains.Slot(browser, "free"),
+            parser.id: chains.Slot(parser, "free"),
+        },
+        routes=routes.load(),
+    )
+    body = {"url": url(WELCOME), "format": "json"}
+    with TestClient(core.make_app(app, admin=False)) as client:
+        assert client.post("/v0/fetch", json={**body, "ocr": "true"}).status_code == 422
+        assert not browser.calls
+        assert client.post("/v0/fetch", json=body).status_code == 200
+        assert not parser.calls
+        response = client.post("/v0/fetch", json={**body, "ocr": True})
+    env = json.loads(response.json()["blocks"][0])
+    assert parser.calls and "Size chart" in env["markdown"]
+    assert env["status"] == "ok" and "4.89" not in env["markdown"]
+    (variants,) = [b for b in env["blocks"] if b["type"] == "variants"]
+    assert "regular prices only" in variants["prices"]
+    assert variants["rows"][0]["sku"]
+
+
 def test_ocr_without_an_engine_or_switched_off():
     res = run(Browser(page(pdp_capture(WELCOME))), pid=WELCOME, ocr_on=True)
     assert "OCR skipped: OCR engine not installed" in res.markdown
