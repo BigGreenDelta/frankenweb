@@ -223,6 +223,13 @@ def test_searxncrawl_is_a_pinned_worker_in_its_own_group():
     assert config.licence_problem(spec) is None  # MIT: allowed as a worker
 
 
+def test_no_worker_engine_ships_enabled():
+    """Workers run under the core's uid for now: none is on by default (review D3)."""
+    workers = [s for s in _repo_config().specs() if s.run_mode == "worker"]
+    assert [s.id for s in workers] == ["searxncrawl"]
+    assert not any(s.enabled for s in workers)
+
+
 def test_the_licence_gate_would_refuse_a_copyleft_worker():
     spec = _repo_config().spec("searxncrawl")
     gpl = config.EngineSpec(spec.id, spec.section, {**spec.table, "licence": "AGPL-3.0"}, {})

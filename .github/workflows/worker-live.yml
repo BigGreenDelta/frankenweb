@@ -21,6 +21,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: store paths under the runner's temp dir
         run: |
@@ -32,6 +34,12 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: uv sync --locked
         run: uv sync --locked
+      - name: enable the worker engine for this run only
+        # engines.toml ships searxncrawl disabled; a local override turns it on here.
+        run: |
+          mkdir -p "$FW_LOCAL"
+          printf '[engines.searxncrawl]\nenabled = true\n' > "$FW_LOCAL/engines.local.toml"
+          uv run fw engines lock --local
       - name: fw engines sync --locked
         run: uv run fw engines sync --locked
       - name: Chromium for the worker's playwright
