@@ -92,15 +92,17 @@ and fails if any column falls below the `trafilatura+h2m` row:
 
 | Pipeline | Corpus assertions | Body only | Pages green | Tables | Lists | Code | Links kept | No boilerplate | B2 | Amazon ok | ms/page |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| core (S2.4) | 27/27 | 26/27 | 10/10 | 3/5 | 4/4 | 3/3 | 65% | 21/23 | pass | 3/3 | 8.8 |
-| trafilatura+h2m | 25/27 | 24/27 | 9/10 | 3/5 | 4/4 | 3/3 | 52% | 21/23 | pass | 3/3 | 8.5 |
+| core (S2.4) | 27/27 | 26/27 | 10/10 | 3/5 | 4/4 | 3/3 | 65% | 21/23 | pass | 3/3 | 8.7 |
+| trafilatura+h2m | 25/27 | 24/27 | 9/10 | 3/5 | 4/4 | 3/3 | 52% | 21/23 | pass | 3/3 | 7.7 |
 
-The two times come from one process on the same pages: the median of 7 runs
+The two times come from one process on the same pages: the fastest of 15 runs
 after a warm-up, selection and conversion only. The machine was busy with other
 jobs, so compare the two with each other, not with the table above. On the
-Amazon pages both took between 110 and 230 ms, and the order changed from run
-to run. The core's extra step is the link-loss check: one regular-expression pass
-over the page's anchors, capped at 5000 anchors.
+Amazon pages the plain pair took 60 to 159 ms and the core 70 to 167 ms. The
+core does two extra steps. The link-loss check is one regular-expression pass
+over the page's anchors, capped at 5000 anchors. The block extraction is one
+HTML parser pass over the selected HTML that collects links, tables and images,
+each list capped. Together they cost about one millisecond per page here.
 
 ## Method
 
