@@ -1141,3 +1141,64 @@ def test_cancelled_paid_fetch_records_settlement_and_propagates(paths) -> None:
     assert row["status"] == "cancelled" and row["cost_class"] == "paid"
     [attempt] = row["engines_tried"]
     assert attempt["engine"] == "paid" and attempt["outcome"] == "error"
+
+
+def test_short_preferences_only_redact_identified_fields(
+    paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from urllib.parse import quote, quote_plus
+
+    from frankenweb.envelope.types import VariantRow, Variants
+
+    value = CANARY + "/a + b"
+    state = {
+        "cookies": [
+            *STATE["cookies"],
+            {"name": "pref", "value": "1", "domain": ".aliexpress.com"},
+            {"name": "secret", "value": value, "domain": ".aliexpress.com"},
+        ]
+    }
+    reader = Reader()
+    monkeypatch.setattr(reader, "read", lambda ref: json.dumps(state).encode())
+    c, rec = make_core(paths, reader=reader, site_session="aliexpress")
+    calls = []
+
+    async def echo(*args) -> chains.ChainResult:
+        calls.append(1)
+        assert (
+            logs.REDACTOR.scrub("Part 1, pref=1 and ID 123") == "Part 1, pref=<secret> and ID 123"
+        )
+        assert logs.REDACTOR.scrub(quote_plus(value)) == "<secret>"
+        return chains.ChainResult(
+            "ok",
+            title="Item 1",
+            final_url=ITEM + "?size=1&pref=1",
+            markdown=(
+                '## Part 1\nID 123 and pref=12, "pref": "1"\n'
+                f"{quote(value, safe='')} {quote_plus(value)}"
+            ),
+            blocks=[
+                Variants(rows=[VariantRow(options={"option1": "1", "option13": "13", "pref": "1"})])
+            ],
+        )
+
+    monkeypatch.setattr(chains.Runner, "run", echo)
+    client = TestClient(core.make_app(c, admin=False))
+    try:
+        for hit in (False, True):
+            env = post(client, url=ITEM)
+            assert env["from_cache"] is hit and env["url"] == ITEM and env["title"] == "Item 1"
+            assert env["final_url"] == ITEM + "?size=1&pref=<secret>"
+            assert (
+                env["markdown"]
+                == '## Part 1\nID 123 and pref=12, "pref": "<secret>"\n<secret> <secret>'
+            )
+            assert env["blocks"][0]["rows"][0]["options"] == {
+                "option1": "1",
+                "option13": "13",
+                "pref": "<secret>",
+            }
+        assert calls == [1]
+    finally:
+        rec.close()
+        reader.set(None)

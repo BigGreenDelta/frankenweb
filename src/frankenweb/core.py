@@ -32,7 +32,6 @@ import secrets as secrets_mod
 import sys
 import time
 import traceback
-from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from typing import Any
 
@@ -130,14 +129,19 @@ def render(envelope: dict[str, Any], formats: list[str]) -> list[str]:
     return blocks
 
 
-def _clean_block(value: Any, clean: Callable[[str], str]) -> Any:
+def _clean_block(value: Any, clean: logs.CookieMask) -> Any:
     """Redact nested route data while preserving the block types."""
     if isinstance(value, str):
         return clean(value)
     if isinstance(value, list):
         return [_clean_block(v, clean) for v in value]
     if isinstance(value, dict):
-        return {clean(k): _clean_block(v, clean) for k, v in value.items()}
+        return {
+            clean(k): "<secret>"
+            if isinstance(v, str) and v in clean.fields.get(k, ())
+            else _clean_block(v, clean)
+            for k, v in value.items()
+        }
     if is_dataclass(value) and not isinstance(value, type):
         return replace(
             value,
@@ -340,8 +344,7 @@ class Core:
                         return self._from_cache(hit, notes, started, variant)
                     except cache_mod.EntryGone:
                         continue
-        values = [c["value"] for c in cookies or []]
-        with logs.REDACTOR.protect(values) as clean:
+        with logs.REDACTOR.protect(cookies or []) as clean:
             res = await self.runner().run(url, timeout_s, attempts, opts, cookies)
             # Sanitize engine-controlled fields before both serialization paths.
             url = clean(url)

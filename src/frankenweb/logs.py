@@ -8,8 +8,7 @@ full URL, a query, page content, a cookie, a token or a session's contents.
 As a second layer, a Redactor filter on the handler cleans every record that
 reaches it, whatever logger wrote it:
 
-- any value it was told about (the cookie values of the sessions in memory)
-  becomes <secret>;
+- distinctive cookie values and identified cookie fields become <secret>.
 - any URL is cut to its scheme and host: no user part, path, query or fragment.
 
 Every record reaches it: setup() puts the one handler on the root logger, routes
@@ -18,15 +17,18 @@ away from engine libraries that add their own (QUIET_LIBRARIES), which also log
 below WARNING no more. An exception is logged by its type only.
 """
 
+import html
 import json
 import logging
 import re
 import sys
 import threading
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from typing import Any, TextIO
-from urllib.parse import quote
+from urllib.parse import quote, quote_plus
+
+from .engines.base import Cookies
 
 FETCH_FIELDS = (
     "tool",
@@ -73,17 +75,67 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(out, ensure_ascii=False, default=str)
 
 
+_COOKIE_HEADER = re.compile(r"(?i)\b((?:set-)?cookie\s*:\s*)[^\r\n]*")
+_MIN_DISTINCTIVE = 6
+
+
+def _forms(value: str) -> set[str]:
+    encoded = {quote(value, safe=""), quote_plus(value)}
+    lower = {re.sub(r"%[0-9A-F]{2}", lambda m: m[0].lower(), v) for v in encoded}
+    return {value, html.escape(value), *encoded, *lower}
+
+
+class CookieMask:
+    """Match short preferences only as fields, never as substrings of prose or IDs."""
+
+    def __init__(self, cookies: Cookies) -> None:
+        self.fields: dict[str, set[str]] = {}
+        self.patterns: list[re.Pattern[str]] = []
+        values: set[str] = set()
+        for cookie in cookies:
+            name, value = cookie["name"], cookie["value"]
+            if not value:
+                continue
+            forms = _forms(value)
+            if len(value) >= _MIN_DISTINCTIVE:
+                values.update(forms)
+            else:
+                self.fields.setdefault(name, set()).update(forms)
+        self.values = sorted(values, key=len, reverse=True)
+        for name, variants in self.fields.items():
+            options = "|".join(re.escape(v) for v in sorted(variants, key=len, reverse=True))
+            self.patterns.append(
+                re.compile(
+                    rf"""(?<![\w.-])(["']?{re.escape(name)}["']?\s*[:=]\s*["']?)"""
+                    rf"""(?:{options})(?=$|[\s&;,#"'<>\]}})])"""
+                )
+            )
+
+    def __call__(self, text: str) -> str:
+        for value in self.values:
+            text = text.replace(value, "<secret>")
+        for pattern in self.patterns:
+            text = pattern.sub(r"\g<1><secret>", text)
+        return text
+
+
 class Redactor(logging.Filter):
     """Replaces known secret values in every record that passes the handler."""
 
     def __init__(self) -> None:
         super().__init__()
+        self._active: set[CookieMask] = set()
         self._values: dict[str, frozenset[str]] = {}
         self._lock = threading.Lock()
 
     def hold(self, owner: str, values: Iterable[str]) -> None:
         """The secret values one owner (a session name) has in memory now."""
-        kept = frozenset(v for v in values if isinstance(v, str) and v)
+        kept = frozenset(
+            form
+            for v in values
+            if isinstance(v, str) and len(v) >= _MIN_DISTINCTIVE
+            for form in _forms(v)
+        )
         with self._lock:
             if kept:
                 self._values[owner] = kept
@@ -91,22 +143,16 @@ class Redactor(logging.Filter):
                 self._values.pop(owner, None)
 
     @contextmanager
-    def protect(self, values: Iterable[str]) -> Generator[Callable[[str], str]]:
+    def protect(self, cookies: Cookies) -> Generator[CookieMask]:
         """Pin this call's secrets through token changes, including encoded URLs."""
-        variants = {form for v in values if v for form in (v, quote(v, safe=""))}
-        ordered = sorted(variants, key=len, reverse=True)
-
-        def clean(text: str) -> str:
-            for value in ordered:
-                text = text.replace(value, "<secret>")
-            return text
-
-        owner = f"request:{id(clean)}"
-        self.hold(owner, variants)
+        mask = CookieMask(cookies)
+        with self._lock:
+            self._active.add(mask)
         try:
-            yield clean
+            yield mask
         finally:
-            self.drop(owner)
+            with self._lock:
+                self._active.discard(mask)
 
     def drop(self, owner: str) -> None:
         with self._lock:
@@ -118,9 +164,12 @@ class Redactor(logging.Filter):
 
     def scrub(self, text: str) -> str:
         # Cut the whole URL before a <secret> replacement can split its query.
-        text = cut_urls(text)
+        text = _COOKIE_HEADER.sub(r"\g<1><secret>", cut_urls(text))
         with self._lock:
+            active = tuple(self._active)
             values = [v for vs in self._values.values() for v in vs]
+        for mask in active:
+            text = mask(text)
         for v in sorted(values, key=len, reverse=True):
             if v in text:
                 text = text.replace(v, "<secret>")
