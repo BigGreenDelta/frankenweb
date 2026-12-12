@@ -1,0 +1,7170 @@
+{
+ "python": "3.14.10",
+ "repeat": 5,
+ "pipelines": {
+  "trafilatura": {
+   "summary": {
+    "pipeline": "trafilatura",
+    "corpus_passed": 25,
+    "corpus_total": 27,
+    "pages_ok": 9,
+    "pages": 10,
+    "groups": {
+     "tables": [
+      3,
+      5
+     ],
+     "lists": [
+      4,
+      4
+     ],
+     "code": [
+      3,
+      3
+     ],
+     "boilerplate": [
+      21,
+      23
+     ],
+     "b2": [
+      1,
+      1
+     ]
+    },
+    "links_kept": 0.5238230608469665,
+    "stress_ok": 3,
+    "stress_pages": 3,
+    "ms_page": 8.139296027366072,
+    "ms_stress": 116.31212406791747,
+    "errors": []
+   },
+   "versions": "trafilatura 2.4.0",
+   "pages": [
+    {
+     "id": "example-domain",
+     "stress": false,
+     "chars": 156,
+     "checks": [
+      {
+       "name": "must_contain 'Example Domain'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.0005038949893787503
+    },
+    {
+     "id": "wikipedia-article",
+     "stress": false,
+     "chars": 46250,
+     "checks": [
+      {
+       "name": "min_chars 8000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "46250 chars"
+      },
+      {
+       "name": "must_contain 'Web scraping'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Legal issues'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "links >= 50",
+       "group": "corpus",
+       "passed": true,
+       "detail": "339 links"
+      },
+      {
+       "name": "list 'Bots can be blocked by monitoring excess traffic'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Jump to content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Privacy policy'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Cookie statement'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Mobile view'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 341,
+     "links_kept": 300,
+     "error": "",
+     "seconds": 0.025452057016082108
+    },
+    {
+     "id": "govuk-guidance",
+     "stress": false,
+     "chars": 3332,
+     "checks": [
+      {
+       "name": "min_chars 500",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3332 chars"
+      },
+      {
+       "name": "must_contain 'Tax your vehicle'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "list 'your vehicle log book (V5C)'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Crown copyright'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Open Government Licence'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 12,
+     "error": "",
+     "seconds": 0.005435855011455715
+    },
+    {
+     "id": "arxiv-abstract",
+     "stress": false,
+     "chars": 3769,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3769 chars"
+      },
+      {
+       "name": "must_contain 'Attention Is All You Need'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Transformer'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'Computation and Language'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Disable MathJax'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Which authors of this paper are endorsers'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 14,
+     "links_kept": 3,
+     "error": "",
+     "seconds": 0.006602465989999473
+    },
+    {
+     "id": "mdn-reference",
+     "stress": false,
+     "chars": 2948,
+     "checks": [
+      {
+       "name": "min_chars 800",
+       "group": "corpus",
+       "passed": true,
+       "detail": "2948 chars"
+      },
+      {
+       "name": "must_contain '404 Not Found'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'HTTP Semantics'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'GET /my-deleted-blog-post HTTP/1.1'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'ErrorDocument 404 /notfound.html'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to search'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Website Privacy Notice'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Telemetry Settings'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 11,
+     "error": "",
+     "seconds": 0.00967612606473267
+    },
+    {
+     "id": "quotes-static",
+     "stress": false,
+     "chars": 1855,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1855 chars"
+      },
+      {
+       "name": "must_contain 'Albert Einstein'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "quote-count 10",
+       "group": "corpus",
+       "passed": true,
+       "detail": "10"
+      },
+      {
+       "name": "no boilerplate 'Quotes by:'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Made with'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 35,
+     "links_kept": 8,
+     "error": "",
+     "seconds": 0.0032430330757051706
+    },
+    {
+     "id": "books-product",
+     "stress": false,
+     "chars": 1474,
+     "checks": [
+      {
+       "name": "min_chars 400",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1474 chars"
+      },
+      {
+       "name": "must_contain 'A Light in the Attic'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'UPC'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.0018707509152591228
+    },
+    {
+     "id": "python-docs-asyncio-task",
+     "stress": false,
+     "chars": 61047,
+     "checks": [
+      {
+       "name": "min_chars 20000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "61047 chars"
+      },
+      {
+       "name": "must_contain 'Coroutines and tasks'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Awaitables'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "fragment-links-keep-path",
+       "group": "b2",
+       "passed": true,
+       "detail": "121 fragment links with the page path"
+      },
+      {
+       "name": "table 'FIRST_COMPLETED'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "list 'a coroutine object: an object returned by calling a coroutine function'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'async def main():'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 129,
+     "links_kept": 109,
+     "error": "",
+     "seconds": 0.054093402926810086
+    },
+    {
+     "id": "hn-front",
+     "stress": false,
+     "chars": 3667,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3667 chars"
+      },
+      {
+       "name": "must_contain 'Hacker News'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "links >= 30",
+       "group": "corpus",
+       "passed": false,
+       "detail": "0 links"
+      },
+      {
+       "name": "story-count 25",
+       "group": "corpus",
+       "passed": false,
+       "detail": "0"
+      },
+      {
+       "name": "no boilerplate 'Guidelines'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Apply to YC'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 149,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.014061059919185936
+    },
+    {
+     "id": "python-docs-stdtypes",
+     "stress": false,
+     "chars": 244450,
+     "checks": [
+      {
+       "name": "min_chars 150000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "244450 chars"
+      },
+      {
+       "name": "must_contain 'Built-in Types'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Truth Value Testing'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'x or y'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "list 'constants defined to be false'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 628,
+     "links_kept": 468,
+     "error": "",
+     "seconds": 0.2898786549922079
+    },
+    {
+     "id": "amazon-variants-1d",
+     "stress": true,
+     "chars": 8562,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "8562 chars"
+      },
+      {
+       "name": "must_contain 'Air Duster'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.06255711696576327
+    },
+    {
+     "id": "amazon-variants-2d",
+     "stress": true,
+     "chars": 18822,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "18822 chars"
+      },
+      {
+       "name": "must_contain 'V-Neck Undershirt'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.18469118792563677
+    },
+    {
+     "id": "amazon-frame-only",
+     "stress": true,
+     "chars": 7178,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "7178 chars"
+      },
+      {
+       "name": "must_contain 'Echo Dot'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.11631212406791747
+    }
+   ]
+  },
+  "trafilatura+h2m": {
+   "summary": {
+    "pipeline": "trafilatura+h2m",
+    "corpus_passed": 25,
+    "corpus_total": 27,
+    "pages_ok": 9,
+    "pages": 10,
+    "groups": {
+     "tables": [
+      3,
+      5
+     ],
+     "lists": [
+      4,
+      4
+     ],
+     "code": [
+      1,
+      3
+     ],
+     "boilerplate": [
+      21,
+      23
+     ],
+     "b2": [
+      1,
+      1
+     ]
+    },
+    "links_kept": 0.5234564919320105,
+    "stress_ok": 3,
+    "stress_pages": 3,
+    "ms_page": 7.92445195838809,
+    "ms_stress": 117.36579495482147,
+    "errors": []
+   },
+   "versions": "trafilatura 2.4.0, html-to-markdown 4.0.3",
+   "pages": [
+    {
+     "id": "example-domain",
+     "stress": false,
+     "chars": 157,
+     "checks": [
+      {
+       "name": "must_contain 'Example Domain'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.0006526720244437456
+    },
+    {
+     "id": "wikipedia-article",
+     "stress": false,
+     "chars": 45762,
+     "checks": [
+      {
+       "name": "min_chars 8000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "45762 chars"
+      },
+      {
+       "name": "must_contain 'Web scraping'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Legal issues'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "links >= 50",
+       "group": "corpus",
+       "passed": true,
+       "detail": "317 links"
+      },
+      {
+       "name": "list 'Bots can be blocked by monitoring excess traffic'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Jump to content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Privacy policy'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Cookie statement'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Mobile view'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 341,
+     "links_kept": 299,
+     "error": "",
+     "seconds": 0.02586600696668029
+    },
+    {
+     "id": "govuk-guidance",
+     "stress": false,
+     "chars": 3336,
+     "checks": [
+      {
+       "name": "min_chars 500",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3336 chars"
+      },
+      {
+       "name": "must_contain 'Tax your vehicle'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "list 'your vehicle log book (V5C)'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Crown copyright'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Open Government Licence'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 12,
+     "error": "",
+     "seconds": 0.005612023058347404
+    },
+    {
+     "id": "arxiv-abstract",
+     "stress": false,
+     "chars": 3697,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3697 chars"
+      },
+      {
+       "name": "must_contain 'Attention Is All You Need'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Transformer'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'Computation and Language'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Disable MathJax'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Which authors of this paper are endorsers'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 14,
+     "links_kept": 3,
+     "error": "",
+     "seconds": 0.006372004980221391
+    },
+    {
+     "id": "mdn-reference",
+     "stress": false,
+     "chars": 3186,
+     "checks": [
+      {
+       "name": "min_chars 800",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3186 chars"
+      },
+      {
+       "name": "must_contain '404 Not Found'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'HTTP Semantics'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'GET /my-deleted-blog-post HTTP/1.1'",
+       "group": "code",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "code 'ErrorDocument 404 /notfound.html'",
+       "group": "code",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to search'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Website Privacy Notice'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Telemetry Settings'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 11,
+     "error": "",
+     "seconds": 0.00947689893655479
+    },
+    {
+     "id": "quotes-static",
+     "stress": false,
+     "chars": 1696,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1696 chars"
+      },
+      {
+       "name": "must_contain 'Albert Einstein'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "quote-count 10",
+       "group": "corpus",
+       "passed": true,
+       "detail": "10"
+      },
+      {
+       "name": "no boilerplate 'Quotes by:'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Made with'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 35,
+     "links_kept": 8,
+     "error": "",
+     "seconds": 0.0033513050293549895
+    },
+    {
+     "id": "books-product",
+     "stress": false,
+     "chars": 1508,
+     "checks": [
+      {
+       "name": "min_chars 400",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1508 chars"
+      },
+      {
+       "name": "must_contain 'A Light in the Attic'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'UPC'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.0020491189789026976
+    },
+    {
+     "id": "python-docs-asyncio-task",
+     "stress": false,
+     "chars": 64054,
+     "checks": [
+      {
+       "name": "min_chars 20000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "64054 chars"
+      },
+      {
+       "name": "must_contain 'Coroutines and tasks'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Awaitables'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "fragment-links-keep-path",
+       "group": "b2",
+       "passed": true,
+       "detail": "121 fragment links with the page path"
+      },
+      {
+       "name": "table 'FIRST_COMPLETED'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "list 'a coroutine object: an object returned by calling a coroutine function'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'async def main():'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 129,
+     "links_kept": 109,
+     "error": "",
+     "seconds": 0.05248467100318521
+    },
+    {
+     "id": "hn-front",
+     "stress": false,
+     "chars": 3663,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3663 chars"
+      },
+      {
+       "name": "must_contain 'Hacker News'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "links >= 30",
+       "group": "corpus",
+       "passed": false,
+       "detail": "0 links"
+      },
+      {
+       "name": "story-count 25",
+       "group": "corpus",
+       "passed": false,
+       "detail": "0"
+      },
+      {
+       "name": "no boilerplate 'Guidelines'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Apply to YC'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 149,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.014517485979013145
+    },
+    {
+     "id": "python-docs-stdtypes",
+     "stress": false,
+     "chars": 270535,
+     "checks": [
+      {
+       "name": "min_chars 150000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "270535 chars"
+      },
+      {
+       "name": "must_contain 'Built-in Types'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Truth Value Testing'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'x or y'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "list 'constants defined to be false'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 628,
+     "links_kept": 468,
+     "error": "",
+     "seconds": 0.27865169395226985
+    },
+    {
+     "id": "amazon-variants-1d",
+     "stress": true,
+     "chars": 10606,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "10606 chars"
+      },
+      {
+       "name": "must_contain 'Air Duster'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.06999968807213008
+    },
+    {
+     "id": "amazon-variants-2d",
+     "stress": true,
+     "chars": 18823,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "18823 chars"
+      },
+      {
+       "name": "must_contain 'V-Neck Undershirt'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.18728207796812057
+    },
+    {
+     "id": "amazon-frame-only",
+     "stress": true,
+     "chars": 7169,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "7169 chars"
+      },
+      {
+       "name": "must_contain 'Echo Dot'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.11736579495482147
+    }
+   ]
+  },
+  "readability-lxml+markdownify": {
+   "summary": {
+    "pipeline": "readability-lxml+markdownify",
+    "corpus_passed": 19,
+    "corpus_total": 27,
+    "pages_ok": 6,
+    "pages": 10,
+    "groups": {
+     "tables": [
+      2,
+      5
+     ],
+     "lists": [
+      2,
+      4
+     ],
+     "code": [
+      3,
+      3
+     ],
+     "boilerplate": [
+      23,
+      23
+     ],
+     "b2": [
+      1,
+      1
+     ]
+    },
+    "links_kept": 0.3225191906794632,
+    "stress_ok": 0,
+    "stress_pages": 3,
+    "ms_page": 12.861782452091575,
+    "ms_stress": 112.21833096351475,
+    "errors": []
+   },
+   "versions": "readability-lxml 0.9, markdownify 1.2.4",
+   "pages": [
+    {
+     "id": "example-domain",
+     "stress": false,
+     "chars": 156,
+     "checks": [
+      {
+       "name": "must_contain 'Example Domain'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.001091602025553584
+    },
+    {
+     "id": "wikipedia-article",
+     "stress": false,
+     "chars": 13476,
+     "checks": [
+      {
+       "name": "min_chars 8000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "13476 chars"
+      },
+      {
+       "name": "must_contain 'Web scraping'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      },
+      {
+       "name": "must_contain 'Legal issues'",
+       "group": "corpus",
+       "passed": false,
+       "detail": "title only"
+      },
+      {
+       "name": "links >= 50",
+       "group": "corpus",
+       "passed": true,
+       "detail": "64 links"
+      },
+      {
+       "name": "list 'Bots can be blocked by monitoring excess traffic'",
+       "group": "lists",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Jump to content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Privacy policy'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Cookie statement'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Mobile view'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 341,
+     "links_kept": 62,
+     "error": "",
+     "seconds": 0.03848944802302867
+    },
+    {
+     "id": "govuk-guidance",
+     "stress": false,
+     "chars": 1813,
+     "checks": [
+      {
+       "name": "min_chars 500",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1813 chars"
+      },
+      {
+       "name": "must_contain 'Tax your vehicle'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      },
+      {
+       "name": "list 'your vehicle log book (V5C)'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Crown copyright'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Open Government Licence'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 5,
+     "error": "",
+     "seconds": 0.006190673913806677
+    },
+    {
+     "id": "arxiv-abstract",
+     "stress": false,
+     "chars": 2061,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "2061 chars"
+      },
+      {
+       "name": "must_contain 'Attention Is All You Need'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Transformer'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'Computation and Language'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Disable MathJax'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Which authors of this paper are endorsers'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 14,
+     "links_kept": 11,
+     "error": "",
+     "seconds": 0.008055776939727366
+    },
+    {
+     "id": "mdn-reference",
+     "stress": false,
+     "chars": 1234,
+     "checks": [
+      {
+       "name": "min_chars 800",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1234 chars"
+      },
+      {
+       "name": "must_contain '404 Not Found'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'HTTP Semantics'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "code 'GET /my-deleted-blog-post HTTP/1.1'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'ErrorDocument 404 /notfound.html'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to search'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Website Privacy Notice'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Telemetry Settings'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 1,
+     "error": "",
+     "seconds": 0.01772828702814877
+    },
+    {
+     "id": "quotes-static",
+     "stress": false,
+     "chars": 893,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "893 chars"
+      },
+      {
+       "name": "must_contain 'Albert Einstein'",
+       "group": "corpus",
+       "passed": false,
+       "detail": "title only"
+      },
+      {
+       "name": "quote-count 10",
+       "group": "corpus",
+       "passed": false,
+       "detail": "3"
+      },
+      {
+       "name": "no boilerplate 'Quotes by:'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Made with'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 35,
+     "links_kept": 9,
+     "error": "",
+     "seconds": 0.004364690976217389
+    },
+    {
+     "id": "books-product",
+     "stress": false,
+     "chars": 1438,
+     "checks": [
+      {
+       "name": "min_chars 400",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1438 chars"
+      },
+      {
+       "name": "must_contain 'A Light in the Attic'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'UPC'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.002799097914248705
+    },
+    {
+     "id": "python-docs-asyncio-task",
+     "stress": false,
+     "chars": 63796,
+     "checks": [
+      {
+       "name": "min_chars 20000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "63796 chars"
+      },
+      {
+       "name": "must_contain 'Coroutines and tasks'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Awaitables'",
+       "group": "corpus",
+       "passed": false,
+       "detail": "title only"
+      },
+      {
+       "name": "fragment-links-keep-path",
+       "group": "b2",
+       "passed": true,
+       "detail": "65 fragment links with the page path"
+      },
+      {
+       "name": "table 'FIRST_COMPLETED'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "list 'a coroutine object: an object returned by calling a coroutine function'",
+       "group": "lists",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "code 'async def main():'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 129,
+     "links_kept": 69,
+     "error": "",
+     "seconds": 0.11197858001105487
+    },
+    {
+     "id": "hn-front",
+     "stress": false,
+     "chars": 0,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "0 chars"
+      },
+      {
+       "name": "must_contain 'Hacker News'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      },
+      {
+       "name": "links >= 30",
+       "group": "corpus",
+       "passed": false,
+       "detail": "0 links"
+      },
+      {
+       "name": "story-count 25",
+       "group": "corpus",
+       "passed": false,
+       "detail": "0"
+      },
+      {
+       "name": "no boilerplate 'Guidelines'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Apply to YC'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 149,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.017667787964455783
+    },
+    {
+     "id": "python-docs-stdtypes",
+     "stress": false,
+     "chars": 239253,
+     "checks": [
+      {
+       "name": "min_chars 150000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "239253 chars"
+      },
+      {
+       "name": "must_contain 'Built-in Types'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Truth Value Testing'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'x or y'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "list 'constants defined to be false'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 628,
+     "links_kept": 306,
+     "error": "",
+     "seconds": 0.5619721059920266
+    },
+    {
+     "id": "amazon-variants-1d",
+     "stress": true,
+     "chars": 1121,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "1121 chars"
+      },
+      {
+       "name": "must_contain 'Air Duster'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.11221833096351475
+    },
+    {
+     "id": "amazon-variants-2d",
+     "stress": true,
+     "chars": 918,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "918 chars"
+      },
+      {
+       "name": "must_contain 'V-Neck Undershirt'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.15385140292346478
+    },
+    {
+     "id": "amazon-frame-only",
+     "stress": true,
+     "chars": 543,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "543 chars"
+      },
+      {
+       "name": "must_contain 'Echo Dot'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.049955801921896636
+    }
+   ]
+  },
+  "readability-lxml+h2m": {
+   "summary": {
+    "pipeline": "readability-lxml+h2m",
+    "corpus_passed": 19,
+    "corpus_total": 27,
+    "pages_ok": 6,
+    "pages": 10,
+    "groups": {
+     "tables": [
+      2,
+      5
+     ],
+     "lists": [
+      2,
+      4
+     ],
+     "code": [
+      3,
+      3
+     ],
+     "boilerplate": [
+      23,
+      23
+     ],
+     "b2": [
+      1,
+      1
+     ]
+    },
+    "links_kept": 0.3225191906794632,
+    "stress_ok": 0,
+    "stress_pages": 3,
+    "ms_page": 12.14629999594763,
+    "ms_stress": 109.29537797346711,
+    "errors": []
+   },
+   "versions": "readability-lxml 0.9, html-to-markdown 4.0.3",
+   "pages": [
+    {
+     "id": "example-domain",
+     "stress": false,
+     "chars": 157,
+     "checks": [
+      {
+       "name": "must_contain 'Example Domain'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.00043343903962522745
+    },
+    {
+     "id": "wikipedia-article",
+     "stress": false,
+     "chars": 13478,
+     "checks": [
+      {
+       "name": "min_chars 8000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "13478 chars"
+      },
+      {
+       "name": "must_contain 'Web scraping'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      },
+      {
+       "name": "must_contain 'Legal issues'",
+       "group": "corpus",
+       "passed": false,
+       "detail": "title only"
+      },
+      {
+       "name": "links >= 50",
+       "group": "corpus",
+       "passed": true,
+       "detail": "64 links"
+      },
+      {
+       "name": "list 'Bots can be blocked by monitoring excess traffic'",
+       "group": "lists",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Jump to content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Privacy policy'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Cookie statement'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Mobile view'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 341,
+     "links_kept": 62,
+     "error": "",
+     "seconds": 0.03749033692292869
+    },
+    {
+     "id": "govuk-guidance",
+     "stress": false,
+     "chars": 1848,
+     "checks": [
+      {
+       "name": "min_chars 500",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1848 chars"
+      },
+      {
+       "name": "must_contain 'Tax your vehicle'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      },
+      {
+       "name": "list 'your vehicle log book (V5C)'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Crown copyright'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Open Government Licence'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 5,
+     "error": "",
+     "seconds": 0.005576669005677104
+    },
+    {
+     "id": "arxiv-abstract",
+     "stress": false,
+     "chars": 2061,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "2061 chars"
+      },
+      {
+       "name": "must_contain 'Attention Is All You Need'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Transformer'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'Computation and Language'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Disable MathJax'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Which authors of this paper are endorsers'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 14,
+     "links_kept": 11,
+     "error": "",
+     "seconds": 0.007959297974593937
+    },
+    {
+     "id": "mdn-reference",
+     "stress": false,
+     "chars": 1235,
+     "checks": [
+      {
+       "name": "min_chars 800",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1235 chars"
+      },
+      {
+       "name": "must_contain '404 Not Found'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'HTTP Semantics'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "code 'GET /my-deleted-blog-post HTTP/1.1'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'ErrorDocument 404 /notfound.html'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to search'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Website Privacy Notice'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Telemetry Settings'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 1,
+     "error": "",
+     "seconds": 0.01633330201730132
+    },
+    {
+     "id": "quotes-static",
+     "stress": false,
+     "chars": 894,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "894 chars"
+      },
+      {
+       "name": "must_contain 'Albert Einstein'",
+       "group": "corpus",
+       "passed": false,
+       "detail": "title only"
+      },
+      {
+       "name": "quote-count 10",
+       "group": "corpus",
+       "passed": false,
+       "detail": "3"
+      },
+      {
+       "name": "no boilerplate 'Quotes by:'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Made with'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 35,
+     "links_kept": 9,
+     "error": "",
+     "seconds": 0.0037100189365446568
+    },
+    {
+     "id": "books-product",
+     "stress": false,
+     "chars": 1602,
+     "checks": [
+      {
+       "name": "min_chars 400",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1602 chars"
+      },
+      {
+       "name": "must_contain 'A Light in the Attic'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'UPC'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.001963159069418907
+    },
+    {
+     "id": "python-docs-asyncio-task",
+     "stress": false,
+     "chars": 60996,
+     "checks": [
+      {
+       "name": "min_chars 20000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "60996 chars"
+      },
+      {
+       "name": "must_contain 'Coroutines and tasks'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Awaitables'",
+       "group": "corpus",
+       "passed": false,
+       "detail": "title only"
+      },
+      {
+       "name": "fragment-links-keep-path",
+       "group": "b2",
+       "passed": true,
+       "detail": "65 fragment links with the page path"
+      },
+      {
+       "name": "table 'FIRST_COMPLETED'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "list 'a coroutine object: an object returned by calling a coroutine function'",
+       "group": "lists",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "code 'async def main():'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 129,
+     "links_kept": 69,
+     "error": "",
+     "seconds": 0.05796489992644638
+    },
+    {
+     "id": "hn-front",
+     "stress": false,
+     "chars": 0,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "0 chars"
+      },
+      {
+       "name": "must_contain 'Hacker News'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      },
+      {
+       "name": "links >= 30",
+       "group": "corpus",
+       "passed": false,
+       "detail": "0 links"
+      },
+      {
+       "name": "story-count 25",
+       "group": "corpus",
+       "passed": false,
+       "detail": "0"
+      },
+      {
+       "name": "no boilerplate 'Guidelines'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Apply to YC'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 149,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.016526644001714885
+    },
+    {
+     "id": "python-docs-stdtypes",
+     "stress": false,
+     "chars": 241071,
+     "checks": [
+      {
+       "name": "min_chars 150000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "241071 chars"
+      },
+      {
+       "name": "must_contain 'Built-in Types'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Truth Value Testing'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'x or y'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "list 'constants defined to be false'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 628,
+     "links_kept": 306,
+     "error": "",
+     "seconds": 0.2868248950690031
+    },
+    {
+     "id": "amazon-variants-1d",
+     "stress": true,
+     "chars": 1117,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "1117 chars"
+      },
+      {
+       "name": "must_contain 'Air Duster'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.10929537797346711
+    },
+    {
+     "id": "amazon-variants-2d",
+     "stress": true,
+     "chars": 914,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "914 chars"
+      },
+      {
+       "name": "must_contain 'V-Neck Undershirt'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.15846159495413303
+    },
+    {
+     "id": "amazon-frame-only",
+     "stress": true,
+     "chars": 544,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "544 chars"
+      },
+      {
+       "name": "must_contain 'Echo Dot'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.05008635192643851
+    }
+   ]
+  },
+  "readability-lxml+html2text": {
+   "summary": {
+    "pipeline": "readability-lxml+html2text",
+    "corpus_passed": 19,
+    "corpus_total": 27,
+    "pages_ok": 6,
+    "pages": 10,
+    "groups": {
+     "tables": [
+      0,
+      5
+     ],
+     "lists": [
+      2,
+      4
+     ],
+     "code": [
+      3,
+      3
+     ],
+     "boilerplate": [
+      23,
+      23
+     ],
+     "b2": [
+      1,
+      1
+     ]
+    },
+    "links_kept": 0.3225191906794632,
+    "stress_ok": 0,
+    "stress_pages": 3,
+    "ms_page": 11.980327020864934,
+    "ms_stress": 108.53349498938769,
+    "errors": []
+   },
+   "versions": "readability-lxml 0.9, html2text 2025.4.15",
+   "pages": [
+    {
+     "id": "example-domain",
+     "stress": false,
+     "chars": 157,
+     "checks": [
+      {
+       "name": "must_contain 'Example Domain'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.00043014902621507645
+    },
+    {
+     "id": "wikipedia-article",
+     "stress": false,
+     "chars": 13490,
+     "checks": [
+      {
+       "name": "min_chars 8000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "13490 chars"
+      },
+      {
+       "name": "must_contain 'Web scraping'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      },
+      {
+       "name": "must_contain 'Legal issues'",
+       "group": "corpus",
+       "passed": false,
+       "detail": "title only"
+      },
+      {
+       "name": "links >= 50",
+       "group": "corpus",
+       "passed": true,
+       "detail": "64 links"
+      },
+      {
+       "name": "list 'Bots can be blocked by monitoring excess traffic'",
+       "group": "lists",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Jump to content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Privacy policy'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Cookie statement'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Mobile view'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 341,
+     "links_kept": 62,
+     "error": "",
+     "seconds": 0.037665330921299756
+    },
+    {
+     "id": "govuk-guidance",
+     "stress": false,
+     "chars": 1869,
+     "checks": [
+      {
+       "name": "min_chars 500",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1869 chars"
+      },
+      {
+       "name": "must_contain 'Tax your vehicle'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      },
+      {
+       "name": "list 'your vehicle log book (V5C)'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Crown copyright'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Open Government Licence'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 5,
+     "error": "",
+     "seconds": 0.005867379950359464
+    },
+    {
+     "id": "arxiv-abstract",
+     "stress": false,
+     "chars": 2063,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "2063 chars"
+      },
+      {
+       "name": "must_contain 'Attention Is All You Need'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Transformer'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'Computation and Language'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Disable MathJax'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Which authors of this paper are endorsers'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 14,
+     "links_kept": 11,
+     "error": "",
+     "seconds": 0.008011606987565756
+    },
+    {
+     "id": "mdn-reference",
+     "stress": false,
+     "chars": 1331,
+     "checks": [
+      {
+       "name": "min_chars 800",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1331 chars"
+      },
+      {
+       "name": "must_contain '404 Not Found'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'HTTP Semantics'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "code 'GET /my-deleted-blog-post HTTP/1.1'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'ErrorDocument 404 /notfound.html'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to search'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Website Privacy Notice'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Telemetry Settings'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 1,
+     "error": "",
+     "seconds": 0.01594904705416411
+    },
+    {
+     "id": "quotes-static",
+     "stress": false,
+     "chars": 897,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "897 chars"
+      },
+      {
+       "name": "must_contain 'Albert Einstein'",
+       "group": "corpus",
+       "passed": false,
+       "detail": "title only"
+      },
+      {
+       "name": "quote-count 10",
+       "group": "corpus",
+       "passed": false,
+       "detail": "3"
+      },
+      {
+       "name": "no boilerplate 'Quotes by:'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Made with'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 35,
+     "links_kept": 9,
+     "error": "",
+     "seconds": 0.0038982760161161423
+    },
+    {
+     "id": "books-product",
+     "stress": false,
+     "chars": 1422,
+     "checks": [
+      {
+       "name": "min_chars 400",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1422 chars"
+      },
+      {
+       "name": "must_contain 'A Light in the Attic'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'UPC'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.002264605020172894
+    },
+    {
+     "id": "python-docs-asyncio-task",
+     "stress": false,
+     "chars": 62048,
+     "checks": [
+      {
+       "name": "min_chars 20000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "62048 chars"
+      },
+      {
+       "name": "must_contain 'Coroutines and tasks'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Awaitables'",
+       "group": "corpus",
+       "passed": false,
+       "detail": "title only"
+      },
+      {
+       "name": "fragment-links-keep-path",
+       "group": "b2",
+       "passed": true,
+       "detail": "65 fragment links with the page path"
+      },
+      {
+       "name": "table 'FIRST_COMPLETED'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "list 'a coroutine object: an object returned by calling a coroutine function'",
+       "group": "lists",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "code 'async def main():'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 129,
+     "links_kept": 69,
+     "error": "",
+     "seconds": 0.0752031069714576
+    },
+    {
+     "id": "hn-front",
+     "stress": false,
+     "chars": 1,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "1 chars"
+      },
+      {
+       "name": "must_contain 'Hacker News'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      },
+      {
+       "name": "links >= 30",
+       "group": "corpus",
+       "passed": false,
+       "detail": "0 links"
+      },
+      {
+       "name": "story-count 25",
+       "group": "corpus",
+       "passed": false,
+       "detail": "0"
+      },
+      {
+       "name": "no boilerplate 'Guidelines'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Apply to YC'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 149,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.016717017046175897
+    },
+    {
+     "id": "python-docs-stdtypes",
+     "stress": false,
+     "chars": 233750,
+     "checks": [
+      {
+       "name": "min_chars 150000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "233750 chars"
+      },
+      {
+       "name": "must_contain 'Built-in Types'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Truth Value Testing'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'x or y'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "list 'constants defined to be false'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 628,
+     "links_kept": 306,
+     "error": "",
+     "seconds": 0.3728354040067643
+    },
+    {
+     "id": "amazon-variants-1d",
+     "stress": true,
+     "chars": 1136,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "1136 chars"
+      },
+      {
+       "name": "must_contain 'Air Duster'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.10853349498938769
+    },
+    {
+     "id": "amazon-variants-2d",
+     "stress": true,
+     "chars": 929,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "929 chars"
+      },
+      {
+       "name": "must_contain 'V-Neck Undershirt'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.15080037899315357
+    },
+    {
+     "id": "amazon-frame-only",
+     "stress": true,
+     "chars": 544,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "544 chars"
+      },
+      {
+       "name": "must_contain 'Echo Dot'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.04888621799182147
+    }
+   ]
+  },
+  "mozilla-readability+h2m": {
+   "summary": {
+    "pipeline": "mozilla-readability+h2m",
+    "corpus_passed": 26,
+    "corpus_total": 27,
+    "pages_ok": 9,
+    "pages": 10,
+    "groups": {
+     "tables": [
+      4,
+      5
+     ],
+     "lists": [
+      4,
+      4
+     ],
+     "code": [
+      3,
+      3
+     ],
+     "boilerplate": [
+      23,
+      23
+     ],
+     "b2": [
+      1,
+      1
+     ]
+    },
+    "links_kept": 0.7288836328264868,
+    "stress_ok": 2,
+    "stress_pages": 3,
+    "ms_page": 23.96387850702405,
+    "ms_stress": 573.1435970554779,
+    "errors": []
+   },
+   "versions": "@mozilla/readability 0.6.0, jsdom 31.0.1, html-to-markdown 4.0.3",
+   "pages": [
+    {
+     "id": "example-domain",
+     "stress": false,
+     "chars": 157,
+     "checks": [
+      {
+       "name": "must_contain 'Example Domain'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.007943115025471568
+    },
+    {
+     "id": "wikipedia-article",
+     "stress": false,
+     "chars": 50149,
+     "checks": [
+      {
+       "name": "min_chars 8000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "50149 chars"
+      },
+      {
+       "name": "must_contain 'Web scraping'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Legal issues'",
+       "group": "corpus",
+       "passed": false,
+       "detail": "title only"
+      },
+      {
+       "name": "links >= 50",
+       "group": "corpus",
+       "passed": true,
+       "detail": "329 links"
+      },
+      {
+       "name": "list 'Bots can be blocked by monitoring excess traffic'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Jump to content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Privacy policy'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Cookie statement'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Mobile view'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 341,
+     "links_kept": 307,
+     "error": "",
+     "seconds": 0.07202339500069868
+    },
+    {
+     "id": "govuk-guidance",
+     "stress": false,
+     "chars": 3251,
+     "checks": [
+      {
+       "name": "min_chars 500",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3251 chars"
+      },
+      {
+       "name": "must_contain 'Tax your vehicle'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      },
+      {
+       "name": "list 'your vehicle log book (V5C)'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Crown copyright'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Open Government Licence'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 11,
+     "error": "",
+     "seconds": 0.014055869037716329
+    },
+    {
+     "id": "arxiv-abstract",
+     "stress": false,
+     "chars": 2570,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "2570 chars"
+      },
+      {
+       "name": "must_contain 'Attention Is All You Need'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      },
+      {
+       "name": "must_contain 'Transformer'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'Computation and Language'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Disable MathJax'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Which authors of this paper are endorsers'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 14,
+     "links_kept": 6,
+     "error": "",
+     "seconds": 0.026250471965758384
+    },
+    {
+     "id": "mdn-reference",
+     "stress": false,
+     "chars": 3568,
+     "checks": [
+      {
+       "name": "min_chars 800",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3568 chars"
+      },
+      {
+       "name": "must_contain '404 Not Found'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'HTTP Semantics'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'GET /my-deleted-blog-post HTTP/1.1'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'ErrorDocument 404 /notfound.html'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to search'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Website Privacy Notice'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Telemetry Settings'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 14,
+     "error": "",
+     "seconds": 0.05805363604141688
+    },
+    {
+     "id": "quotes-static",
+     "stress": false,
+     "chars": 1680,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1680 chars"
+      },
+      {
+       "name": "must_contain 'Albert Einstein'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "quote-count 10",
+       "group": "corpus",
+       "passed": true,
+       "detail": "10"
+      },
+      {
+       "name": "no boilerplate 'Quotes by:'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Made with'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 35,
+     "links_kept": 8,
+     "error": "",
+     "seconds": 0.009155372016850113
+    },
+    {
+     "id": "books-product",
+     "stress": false,
+     "chars": 1674,
+     "checks": [
+      {
+       "name": "min_chars 400",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1674 chars"
+      },
+      {
+       "name": "must_contain 'A Light in the Attic'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'UPC'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.007337767030729056
+    },
+    {
+     "id": "python-docs-asyncio-task",
+     "stress": false,
+     "chars": 69202,
+     "checks": [
+      {
+       "name": "min_chars 20000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "69202 chars"
+      },
+      {
+       "name": "must_contain 'Coroutines and tasks'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      },
+      {
+       "name": "must_contain 'Awaitables'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "fragment-links-keep-path",
+       "group": "b2",
+       "passed": true,
+       "detail": "138 fragment links with the page path"
+      },
+      {
+       "name": "table 'FIRST_COMPLETED'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "list 'a coroutine object: an object returned by calling a coroutine function'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'async def main():'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 129,
+     "links_kept": 127,
+     "error": "",
+     "seconds": 0.13186214299055135
+    },
+    {
+     "id": "hn-front",
+     "stress": false,
+     "chars": 15543,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "15543 chars"
+      },
+      {
+       "name": "must_contain 'Hacker News'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      },
+      {
+       "name": "links >= 30",
+       "group": "corpus",
+       "passed": true,
+       "detail": "180 links"
+      },
+      {
+       "name": "story-count 25",
+       "group": "corpus",
+       "passed": true,
+       "detail": "30"
+      },
+      {
+       "name": "no boilerplate 'Guidelines'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Apply to YC'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 149,
+     "links_kept": 146,
+     "error": "",
+     "seconds": 0.021677285048289717
+    },
+    {
+     "id": "python-docs-stdtypes",
+     "stress": false,
+     "chars": 301681,
+     "checks": [
+      {
+       "name": "min_chars 150000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "301681 chars"
+      },
+      {
+       "name": "must_contain 'Built-in Types'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Truth Value Testing'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'x or y'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "list 'constants defined to be false'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 628,
+     "links_kept": 578,
+     "error": "",
+     "seconds": 0.6837287909675538
+    },
+    {
+     "id": "amazon-variants-1d",
+     "stress": true,
+     "chars": 14582,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "14582 chars"
+      },
+      {
+       "name": "must_contain 'Air Duster'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.5731435970554779
+    },
+    {
+     "id": "amazon-variants-2d",
+     "stress": true,
+     "chars": 3683,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3683 chars"
+      },
+      {
+       "name": "must_contain 'V-Neck Undershirt'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 1.0016215950212704
+    },
+    {
+     "id": "amazon-frame-only",
+     "stress": true,
+     "chars": 825,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "825 chars"
+      },
+      {
+       "name": "must_contain 'Echo Dot'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.09155181698378795
+    }
+   ]
+  },
+  "defuddle": {
+   "summary": {
+    "pipeline": "defuddle",
+    "corpus_passed": 25,
+    "corpus_total": 27,
+    "pages_ok": 9,
+    "pages": 10,
+    "groups": {
+     "tables": [
+      4,
+      5
+     ],
+     "lists": [
+      3,
+      4
+     ],
+     "code": [
+      3,
+      3
+     ],
+     "boilerplate": [
+      21,
+      23
+     ],
+     "b2": [
+      0,
+      1
+     ]
+    },
+    "links_kept": 0.5022996790091929,
+    "stress_ok": 3,
+    "stress_pages": 3,
+    "ms_page": 60.833744499999995,
+    "ms_stress": 694.665675,
+    "errors": []
+   },
+   "versions": "defuddle 0.19.13, jsdom 31.0.1",
+   "pages": [
+    {
+     "id": "example-domain",
+     "stress": false,
+     "chars": 156,
+     "checks": [
+      {
+       "name": "must_contain 'Example Domain'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.034604249
+    },
+    {
+     "id": "wikipedia-article",
+     "stress": false,
+     "chars": 42254,
+     "checks": [
+      {
+       "name": "min_chars 8000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "42254 chars"
+      },
+      {
+       "name": "must_contain 'Web scraping'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Legal issues'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "links >= 50",
+       "group": "corpus",
+       "passed": true,
+       "detail": "255 links"
+      },
+      {
+       "name": "list 'Bots can be blocked by monitoring excess traffic'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Jump to content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Privacy policy'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Cookie statement'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Mobile view'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 341,
+     "links_kept": 198,
+     "error": "",
+     "seconds": 0.230953107
+    },
+    {
+     "id": "govuk-guidance",
+     "stress": false,
+     "chars": 3249,
+     "checks": [
+      {
+       "name": "min_chars 500",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3249 chars"
+      },
+      {
+       "name": "must_contain 'Tax your vehicle'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      },
+      {
+       "name": "list 'your vehicle log book (V5C)'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Crown copyright'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Open Government Licence'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 12,
+     "error": "",
+     "seconds": 0.058987559
+    },
+    {
+     "id": "arxiv-abstract",
+     "stress": false,
+     "chars": 2624,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "2624 chars"
+      },
+      {
+       "name": "must_contain 'Attention Is All You Need'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Transformer'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'Computation and Language'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Disable MathJax'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Which authors of this paper are endorsers'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 14,
+     "links_kept": 6,
+     "error": "",
+     "seconds": 0.06267993
+    },
+    {
+     "id": "mdn-reference",
+     "stress": false,
+     "chars": 2572,
+     "checks": [
+      {
+       "name": "min_chars 800",
+       "group": "corpus",
+       "passed": true,
+       "detail": "2572 chars"
+      },
+      {
+       "name": "must_contain '404 Not Found'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'HTTP Semantics'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'GET /my-deleted-blog-post HTTP/1.1'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'ErrorDocument 404 /notfound.html'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to search'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Website Privacy Notice'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Telemetry Settings'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 6,
+     "error": "",
+     "seconds": 0.153795521
+    },
+    {
+     "id": "quotes-static",
+     "stress": false,
+     "chars": 943,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "943 chars"
+      },
+      {
+       "name": "must_contain 'Albert Einstein'",
+       "group": "corpus",
+       "passed": false,
+       "detail": "title only"
+      },
+      {
+       "name": "quote-count 10",
+       "group": "corpus",
+       "passed": true,
+       "detail": "10"
+      },
+      {
+       "name": "no boilerplate 'Quotes by:'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Made with'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 35,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.044943278
+    },
+    {
+     "id": "books-product",
+     "stress": false,
+     "chars": 1609,
+     "checks": [
+      {
+       "name": "min_chars 400",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1609 chars"
+      },
+      {
+       "name": "must_contain 'A Light in the Attic'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'UPC'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.024859115
+    },
+    {
+     "id": "python-docs-asyncio-task",
+     "stress": false,
+     "chars": 61100,
+     "checks": [
+      {
+       "name": "min_chars 20000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "61100 chars"
+      },
+      {
+       "name": "must_contain 'Coroutines and tasks'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      },
+      {
+       "name": "must_contain 'Awaitables'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "fragment-links-keep-path",
+       "group": "b2",
+       "passed": false,
+       "detail": "109 bare #fragment links"
+      },
+      {
+       "name": "table 'FIRST_COMPLETED'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "list 'a coroutine object: an object returned by calling a coroutine function'",
+       "group": "lists",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "code 'async def main():'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 129,
+     "links_kept": 99,
+     "error": "",
+     "seconds": 0.630536154
+    },
+    {
+     "id": "hn-front",
+     "stress": false,
+     "chars": 6477,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "6477 chars"
+      },
+      {
+       "name": "must_contain 'Hacker News'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      },
+      {
+       "name": "links >= 30",
+       "group": "corpus",
+       "passed": true,
+       "detail": "59 links"
+      },
+      {
+       "name": "story-count 25",
+       "group": "corpus",
+       "passed": true,
+       "detail": "28"
+      },
+      {
+       "name": "no boilerplate 'Guidelines'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Apply to YC'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 149,
+     "links_kept": 55,
+     "error": "",
+     "seconds": 0.018081405
+    },
+    {
+     "id": "python-docs-stdtypes",
+     "stress": false,
+     "chars": 271975,
+     "checks": [
+      {
+       "name": "min_chars 150000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "271975 chars"
+      },
+      {
+       "name": "must_contain 'Built-in Types'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Truth Value Testing'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'x or y'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "list 'constants defined to be false'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 628,
+     "links_kept": 548,
+     "error": "",
+     "seconds": 4.573315961
+    },
+    {
+     "id": "amazon-variants-1d",
+     "stress": true,
+     "chars": 7943,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "7943 chars"
+      },
+      {
+       "name": "must_contain 'Air Duster'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.694665675
+    },
+    {
+     "id": "amazon-variants-2d",
+     "stress": true,
+     "chars": 20213,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "20213 chars"
+      },
+      {
+       "name": "must_contain 'V-Neck Undershirt'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 1.611398652
+    },
+    {
+     "id": "amazon-frame-only",
+     "stress": true,
+     "chars": 10277,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "10277 chars"
+      },
+      {
+       "name": "must_contain 'Echo Dot'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.667845288
+    }
+   ]
+  },
+  "resiliparse+h2m": {
+   "summary": {
+    "pipeline": "resiliparse+h2m",
+    "corpus_passed": 26,
+    "corpus_total": 27,
+    "pages_ok": 9,
+    "pages": 10,
+    "groups": {
+     "tables": [
+      0,
+      5
+     ],
+     "lists": [
+      4,
+      4
+     ],
+     "code": [
+      3,
+      3
+     ],
+     "boilerplate": [
+      18,
+      23
+     ],
+     "b2": [
+      1,
+      1
+     ]
+    },
+    "links_kept": 0.6537161680285768,
+    "stress_ok": 3,
+    "stress_pages": 3,
+    "ms_page": 1.237200980540365,
+    "ms_stress": 23.706754087470472,
+    "errors": []
+   },
+   "versions": "resiliparse 2.1.0, html-to-markdown 4.0.3",
+   "pages": [
+    {
+     "id": "example-domain",
+     "stress": false,
+     "chars": 157,
+     "checks": [
+      {
+       "name": "must_contain 'Example Domain'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 5.5533950217068195e-05
+    },
+    {
+     "id": "wikipedia-article",
+     "stress": false,
+     "chars": 43778,
+     "checks": [
+      {
+       "name": "min_chars 8000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "43778 chars"
+      },
+      {
+       "name": "must_contain 'Web scraping'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Legal issues'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "links >= 50",
+       "group": "corpus",
+       "passed": true,
+       "detail": "283 links"
+      },
+      {
+       "name": "list 'Bots can be blocked by monitoring excess traffic'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Jump to content'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Privacy policy'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Cookie statement'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Mobile view'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 341,
+     "links_kept": 262,
+     "error": "",
+     "seconds": 0.004460769006982446
+    },
+    {
+     "id": "govuk-guidance",
+     "stress": false,
+     "chars": 3063,
+     "checks": [
+      {
+       "name": "min_chars 500",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3063 chars"
+      },
+      {
+       "name": "must_contain 'Tax your vehicle'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "list 'your vehicle log book (V5C)'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Crown copyright'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Open Government Licence'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 11,
+     "error": "",
+     "seconds": 0.0007916779723018408
+    },
+    {
+     "id": "arxiv-abstract",
+     "stress": false,
+     "chars": 4880,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "4880 chars"
+      },
+      {
+       "name": "must_contain 'Attention Is All You Need'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Transformer'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'Computation and Language'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Disable MathJax'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Which authors of this paper are endorsers'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 14,
+     "links_kept": 6,
+     "error": "",
+     "seconds": 0.0013290629722177982
+    },
+    {
+     "id": "mdn-reference",
+     "stress": false,
+     "chars": 4283,
+     "checks": [
+      {
+       "name": "min_chars 800",
+       "group": "corpus",
+       "passed": true,
+       "detail": "4283 chars"
+      },
+      {
+       "name": "must_contain '404 Not Found'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'HTTP Semantics'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "code 'GET /my-deleted-blog-post HTTP/1.1'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'ErrorDocument 404 /notfound.html'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to search'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Website Privacy Notice'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Telemetry Settings'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 16,
+     "error": "",
+     "seconds": 0.0011453389888629317
+    },
+    {
+     "id": "quotes-static",
+     "stress": false,
+     "chars": 1652,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1652 chars"
+      },
+      {
+       "name": "must_contain 'Albert Einstein'",
+       "group": "corpus",
+       "passed": false,
+       "detail": "title only"
+      },
+      {
+       "name": "quote-count 10",
+       "group": "corpus",
+       "passed": true,
+       "detail": "10"
+      },
+      {
+       "name": "no boilerplate 'Quotes by:'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Made with'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 35,
+     "links_kept": 10,
+     "error": "",
+     "seconds": 0.0002759479684755206
+    },
+    {
+     "id": "books-product",
+     "stress": false,
+     "chars": 1362,
+     "checks": [
+      {
+       "name": "min_chars 400",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1362 chars"
+      },
+      {
+       "name": "must_contain 'A Light in the Attic'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'UPC'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.0002523120492696762
+    },
+    {
+     "id": "python-docs-asyncio-task",
+     "stress": false,
+     "chars": 59056,
+     "checks": [
+      {
+       "name": "min_chars 20000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "59056 chars"
+      },
+      {
+       "name": "must_contain 'Coroutines and tasks'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Awaitables'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "fragment-links-keep-path",
+       "group": "b2",
+       "passed": true,
+       "detail": "82 fragment links with the page path"
+      },
+      {
+       "name": "table 'FIRST_COMPLETED'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "list 'a coroutine object: an object returned by calling a coroutine function'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'async def main():'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 129,
+     "links_kept": 88,
+     "error": "",
+     "seconds": 0.007825946086086333
+    },
+    {
+     "id": "hn-front",
+     "stress": false,
+     "chars": 14292,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "14292 chars"
+      },
+      {
+       "name": "must_contain 'Hacker News'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "links >= 30",
+       "group": "corpus",
+       "passed": true,
+       "detail": "197 links"
+      },
+      {
+       "name": "story-count 25",
+       "group": "corpus",
+       "passed": true,
+       "detail": "30"
+      },
+      {
+       "name": "no boilerplate 'Guidelines'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Apply to YC'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 149,
+     "links_kept": 148,
+     "error": "",
+     "seconds": 0.00175750395283103
+    },
+    {
+     "id": "python-docs-stdtypes",
+     "stress": false,
+     "chars": 227364,
+     "checks": [
+      {
+       "name": "min_chars 150000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "227364 chars"
+      },
+      {
+       "name": "must_contain 'Built-in Types'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Truth Value Testing'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'x or y'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "list 'constants defined to be false'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 628,
+     "links_kept": 359,
+     "error": "",
+     "seconds": 0.03655249497387558
+    },
+    {
+     "id": "amazon-variants-1d",
+     "stress": true,
+     "chars": 30360,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "30360 chars"
+      },
+      {
+       "name": "must_contain 'Air Duster'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.023706754087470472
+    },
+    {
+     "id": "amazon-variants-2d",
+     "stress": true,
+     "chars": 46855,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "46855 chars"
+      },
+      {
+       "name": "must_contain 'V-Neck Undershirt'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.03879098000470549
+    },
+    {
+     "id": "amazon-frame-only",
+     "stress": true,
+     "chars": 13133,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "13133 chars"
+      },
+      {
+       "name": "must_contain 'Echo Dot'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.013809739029966295
+    }
+   ]
+  },
+  "h2m-aggressive": {
+   "summary": {
+    "pipeline": "h2m-aggressive",
+    "corpus_passed": 27,
+    "corpus_total": 27,
+    "pages_ok": 10,
+    "pages": 10,
+    "groups": {
+     "tables": [
+      4,
+      5
+     ],
+     "lists": [
+      4,
+      4
+     ],
+     "code": [
+      3,
+      3
+     ],
+     "boilerplate": [
+      11,
+      23
+     ],
+     "b2": [
+      1,
+      1
+     ]
+    },
+    "links_kept": 0.9589827655165646,
+    "stress_ok": 3,
+    "stress_pages": 3,
+    "ms_page": 1.2860909919254482,
+    "ms_stress": 30.01978900283575,
+    "errors": []
+   },
+   "versions": "html-to-markdown 4.0.3",
+   "pages": [
+    {
+     "id": "example-domain",
+     "stress": false,
+     "chars": 157,
+     "checks": [
+      {
+       "name": "must_contain 'Example Domain'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 3.919296432286501e-05
+    },
+    {
+     "id": "wikipedia-article",
+     "stress": false,
+     "chars": 61601,
+     "checks": [
+      {
+       "name": "min_chars 8000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "61601 chars"
+      },
+      {
+       "name": "must_contain 'Web scraping'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Legal issues'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "links >= 50",
+       "group": "corpus",
+       "passed": true,
+       "detail": "420 links"
+      },
+      {
+       "name": "list 'Bots can be blocked by monitoring excess traffic'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Jump to content'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Privacy policy'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Cookie statement'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Mobile view'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 341,
+     "links_kept": 339,
+     "error": "",
+     "seconds": 0.006118987919762731
+    },
+    {
+     "id": "govuk-guidance",
+     "stress": false,
+     "chars": 3792,
+     "checks": [
+      {
+       "name": "min_chars 500",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3792 chars"
+      },
+      {
+       "name": "must_contain 'Tax your vehicle'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "list 'your vehicle log book (V5C)'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Crown copyright'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Open Government Licence'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 13,
+     "error": "",
+     "seconds": 0.0009024469181895256
+    },
+    {
+     "id": "arxiv-abstract",
+     "stress": false,
+     "chars": 6164,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "6164 chars"
+      },
+      {
+       "name": "must_contain 'Attention Is All You Need'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Transformer'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'Computation and Language'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Disable MathJax'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Which authors of this paper are endorsers'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 14,
+     "links_kept": 14,
+     "error": "",
+     "seconds": 0.0012538019800558686
+    },
+    {
+     "id": "mdn-reference",
+     "stress": false,
+     "chars": 5159,
+     "checks": [
+      {
+       "name": "min_chars 800",
+       "group": "corpus",
+       "passed": true,
+       "detail": "5159 chars"
+      },
+      {
+       "name": "must_contain '404 Not Found'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'HTTP Semantics'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'GET /my-deleted-blog-post HTTP/1.1'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'ErrorDocument 404 /notfound.html'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to search'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Website Privacy Notice'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Telemetry Settings'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 18,
+     "error": "",
+     "seconds": 0.004623321001417935
+    },
+    {
+     "id": "quotes-static",
+     "stress": false,
+     "chars": 4240,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "4240 chars"
+      },
+      {
+       "name": "must_contain 'Albert Einstein'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "quote-count 10",
+       "group": "corpus",
+       "passed": true,
+       "detail": "10"
+      },
+      {
+       "name": "no boilerplate 'Quotes by:'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Made with'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 35,
+     "links_kept": 34,
+     "error": "",
+     "seconds": 0.00037732894998043776
+    },
+    {
+     "id": "books-product",
+     "stress": false,
+     "chars": 1650,
+     "checks": [
+      {
+       "name": "min_chars 400",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1650 chars"
+      },
+      {
+       "name": "must_contain 'A Light in the Attic'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'UPC'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.000241932924836874
+    },
+    {
+     "id": "python-docs-asyncio-task",
+     "stress": false,
+     "chars": 70914,
+     "checks": [
+      {
+       "name": "min_chars 20000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "70914 chars"
+      },
+      {
+       "name": "must_contain 'Coroutines and tasks'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Awaitables'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "fragment-links-keep-path",
+       "group": "b2",
+       "passed": true,
+       "detail": "140 fragment links with the page path"
+      },
+      {
+       "name": "table 'FIRST_COMPLETED'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "list 'a coroutine object: an object returned by calling a coroutine function'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'async def main():'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 129,
+     "links_kept": 129,
+     "error": "",
+     "seconds": 0.011596300057135522
+    },
+    {
+     "id": "hn-front",
+     "stress": false,
+     "chars": 16339,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "16339 chars"
+      },
+      {
+       "name": "must_contain 'Hacker News'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "links >= 30",
+       "group": "corpus",
+       "passed": true,
+       "detail": "198 links"
+      },
+      {
+       "name": "story-count 25",
+       "group": "corpus",
+       "passed": true,
+       "detail": "30"
+      },
+      {
+       "name": "no boilerplate 'Guidelines'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Apply to YC'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 149,
+     "links_kept": 149,
+     "error": "",
+     "seconds": 0.0013183800037950277
+    },
+    {
+     "id": "python-docs-stdtypes",
+     "stress": false,
+     "chars": 322459,
+     "checks": [
+      {
+       "name": "min_chars 150000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "322459 chars"
+      },
+      {
+       "name": "must_contain 'Built-in Types'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Truth Value Testing'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'x or y'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "list 'constants defined to be false'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 628,
+     "links_kept": 618,
+     "error": "",
+     "seconds": 0.05546523502562195
+    },
+    {
+     "id": "amazon-variants-1d",
+     "stress": true,
+     "chars": 85370,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "85370 chars"
+      },
+      {
+       "name": "must_contain 'Air Duster'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.02954685699660331
+    },
+    {
+     "id": "amazon-variants-2d",
+     "stress": true,
+     "chars": 215499,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "215499 chars"
+      },
+      {
+       "name": "must_contain 'V-Neck Undershirt'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.053026079083792865
+    },
+    {
+     "id": "amazon-frame-only",
+     "stress": true,
+     "chars": 24622,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "24622 chars"
+      },
+      {
+       "name": "must_contain 'Echo Dot'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.03001978900283575
+    }
+   ]
+  },
+  "htomd": {
+   "summary": {
+    "pipeline": "htomd",
+    "corpus_passed": 24,
+    "corpus_total": 27,
+    "pages_ok": 8,
+    "pages": 10,
+    "groups": {
+     "tables": [
+      2,
+      5
+     ],
+     "lists": [
+      4,
+      4
+     ],
+     "code": [
+      3,
+      3
+     ],
+     "boilerplate": [
+      21,
+      23
+     ],
+     "b2": [
+      1,
+      1
+     ]
+    },
+    "links_kept": 0.6936277515235976,
+    "stress_ok": 3,
+    "stress_pages": 3,
+    "ms_page": 5.777072045020759,
+    "ms_stress": 51.22741195373237,
+    "errors": []
+   },
+   "versions": "htomd 0.1.1",
+   "pages": [
+    {
+     "id": "example-domain",
+     "stress": false,
+     "chars": 157,
+     "checks": [
+      {
+       "name": "must_contain 'Example Domain'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.00010184803977608681
+    },
+    {
+     "id": "wikipedia-article",
+     "stress": false,
+     "chars": 51677,
+     "checks": [
+      {
+       "name": "min_chars 8000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "51677 chars"
+      },
+      {
+       "name": "must_contain 'Web scraping'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Legal issues'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "links >= 50",
+       "group": "corpus",
+       "passed": true,
+       "detail": "366 links"
+      },
+      {
+       "name": "list 'Bots can be blocked by monitoring excess traffic'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Jump to content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Privacy policy'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Cookie statement'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Mobile view'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 341,
+     "links_kept": 336,
+     "error": "",
+     "seconds": 0.027157239033840597
+    },
+    {
+     "id": "govuk-guidance",
+     "stress": false,
+     "chars": 3387,
+     "checks": [
+      {
+       "name": "min_chars 500",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3387 chars"
+      },
+      {
+       "name": "must_contain 'Tax your vehicle'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "list 'your vehicle log book (V5C)'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Crown copyright'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Open Government Licence'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 13,
+     "error": "",
+     "seconds": 0.0034448630176484585
+    },
+    {
+     "id": "arxiv-abstract",
+     "stress": false,
+     "chars": 0,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": false,
+       "detail": "0 chars"
+      },
+      {
+       "name": "must_contain 'Attention Is All You Need'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      },
+      {
+       "name": "must_contain 'Transformer'",
+       "group": "corpus",
+       "passed": false,
+       "detail": "title only"
+      },
+      {
+       "name": "table 'Computation and Language'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Disable MathJax'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Which authors of this paper are endorsers'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 14,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.002999383956193924
+    },
+    {
+     "id": "mdn-reference",
+     "stress": false,
+     "chars": 3335,
+     "checks": [
+      {
+       "name": "min_chars 800",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3335 chars"
+      },
+      {
+       "name": "must_contain '404 Not Found'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'HTTP Semantics'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'GET /my-deleted-blog-post HTTP/1.1'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'ErrorDocument 404 /notfound.html'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to search'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Website Privacy Notice'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Telemetry Settings'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 14,
+     "error": "",
+     "seconds": 0.00991578702814877
+    },
+    {
+     "id": "quotes-static",
+     "stress": false,
+     "chars": 3634,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3634 chars"
+      },
+      {
+       "name": "must_contain 'Albert Einstein'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "quote-count 10",
+       "group": "corpus",
+       "passed": true,
+       "detail": "10"
+      },
+      {
+       "name": "no boilerplate 'Quotes by:'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Made with'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 35,
+     "links_kept": 34,
+     "error": "",
+     "seconds": 0.0016120120417326689
+    },
+    {
+     "id": "books-product",
+     "stress": false,
+     "chars": 1587,
+     "checks": [
+      {
+       "name": "min_chars 400",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1587 chars"
+      },
+      {
+       "name": "must_contain 'A Light in the Attic'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'UPC'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.0008856260683387518
+    },
+    {
+     "id": "python-docs-asyncio-task",
+     "stress": false,
+     "chars": 59029,
+     "checks": [
+      {
+       "name": "min_chars 20000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "59029 chars"
+      },
+      {
+       "name": "must_contain 'Coroutines and tasks'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Awaitables'",
+       "group": "corpus",
+       "passed": false,
+       "detail": "title only"
+      },
+      {
+       "name": "fragment-links-keep-path",
+       "group": "b2",
+       "passed": true,
+       "detail": "67 fragment links with the page path"
+      },
+      {
+       "name": "table 'FIRST_COMPLETED'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "list 'a coroutine object: an object returned by calling a coroutine function'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'async def main():'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 129,
+     "links_kept": 73,
+     "error": "",
+     "seconds": 0.035403607063926756
+    },
+    {
+     "id": "hn-front",
+     "stress": false,
+     "chars": 13160,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "13160 chars"
+      },
+      {
+       "name": "must_contain 'Hacker News'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "links >= 30",
+       "group": "corpus",
+       "passed": true,
+       "detail": "168 links"
+      },
+      {
+       "name": "story-count 25",
+       "group": "corpus",
+       "passed": true,
+       "detail": "30"
+      },
+      {
+       "name": "no boilerplate 'Guidelines'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Apply to YC'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 149,
+     "links_kept": 119,
+     "error": "",
+     "seconds": 0.00810928107239306
+    },
+    {
+     "id": "python-docs-stdtypes",
+     "stress": false,
+     "chars": 262359,
+     "checks": [
+      {
+       "name": "min_chars 150000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "262359 chars"
+      },
+      {
+       "name": "must_contain 'Built-in Types'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Truth Value Testing'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'x or y'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "list 'constants defined to be false'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 628,
+     "links_kept": 457,
+     "error": "",
+     "seconds": 0.22546229104045779
+    },
+    {
+     "id": "amazon-variants-1d",
+     "stress": true,
+     "chars": 49466,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "49466 chars"
+      },
+      {
+       "name": "must_contain 'Air Duster'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.05122741195373237
+    },
+    {
+     "id": "amazon-variants-2d",
+     "stress": true,
+     "chars": 113483,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "113483 chars"
+      },
+      {
+       "name": "must_contain 'V-Neck Undershirt'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.09980537591036409
+    },
+    {
+     "id": "amazon-frame-only",
+     "stress": true,
+     "chars": 16393,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "16393 chars"
+      },
+      {
+       "name": "must_contain 'Echo Dot'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.03489862708374858
+    }
+   ]
+  },
+  "crawl4ai": {
+   "summary": {
+    "pipeline": "crawl4ai",
+    "corpus_passed": 27,
+    "corpus_total": 27,
+    "pages_ok": 10,
+    "pages": 10,
+    "groups": {
+     "tables": [
+      4,
+      5
+     ],
+     "lists": [
+      3,
+      4
+     ],
+     "code": [
+      2,
+      3
+     ],
+     "boilerplate": [
+      19,
+      23
+     ],
+     "b2": [
+      1,
+      1
+     ]
+    },
+    "links_kept": 0.8057163715079869,
+    "stress_ok": 3,
+    "stress_pages": 3,
+    "ms_page": 36.01848252583295,
+    "ms_stress": 443.16780497319996,
+    "errors": []
+   },
+   "versions": "crawl4ai 0.9.6",
+   "pages": [
+    {
+     "id": "example-domain",
+     "stress": false,
+     "chars": 157,
+     "checks": [
+      {
+       "name": "must_contain 'Example Domain'",
+       "group": "corpus",
+       "passed": true,
+       "detail": "title only"
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.0011456270003691316
+    },
+    {
+     "id": "wikipedia-article",
+     "stress": false,
+     "chars": 50904,
+     "checks": [
+      {
+       "name": "min_chars 8000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "50904 chars"
+      },
+      {
+       "name": "must_contain 'Web scraping'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Legal issues'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "links >= 50",
+       "group": "corpus",
+       "passed": true,
+       "detail": "293 links"
+      },
+      {
+       "name": "list 'Bots can be blocked by monitoring excess traffic'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Jump to content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Privacy policy'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Cookie statement'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Mobile view'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 341,
+     "links_kept": 253,
+     "error": "",
+     "seconds": 0.1644770500715822
+    },
+    {
+     "id": "govuk-guidance",
+     "stress": false,
+     "chars": 3498,
+     "checks": [
+      {
+       "name": "min_chars 500",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3498 chars"
+      },
+      {
+       "name": "must_contain 'Tax your vehicle'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "list 'your vehicle log book (V5C)'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Crown copyright'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Open Government Licence'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 13,
+     "error": "",
+     "seconds": 0.011801498010754585
+    },
+    {
+     "id": "arxiv-abstract",
+     "stress": false,
+     "chars": 12080,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "12080 chars"
+      },
+      {
+       "name": "must_contain 'Attention Is All You Need'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Transformer'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'Computation and Language'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Disable MathJax'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Which authors of this paper are endorsers'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 14,
+     "links_kept": 14,
+     "error": "",
+     "seconds": 0.07779068499803543
+    },
+    {
+     "id": "mdn-reference",
+     "stress": false,
+     "chars": 3545,
+     "checks": [
+      {
+       "name": "min_chars 800",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3545 chars"
+      },
+      {
+       "name": "must_contain '404 Not Found'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'HTTP Semantics'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'GET /my-deleted-blog-post HTTP/1.1'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'ErrorDocument 404 /notfound.html'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to search'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Website Privacy Notice'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Telemetry Settings'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 15,
+     "error": "",
+     "seconds": 0.016891275066882372
+    },
+    {
+     "id": "quotes-static",
+     "stress": false,
+     "chars": 2724,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "2724 chars"
+      },
+      {
+       "name": "must_contain 'Albert Einstein'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "quote-count 10",
+       "group": "corpus",
+       "passed": true,
+       "detail": "10"
+      },
+      {
+       "name": "no boilerplate 'Quotes by:'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Made with'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 35,
+     "links_kept": 21,
+     "error": "",
+     "seconds": 0.010782236000522971
+    },
+    {
+     "id": "books-product",
+     "stress": false,
+     "chars": 3002,
+     "checks": [
+      {
+       "name": "min_chars 400",
+       "group": "corpus",
+       "passed": true,
+       "detail": "3002 chars"
+      },
+      {
+       "name": "must_contain 'A Light in the Attic'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'UPC'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.008020479930564761
+    },
+    {
+     "id": "python-docs-asyncio-task",
+     "stress": false,
+     "chars": 68614,
+     "checks": [
+      {
+       "name": "min_chars 20000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "68614 chars"
+      },
+      {
+       "name": "must_contain 'Coroutines and tasks'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Awaitables'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "fragment-links-keep-path",
+       "group": "b2",
+       "passed": true,
+       "detail": "140 fragment links with the page path"
+      },
+      {
+       "name": "table 'FIRST_COMPLETED'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "list 'a coroutine object: an object returned by calling a coroutine function'",
+       "group": "lists",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "code 'async def main():'",
+       "group": "code",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 129,
+     "links_kept": 126,
+     "error": "",
+     "seconds": 0.30161036597564816
+    },
+    {
+     "id": "hn-front",
+     "stress": false,
+     "chars": 10358,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "10358 chars"
+      },
+      {
+       "name": "must_contain 'Hacker News'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "links >= 30",
+       "group": "corpus",
+       "passed": true,
+       "detail": "134 links"
+      },
+      {
+       "name": "story-count 25",
+       "group": "corpus",
+       "passed": true,
+       "detail": "30"
+      },
+      {
+       "name": "no boilerplate 'Guidelines'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Apply to YC'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 149,
+     "links_kept": 88,
+     "error": "",
+     "seconds": 0.05514568998478353
+    },
+    {
+     "id": "python-docs-stdtypes",
+     "stress": false,
+     "chars": 301277,
+     "checks": [
+      {
+       "name": "min_chars 150000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "301277 chars"
+      },
+      {
+       "name": "must_contain 'Built-in Types'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Truth Value Testing'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'x or y'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "list 'constants defined to be false'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 628,
+     "links_kept": 616,
+     "error": "",
+     "seconds": 1.6353377819759771
+    },
+    {
+     "id": "amazon-variants-1d",
+     "stress": true,
+     "chars": 66870,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "66870 chars"
+      },
+      {
+       "name": "must_contain 'Air Duster'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.44316780497319996
+    },
+    {
+     "id": "amazon-variants-2d",
+     "stress": true,
+     "chars": 162929,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "162929 chars"
+      },
+      {
+       "name": "must_contain 'V-Neck Undershirt'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 1.287526556989178
+    },
+    {
+     "id": "amazon-frame-only",
+     "stress": true,
+     "chars": 18810,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "18810 chars"
+      },
+      {
+       "name": "must_contain 'Echo Dot'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.3962404939811677
+    }
+   ]
+  },
+  "markdownify (whole page)": {
+   "summary": {
+    "pipeline": "markdownify (whole page)",
+    "corpus_passed": 27,
+    "corpus_total": 27,
+    "pages_ok": 10,
+    "pages": 10,
+    "groups": {
+     "tables": [
+      4,
+      5
+     ],
+     "lists": [
+      4,
+      4
+     ],
+     "code": [
+      3,
+      3
+     ],
+     "boilerplate": [
+      0,
+      23
+     ],
+     "b2": [
+      0,
+      1
+     ]
+    },
+    "links_kept": 0.9737325080202326,
+    "stress_ok": 3,
+    "stress_pages": 3,
+    "ms_page": 13.32690700655803,
+    "ms_stress": 135.24950307328254,
+    "errors": []
+   },
+   "versions": "markdownify 1.2.4",
+   "pages": [
+    {
+     "id": "example-domain",
+     "stress": false,
+     "chars": 340,
+     "checks": [
+      {
+       "name": "must_contain 'Example Domain'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.0002372360322624445
+    },
+    {
+     "id": "wikipedia-article",
+     "stress": false,
+     "chars": 78698,
+     "checks": [
+      {
+       "name": "min_chars 8000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "78698 chars"
+      },
+      {
+       "name": "must_contain 'Web scraping'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Legal issues'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "links >= 50",
+       "group": "corpus",
+       "passed": true,
+       "detail": "487 links"
+      },
+      {
+       "name": "list 'Bots can be blocked by monitoring excess traffic'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Jump to content'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Privacy policy'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Cookie statement'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Mobile view'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 341,
+     "links_kept": 338,
+     "error": "",
+     "seconds": 0.04369558999314904
+    },
+    {
+     "id": "govuk-guidance",
+     "stress": false,
+     "chars": 12438,
+     "checks": [
+      {
+       "name": "min_chars 500",
+       "group": "corpus",
+       "passed": true,
+       "detail": "12438 chars"
+      },
+      {
+       "name": "must_contain 'Tax your vehicle'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "list 'your vehicle log book (V5C)'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Crown copyright'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Open Government Licence'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 18,
+     "error": "",
+     "seconds": 0.012115273042581975
+    },
+    {
+     "id": "arxiv-abstract",
+     "stress": false,
+     "chars": 8943,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "8943 chars"
+      },
+      {
+       "name": "must_contain 'Attention Is All You Need'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Transformer'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'Computation and Language'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to main content'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Disable MathJax'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Which authors of this paper are endorsers'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 14,
+     "links_kept": 14,
+     "error": "",
+     "seconds": 0.012146768975071609
+    },
+    {
+     "id": "mdn-reference",
+     "stress": false,
+     "chars": 97615,
+     "checks": [
+      {
+       "name": "min_chars 800",
+       "group": "corpus",
+       "passed": true,
+       "detail": "97615 chars"
+      },
+      {
+       "name": "must_contain '404 Not Found'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'HTTP Semantics'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'GET /my-deleted-blog-post HTTP/1.1'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'ErrorDocument 404 /notfound.html'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Skip to search'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Website Privacy Notice'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Telemetry Settings'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 18,
+     "links_kept": 18,
+     "error": "",
+     "seconds": 0.039851672016084194
+    },
+    {
+     "id": "quotes-static",
+     "stress": false,
+     "chars": 2993,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "2993 chars"
+      },
+      {
+       "name": "must_contain 'Albert Einstein'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "quote-count 10",
+       "group": "corpus",
+       "passed": true,
+       "detail": "10"
+      },
+      {
+       "name": "no boilerplate 'Quotes by:'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Made with'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 35,
+     "links_kept": 35,
+     "error": "",
+     "seconds": 0.0035095519851893187
+    },
+    {
+     "id": "books-product",
+     "stress": false,
+     "chars": 1904,
+     "checks": [
+      {
+       "name": "min_chars 400",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1904 chars"
+      },
+      {
+       "name": "must_contain 'A Light in the Attic'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'UPC'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.0022551879519596696
+    },
+    {
+     "id": "python-docs-asyncio-task",
+     "stress": false,
+     "chars": 68280,
+     "checks": [
+      {
+       "name": "min_chars 20000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "68280 chars"
+      },
+      {
+       "name": "must_contain 'Coroutines and tasks'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Awaitables'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "fragment-links-keep-path",
+       "group": "b2",
+       "passed": false,
+       "detail": "187 bare #fragment links"
+      },
+      {
+       "name": "table 'FIRST_COMPLETED'",
+       "group": "tables",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "list 'a coroutine object: an object returned by calling a coroutine function'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "code 'async def main():'",
+       "group": "code",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 129,
+     "links_kept": 129,
+     "error": "",
+     "seconds": 0.07001678796950728
+    },
+    {
+     "id": "hn-front",
+     "stress": false,
+     "chars": 9184,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "9184 chars"
+      },
+      {
+       "name": "must_contain 'Hacker News'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "links >= 30",
+       "group": "corpus",
+       "passed": true,
+       "detail": "163 links"
+      },
+      {
+       "name": "story-count 25",
+       "group": "corpus",
+       "passed": true,
+       "detail": "30"
+      },
+      {
+       "name": "no boilerplate 'Guidelines'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Apply to YC'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 149,
+     "links_kept": 119,
+     "error": "",
+     "seconds": 0.014507045038044453
+    },
+    {
+     "id": "python-docs-stdtypes",
+     "stress": false,
+     "chars": 277867,
+     "checks": [
+      {
+       "name": "min_chars 150000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "277867 chars"
+      },
+      {
+       "name": "must_contain 'Built-in Types'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "must_contain 'Truth Value Testing'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "table 'x or y'",
+       "group": "tables",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "list 'constants defined to be false'",
+       "group": "lists",
+       "passed": true,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Please donate'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Theme Auto Light Dark'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      },
+      {
+       "name": "no boilerplate 'Found a bug'",
+       "group": "boilerplate",
+       "passed": false,
+       "detail": ""
+      }
+     ],
+     "links_main": 628,
+     "links_kept": 628,
+     "error": "",
+     "seconds": 0.387154150987044
+    },
+    {
+     "id": "amazon-variants-1d",
+     "stress": true,
+     "chars": 1054817,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1054817 chars"
+      },
+      {
+       "name": "must_contain 'Air Duster'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.13524950307328254
+    },
+    {
+     "id": "amazon-variants-2d",
+     "stress": true,
+     "chars": 1225668,
+     "checks": [
+      {
+       "name": "min_chars 2000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "1225668 chars"
+      },
+      {
+       "name": "must_contain 'V-Neck Undershirt'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.22109974396880716
+    },
+    {
+     "id": "amazon-frame-only",
+     "stress": true,
+     "chars": 542630,
+     "checks": [
+      {
+       "name": "min_chars 1000",
+       "group": "corpus",
+       "passed": true,
+       "detail": "542630 chars"
+      },
+      {
+       "name": "must_contain 'Echo Dot'",
+       "group": "corpus",
+       "passed": true,
+       "detail": ""
+      }
+     ],
+     "links_main": 0,
+     "links_kept": 0,
+     "error": "",
+     "seconds": 0.09296182403340936
+    }
+   ]
+  }
+ }
+}

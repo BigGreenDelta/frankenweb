@@ -1,0 +1,65 @@
+# Bench-only expectations for the converter bake-off, on top of each case's
+# [case.expect] in corpus/corpus.toml. They judge structure and boilerplate,
+# which the corpus assertions do not.
+#
+# main         the page's main-content element: the first element with this tag
+#              whose attribute holds the value as a whole word (index picks a
+#              later match). Links kept = share of the links in it that reach
+#              the Markdown.
+# tables       each string must sit in a Markdown table row
+# lists        each string must sit in a Markdown list item
+# code         each string must sit in a code block (fenced or indented)
+# boilerplate  page chrome outside the main element: none may reach the Markdown
+#
+# tests/bench/ checks every string against the fixture: content strings lie
+# inside the main element, boilerplate strings outside it.
+
+[page.example-domain]
+main = { tag = "body" }
+
+[page.wikipedia-article]
+main = { tag = "div", attr = "id", value = "mw-content-text" }
+lists = ["Bots can be blocked by monitoring excess traffic"]
+boilerplate = ["Jump to content", "Privacy policy", "Cookie statement", "Mobile view"]
+
+[page.govuk-guidance]
+main = { tag = "main", attr = "id", value = "content" }
+lists = ["your vehicle log book (V5C)"]
+boilerplate = ["Skip to main content", "Crown copyright", "Open Government Licence"]
+
+[page.arxiv-abstract]
+main = { tag = "div", attr = "id", value = "abs" }
+tables = ["Computation and Language"]
+boilerplate = ["Skip to main content", "Disable MathJax", "Which authors of this paper are endorsers"]
+
+[page.mdn-reference]
+main = { tag = "main", attr = "id", value = "content" }
+tables = ["HTTP Semantics"]
+code = ["GET /my-deleted-blog-post HTTP/1.1", "ErrorDocument 404 /notfound.html"]
+boilerplate = ["Skip to search", "Website Privacy Notice", "Telemetry Settings"]
+
+[page.quotes-static]
+main = { tag = "div", attr = "class", value = "col-md-8", index = 1 }
+boilerplate = ["Quotes by:", "Made with"]
+
+[page.books-product]
+main = { tag = "article", attr = "class", value = "product_page" }
+tables = ["UPC"]
+# The site's demo-site warning sits inside the article, so it is not chrome here.
+
+[page.python-docs-asyncio-task]
+main = { tag = "div", attr = "role", value = "main" }
+lists = ["a coroutine object: an object returned by calling a coroutine function"]
+tables = ["FIRST_COMPLETED"]
+code = ["async def main():"]
+boilerplate = ["Please donate", "Theme Auto Light Dark", "Found a bug"]
+
+[page.python-docs-stdtypes]
+main = { tag = "div", attr = "role", value = "main" }
+lists = ["constants defined to be false"]
+tables = ["x or y"]
+boilerplate = ["Please donate", "Theme Auto Light Dark", "Found a bug"]
+
+[page.hn-front]
+main = { tag = "tr", attr = "id", value = "bigbox" }
+boilerplate = ["Guidelines", "Apply to YC"]
