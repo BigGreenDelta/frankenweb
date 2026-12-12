@@ -133,7 +133,7 @@ def test_logged_in_page_is_cached_under_the_session_variant():
             "logged out (the saved session has no amazon.co.uk cookies)",
         ),
         (broken_store(), "logged out (session could not be read (store locked))"),
-        (Store({"amazon": None}), "logged out (session could not be read)"),  # type: ignore[dict-item]
+        (Store({"amazon": None}), "logged out (session could not be read)"),
     ],
 )
 def test_session_problems_are_named(store, line):

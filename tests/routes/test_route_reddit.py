@@ -113,12 +113,13 @@ def test_arctic_base_from_env():
 # ---------------------------------------------------------------- Arctic Shift answers
 
 
+CREATED = 1_600_000_000
 POST = {
     "id": "abc123",
     "title": "Hello",
     "subreddit": "test",
     "author": "op",
-    "created_utc": 1_600_000_000,
+    "created_utc": CREATED,
     "score": 5,
     "num_comments": 3,
     "selftext": "post body",
@@ -159,7 +160,7 @@ TREE = [
 
 
 def run_thread(get, **kw):
-    kw.setdefault("now", POST["created_utc"] + 100 * 3600)
+    kw.setdefault("now", CREATED + 100 * 3600)
     return asyncio.run(
         reddit.thread(get, "abc123", base=ARCTIC, sleep=kw.pop("sleep", Sleeps()), **kw)
     )
@@ -194,7 +195,7 @@ def test_young_post_gets_the_archive_note():
         (r"/api/posts/ids", answer(200, {"data": [POST]})),
         (r"/comments/tree", answer(200, {"data": []})),
     )
-    md = run_thread(get, now=POST["created_utc"] + 3600).markdown
+    md = run_thread(get, now=CREATED + 3600).markdown
     assert "Archive note: post is under 36 h old" in md and "_No comments archived._" in md
 
 
@@ -233,8 +234,10 @@ def test_arctic_failures_name_codes_only(reply, message):
 
 RSS = b"""<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">
 <entry><id>t3_abc123</id><title>Live title</title><author><name>/u/op</name></author>
-<published>2026-12-01T10:00:00+00:00</published><link href="https://www.reddit.com/r/test/comments/abc123/live/"/>
-<content type="html">&lt;p&gt;Body &lt;b&gt;text&lt;/b&gt;&lt;/p&gt; [link] [comments]</content></entry>
+<published>2026-12-01T10:00:00+00:00</published>
+<link href="https://www.reddit.com/r/test/comments/abc123/live/"/>
+<content type="html">&lt;p&gt;Body &lt;b&gt;text&lt;/b&gt;&lt;/p&gt; [link] [comments]
+</content></entry>
 </feed>"""
 
 

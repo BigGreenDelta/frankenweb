@@ -11,7 +11,7 @@ from frankenweb import chains, routes
 from frankenweb.engines.base import EngineContext, EngineReply
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.engines.trafilatura import MainContent
-from frankenweb.envelope.types import Links, LinkItem
+from frankenweb.envelope.types import LinkItem, Links
 from frankenweb.routes.base import RouteResult
 
 BASE = tomllib.loads((REPO / "chains.toml").read_text())
@@ -55,6 +55,10 @@ class Enriching(Scripted):
         )
 
 
+class OcrParser(FakeDocParser):
+    caps = frozenset({"ocr"})
+
+
 @pytest.fixture(autouse=True)
 def scripted_known(monkeypatch):
     monkeypatch.setattr(routes, "ROUTES", {**routes.ROUTES, "scripted": Scripted})
@@ -74,8 +78,7 @@ def runner(route, d: dict | None = None, http=None, browser=None, sessions=None)
     browser = browser or FakeBrowser(
         "b", reply=EngineReply("ok", 200, URL, "text/html", html=ARTICLE)
     )
-    ocr = FakeDocParser("ocr")
-    ocr.caps = frozenset({"ocr"})  # type: ignore[attr-defined]
+    ocr = OcrParser("ocr")
     paid = FakeFetcher("p", reply=EngineReply("ok", 200, URL, "text/html", html=ARTICLE))
     engines = {
         "h": chains.Slot(http, "free"),

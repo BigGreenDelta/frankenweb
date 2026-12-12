@@ -62,7 +62,7 @@ class Store:
     """A SessionStore fake. sessions: name -> Session, or an exception get() raises."""
 
     def __init__(
-        self, sessions: dict[str, Session | Exception] | None = None, login: bool = True
+        self, sessions: dict[str, Session | Exception | None] | None = None, login: bool = True
     ) -> None:
         self.sessions = sessions or {}
         self.login = login

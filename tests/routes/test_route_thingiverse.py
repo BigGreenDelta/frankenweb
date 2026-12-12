@@ -11,7 +11,7 @@ import json
 import pytest
 from routefakes import context
 
-from frankenweb.engines.base import Captured, EngineReply
+from frankenweb.engines.base import Captured, EngineReply, ReplyStatus
 from frankenweb.engines.fakes import FakeBrowser
 from frankenweb.envelope.types import Links, Table
 from frankenweb.routes import thingiverse as tv
@@ -151,7 +151,7 @@ def _api(path: str, body: object, status: int = 200) -> Captured:
     )
 
 
-def browser(*captured: Captured, status: str = "ok", http: int = 200) -> FakeBrowser:
+def browser(*captured: Captured, status: ReplyStatus = "ok", http: int = 200) -> FakeBrowser:
     return FakeBrowser(
         "stealth",
         reply=EngineReply(

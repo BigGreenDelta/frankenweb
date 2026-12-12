@@ -45,7 +45,7 @@ class Route:
 
 
 class Page:
-    def __init__(self, ctx: "Context") -> None:
+    def __init__(self, ctx: Context) -> None:
         self.ctx = ctx
         self.context = ctx
         self.url = ""
@@ -90,12 +90,17 @@ class Page:
 
 
 class Context:
-    def __init__(self, browser: "Browser", kw: dict) -> None:
+    def __init__(self, browser: Browser, kw: dict) -> None:
         self.browser, self.kw = browser, kw
         self.jar: list[dict] = []
         self.gate = None
         self.closed = False
-        self.page: Page | None = None
+        self.opened: Page | None = None
+
+    @property
+    def page(self) -> Page:
+        assert self.opened is not None
+        return self.opened
 
     async def add_cookies(self, cookies) -> None:
         self.jar = list(cookies)
@@ -108,8 +113,8 @@ class Context:
         self.gate = handler
 
     async def new_page(self) -> Page:
-        self.page = Page(self)
-        return self.page
+        self.opened = Page(self)
+        return self.opened
 
     async def close(self) -> None:
         self.closed = True
@@ -137,7 +142,7 @@ class Browser:
 
 
 class Driver:
-    def __init__(self, api: "Api") -> None:
+    def __init__(self, api: Api) -> None:
         self.api = api
         self.chromium = self
         self.stopped = False
@@ -146,8 +151,8 @@ class Driver:
         self.api.launches.append(kw)
         if self.api.launch_error is not None:
             raise self.api.launch_error
-        self.api.browser = Browser(self.api.plan)
-        return self.api.browser
+        self.api.launched = Browser(self.api.plan)
+        return self.api.launched
 
     async def stop(self) -> None:
         self.stopped = True
@@ -158,16 +163,26 @@ class Api:
         self.plan = plan or {}
         self.launches: list[dict] = []
         self.launch_error: Exception | None = None
-        self.browser: Browser | None = None
-        self.driver: Driver | None = None
+        self.launched: Browser | None = None
+        self.started: Driver | None = None
+
+    @property
+    def browser(self) -> Browser:
+        assert self.launched is not None
+        return self.launched
+
+    @property
+    def driver(self) -> Driver:
+        assert self.started is not None
+        return self.started
 
     def async_playwright(self):
         api = self
 
         class Starter:
             async def start(self) -> Driver:
-                api.driver = Driver(api)
-                return api.driver
+                api.started = Driver(api)
+                return api.started
 
         return Starter()
 

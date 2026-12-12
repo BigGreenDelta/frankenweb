@@ -211,7 +211,8 @@ class Desc(FakeFetcher):
         super().__init__("http")
         self.pid, self.fail = pid, fail
 
-    async def fetch(self, link, opts):
+    async def fetch(self, url, opts):
+        link = url
         self.calls.append(link)
         self.opts.append(opts)
         if self.fail:
@@ -253,7 +254,7 @@ def test_logged_out_load():
     assert "logged out (no AliExpress session on this server)" in res.markdown
     assert not res.no_cache and res.cache_variant == "" and res.warnings == []
     opts = br.opts[0]
-    assert [c["name"] for c in opts.cookies] == ["aep_usuc_f", "intl_locale"]
+    assert [c["name"] for c in opts.cookies or []] == ["aep_usuc_f", "intl_locale"]
     assert opts.capture_any and opts.capture_ms == ae.PDP_WAIT_MS
     assert opts.skip_resources == ae.SKIP_RESOURCES
     assert [m.url_contains for m in opts.capture] == [ae.PDP_API, ae.PUNISH]
@@ -266,7 +267,7 @@ def test_logged_in_load_keeps_the_users_region_cookie():
     res = run(br, store=store)
     assert res.status == "ok" and res.cache_variant == "session" and not res.no_cache
     assert "your own, logged in" in res.markdown and "£128.39" in res.markdown
-    sent = {c["name"]: c["value"] for c in br.opts[0].cookies}
+    sent = {c["name"]: c["value"] for c in br.opts[0].cookies or []}
     assert sent["aep_usuc_f"] == COOKIES[1]["value"] and sent["intl_locale"] == "en_US"
     assert store.checked == [COOKIES] and len(br.calls) == 1
     assert "fake-login" not in res.markdown and "fake-login" not in " ".join(res.warnings)
@@ -285,7 +286,7 @@ def test_expired_session_is_not_sent():
     )
     br = Browser(page(pdp_capture(A)))
     res = run(br, store=store)
-    assert [c["name"] for c in br.opts[0].cookies] == ["aep_usuc_f", "intl_locale"]
+    assert [c["name"] for c in br.opts[0].cookies or []] == ["aep_usuc_f", "intl_locale"]
     assert "(login cookie gone)" in res.markdown and res.no_cache and store.checked == []
 
 
@@ -301,7 +302,7 @@ def test_browser_error_on_the_session_load_falls_back_to_a_logged_out_load():
     res = run(br, store=store)
     assert len(br.calls) == 2 and res.status == "ok"
     assert "could not be read (RuntimeError)" in res.markdown and "fake-login" not in res.markdown
-    assert [c["name"] for c in br.opts[1].cookies] == ["aep_usuc_f", "intl_locale"]
+    assert [c["name"] for c in br.opts[1].cookies or []] == ["aep_usuc_f", "intl_locale"]
 
 
 def test_slider_captcha_stops_the_chain():
@@ -372,7 +373,8 @@ def test_ocr_without_an_engine_or_switched_off():
 
 def test_too_large_images_are_skipped():
     class Big(Desc):
-        async def fetch(self, link, opts):
+        async def fetch(self, url, opts):
+            link = url
             reply = await super().fetch(link, opts)
             if "desc.htm" not in link:
                 return EngineReply("ok", 200, link, "image/png", raw=PNG * 1000)
