@@ -86,9 +86,11 @@ def test_fetch_markdown_and_json_and_stats(paths):
     assert client.post("/v0/fetch", json={"url": "https://x.test/"}).status_code == 422
     rec.close()
     rows = stats.recent(paths.stats_db, 10)
-    assert len(rows) == 2  # the input error is not a call
+    assert len(rows) == 3  # the input error is a call too (N4)
     assert {r["domain"] for r in rows} == {"x.test"}
-    assert rows[0]["format"] == "markdown+json" and rows[0]["winner"] == "http"
+    assert rows[0]["status"] == "bad_request" and rows[0]["format"] == ""
+    assert rows[1]["format"] == "markdown+json" and rows[1]["winner"] == "http"
+    assert env["schema_version"] == 1
     assert all("secret" not in json.dumps(r) for r in rows)
 
 
@@ -195,6 +197,43 @@ def test_core_error_returns_500_and_still_records(paths):
     rec.close()
     rows = stats.recent(paths.stats_db, 10)
     assert len(rows) == 1 and rows[0]["status"] == "error" and rows[0]["domain"] == "x.test"
+    # The steps that ran before the crash stay in the row (N7).
+    assert ok.calls == 1
+    assert [(a["step"], a["engine"]) for a in rows[0]["engines_tried"]] == [("http", "http")]
+
+
+def test_bad_requests_write_a_stats_row(paths):
+    """N4: bad JSON, a missing format and a non-http URL are calls; domain only when parsed."""
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
+    c, rec = _core(paths, ok)
+    client = TestClient(core.make_app(c, admin=False))
+    assert client.post("/v0/fetch", content=b"{not json").status_code == 400
+    assert client.post("/v0/fetch", json={"url": "https://x.test/a?k=v"}).status_code == 422
+    assert client.post("/v0/fetch", json={"url": "ftp://x", "format": "json"}).status_code == 422
+    assert client.post("/v0/fetch", json=["https://x.test/"]).status_code == 422
+    rec.close()
+    rows = stats.recent(paths.stats_db, 10)[::-1]
+    assert [r["status"] for r in rows] == ["bad_request"] * 4
+    assert [r["domain"] for r in rows] == ["", "x.test", "", ""]
+    assert [r["format"] for r in rows] == ["", "", "json", ""]
+    assert all(r["engines_tried"] == [] and r["generation"] == "gen1" for r in rows)
+    assert ok.calls == 0
+
+
+def test_envelope_tokens_est_matches_the_stats_row(paths):
+    """N6: the envelope carries the same estimate the stats row records."""
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
+    c, rec = _core(paths, ok)
+    r = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch", json={"url": "https://x.test/", "format": ["markdown", "json"]}
+    )
+    md, js = r.json()["blocks"]
+    env = json.loads(js)
+    rec.close()
+    (row,) = stats.recent(paths.stats_db, 10)
+    want = stats.tokens_est(len(md), "markdown") + stats.tokens_est(len(js), "json")
+    assert env["tokens_est"] == row["tokens_est"] > 0
+    assert abs(env["tokens_est"] - want) <= 2  # it leaves out its own digits
 
 
 def test_a_down_engine_is_tried_last_and_recovers(paths):

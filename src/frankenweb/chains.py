@@ -662,12 +662,16 @@ class Runner:
                 return reply
         return None
 
-    async def run(self, url: str, timeout_s: float = 15.0) -> ChainResult:
+    async def run(
+        self, url: str, timeout_s: float = 15.0, attempts: list[Attempt] | None = None
+    ) -> ChainResult:
+        """Run the chain for one URL. attempts, when given, is filled as steps run, so a
+        caller still has them when the run raises."""
         doc_kind = judge.document_url(url)
         chain, site = self.chains.plan(url, document=doc_kind is not None)
         queue = paid_last(chain.steps)
         min_chars = chain.min_chars
-        attempts: list[Attempt] = []
+        attempts = [] if attempts is None else attempts
         warnings: list[str] = []
         best: _Got | None = None
         partial: tuple[str, _Got] | None = None  # http text that looked incomplete
@@ -758,7 +762,14 @@ class Runner:
                 ):
                     self.health[eid] = {"ok": True, "detail": "answered a fetch", "at": time.time()}
                 kind = None if shape == "document" else judge.reply_kind(reply)
-                title, md, html = ("", "", "") if kind else convert(reply, self.main)
+                try:
+                    title, md, html = ("", "", "") if kind else convert(reply, self.main)
+                except Exception as exc:
+                    # A main-content bug is the core's failure, not this engine's: it
+                    # still aborts the call, but the row keeps the step that fetched.
+                    reason = f"main content: {type(exc).__name__}"
+                    attempts.append(Attempt(name, eid, "error", wall, reason))
+                    raise
                 t = replace(self.thresholds, min_chars=min_chars)
                 verdict = judge.judge(reply, md, html, shape, t)
                 got = _Got(name, eid, reply, title, md)

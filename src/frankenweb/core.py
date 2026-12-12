@@ -186,10 +186,13 @@ class Core:
             plan, slots, self.main_content, self.guard, self.health, self.thresholds
         )
 
-    async def fetch(self, url: str, timeout_s: float = 15.0) -> tuple[dict[str, Any], Any]:
-        """(envelope as a JSON dict, the chain result) for one URL."""
+    async def fetch(
+        self, url: str, timeout_s: float = 15.0, attempts: list[chains_mod.Attempt] | None = None
+    ) -> tuple[dict[str, Any], Any]:
+        """(envelope as a JSON dict, the chain result) for one URL. attempts, when
+        given, is filled as the chain runs, so the caller keeps them on an exception."""
         started = time.monotonic()
-        res = await self.runner().run(url, timeout_s)
+        res = await self.runner().run(url, timeout_s, attempts)
         env = Envelope(
             url=url,
             final_url=res.final_url or url,
@@ -223,10 +226,7 @@ def make_app(core: Core, admin: bool):
         return JSONResponse({"ok": True, "generation": core.generation})
 
     async def fetch(req: Request) -> JSONResponse:
-        try:
-            body = await req.json()
-        except json.JSONDecodeError, ValueError:
-            return JSONResponse({"error": "body must be JSON"}, status_code=400)
+        # One stats row for every request, bad ones included (status "bad_request").
         call = Call(
             tool="fetch",
             generation=core.generation,
@@ -234,10 +234,25 @@ def make_app(core: Core, admin: bool):
             session=session_label(req.headers.get("mcp-session-id", "")),
         )
         try:
+            return await _fetch(req, call)
+        finally:
+            if core.recorder:
+                core.recorder.record(call)
+
+    async def _fetch(req: Request, call: Call) -> JSONResponse:
+        try:
+            body = await req.json()
+        except json.JSONDecodeError, ValueError:
+            call.status = "bad_request"
+            return JSONResponse({"error": "body must be JSON"}, status_code=400)
+        try:
             if not isinstance(body, dict):
                 raise InputError("body must be a JSON object")
-            formats = parse_format(body.get("format"))
             url = body.get("url")
+            if isinstance(url, str) and url.startswith(("http://", "https://")):
+                call.domain = domain_of(url)
+            formats = parse_format(body.get("format"))
+            call.format = "+".join(formats)
             if not isinstance(url, str) or not url.startswith(("http://", "https://")):
                 raise InputError("url must be an http(s) URL")
             max_chars = body.get("max_chars")
@@ -254,26 +269,29 @@ def make_app(core: Core, admin: bool):
             ):
                 raise InputError(f"timeout must be a number of seconds from {lo:g} to {hi:g}")
         except InputError as exc:
+            call.status = "bad_request"
             return JSONResponse({"error": str(exc)}, status_code=422)
-        call.format = "+".join(formats)
-        call.domain = domain_of(url)
+        attempts: list[chains_mod.Attempt] = []
         try:
-            return await _fetch_and_render(url, float(timeout), max_chars, formats, call)
+            return await _fetch_and_render(url, float(timeout), max_chars, formats, call, attempts)
         except Exception as exc:
             # No exception message: it may carry the full URL with its query. The frames
             # and the type are enough to debug; the domain is in the stats row.
             frames = "".join(traceback.format_tb(exc.__traceback__))
             LOG.error("fetch failed inside the core: %s\n%s", type(exc).__name__, frames)
             call.status = "error"
+            call.engines_tried = [a.stats() for a in attempts]  # the steps that did run
             return JSONResponse({"error": "internal error"}, status_code=500)
-        finally:
-            if core.recorder:
-                core.recorder.record(call)
 
     async def _fetch_and_render(
-        url: str, timeout: float, max_chars: int | None, formats: list[str], call: Call
+        url: str,
+        timeout: float,
+        max_chars: int | None,
+        formats: list[str],
+        call: Call,
+        attempts: list[chains_mod.Attempt],
     ) -> JSONResponse:
-        env, res = await core.fetch(url, timeout)
+        env, res = await core.fetch(url, timeout, attempts)
         # Structured attempts, never parsed from the labels: no reason text reaches the DB.
         call.engines_tried = [a.stats() for a in res.attempts]
         call.cost_class, call.credits = res.cost_class, res.credits
@@ -282,9 +300,12 @@ def make_app(core: Core, admin: bool):
         call.status = env["status"]
         env["markdown"], env["truncated"] = cut(env["markdown"], max_chars)
         env["chars"] = len(env["markdown"])
+        # The estimate covers the blocks as returned; it leaves out its own few digits.
+        blocks = render(env, formats)
+        env["tokens_est"] = sum(tokens_est(len(b), f) for b, f in zip(blocks, formats, strict=True))
         blocks = render(env, formats)
         call.chars = sum(len(b) for b in blocks)
-        call.tokens_est = sum(tokens_est(len(b), f) for b, f in zip(blocks, formats, strict=True))
+        call.tokens_est = env["tokens_est"]
         call.wall_s = env["cost"]["wall_s"]
         return JSONResponse({"blocks": blocks, "formats": formats})
 
