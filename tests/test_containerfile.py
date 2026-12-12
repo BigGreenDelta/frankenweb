@@ -40,7 +40,7 @@ def test_browser_node_drops_to_fw_for_good():
     assert (
         "COPY --chmod=0755 deploy/browser-node /usr/local/libexec/frankenweb/browser-node" in FINAL
     )
-    line = script[script.index("exec env") :]
+    line = script[script.index("exec /usr/bin/env -i ") :]
     for flag in (
         "--reuid=fw",
         "--regid=fw",
