@@ -33,20 +33,13 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 
 from .chains import Decision, DenyAll, Guard, GuardRequest
+from .chains import GuardBudget as Budget
 
 LOG = logging.getLogger("frankenweb.guard")
 ASK_TIMEOUT_S = 300.0  # a question nobody answers is a "no"
-
-
-@dataclass(frozen=True)
-class Budget:
-    day_credits: float
-    call_credits: float
-    ask: bool = True
 
 
 class Ledger:

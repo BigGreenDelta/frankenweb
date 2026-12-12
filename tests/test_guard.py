@@ -102,7 +102,7 @@ def test_past_the_budget_asks_the_approver(tmp_path):
 
 @pytest.mark.parametrize(
     "answer",
-    [Decision(False, "no"), RuntimeError("boom"), "yes", True, None, "hang", Decision(1)],  # type: ignore[arg-type]
+    [Decision(False, "no"), RuntimeError("boom"), "yes", True, None, "hang", Decision(1)],  # ty: ignore[invalid-argument-type]
 )
 def test_anything_but_a_clear_yes_is_no(tmp_path, answer):
     g = guard(tmp_path, day=1, call=4)

@@ -147,7 +147,8 @@ def test_a_session_without_a_live_login_is_expired():
     got = asyncio.run(s.get("aliexpress"))
     assert got is not None and got.state == "expired" and "login cookie" in got.why
     s2 = store(Reader(json.dumps(state(login=False)).encode()))
-    assert asyncio.run(s2.get("aliexpress")).state == "expired"
+    got2 = asyncio.run(s2.get("aliexpress"))
+    assert got2 is not None and got2.state == "expired"
 
 
 def test_logged_in_counts_the_main_domain_only():

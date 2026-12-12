@@ -4,8 +4,9 @@ Config. The repo file holds the defaults; chains.local.toml changes them in memo
 only. Merge rules:
 
 - [steps]: a step in the local file replaces the whole step (string, list or table).
-- [convert] and [cache]: key by key. Local [[cache.rule]] entries go before the repo's.
-- [chain.<name>]: key by key per chain; a new name adds a chain.
+- [convert], [cache], [pacing] and [guard]: key by key. Local [[cache.rule]] and
+  [[pacing.rule]] entries go before the repo's.
+- [chain.<name>] and [session.<name>]: key by key per name; a new name adds one.
 - [[site]]: local entries go before the repo's; the first match wins, so a local
   entry for the same pattern overrides the repo one.
 - schema in the local file is ignored. Any other top-level key is an error.
@@ -82,13 +83,18 @@ OLD_TIER_NAMES = {"local": "docs", "firecrawl": "paid"}
 WHEN = {"blocked_seen"}
 PAID_COSTS = {"paid", "metered"}
 
-TOP_KEYS = {"schema", "steps", "convert", "chain", "site", "cache"}
+TOP_KEYS = {"schema", "steps", "convert", "chain", "site", "cache", "session", "guard", "pacing"}
 STEP_KEYS = {"engines", "proxy", "when"}
 CONVERT_KEYS = {"main_content", "converter"}
 CHAIN_KEYS = {"steps", "min_chars"}
 SITE_KEYS = {"match", "chain", "route", "browser", "session"}
-CACHE_KEYS = {"default_ttl_s", "rule"}
+CACHE_KEYS = {"default_ttl_s", "max_bytes", "rule"}
 CACHE_RULE_KEYS = {"match", "content_types", "ttl_s"}
+DEFAULT_CACHE_MAX_BYTES = 512 * 1024 * 1024
+SESSION_KEYS = {"ref", "domains"}
+GUARD_KEYS = {"day_credits", "call_credits", "ask"}
+PACING_KEYS = {"gap_s", "rule"}
+PACING_RULE_KEYS = {"match", "gap_s"}
 
 
 class ChainError(ValueError):
@@ -136,6 +142,27 @@ class CacheRule:
 
 
 @dataclass(frozen=True)
+class GuardBudget:
+    """[guard]: the spending guard's budget (guard.BudgetGuard)."""
+
+    day_credits: float
+    call_credits: float
+    ask: bool = True
+
+
+@dataclass(frozen=True)
+class PaceRule:
+    gap_s: tuple[float, float]  # the random gap between two fetches, low and high
+    match: tuple[str, ...] = ()  # host globs; one queue for all hosts of a rule
+
+
+@dataclass(frozen=True)
+class SessionConf:
+    ref: str  # an op:// reference: where the storage_state lives, not a secret
+    domains: tuple[str, ...] = ()  # needed when the name is not a built-in site
+
+
+@dataclass(frozen=True)
 class Chains:
     steps: dict[str, Step]
     chains: dict[str, Chain]
@@ -144,6 +171,11 @@ class Chains:
     converter: str = ""
     cache_default_ttl_s: int = 86400
     cache_rules: tuple[CacheRule, ...] = ()
+    cache_max_bytes: int = DEFAULT_CACHE_MAX_BYTES
+    sessions: dict[str, SessionConf] = field(default_factory=dict)
+    guard: GuardBudget | None = None  # None: no budget, nothing paid runs
+    pacing_gap_s: tuple[float, float] = (0.0, 0.0)
+    pacing_rules: tuple[PaceRule, ...] = ()
     has_local: bool = False
     order: tuple[str, ...] | None = None  # FETCH_TIERS
 
@@ -198,19 +230,19 @@ def merge(base: dict[str, Any], local: dict[str, Any]) -> dict[str, Any]:
         target = out.setdefault(top, {})
         if not isinstance(target, dict):
             raise ChainError(f"[{top}] must be a table")
-        if top == "chain":
+        if top in ("chain", "session"):
             for name, table in value.items():
                 if not isinstance(table, dict):
-                    raise ChainError(f"[chain.{name}] must be a table")
+                    raise ChainError(f"[{top}.{name}] must be a table")
                 target.setdefault(name, {}).update(copy.deepcopy(table))
-        elif top == "cache":
+        elif top in ("cache", "pacing"):
             rules = value.get("rule")
             target.update({k: copy.deepcopy(v) for k, v in value.items() if k != "rule"})
             if rules is not None:
                 if not isinstance(rules, list):
-                    raise ChainError("cache.rule must be an array of tables ([[cache.rule]])")
+                    raise ChainError(f"{top}.rule must be an array of tables ([[{top}.rule]])")
                 target["rule"] = [*copy.deepcopy(rules), *target.get("rule", [])]
-        else:  # steps, convert: a key replaces the key
+        else:  # steps, convert, guard: a key replaces the key
             target.update(copy.deepcopy(value))
     return out
 
@@ -224,6 +256,30 @@ def _str_list(value: Any, where: str) -> tuple[str, ...]:
 def _int(value: Any, where: str, minimum: int = 0) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
         raise ChainError(f"{where} must be an integer of at least {minimum}")
+    return value
+
+
+def _number(value: Any, where: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not value >= 0:
+        raise ChainError(f"{where} must be a number of at least 0")
+    if value == float("inf"):
+        raise ChainError(f"{where} must be finite")
+    return float(value)
+
+
+def _gap(value: Any, where: str) -> tuple[float, float]:
+    if not isinstance(value, list) or len(value) != 2:
+        raise ChainError(f"{where} must be [low, high] in seconds")
+    low, high = _number(value[0], where), _number(value[1], where)
+    if high < low:
+        raise ChainError(f"{where}: high must not be below low")
+    return low, high
+
+
+def _table(doc: dict[str, Any], key: str) -> dict[str, Any]:
+    value = doc.get(key, {})
+    if not isinstance(value, dict):
+        raise ChainError(f"[{key}] must be a table")
     return value
 
 
@@ -372,6 +428,53 @@ def parse(
             )
         )
 
+    sessions: dict[str, SessionConf] = {}
+    for name, table in _table(doc, "session").items():
+        where = f"session.{name}"
+        if not isinstance(table, dict):
+            raise ChainError(f"[{where}] must be a table")
+        _unknown(table, SESSION_KEYS, where)
+        ref = _str(table.get("ref", ""), f"{where}.ref")
+        if not ref.startswith("op://"):
+            raise ChainError(f"{where}.ref must be an op:// reference")
+        domains = _str_list(table["domains"], f"{where}.domains") if "domains" in table else ()
+        sessions[name] = SessionConf(ref, tuple(d.lower() for d in domains))
+
+    raw_guard = _table(doc, "guard")
+    _unknown(raw_guard, GUARD_KEYS, "guard")
+    budget = None
+    if raw_guard:
+        if not {"day_credits", "call_credits"} <= set(raw_guard):
+            raise ChainError("[guard] needs day_credits and call_credits")
+        ask = raw_guard.get("ask", True)
+        if not isinstance(ask, bool):
+            raise ChainError("guard.ask must be true or false")
+        budget = GuardBudget(
+            _number(raw_guard["day_credits"], "guard.day_credits"),
+            _number(raw_guard["call_credits"], "guard.call_credits"),
+            ask,
+        )
+
+    pacing = _table(doc, "pacing")
+    _unknown(pacing, PACING_KEYS, "pacing")
+    pace_rules = []
+    raw_pace = pacing.get("rule", [])
+    if not isinstance(raw_pace, list):
+        raise ChainError("pacing.rule must be an array of tables ([[pacing.rule]])")
+    for i, table in enumerate(raw_pace):
+        where = f"pacing.rule[{i}]"
+        if not isinstance(table, dict):
+            raise ChainError(f"{where} must be a table")
+        _unknown(table, PACING_RULE_KEYS, where)
+        if "match" not in table or "gap_s" not in table:
+            raise ChainError(f"{where} needs match and gap_s")
+        pace_rules.append(
+            PaceRule(
+                _gap(table["gap_s"], f"{where}.gap_s"),
+                tuple(m.lower() for m in _str_list(table["match"], f"{where}.match")),
+            )
+        )
+
     out = Chains(
         steps=steps,
         chains=chains,
@@ -380,6 +483,13 @@ def parse(
         converter=converter,
         cache_default_ttl_s=_int(cache.get("default_ttl_s", 86400), "cache.default_ttl_s"),
         cache_rules=tuple(rules),
+        cache_max_bytes=_int(
+            cache.get("max_bytes", DEFAULT_CACHE_MAX_BYTES), "cache.max_bytes", minimum=1
+        ),
+        sessions=sessions,
+        guard=budget,
+        pacing_gap_s=_gap(pacing["gap_s"], "pacing.gap_s") if "gap_s" in pacing else (0.0, 0.0),
+        pacing_rules=tuple(pace_rules),
         has_local=has_local,
     )
     if engine_ids is not None:
