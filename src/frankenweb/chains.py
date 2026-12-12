@@ -42,12 +42,15 @@ import asyncio
 import copy
 import fnmatch
 import json
+import logging
 import os
 import re
 import time
 import tomllib
+import traceback
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import partial as bind
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -64,8 +67,8 @@ from .engines.base import (
     MainContent,
     PageWait,
 )
+from .envelope import budget, normalise
 from .envelope import convert as convert_mod
-from .envelope import normalise
 from .envelope.convert import page_title as page_title  # re-exported (S2.1 interface)
 from .envelope.types import Block, CostClass, Status
 from .paths import Paths
@@ -497,6 +500,33 @@ def convert_blocks(
     return "", text, "", []
 
 
+def _read_page(
+    reply: EngineReply,
+    main: MainContent | None,
+    converter: Converter | None,
+    shape: judge.StepShape,
+    thresholds: judge.Thresholds,
+) -> tuple[str, str, list[Block], list[str], judge.Verdict]:
+    warnings: list[str] = []
+    try:
+        if len((reply.html or reply.markdown).encode()) > budget.MAX_BYTES:
+            raise budget.LimitExceeded
+        title, md, html, blocks = convert_blocks(reply, main, converter, warnings)
+        if len(md) > budget.MAX_BYTES or len(md.encode()) > budget.MAX_BYTES:
+            raise budget.LimitExceeded
+        return title, md, blocks, warnings, judge.judge(reply, md, html, shape, thresholds)
+    except budget.LimitExceeded, MemoryError:
+        raise
+    except Exception as exc:
+        # Only frame names and type may cross the boundary for diagnostics.
+        frames = " ".join(frame.name for frame in traceback.extract_tb(exc.__traceback__))
+        raise _ConversionError(f"{type(exc).__name__} {frames}") from None
+
+
+class _ConversionError(RuntimeError):
+    pass
+
+
 # ---------------------------------------------------------------- the guard
 
 
@@ -888,20 +918,44 @@ class Runner:
                 ):
                     self.health[eid] = {"ok": True, "detail": "answered a fetch", "at": time.time()}
                 kind = None if shape == "document" else judge.reply_kind(reply)
+                t = replace(self.thresholds, min_chars=min_chars)
                 try:
-                    title, md, html, blocks = (
-                        ("", "", "", [])
-                        if kind
-                        else convert_blocks(reply, self.main, self.converter, warnings)
+                    if kind or reply.status != "ok":
+                        title, md, blocks = "", "", []
+                        verdict = judge.judge(reply, "", "", shape, t)
+                    else:
+                        text = reply.html or reply.markdown
+                        if len(text) > budget.MAX_BYTES or len(reply.raw or b"") > budget.MAX_BYTES:
+                            raise budget.LimitExceeded
+                        page = replace(
+                            reply,
+                            captured=[],
+                            error="",
+                            markdown="" if reply.html else reply.markdown,
+                            raw=None if text else reply.raw,
+                        )
+                        job = bind(_read_page, page, self.main, self.converter, shape, t)
+                        title, md, blocks, notes, verdict = await asyncio.to_thread(
+                            budget.run, job, timeout_s
+                        )
+                        warnings.extend(notes)
+                except budget.LimitExceeded:
+                    reason = "conversion resource limit"
+                    attempts.append(Attempt(name, eid, "error", wall, reason))
+                    warnings.append(reason)
+                    return (
+                        finish("partial", best)
+                        if best
+                        else finish("error", None, step=name, engine_id=eid)
                     )
                 except Exception as exc:
                     # A main-content bug is the core's failure, not this engine's: it
                     # still aborts the call, but the row keeps the step that fetched.
+                    if isinstance(exc, _ConversionError):
+                        logging.getLogger(__name__).error("conversion failed in %s", exc)
                     reason = f"main content: {type(exc).__name__}"
                     attempts.append(Attempt(name, eid, "error", wall, reason))
                     raise
-                t = replace(self.thresholds, min_chars=min_chars)
-                verdict = judge.judge(reply, md, html, shape, t)
                 got = _Got(name, eid, reply, title, md, blocks)
                 attempts.append(Attempt(name, eid, verdict.outcome, wall, verdict.reason))
                 if verdict.kind == "ok":

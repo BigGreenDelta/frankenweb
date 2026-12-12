@@ -348,6 +348,20 @@ def test_binary_body_stops_the_chain():
     assert res.status == "error" and br.calls == [] and "binary content" in res.warnings[-1]
 
 
+class MetadataOnly:
+    id, version = "m", "1"
+
+    async def start(self) -> None: ...
+
+    async def stop(self) -> None: ...
+
+    async def health(self) -> Health:
+        return Health(True)
+
+    def select(self, html: str, url: str) -> str:
+        return "<p>" + "From metadata only. " * 40 + "</p>"
+
+
 def test_shell_goes_to_a_browser_and_falls_back_to_partial():
     shell_html = "<html><body><div id='app'></div></body></html>"
     meta_md_page = ok(
@@ -358,23 +372,10 @@ def test_shell_goes_to_a_browser_and_falls_back_to_partial():
     )
     del shell_html
 
-    class Main:
-        id, version = "m", "1"
-
-        async def start(self) -> None: ...
-
-        async def stop(self) -> None: ...
-
-        async def health(self) -> Health:
-            return Health(True)
-
-        def select(self, html: str, url: str) -> str:
-            return "<p>" + "From metadata only. " * 40 + "</p>"
-
     http, br = FakeFetcher("h", reply=meta_md_page), FakeBrowser("b", reply=ok())
     res = asyncio.run(
         chains.Runner(
-            full(http=["h"], browser=["b"]), slots(http, br), Main(), env={}, converter=CONV
+            full(http=["h"], browser=["b"]), slots(http, br), MetadataOnly(), env={}, converter=CONV
         ).run(URL)
     )
     assert res.step == "browser" and res.status == "ok"
@@ -382,7 +383,11 @@ def test_shell_goes_to_a_browser_and_falls_back_to_partial():
     failing = FakeBrowser("b")
     res = asyncio.run(
         chains.Runner(
-            full(http=["h"], browser=["b"]), slots(http, failing), Main(), env={}, converter=CONV
+            full(http=["h"], browser=["b"]),
+            slots(http, failing),
+            MetadataOnly(),
+            env={},
+            converter=CONV,
         ).run(URL)
     )
     assert res.status == "partial" and res.step == "http"
@@ -391,7 +396,9 @@ def test_shell_goes_to_a_browser_and_falls_back_to_partial():
     # No engine plays a rendering step: still a shell, kept as partial, never ok (D2),
     # and the warning names no step the chain does not have.
     res = asyncio.run(
-        chains.Runner(full(http=["h"]), slots(http), Main(), env={}, converter=CONV).run(URL)
+        chains.Runner(full(http=["h"]), slots(http), MetadataOnly(), env={}, converter=CONV).run(
+            URL
+        )
     )
     assert res.status == "partial" and res.warnings[-1].startswith("Incomplete page: empty app")
     assert res.warnings[-1].endswith("; this chain has no step that renders pages")
@@ -1116,3 +1123,32 @@ def test_without_a_converter_the_selection_stays_html():
         full(http=["h"]), slots(FakeFetcher("h", reply=ok())), SelectOnly(), converter=None
     )
     assert res.markdown.startswith("<p>chosen words")
+
+
+@pytest.mark.parametrize("body", [b"12345", "a😀"])
+def test_text_fetch_respects_byte_limit(monkeypatch, body):
+    from types import SimpleNamespace
+
+    import scrapling.fetchers as sf
+
+    from frankenweb.engines.base import FetchOpts
+    from frankenweb.engines.scrapling import HttpEngine
+
+    async def get(url, **kw):
+        return SimpleNamespace(status=200, headers={"content-type": "text/html"}, body=body)
+
+    monkeypatch.setattr(sf.AsyncFetcher, "get", staticmethod(get))
+    http = HttpEngine(EngineContext("h", "0.5.1"))
+    reply = asyncio.run(http.fetch(URL, FetchOpts(max_bytes=4)))
+    assert reply.status == "failed" and not reply.html
+
+
+def test_input_limit_never_escalates_to_paid(monkeypatch):
+    monkeypatch.setattr(chains.budget, "MAX_BYTES", 100)
+    http, paid = FakeFetcher("h", reply=ok()), FakeFetcher("p", reply=ok())
+    guard = AllowAll()
+    res = run(
+        full(http=["h"], paid=["p"]), {**slots(http), **slots(paid, cost="paid")}, guard=guard
+    )
+    assert res.status == "error" and res.warnings == ["conversion resource limit"]
+    assert not paid.calls and not guard.asked

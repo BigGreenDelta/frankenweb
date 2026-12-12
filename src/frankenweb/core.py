@@ -284,7 +284,7 @@ def make_app(core: Core, admin: bool):
             call.winner, call.winner_version = env.engine.id, env.engine.version
         call.status = env.status
         # S2.4: render() cuts, filters and pages; entry=None until the cache (S2.3).
-        out = render(env, render_opts, entry=None)
+        out = await asyncio.to_thread(render, env, render_opts, entry=None)
         call.chars = sum(len(b) for b in out.texts)
         call.tokens_est = out.tokens_est
         call.wall_s = env.cost.wall_s

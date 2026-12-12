@@ -71,11 +71,19 @@ class HttpEngine:
                 raw=bytes(body)[: opts.max_bytes],
                 wall_s=wall,
             )
+        if len(body) > opts.max_bytes:
+            return EngineReply(
+                "failed", status, final, ctype, error="text body too large", wall_s=wall
+            )
         html = (
             body.decode(getattr(resp, "encoding", None) or "utf-8", errors="replace")
             if isinstance(body, bytes)
             else str(body)
         )
+        if not isinstance(body, bytes) and len(html.encode()) > opts.max_bytes:
+            return EngineReply(
+                "failed", status, final, ctype, error="text body too large", wall_s=wall
+            )
         return EngineReply(
             reply_status(status), status, final, ctype or "text/html", html=html, wall_s=wall
         )

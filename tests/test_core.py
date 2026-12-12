@@ -809,3 +809,49 @@ def test_malformed_page_urls_keep_readable_text(paths, tag):
     if len(tag) > 4096:
         assert "skipped oversized URL" in env["warnings"]
     assert stats.recent(paths.stats_db, 1)[0]["status"] == "ok"
+
+
+@pytest.mark.parametrize("tag", ["<a>", "<title>"])
+def test_health_during_malformed_page_conversion(paths, tag, monkeypatch):
+    import threading
+
+    import httpx
+
+    # Hold completion until /health responds even on machines that can
+    # finish the malformed input in less than the 10 ms probe delay.
+    health = threading.Event()
+    run = chains.budget.run
+
+    def gated(job, seconds):
+        result = run(job, seconds)
+        assert health.wait(5), "the event loop was blocked by conversion"
+        return result
+
+    monkeypatch.setattr(chains.budget, "run", gated)
+
+    url = "https://x.test/p"
+    html = PAGE.replace("<title>T &amp; Co</title>", "") + tag * 12000
+    fetcher = FakeFetcher("http", EngineReply("ok", 200, url, "text/html", html=html))
+    c, rec = _core(paths, fetcher)
+
+    async def probe() -> None:
+        transport = httpx.ASGITransport(app=core.make_app(c, admin=False))
+        async with httpx.AsyncClient(transport=transport, base_url="https://x.test/") as client:
+            page = asyncio.create_task(
+                client.post("/v0/fetch", json={"url": url, "format": "json"})
+            )
+            await asyncio.sleep(0.01)
+            assert fetcher.calls == 1
+            assert (await client.get("/health")).status_code == 200
+            assert not page.done(), "health waited for conversion"
+            health.set()
+            result = await page
+            assert (
+                result.status_code == 200
+                and "Part 3" in json.loads(result.json()["blocks"][0])["markdown"]
+            )
+
+    try:
+        asyncio.run(probe())
+    finally:
+        rec.close()
