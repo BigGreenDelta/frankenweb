@@ -12,6 +12,7 @@ requires-python = ">=3.14"
 dependencies = [
     "scrapling[fetchers]==0.5.1",
     "trafilatura==2.4.0",
+    "regex==2026.12.10",  # Unicode extended grapheme boundaries
     "starlette>=0.47",
     "uvicorn>=0.35",
     "html-to-markdown==4.0.3",

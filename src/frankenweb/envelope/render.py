@@ -372,7 +372,11 @@ def _markdown(doc: dict[str, Any], named: set[str], body: str) -> str:
     shown = [b for b in doc.get("blocks", []) if _shown(b, named, body)]
     if shown:
         parts.append("## Blocks\n\n" + "\n\n".join(block_markdown(b) for b in shown))
-    return "\n".join(p if p.endswith("\n") else p + "\n" for p in parts if p)
+    # Front matter has its own separator, even for an empty page. Never
+    # append a newline to the body itself. It may end halfway through a word.
+    if shown and len(parts) > 1 and parts[-2] and not parts[-2].endswith("\n"):
+        parts[-1] = "\n" + parts[-1]
+    return "\n".join(parts)
 
 
 # ---------------------------------------------------------------- render

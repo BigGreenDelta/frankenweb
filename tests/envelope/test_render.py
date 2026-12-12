@@ -475,3 +475,39 @@ def test_warning_and_numbers_are_bounded():
     for fmt in ("json", "markdown"):
         with pytest.raises(ValueError):
             r.render(env, opts(format=fmt))
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+@pytest.mark.parametrize("size", range(1, 13))
+def test_exact_body_pages_in_both_formats(size, fmt):
+    body = "abcde\r\ne\u0301 [name](dest) 👨‍👩‍👧\n\n```py\na\n\n# code\n```\nend"
+    env = envelope(markdown=body, blocks=[])
+    got = pages(env, format=fmt, fields=["body"], max_chars=size)
+    for f in got[0].formats:
+        pieces = [
+            as_json(p)["markdown"] if f == "json" else p.texts[0].split("\n---\n\n", 1)[1]
+            for p in got
+        ]
+        assert "".join(pieces) == body
+        assert all(
+            len(piece) == page.chars <= size for piece, page in zip(pieces, got, strict=True)
+        )
+
+
+@pytest.mark.parametrize("unit", ["e\u0301", "👨‍👩‍👧", "\r\n", "[name](dest)", "`example`"])
+def test_preserve_units_that_fit_on_next_page(unit):
+    body = "x" + unit + "y"
+    assert r.sections_mod.cut(body, 0, len(unit)) == 1
+    assert r.sections_mod.cut(body, 1, len(unit)) == len(unit) + 1
+
+
+def test_shorter_fence_does_not_close_code():
+    body = "````py\n```\n# hidden\n````\n# visible"
+    assert r.sections_mod.outline(body) == ["visible"]
+
+
+def test_large_outline_and_unmatched_brackets():
+    for count in (10000, 20000):
+        body = "# h\n" * count + "# " + "[" * count
+        selected, missing = r.sections_mod.select(body, ("h",))
+        assert not missing and selected.count("# h") == count

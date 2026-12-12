@@ -321,6 +321,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "html-to-markdown" },
+    { name = "regex" },
     { name = "scrapling", extra = ["fetchers"] },
     { name = "starlette" },
     { name = "trafilatura" },
@@ -343,6 +344,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "html-to-markdown", specifier = "==4.0.3" },
+    { name = "regex", specifier = "==2026.12.10" },
     { name = "scrapling", extras = ["fetchers"], specifier = "==0.5.1" },
     { name = "starlette", specifier = ">=0.47" },
     { name = "trafilatura", specifier = "==2.4.0" },
