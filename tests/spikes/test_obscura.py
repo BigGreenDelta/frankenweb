@@ -85,6 +85,9 @@ def test_amazon_variant_rows_zero_without_twister_data() -> None:
 def test_soft_block() -> None:
     assert metrics.soft_block(_fixture("pmc-article-page")) == "pow-challenge"
     assert metrics.soft_block(_fixture("books-product")) is None
+    # A page Cloudflare let through still carries its challenge-platform script.
+    assert metrics.soft_block(_fixture("thingiverse-benchy")) is None
+    assert metrics.soft_block("<title>Just a moment...</title>") == "cloudflare"
     assert metrics.soft_block("<p>Enter the characters you see below</p>") == "amazon-captcha"
 
 
@@ -167,8 +170,10 @@ def test_committed_results_hold_numbers_only() -> None:
             rows = data
         elif "checks" in data:
             rows = data["checks"]
-        else:  # fingerprint.json: one object per engine
+        elif all(isinstance(v, dict) for v in data.values()):  # one object per engine
             rows = list(data.values())
+        else:  # a single result row
+            rows = [data]
         for row in rows:
             assert not {"html", "text", "cookies", "body"} & set(row), path
 

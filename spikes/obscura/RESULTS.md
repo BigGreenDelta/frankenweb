@@ -9,8 +9,11 @@ The page API that routes use works through `connect_over_cdp`: navigation,
 evaluate, HTML, cookies, routing, response bodies, screenshots and several pages
 at once. On the public pages it gave the same text as Chromium, and it read both
 Amazon variant pages fully. It cannot replace the Chromium step: the waits,
-link clicks and header overrides below behave differently, and it did not pass
-the Cloudflare check on Thingiverse.
+some clicks and the header overrides below behave differently. On Thingiverse
+the stealth build got past Cloudflare, but the site's app never rendered.
+
+"Stealth" below means the stealth build run with `--stealth`; "plain" means the
+plain build without it. The spike did not separate the build from the flag.
 
 ## What was tested
 
@@ -41,6 +44,8 @@ The pin is in `pin.toml`, in the same shape as the planned
   The same probe runs against Chromium as a control.
   `DEBUG=pw:protocol` logs gave the failing CDP methods.
 - `compare.py` fetches 11 public corpus URLs: one pass per engine, spaced by the corpus `pace_s`.
+  One stealth-only follow-up fetch of Thingiverse used a 20 s wait for the page text
+  (`results/thingiverse-stealth.json`).
   There were no sessions, no AliExpress and no retries.
   Amazon was fetched only by the stealth build and Chromium.
 - `fingerprint.py` records what each engine shows to a site.
@@ -78,7 +83,8 @@ reply or effect is wrong.
 | Several pages in one context, concurrent `goto` | works | works | |
 | Two contexts, cookie isolation | works | works | |
 | Click a block element (button, div) | works | works | `Input.dispatchMouseEvent` |
-| Click an inline link (`<a>` in text flow) | missing | missing | Layout gives inline elements a zero box (`getBoundingClientRect()` is all 0, `getClientRects()` is empty). Playwright waits for "visible" forever, and `force=True` fails with "Element is outside of the viewport". `dispatch_event("click")` does not follow the link either. Use `goto(href)` |
+| Click an inline element inside a block (`<a>` in a `<p>`) | works | works | Has a layout box; `click` follows the link |
+| Click an inline element that is a direct child of `<body>` | missing | missing | Inline content outside any block box gets a zero box (`getBoundingClientRect()` is all 0, `getClientRects()` is empty; the same for a bare `<span>`). Playwright waits for "visible" forever, `force=True` fails with "Element is outside of the viewport", and `dispatch_event("click")` does not follow the link. Use `goto(href)` |
 | `go_back`, `go_forward` | works | works | |
 | `fill`, `press`, `keyboard.type` | works | works | `Input.insertText`, `Input.dispatchKeyEvent` |
 | `add_init_script` | works | works | `Page.addScriptToEvaluateOnNewDocument` |
@@ -87,16 +93,21 @@ reply or effect is wrong.
 | iframes | works | works | |
 
 Chromium passed every check. It showed "missing" for the default context only
-because a launched browser has none.
+because a launched browser has none. The probe file names the second click row
+"click an inline link"; its link sits directly in `<body>`. The row above it was
+checked by hand on the same test site.
 
 ## Live numbers
 
 Text length is the same reducer (`metrics.html_text`) run on `page.content()`
-for every engine. "load s" is `goto(wait_until="load")`. "total s" adds a
+for every engine. The reducer kept `<title>` only from the `example-domain` rerun
+on; the other rows were counted without it. Every engine on a row was counted
+the same way, so the comparison holds, but today's reducer gives slightly
+higher numbers (the HTML was not kept). "load s" is `goto(wait_until="load")`. "total s" adds a
 `networkidle` wait (15 s cap), a ready selector for the quotes pages (20 s cap)
 and a fixed 1.5 s settle. One pass each, so treat times as rough.
 
-| engine | pages | median load s | sum load s | all text found | peak RSS MB |
+| engine | pages | median load s | sum load s | all text found | highest RSS after a page, MB |
 |---|---|---|---|---|---|
 | chromium | 11 | 0.75 | 8.9 | 10 | - |
 | obscura-stealth | 11 | 0.97 | 25.7 | 10 | 174 |
@@ -148,16 +159,23 @@ What the numbers say:
   Its total time was still the same or lower, because Chromium hit the 15 s
   `networkidle` cap.
 - **PMC:** all three got the article text (51472 chars). Chromium and the stealth
-  build first got the HTTP 203 proof-of-work page and solved it in the page. The
-  plain build got a 200 at once.
-- **Thingiverse failed on all three engines.** All three got Cloudflare: 403 with the
-  challenge page for Chromium and the plain build. The stealth build got a 200 page
-  with no text, a challenge-platform script and no request to
-  `challenges.cloudflare.com`. A likely cause is the stealth build's tracker
-  blocking; this is not proven. None passed, so the Thingiverse route still needs
-  the existing stealth engine.
+  build got HTTP 203, the status of the proof-of-work page, yet ended with the
+  article. So they most likely solved the challenge in the page (inferred, not
+  traced). The plain build got a 200 at once.
+- **Thingiverse: no engine got the content.** Chromium and the plain build got a
+  403 and called `challenges.cloudflare.com`: a Cloudflare challenge. The stealth
+  build got a 200 with no challenge markers, the same 41 KB app shell that plain
+  HTTP gets (the corpus fixture). So it passed Cloudflare. The live table marks that
+  row `block=cloudflare` only because the marker at that time also matched
+  Cloudflare's `challenge-platform` script, which pages it lets through carry too.
+  The marker is now fixed and tested on the fixture. In the follow-up fetch, with a
+  20 s wait, the site's Next.js app still did not render. It made no XHR or
+  fetch call, there were no page errors, and the body text stayed at the title.
+  Why the app does not start on Obscura is not known. The Thingiverse route reads the
+  site's own API calls, so it cannot move to Obscura.
 - **Speed:** a cold start to the ready file takes 0.05 s. Idle RSS is 25 MB
-  (stealth) and 21 MB (plain). Peak RSS with one page open was 174 MB (stealth, Amazon).
+  (stealth) and 21 MB (plain). The highest RSS read after a page (context closed)
+  was 174 MB (stealth, Amazon).
   Median `load` was 0.97 s, against Chromium's 0.75 s. Obscura is not faster per
   page here; it is lighter to start and to keep.
 - **One outlier:** `books-product` on the stealth build took 3.8 s to `load` and never
@@ -195,8 +213,8 @@ not recorded.
   `--platform` and `--user-agent` on the command line are the other knobs.
 - Gaps a careful site could see: no WebGL, a fixed timezone that need not match
   the exit IP, and inline elements with no layout box.
-- `--stealth` also turns on tracker blocking. That may be why the Cloudflare
-  challenge script never called home on Thingiverse.
+- It passed Cloudflare on Thingiverse where headless Chromium and the plain build
+  got a challenge.
 
 ## Fit with the plan
 
@@ -208,8 +226,9 @@ Against `BrowserProvider.run_page(url, opts, action(Page))` and the planned caps
   already says this: Page API only, and the corpus must show the same result.
 - **`js_render`:** yes, with one change. The provider must not wait for `networkidle`
   on this engine: it must wait for a selector or a text-stability check.
-- **`stealth`:** yes for TLS, HTTP/2 and navigator consistency. It is no Cloudflare
-  solver: the stealth build did not pass Thingiverse, and Chromium did not either.
+- **`stealth`:** yes for TLS, HTTP/2 and navigator consistency. It passed Cloudflare on
+  Thingiverse where Chromium did not (one fetch). Passing the gate is not enough there:
+  the site's app did not render.
 - **`browser_session`:** cookie sessions only. Cookie injection and read-back work. A full
   `storage_state` with localStorage does not restore (`Network.setBypassServiceWorker`).
   The provider can restore cookies with `add_cookies` and localStorage with
@@ -235,10 +254,12 @@ For the supervisor (S1):
 ## Recommendation
 
 1. Add `obscura-stealth` as an optional `BrowserProvider`, `enabled = false`, pinned as in `pin.toml`.
-2. Give it its own wait strategy, with no `networkidle`. Leave link clicks, header and UA
-   options and localStorage restore out of any route action that targets it.
-3. Do not move the Thingiverse or AliExpress routes to it. Thingiverse failed here;
-   AliExpress was not tried (no sessions in this spike).
+2. Give it its own wait strategy, with no `networkidle`. Leave clicks on bare inline
+   nodes, header and UA options and localStorage restore out of any route action that
+   targets it.
+3. Do not move the Thingiverse or AliExpress routes to it. On Thingiverse it passed
+   Cloudflare, but the app did not render. AliExpress was not tried (no sessions in
+   this spike).
 4. Use it as the S7.3 "second opinion" after a script-shell http page. It starts in
    0.05 s, uses about 25 MB idle and matched Chromium's text on every page that loaded.
 

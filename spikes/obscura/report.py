@@ -82,7 +82,14 @@ def live_summary() -> str:
                 f"{max(rss):.0f}" if rss else "-",
             ]
         )
-    header = ["engine", "pages", "median load s", "sum load s", "all text found", "peak RSS MB"]
+    header = [
+        "engine",
+        "pages",
+        "median load s",
+        "sum load s",
+        "all text found",
+        "highest RSS after a page, MB",
+    ]
     return markdown_table(header, rows)
 
 

@@ -1,0 +1,14 @@
+{
+ "note": "One stealth-only follow-up fetch after the live run, with a 20 s wait for 3DBenchy in body text.",
+ "engine": "obscura-stealth",
+ "id": "thingiverse-benchy",
+ "status": 200,
+ "load_s": 1.23,
+ "total_s": 21.31,
+ "ready": false,
+ "html_chars": 41034,
+ "text_chars": 97,
+ "challenge_markers": false,
+ "pageerrors": 0,
+ "xhr_hosts": {}
+}

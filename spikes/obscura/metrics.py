@@ -97,7 +97,9 @@ def missing(text: str, needles: list[str]) -> list[str]:
 _SOFT_BLOCK = {
     "amazon-captcha": ("enter the characters you see below", "/errors/validatecaptcha"),
     "amazon-dogs": ("sorry! something went wrong", "dogsofamazon"),
-    "cloudflare": ("cf-chl-", "just a moment...", "challenge-platform"),
+    # Only challenge pages. Cloudflare also injects a challenge-platform script into
+    # pages it let through, so that string alone is no block.
+    "cloudflare": ("cf-chl-", "just a moment..."),
     "pow-challenge": ("challengeid", "cookies must be enabled"),
 }
 
