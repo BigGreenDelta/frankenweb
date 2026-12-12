@@ -31,6 +31,11 @@ TIMEOUT = DEFAULT_BUDGET + 10
 type Fetch = Callable[[dict], tuple[int, dict]]
 
 
+def ready(paths: Paths, generation: str) -> bool:
+    code, body = control.core_request(paths.core_sock, "GET", "/health", timeout=5)
+    return code == 200 and body.get("ok") is True and body.get("generation") == generation
+
+
 def reserve(paths: Paths, cap: int) -> bool:
     """Count starts in UTC across restarts and callers. Failures still count."""
     paths.data.mkdir(parents=True, exist_ok=True)
@@ -50,7 +55,7 @@ def staged(port: int, key: str, body: dict) -> tuple[int, dict]:
             "POST",
             CASE_PATH,
             json.dumps(body),
-            {"authorization": key, "content-type": "application/json"},
+            {"x-fw-corpus": key, "content-type": "application/json"},
         )
         reply = conn.getresponse()
         return reply.status, json.loads(reply.read(4097))
@@ -221,7 +226,7 @@ class Runner:
             report["digest"] = corpus.digest
             phase = "live"
             live = store.read_pointer(self.paths, "current")
-            if not live or not GENERATION.fullmatch(live):
+            if not live or not GENERATION.fullmatch(live) or not ready(self.paths, live):
                 raise ValueError("no live generation")
             report["live"] = live
             if not reserve(self.paths, corpus.cap):

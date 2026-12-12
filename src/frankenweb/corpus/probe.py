@@ -116,7 +116,7 @@ def case_route(core: Core, key: bytes | None = None) -> Route:
         attempts: list[chains.Attempt] = []
         try:
             if key is not None and not hmac.compare_digest(
-                request.headers.get("authorization", "").encode(), key
+                request.headers.get("x-fw-corpus", "").encode(), key
             ):
                 return JSONResponse({}, 403)
             body = await request.json()

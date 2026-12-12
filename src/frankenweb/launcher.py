@@ -87,7 +87,7 @@ class Launcher:
         self._lock = threading.Lock()
         self._wfd: int | None = None
         self._rfd: int | None = None
-        self.corpus = Runner(paths, self._child_env, self._handoff)
+        self.corpus = Runner(paths, self._stage_env, self._handoff)
         self.genid: str | None = None
         # The live generation's verify result at the last core start: a sync leaves a
         # live generation that fails verify in place (it may be a rollback), so this
@@ -145,6 +145,25 @@ class Launcher:
 
     def _env(self) -> dict[str, str]:
         return {**self._child_env(self.paths), "FW_TOKEN_FD": str(self._rfd)}
+
+    def _stage_env(self, paths: Paths) -> dict[str, str]:
+        # No public server, MCP client credentials or live pipe descriptors.
+        allowed = {
+            "FW_OP_USER",
+            "FW_UNSAFE_SAME_UID_OP",
+            "FW_STATS_RETENTION_DAYS",
+            "FW_STORE",
+            "FW_CACHE",
+            "FW_DATA",
+            "FW_RUN",
+            "FW_LOCAL",
+            "FW_DEFAULTS",
+        }
+        return {
+            k: v
+            for k, v in self._child_env(paths).items()
+            if not k.startswith("FW_") or k in allowed
+        }
 
     def _child_env(self, paths: Paths) -> dict[str, str]:
         extra = {

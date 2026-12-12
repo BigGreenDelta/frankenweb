@@ -30,8 +30,14 @@ async def serve(generation: str, listener: socket.socket, channel: socket.socket
         await core.start()
         app = Starlette(routes=[case_route(core, key)])
         config = uvicorn.Config(app, access_log=False, log_config=None, ws="none")
-        channel.sendall(b"1")
-        await uvicorn.Server(config).serve(sockets=[listener])
+        server = uvicorn.Server(config)
+        async with asyncio.TaskGroup() as group:
+            task = group.create_task(server.serve(sockets=[listener]))
+            while not server.started:
+                if task.done():
+                    raise RuntimeError("staging server did not start")
+                await asyncio.sleep(0.01)
+            channel.sendall(b"1")
     finally:
         recorder.close()
 

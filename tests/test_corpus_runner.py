@@ -73,11 +73,22 @@ def launcher(paths: Paths, monkeypatch: pytest.MonkeyPatch, make_gen: Callable) 
         },
     )
     app = Launcher(paths, "127.0.0.1", 0)
+    monkeypatch.setattr(runner, "ready", lambda p, g: p == paths and g == LIVE)
     monkeypatch.setattr(app.corpus, "sync", lambda _: CANDIDATE)
     monkeypatch.setattr(
         store, "verify", lambda p, g: [] if g == CANDIDATE else ["wrong generation"]
     )
     return app
+
+
+def test_health_uses_internal_socket(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake(sock: Path, method: str, path: str, timeout: float) -> tuple[int, dict]:
+        assert (sock, method, path, timeout) == (paths.core_sock, "GET", "/health", 5)
+        return 200, {"ok": True, "generation": LIVE}
+
+    monkeypatch.setattr(control, "core_request", fake)
+    assert runner.ready(paths, LIVE)
+    assert not runner.ready(paths, CANDIDATE)
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -134,6 +145,28 @@ def test_reaper_and_cancel(launcher: Launcher, monkeypatch: pytest.MonkeyPatch) 
         with socket.socket() as sock:
             launcher._dispatch({"cmd": "lock"}, sock, b"")
         assert proc.poll() is not None and launcher.corpus.cancel.is_set()
+
+
+def test_candidate_auth_is_separate(launcher: Launcher, monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = launcher.paths
+    launcher._token = bytearray(b"synthetic-service")
+    monkeypatch.setenv("FW_MCP_BEARER", "synthetic-client")
+    monkeypatch.setenv("FW_MCP_FD", "42")
+    env = launcher.corpus.env(paths)
+    assert not {"FW_TOKEN_FD", "FW_MCP_BEARER", "FW_MCP_FD"}.intersection(env)
+    assert not any("synthetic-" in value for value in env.values())
+    original = runner.staged
+
+    def check_keys(port: int, key: str, body: dict) -> tuple[int, dict]:
+        for wrong in ("synthetic-service", "synthetic-client"):
+            assert original(port, wrong, body) == (403, {})
+        return original(port, key, body)
+
+    monkeypatch.setattr(runner, "staged", check_keys)
+    with launcher.corpus.candidate(paths, CANDIDATE) as fetch:
+        result = runner.checked(fetch, CANDIDATE, load(paths.defaults).digest, "empty")
+    assert result["failed"] == [] and "synthetic-" not in json.dumps(result)
+    assert len(stats.recent(paths.stats_db)) == 3
 
 
 def test_verify_failure_and_cap(launcher: Launcher, monkeypatch: pytest.MonkeyPatch) -> None:
