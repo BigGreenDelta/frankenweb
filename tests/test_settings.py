@@ -488,3 +488,22 @@ def test_an_error_row_and_an_empty_database_render(stack, paths):
     conn.close()
     for path in ("/usage", "/calls", "/"):
         assert req(site, "GET", path)[0] == 200
+
+
+def test_token_compare_is_constant_time(monkeypatch):
+    calls = []
+    real = srv.hmac.compare_digest
+
+    def spy(a, b):
+        calls.append((a, b))
+        return real(a, b)
+
+    monkeypatch.setattr(srv.hmac, "compare_digest", spy)
+    site = srv.SettingsSite(srv.AdminClient("http://127.0.0.1:9"), port=0)
+    try:
+        cookie = "0" * 32
+        assert site.check_token(cookie, site.token_for(cookie))
+        assert not site.check_token(cookie, "f" * 64)
+    finally:
+        site.server.server_close()
+    assert len(calls) == 2
