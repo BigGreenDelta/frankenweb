@@ -15,7 +15,10 @@ binary over HTTP only.
 | `Containerfile` | Three stages: `builder`, `binary`, `runtime` (the default). |
 | `entrypoint.sh` | Refuses a `FIRECRAWL_API_KEY`, builds an allowlisted environment, starts `serve` on 127.0.0.1. |
 | `healthcheck.sh` | Healthy only when `/health` is Firecrawl Local and `OPTIONS /v2/search` answers `501 CLOUD_ONLY`. |
-| `build.sh` | Builds the image, extracts the binary, prints build time, image size and binary sha256. |
+| `build.sh` | Builds the image, copies the binary out, prints build time, image size and binary sha256. |
+
+The Containerfile uses no BuildKit-only syntax (`ADD --checksum`, `COPY --chmod`,
+`RUN --mount`), so podman, buildah and the legacy docker builder all build it.
 
 Tests: `tests/engines/test_firecrawl_local_*.py`.
 
@@ -24,7 +27,7 @@ Tests: `tests/engines/test_firecrawl_local_*.py`.
 | What | Pin |
 |---|---|
 | Crate | `firecrawl-local` 0.1.1 from crates.io |
-| Crate sha256 | `5a0f837d8b3687aab45c6d4ad5c2dddf21849c883501e24145df4c32787be964` (the crates.io index `cksum`; `ADD --checksum` enforces it) |
+| Crate sha256 | `5a0f837d8b3687aab45c6d4ad5c2dddf21849c883501e24145df4c32787be964` (the crates.io index `cksum`; checked with `sha256sum -c` before unpacking) |
 | Cargo.lock in the crate, sha256 | `85fad694d1bbdf08fa2ebe1371a9b8072c017243da4eaeef688aa6e509168162` (checked before the build) |
 | Builder image | `docker.io/library/rust` 1.100.1-slim-trixie, `sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578` |
 | Runtime image | `docker.io/library/debian` trixie-20261123-slim, `sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0` |
@@ -97,8 +100,9 @@ The image declares it as `HEALTHCHECK`. Podman keeps that only with
 The plan's run mode is `server`: the core supervises the binary on a loopback
 port it picks. Two ways to get there:
 
-- **Binary into the store.** `podman build --target binary --output type=local,dest=<dir>`
-  writes `firecrawl-local` and `firecrawl-local.sha256`. Record that hash as
+- **Binary into the store.** `build.sh` copies `firecrawl-local` out of the image
+  and writes its `.sha256`. With podman or BuildKit,
+  `--target binary --output type=local,dest=<dir>` does the same from the cache. Record that hash as
   `binary_sha256` in the lock. The core then starts it with the argv above and the
   same environment rules as `entrypoint.sh`.
 - **Separate container.** Run the runtime image in the core's network namespace,
@@ -127,7 +131,9 @@ port it picks. Two ways to get there:
 | Runtime image size | not measured yet | see below |
 
 The container numbers need a container runtime on the build machine, which was
-not available for this change. Run `bash engines/firecrawl-local/build.sh`; it
+not available for this change. Still unchecked until the first image build: the
+builder image's CA bundle path, the C toolchain for `aws-lc-sys`, `zstd-sys` and
+mimalloc, and an HTTPS scrape from the runtime image (the tests serve over http). Run `bash engines/firecrawl-local/build.sh`; it
 prints all four values, and the binary sha256 for the lock. A binary built on
 another host differs from the container build, so only the container's hash goes
 into the lock.
@@ -139,6 +145,9 @@ uv run pytest tests/engines                     # recipe, entrypoint and health 
 FIRECRAWL_LOCAL_TEST_BIN=<binary> uv run pytest tests/engines   # + the real binary
 uv run pytest -m container tests/engines        # + the image (FW_ENGINE, FW_IMAGE)
 ```
+
+Status: the CI tests and the real-binary tests pass. The 6 container tests
+have not run yet, because the image has not been built (see Measured).
 
 The real-binary and container tests start the server through the entrypoint
 with a hostile environment (`FIRECRAWL_CLOUD=auto`), check the health check,

@@ -246,9 +246,9 @@ def test_image_runs_as_non_root(container: tuple[str, int]) -> None:
 @pytest.mark.container
 def test_image_environment_has_no_key_and_cloud_off(container: tuple[str, int]) -> None:
     name, _ = container
-    # The binary's own environment, as the kernel holds it.
-    pid = engine_run("exec", name, "sh", "-c", "pidof firecrawl-local || pgrep -x firecrawl-local")
-    environ = engine_run("exec", name, "cat", f"/proc/{pid.stdout.split()[0]}/environ")
+    # The entrypoint execs, so the binary is PID 1: its environment as the kernel holds it.
+    environ = engine_run("exec", name, "cat", "/proc/1/environ")
+    assert environ.returncode == 0, environ.stderr
     pairs = dict(item.split("=", 1) for item in environ.stdout.split("\0") if item)
     assert pairs["FIRECRAWL_CLOUD"] == "off"
     assert "FIRECRAWL_API_KEY" not in pairs

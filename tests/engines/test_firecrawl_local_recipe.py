@@ -43,13 +43,30 @@ def test_runtime_is_the_default_stage() -> None:
 
 
 def test_crate_is_pinned_by_checksum_and_built_locked() -> None:
-    assert f"--checksum=sha256:{CRATE_SHA256}" in CONTAINERFILE
+    args = build_args()
+    assert args["CRATE_SHA256"] == CRATE_SHA256
+    assert args["CARGO_LOCK_SHA256"] == CARGO_LOCK_SHA256
     assert "/crates/firecrawl-local/firecrawl-local-0.1.1.crate" in CONTAINERFILE
-    assert build_args()["CARGO_LOCK_SHA256"] == CARGO_LOCK_SHA256
-    assert "sha256sum -c" in CONTAINERFILE
+    run = CONTAINERFILE.split("AS builder", 1)[1].split("FROM ", 1)[0]
+    # Both checks come before the build in the same RUN.
+    crate_check = run.index('"${CRATE_SHA256}  firecrawl-local-0.1.1.crate" | sha256sum -c -')
+    lock_check = run.index(
+        '"${CARGO_LOCK_SHA256}  firecrawl-local-0.1.1/Cargo.lock" | sha256sum -c -'
+    )
+    assert crate_check < run.index("tar -xzf") < lock_check < run.index("cargo install")
     install = re.search(r"cargo install ([^\\\n]+)", CONTAINERFILE)
     assert install is not None
     assert "--locked" in install.group(1).split()
+
+
+def test_needs_no_buildkit_only_syntax() -> None:
+    # Plain podman, buildah and the legacy docker builder must all build it.
+    assert not CONTAINERFILE.startswith("# syntax")
+    instructions = "\n".join(
+        line for line in CONTAINERFILE.splitlines() if not line.lstrip().startswith("#")
+    )
+    for flag in ("--checksum", "--chmod", "--mount", "--link"):
+        assert flag not in instructions
 
 
 def test_runtime_installs_no_packages() -> None:

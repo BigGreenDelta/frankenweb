@@ -24,9 +24,11 @@ start=$(date +%s)
 "$engine" build "${opts[@]}" -t "$tag" -f "$here/Containerfile" "$here"
 end=$(date +%s)
 
-# Same builder stage, from the cache: only the binary and its hash.
-"$engine" build "${opts[@]}" --target binary --output "type=local,dest=$out" \
-  -f "$here/Containerfile" "$here" >/dev/null
+# Copy the binary out of the image; works with podman and with any docker builder.
+cid=$("$engine" create "$tag")
+"$engine" cp "$cid:/usr/local/bin/firecrawl-local" "$out/firecrawl-local" >/dev/null
+"$engine" rm "$cid" >/dev/null
+(cd "$out" && sha256sum firecrawl-local > firecrawl-local.sha256)
 
 size=$("$engine" image inspect --format '{{.Size}}' "$tag")
 echo "image:          $tag"
