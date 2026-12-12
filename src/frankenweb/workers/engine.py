@@ -10,19 +10,20 @@ worker that is not up.
 import asyncio
 import dataclasses
 import time
-from typing import Any
+from typing import Any, get_args
 
 from ..engines.base import (
     EngineContext,
     EngineReply,
     FetchOpts,
     Health,
+    ReplyStatus,
     SearchHit,
     SearchQuery,
 )
 from .client import Worker, WorkerError, WorkerSpec
 
-STATUSES = {"ok", "blocked", "failed", "not_found"}
+STATUSES = frozenset(get_args(ReplyStatus))
 CALL_GRACE_S = 10.0  # the worker enforces the fetch timeout; this covers its own overhead
 
 

@@ -648,6 +648,13 @@ def test_searxncrawl_engine_runs_its_worker_module_in_a_worker(tmp_path, monkeyp
             )
             assert r.html == "<h1>Fake page</h1>" and "timeout 7" in r.markdown
             assert r.content_type == "text/html; charset=utf-8"
+            limited = await e.fetch("https://a.test/page", FetchOpts(timeout_s=7, max_bytes=12))
+            assert (limited.status, limited.http_status, limited.final_url) == (
+                "too_large",
+                200,
+                r.final_url,
+            )
+            assert limited.html == limited.markdown == ""
             gone = await e.fetch("https://a.test/missing", FetchOpts(timeout_s=7))
             assert gone.status == "not_found" and gone.http_status == 404
             slow = await e.fetch("https://a.test/hang", FetchOpts(timeout_s=7))
