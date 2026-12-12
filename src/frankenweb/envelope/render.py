@@ -324,7 +324,10 @@ def block_markdown(block: dict[str, Any]) -> str:
             ]
             for r in block["rows"]
         ]
-        return "### Variants\n\n" + _table(cols, rows)
+        heading = "### Variants\n\n"
+        if block.get("prices"):
+            heading += f"Prices: {_cell(block['prices'])}\n\n"
+        return heading + _table(cols, rows)
     if kind == "table":
         head = f"### Table: {_cell(block['caption'])}" if block["caption"] else "### Table"
         width = max([len(block["columns"]), *(len(r) for r in block["rows"])] or [0])

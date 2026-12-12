@@ -29,6 +29,11 @@ class LimitExceeded(Exception):
     """Do not retry a resource limit as a paid fetch."""
 
 
+def check_size(text: str) -> None:
+    if len(text) > MAX_BYTES or len(text.encode()) > MAX_BYTES:
+        raise LimitExceeded
+
+
 def _set_limits() -> None:
     no_dumps()
     _, hard = resource.getrlimit(resource.RLIMIT_AS)

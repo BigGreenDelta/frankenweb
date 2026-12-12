@@ -509,11 +509,9 @@ def _read_page(
 ) -> tuple[str, str, list[Block], list[str], judge.Verdict]:
     warnings: list[str] = []
     try:
-        if len((reply.html or reply.markdown).encode()) > budget.MAX_BYTES:
-            raise budget.LimitExceeded
+        budget.check_size(reply.html or reply.markdown)
         title, md, html, blocks = convert_blocks(reply, main, converter, warnings)
-        if len(md) > budget.MAX_BYTES or len(md.encode()) > budget.MAX_BYTES:
-            raise budget.LimitExceeded
+        budget.check_size(md)
         return title, md, blocks, warnings, judge.judge(reply, md, html, shape, thresholds)
     except budget.LimitExceeded, MemoryError:
         raise
@@ -698,6 +696,15 @@ class Runner:
         self.health = health if health is not None else {}
         self.thresholds = thresholds or judge.Thresholds()
         self.env = os.environ if env is None else env
+
+    async def convert_page(self, html: str, url: str, *, timeout_s: float) -> convert_mod.Converted:
+        """RouteContext callback for a full page. Keep title, body and generic blocks
+        together so a route can append its own typed facts without converting twice.
+        """
+        if len(html) > budget.MAX_BYTES:
+            raise budget.LimitExceeded
+        job = bind(convert_mod.html_to_markdown, html, url, self.main, self.converter)
+        return await asyncio.to_thread(budget.run, job, timeout_s)
 
     def _slots(self, step: Step, site: Site | None) -> tuple[list[str], list[Attempt]]:
         ids = list(step.engines)

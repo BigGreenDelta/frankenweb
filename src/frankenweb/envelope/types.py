@@ -73,6 +73,7 @@ class ProductFacts:
     seller: str = ""
     delivery: str = ""
     type: Literal["product_facts"] = "product_facts"
+    prices: str = ""  # whose prices, even when only this block is requested
 
 
 @dataclass
@@ -82,8 +83,7 @@ class VariantRow:
     price: Price | None = None
     was: Price | None = None
     availability: str = ""
-    sku: str = ""  # any other shop's id of the variant (AliExpress SKU id); last, so
-    # positional VariantRow(...) calls written before it keep their meaning
+    sku: str = ""  # Non-Amazon variant identifier, kept as text.
 
 
 @dataclass
@@ -91,6 +91,7 @@ class Variants:
     dimensions: list[str] = field(default_factory=list)
     rows: list[VariantRow] = field(default_factory=list)
     type: Literal["variants"] = "variants"
+    prices: str = ""
 
 
 @dataclass

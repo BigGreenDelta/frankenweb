@@ -271,3 +271,19 @@ def test_unclosed_metadata_scan():
     for count in (6000, 12000):
         assert not convert.page_title("<title>" * count)
         assert len(convert.anchors("<a>" * count)) == convert.ANCHORS_MAX
+
+
+def test_route_page_uses_the_configured_converter_with_generic_blocks():
+    from frankenweb import chains
+
+    runner = chains.Runner(chains.http_only([]), {}, Passthrough(), converter=Recording())
+    page = asyncio.run(
+        runner.convert_page(
+            '<title>Item</title><base href="/shop/"><a href="one">One</a>', URL, timeout_s=10
+        )
+    )
+    assert page.title == "Item" and page.markdown.startswith(
+        "converted [a](https://x.test/shop/rel.html)"
+    )
+    (links,) = page.blocks
+    assert links.type == "links" and links.items[0].href == "https://x.test/shop/one"

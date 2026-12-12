@@ -22,6 +22,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
 from ..engines.base import Converter, MainContent
+from . import budget
 from .blocks import generic_blocks
 from .normalise import absolute_links, link_targets
 from .types import Block
@@ -207,11 +208,13 @@ def html_to_markdown(
     without a main-content engine the whole page is converted with the converter's
     own boilerplate removal.
     """
+    budget.check_size(html)
     page = _Page(html, url)
     html = page.cleaned()
     base = page.base
 
     def result(md: str, source: str, whole: bool = False) -> Converted:
+        budget.check_size(md)
         blocks = tuple(generic_blocks(source, base, page.warnings))
         return Converted(page.title, md, whole, blocks, tuple(page.warnings))
 
