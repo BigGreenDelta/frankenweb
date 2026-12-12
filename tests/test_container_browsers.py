@@ -181,16 +181,19 @@ def test_a_killed_core_leaves_no_browser_processes(stack):
         kill9 = "import os, signal, sys; os.kill(int(sys.argv[1]), signal.SIGKILL)"
         rt_run("exec", tag, "/opt/fw/bin/python", "-I", "-c", kill9, pid)
         left: list[dict] = browser
+        restarted = False
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             after = scan()
             left = [p for p in after if p["uid"] == FW_UID or p["state"] == "Z"]
-            if not left:
+            # Reaping can finish during restart backoff. Wait for both events
+            # and require a different core pid in the same clean snapshot.
+            restarted = any(p["argv0"] == py and str(p["pid"]) != pid for p in after)
+            if not left and restarted:
                 break
             time.sleep(1)
         assert left == [], left
-        # The launcher restarted its child, which launched nothing the second time.
-        assert any(p["argv0"] == py for p in scan())
+        assert restarted
     finally:
         rt_run("rm", "-f", tag, check=False)
 
