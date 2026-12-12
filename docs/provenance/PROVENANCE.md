@@ -8,10 +8,10 @@ Every other line is **upstream** and must not be copied.
 Blame flags: `git blame -w -C -C -C`, so lines copied in
 from other files keep the commit that first wrote them.
 
-- Fork commit: `680827ce1ce58304cf2bcaa8aa31ebb4208ceaf0` (`main`)
+- Fork commit: `4f17c91e946961e93410d5e0aca4754c704642a9` (`origin/main`)
 - Upstream main: `e955cb0cadc05df8889ece4e2442af8ee58baa2b`
 - Fork point: `e502f1de0a75f7842504d02d72b9287f7861e50d`
-- His commits: 50; fork is 3 commits behind upstream main
+- His commits: 52; fork is 3 commits behind upstream main
 
 ## Verdicts
 
@@ -25,12 +25,12 @@ Origin: `fork-added` means the file did not exist at the fork point; `upstream f
 
 | | files | lines | his | upstream |
 |---|---:|---:|---:|---:|
-| move | 14 | 2523 | 2523 | 0 |
-| rewrite | 42 | 14940 | 9782 | 5158 |
-| skip | 83 | 19553 | 873 | 18680 |
-| **all** | 139 | 37016 | 13178 | 23838 |
+| move | 23 | 3320 | 3320 | 0 |
+| rewrite | 49 | 18181 | 12704 | 5477 |
+| skip | 81 | 19267 | 882 | 18385 |
+| **all** | 153 | 40768 | 16906 | 23862 |
 
-Check: 13178 his + 23838 upstream = 37016 lines, the text line count of the fork commit. 139 files (134 text, 5 binary).
+Check: 16906 his + 23862 upstream = 40768 lines, the text line count of the fork commit. 153 files (148 text, 5 binary).
 
 ## Code
 
@@ -39,6 +39,7 @@ Check: 13178 his + 23838 upstream = 37016 lines, the text line count of the fork
 | `Dockerfile` | upstream file | 41 | 0 | 41 | skip | all lines upstream: nothing of his to port |
 | `crawler/__init__.py` | upstream file | 350 | 2 | 348 | rewrite | port his 2 lines; rewrite 269 substantive upstream lines from a behaviour description |
 | `crawler/aliexpress.py` | fork-added | 1142 | 1128 | 14 | rewrite | port his 1128 lines; rewrite 12 substantive upstream lines from a behaviour description |
+| `crawler/amazon.py` | fork-added | 541 | 535 | 6 | rewrite | port his 535 lines; rewrite 4 substantive upstream lines from a behaviour description |
 | `crawler/auth.py` | upstream file | 107 | 0 | 107 | skip | all lines upstream: nothing of his to port |
 | `crawler/browser_setup.py` | upstream file | 96 | 0 | 96 | skip | all lines upstream: nothing of his to port |
 | `crawler/builder.py` | upstream file | 216 | 0 | 216 | skip | all lines upstream: nothing of his to port |
@@ -48,15 +49,16 @@ Check: 13178 his + 23838 upstream = 37016 lines, the text line count of the fork
 | `crawler/document.py` | upstream file | 31 | 0 | 31 | skip | all lines upstream: nothing of his to port |
 | `crawler/env.py` | upstream file | 65 | 0 | 65 | skip | all lines upstream: nothing of his to port |
 | `crawler/fetch_cache.py` | fork-added | 185 | 181 | 4 | rewrite | port his 181 lines; rewrite 2 substantive upstream lines from a behaviour description |
-| `crawler/fetch_chain.py` | fork-added | 1062 | 1043 | 19 | rewrite | port his 1043 lines; rewrite 16 substantive upstream lines from a behaviour description |
+| `crawler/fetch_chain.py` | fork-added | 1504 | 1489 | 15 | rewrite | port his 1489 lines; rewrite 12 substantive upstream lines from a behaviour description |
+| `crawler/firecrawl_local.py` | fork-added | 796 | 784 | 12 | rewrite | port his 784 lines; rewrite 9 substantive upstream lines from a behaviour description |
 | `crawler/firecrawl_tier.py` | fork-added | 294 | 280 | 14 | rewrite | port his 280 lines; rewrite 10 substantive upstream lines from a behaviour description |
 | `crawler/markdown_dedup.py` | upstream file | 152 | 0 | 152 | skip | all lines upstream: nothing of his to port |
-| `crawler/mcp_server.py` | upstream file | 1279 | 632 | 647 | rewrite | port his 632 lines; rewrite 466 substantive upstream lines from a behaviour description |
+| `crawler/mcp_server.py` | upstream file | 1311 | 664 | 647 | rewrite | port his 664 lines; rewrite 466 substantive upstream lines from a behaviour description |
 | `crawler/ocr.py` | fork-added | 312 | 305 | 7 | rewrite | port his 305 lines; rewrite 4 substantive upstream lines from a behaviour description |
 | `crawler/page_hooks.py` | upstream file | 84 | 29 | 55 | rewrite | port his 29 lines; rewrite 41 substantive upstream lines from a behaviour description |
 | `crawler/page_images.py` | fork-added | 231 | 222 | 9 | rewrite | port his 222 lines; rewrite 4 substantive upstream lines from a behaviour description |
 | `crawler/page_pacing.py` | fork-added | 304 | 298 | 6 | rewrite | port his 298 lines; rewrite 4 substantive upstream lines from a behaviour description |
-| `crawler/product_facts.py` | fork-added | 302 | 302 | 0 | move | all lines his |
+| `crawler/product_facts.py` | fork-added | 315 | 315 | 0 | move | all lines his |
 | `crawler/reddit.py` | fork-added | 429 | 424 | 5 | rewrite | port his 424 lines; rewrite 2 substantive upstream lines from a behaviour description |
 | `crawler/references.py` | upstream file | 62 | 0 | 62 | skip | all lines upstream: nothing of his to port |
 | `crawler/search_orchestrator.py` | upstream file | 610 | 6 | 604 | rewrite | port his 6 lines; rewrite 486 substantive upstream lines from a behaviour description |
@@ -65,7 +67,7 @@ Check: 13178 his + 23838 upstream = 37016 lines, the text line count of the fork
 | `crawler/site.py` | upstream file | 277 | 6 | 271 | rewrite | port his 6 lines; rewrite 195 substantive upstream lines from a behaviour description |
 | `crawler/site_login.py` | fork-added | 381 | 372 | 9 | rewrite | port his 372 lines; rewrite 7 substantive upstream lines from a behaviour description |
 | `crawler/site_routes.py` | fork-added | 376 | 361 | 15 | rewrite | port his 361 lines; rewrite 13 substantive upstream lines from a behaviour description |
-| `crawler/site_sessions.py` | fork-added | 358 | 358 | 0 | move | all lines his |
+| `crawler/site_sessions.py` | fork-added | 368 | 368 | 0 | move | all lines his |
 | `deploy/arcade/Dockerfile` | upstream file | 26 | 0 | 26 | skip | all lines upstream: nothing of his to port |
 | `deploy/arcade/server.py` | upstream file | 115 | 0 | 115 | skip | all lines upstream: nothing of his to port |
 | `mcpb/smithery_bundle.py` | upstream file | 63 | 0 | 63 | skip | all lines upstream: nothing of his to port |
@@ -79,10 +81,11 @@ Check: 13178 his + 23838 upstream = 37016 lines, the text line count of the fork
 | file | origin | lines | his | upstream | verdict | why |
 |---|---|---:|---:|---:|---|---|
 | `deploy/arcade/tests/test_server.py` | upstream file | 98 | 0 | 98 | skip | all lines upstream: nothing of his to port |
-| `tests/conftest.py` | upstream file | 44 | 20 | 24 | rewrite | port his 20 lines; rewrite 15 substantive upstream lines from a behaviour description |
+| `tests/conftest.py` | upstream file | 145 | 121 | 24 | rewrite | port his 121 lines; rewrite 15 substantive upstream lines from a behaviour description |
 | `tests/container_smoke.py` | upstream file | 132 | 7 | 125 | rewrite | port his 7 lines; rewrite 99 substantive upstream lines from a behaviour description |
 | `tests/test_aliexpress.py` | fork-added | 490 | 481 | 9 | rewrite | port his 481 lines; rewrite 5 substantive upstream lines from a behaviour description |
 | `tests/test_aliexpress_session.py` | fork-added | 456 | 455 | 1 | rewrite | port his 455 lines; rewrite 1 substantive upstream lines from a behaviour description |
+| `tests/test_amazon.py` | fork-added | 389 | 388 | 1 | rewrite | port his 388 lines; rewrite 1 substantive upstream lines from a behaviour description |
 | `tests/test_auth_core.py` | upstream file | 166 | 0 | 166 | skip | all lines upstream: nothing of his to port |
 | `tests/test_bearer_auth.py` | fork-added | 37 | 37 | 0 | move | all lines his |
 | `tests/test_browser_setup.py` | upstream file | 165 | 0 | 165 | skip | all lines upstream: nothing of his to port |
@@ -93,8 +96,11 @@ Check: 13178 his + 23838 upstream = 37016 lines, the text line count of the fork
 | `tests/test_config_loading.py` | upstream file | 154 | 0 | 154 | skip | all lines upstream: nothing of his to port |
 | `tests/test_content_wait.py` | upstream file | 240 | 123 | 117 | rewrite | port his 123 lines; rewrite 75 substantive upstream lines from a behaviour description |
 | `tests/test_cors.py` | upstream file | 187 | 0 | 187 | skip | all lines upstream: nothing of his to port |
-| `tests/test_fetch_chain.py` | fork-added | 649 | 642 | 7 | rewrite | port his 642 lines; rewrite 7 substantive upstream lines from a behaviour description |
+| `tests/test_fetch_chain.py` | fork-added | 735 | 728 | 7 | rewrite | port his 728 lines; rewrite 7 substantive upstream lines from a behaviour description |
+| `tests/test_firecrawl_local.py` | fork-added | 369 | 369 | 0 | move | all lines his |
+| `tests/test_firecrawl_local_binary.py` | fork-added | 104 | 101 | 3 | rewrite | port his 101 lines; rewrite 2 substantive upstream lines from a behaviour description |
 | `tests/test_init.py` | upstream file | 109 | 0 | 109 | skip | all lines upstream: nothing of his to port |
+| `tests/test_local_tier.py` | fork-added | 435 | 431 | 4 | rewrite | port his 431 lines; rewrite 4 substantive upstream lines from a behaviour description |
 | `tests/test_markdown_dedup.py` | upstream file | 292 | 0 | 292 | skip | all lines upstream: nothing of his to port |
 | `tests/test_mcp_server.py` | upstream file | 247 | 38 | 209 | rewrite | port his 38 lines; rewrite 142 substantive upstream lines from a behaviour description |
 | `tests/test_ocr.py` | fork-added | 256 | 253 | 3 | rewrite | port his 253 lines; rewrite 2 substantive upstream lines from a behaviour description |
@@ -110,12 +116,12 @@ Check: 13178 his + 23838 upstream = 37016 lines, the text line count of the fork
 | `tests/test_shell_detector.py` | fork-added | 136 | 135 | 1 | rewrite | port his 135 lines; rewrite 1 substantive upstream lines from a behaviour description |
 | `tests/test_site_login.py` | fork-added | 242 | 238 | 4 | rewrite | port his 238 lines; rewrite 3 substantive upstream lines from a behaviour description |
 | `tests/test_site_routes.py` | fork-added | 270 | 266 | 4 | rewrite | port his 266 lines; rewrite 4 substantive upstream lines from a behaviour description |
-| `tests/test_site_sessions.py` | fork-added | 213 | 213 | 0 | move | all lines his |
+| `tests/test_site_sessions.py` | fork-added | 214 | 214 | 0 | move | all lines his |
 | `tests/test_skills.py` | fork-added | 119 | 115 | 4 | rewrite | port his 115 lines; rewrite 2 substantive upstream lines from a behaviour description |
 | `tests/test_spend_input.py` | fork-added | 119 | 118 | 1 | rewrite | port his 118 lines; rewrite 1 substantive upstream lines from a behaviour description |
 | `tests/test_tasks.py` | fork-added | 309 | 305 | 4 | rewrite | port his 305 lines; rewrite 3 substantive upstream lines from a behaviour description |
 | `tests/test_timeout.py` | upstream file | 228 | 0 | 228 | skip | all lines upstream: nothing of his to port |
-| `tests/test_tool_descriptions.py` | fork-added | 55 | 55 | 0 | move | all lines his |
+| `tests/test_tool_descriptions.py` | fork-added | 56 | 56 | 0 | move | all lines his |
 | `tests/test_without_nltk.py` | upstream file | 24 | 0 | 24 | skip | all lines upstream: nothing of his to port |
 
 ## Fixture
@@ -126,21 +132,28 @@ Check: 13178 his + 23838 upstream = 37016 lines, the text line count of the fork
 | `tests/fixtures/aliexpress/ae-1005012556272268.json` | fork-added | 152 | 152 | 0 | move | all lines his |
 | `tests/fixtures/aliexpress/ae-1005013417484054.json` | fork-added | 378 | 378 | 0 | move | all lines his |
 | `tests/fixtures/aliexpress/punish.jsonp` | fork-added | 1 | 1 | 0 | move | all lines his |
+| `tests/fixtures/amazon/air-duster-B0GC4RH7HT.html` | fork-added | 32 | 32 | 0 | move | all lines his |
+| `tests/fixtures/amazon/air-duster-slots.txt` | fork-added | 31 | 31 | 0 | move | all lines his |
+| `tests/fixtures/amazon/tee-B06XW46R2R.html` | fork-added | 40 | 40 | 0 | move | all lines his |
+| `tests/fixtures/amazon/tee-slots-batch1.txt` | fork-added | 127 | 127 | 0 | move | all lines his |
+| `tests/fixtures/firecrawl_local/arxiv.json` | fork-added | 17 | 17 | 0 | move | all lines his |
+| `tests/fixtures/firecrawl_local/docx.json` | fork-added | 16 | 16 | 0 | move | all lines his |
+| `tests/fixtures/firecrawl_local/scanned.json` | fork-added | 19 | 19 | 0 | move | all lines his |
 
 ## Skill
 
 | file | origin | lines | his | upstream | verdict | why |
 |---|---|---:|---:|---:|---|---|
 | `crawler/skills/login/SKILL.md` | fork-added | 128 | 128 | 0 | move | all lines his |
-| `crawler/skills/web/SKILL.md` | fork-added | 126 | 126 | 0 | move | all lines his |
+| `crawler/skills/web/SKILL.md` | fork-added | 132 | 132 | 0 | move | all lines his |
 
 ## Docs
 
 | file | origin | lines | his | upstream | verdict | why |
 |---|---|---:|---:|---:|---|---|
 | `AGENTS.md` | upstream file | 61 | 2 | 59 | rewrite | port his 2 lines; rewrite 45 substantive upstream lines from a behaviour description |
-| `CHANGELOG.md` | upstream file | 294 | 45 | 249 | skip | release history of searxncrawl; frankenweb starts its own |
-| `README.md` | upstream file | 269 | 0 | 269 | skip | all lines upstream: nothing of his to port |
+| `CHANGELOG.md` | upstream file | 303 | 54 | 249 | skip | release history of searxncrawl; frankenweb starts its own |
+| `README.md` | upstream file | 270 | 1 | 269 | rewrite | port his 1 lines; rewrite 166 substantive upstream lines from a behaviour description |
 | `deploy/arcade/README.md` | upstream file | 78 | 0 | 78 | skip | all lines upstream: nothing of his to port |
 | `docs/.gitkeep` | upstream file | 0 | 0 | 0 | skip | no text lines; added by an upstream commit |
 | `docs/assets/banner-dark.png` | upstream file | binary | 0 | 0 | skip | no text lines; added by an upstream commit |
@@ -166,20 +179,21 @@ Check: 13178 his + 23838 upstream = 37016 lines, the text line count of the fork
 | `docs/overview.md` | upstream file | 121 | 0 | 121 | skip | all lines upstream: nothing of his to port |
 | `docs/registry.md` | upstream file | 114 | 0 | 114 | skip | all lines upstream: nothing of his to port |
 | `docs/usage/cli.md` | upstream file | 85 | 0 | 85 | skip | all lines upstream: nothing of his to port |
+| `docs/usage/firecrawl-local.md` | fork-added | 91 | 91 | 0 | move | all lines his |
 | `docs/usage/installation.md` | upstream file | 158 | 0 | 158 | skip | all lines upstream: nothing of his to port |
 | `docs/usage/mcp-server.md` | upstream file | 198 | 49 | 149 | rewrite | port his 49 lines; rewrite 88 substantive upstream lines from a behaviour description |
-| `docs/usage/mcp-tools.md` | upstream file | 222 | 64 | 158 | rewrite | port his 64 lines; rewrite 99 substantive upstream lines from a behaviour description |
+| `docs/usage/mcp-tools.md` | upstream file | 235 | 75 | 160 | rewrite | port his 75 lines; rewrite 100 substantive upstream lines from a behaviour description |
 | `docs/usage/output-formats.md` | upstream file | 102 | 0 | 102 | skip | all lines upstream: nothing of his to port |
 | `docs/usage/python-api.md` | upstream file | 62 | 0 | 62 | skip | all lines upstream: nothing of his to port |
 | `docs/usage/session-capture.md` | upstream file | 87 | 0 | 87 | skip | all lines upstream: nothing of his to port |
-| `docs/usage/site-login.md` | fork-added | 99 | 99 | 0 | move | all lines his |
+| `docs/usage/site-login.md` | fork-added | 123 | 123 | 0 | move | all lines his |
 
 ## Config
 
 | file | origin | lines | his | upstream | verdict | why |
 |---|---|---:|---:|---:|---|---|
 | `.editorconfig` | upstream file | 43 | 0 | 43 | skip | all lines upstream: nothing of his to port |
-| `.env.example` | upstream file | 26 | 0 | 26 | skip | all lines upstream: nothing of his to port |
+| `.env.example` | upstream file | 32 | 6 | 26 | rewrite | port his 6 lines; rewrite 26 substantive upstream lines from a behaviour description |
 | `.github/ISSUE_TEMPLATE/bug_report.yml` | upstream file | 85 | 0 | 85 | skip | all lines upstream: nothing of his to port |
 | `.github/ISSUE_TEMPLATE/config.yml` | upstream file | 11 | 0 | 11 | skip | all lines upstream: nothing of his to port |
 | `.github/ISSUE_TEMPLATE/feature_request.yml` | upstream file | 48 | 0 | 48 | skip | all lines upstream: nothing of his to port |
@@ -207,19 +221,22 @@ Docstrings, argument descriptions and server instructions, per tool.
 
 | file | tool or text | lines | his | upstream | upstream lines |
 |---|---|---:|---:|---:|---|
-| `crawler/mcp_server.py` | `crawl` | 110 | 86 | 24 | 581, 585, 594, 604, 654, 656-657, 663, 682-683, 685-697, 701 |
-| `crawler/mcp_server.py` | `crawl_site` | 43 | 6 | 37 | 796, 799, 803-804, 807, 812-843 |
-| `crawler/mcp_server.py` | `search` | 50 | 2 | 48 | 911, 922-941, 944-970 |
+| `crawler/mcp_server.py` | `crawl` | 112 | 88 | 24 | 582, 586, 595, 607, 657, 659-660, 666, 685-686, 688-700, 704 |
+| `crawler/mcp_server.py` | `crawl_site` | 43 | 6 | 37 | 799, 802, 806-807, 810, 815-846 |
+| `crawler/mcp_server.py` | `search` | 50 | 2 | 48 | 914, 925-944, 947-973 |
 | `crawler/mcp_server.py` | `reddit_posts` | 20 | 20 | 0 | - |
 | `crawler/mcp_server.py` | `reddit_thread` | 13 | 13 | 0 | - |
 | `crawler/mcp_server.py` | `aliexpress_fetch_log` | 13 | 13 | 0 | - |
+| `crawler/mcp_server.py` | `firecrawl_local_log` | 14 | 14 | 0 | - |
 | `crawler/mcp_server.py` | `site_sessions` | 10 | 10 | 0 | - |
-| `crawler/mcp_server.py` | `SERVER_INSTRUCTIONS` | 11 | 11 | 0 | - |
+| `crawler/mcp_server.py` | `SERVER_INSTRUCTIONS` | 12 | 12 | 0 | - |
 
 ## His commits
 
 | commit | date | subject |
 |---|---|---|
+| `4f17c91` | 2026-12-12 | feat(local): Firecrawl Local as a free tier for documents and second opinions (#20) |
+| `edd6409` | 2026-12-12 | feat(amazon): every variant with its own price on Amazon UK product pages (#19) |
 | `680827c` | 2026-12-01 | Merge pull request #18 from BigGreenDelta/docs/site-login-dns-blocker |
 | `d14c4bf` | 2026-12-01 | docs(site-login): DNS blockers break the AliExpress login check |
 | `97c7643` | 2026-12-01 | Merge pull request #17 from BigGreenDelta/fix/instructions-tips-in-tools |

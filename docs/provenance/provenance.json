@@ -1,8 +1,8 @@
 {
  "schema": 1,
  "fork": {
-  "ref": "main",
-  "commit": "680827ce1ce58304cf2bcaa8aa31ebb4208ceaf0"
+  "ref": "origin/main",
+  "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
  },
  "upstream": {
   "url": "https://github.com/DasDigitaleMomentum/searxNcrawl.git",
@@ -17,6 +17,16 @@
   "-C"
  ],
  "his_commits": [
+  {
+   "sha": "4f17c91e946961e93410d5e0aca4754c704642a9",
+   "date": "2026-12-12",
+   "subject": "feat(local): Firecrawl Local as a free tier for documents and second opinions (#20)"
+  },
+  {
+   "sha": "edd64096995c25823bfaf366106111caa1a80e18",
+   "date": "2026-12-12",
+   "subject": "feat(amazon): every variant with its own price on Amazon UK product pages (#19)"
+  },
   {
    "sha": "680827ce1ce58304cf2bcaa8aa31ebb4208ceaf0",
    "date": "2026-12-01",
@@ -269,29 +279,29 @@
   }
  ],
  "totals": {
-  "files": 139,
-  "text_files": 134,
+  "files": 153,
+  "text_files": 148,
   "binary_files": 5,
-  "lines": 37016,
-  "his": 13178,
-  "upstream": 23838,
+  "lines": 40768,
+  "his": 16906,
+  "upstream": 23862,
   "verdicts": {
-   "move": 14,
-   "rewrite": 42,
-   "skip": 83
+   "move": 23,
+   "rewrite": 49,
+   "skip": 81
   },
   "lines_by_verdict": {
    "move": {
-    "his": 2523,
+    "his": 3320,
     "upstream": 0
    },
    "rewrite": {
-    "his": 9782,
-    "upstream": 5158
+    "his": 12704,
+    "upstream": 5477
    },
    "skip": {
-    "his": 873,
-    "upstream": 18680
+    "his": 882,
+    "upstream": 18385
    }
   }
  },
@@ -323,22 +333,32 @@
    "category": "config",
    "origin": "upstream file",
    "binary": false,
-   "lines": 26,
-   "his": 0,
+   "lines": 32,
+   "his": 6,
    "upstream": 26,
    "upstream_trivial": 0,
-   "his_blocks": [],
+   "his_blocks": [
+    {
+     "start": 12,
+     "end": 17,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    }
+   ],
    "upstream_ranges": [
     [
      1,
-     26
+     11
+    ],
+    [
+     18,
+     32
     ]
    ],
    "upstream_sources": [],
    "added_by": null,
    "added_by_his": null,
-   "verdict": "skip",
-   "reason": "all lines upstream: nothing of his to port"
+   "verdict": "rewrite",
+   "reason": "port his 6 lines; rewrite 26 substantive upstream lines from a behaviour description"
   },
   {
    "path": ".github/ISSUE_TEMPLATE/bug_report.yml",
@@ -533,8 +553,8 @@
    "category": "docs",
    "origin": "upstream file",
    "binary": false,
-   "lines": 294,
-   "his": 45,
+   "lines": 303,
+   "his": 54,
    "upstream": 249,
    "upstream_trivial": 54,
    "his_blocks": [
@@ -545,157 +565,177 @@
     },
     {
      "start": 11,
-     "end": 11,
-     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
-    },
-    {
-     "start": 12,
-     "end": 12,
-     "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
-    },
-    {
-     "start": 13,
-     "end": 13,
-     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
-    },
-    {
-     "start": 14,
      "end": 14,
-     "commit": "4b988373e2e950842ea499a75ceefa3b6b18f9f8"
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     },
     {
      "start": 15,
-     "end": 15,
-     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+     "end": 16,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
     },
     {
-     "start": 16,
+     "start": 17,
      "end": 17,
-     "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
+     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
     },
     {
      "start": 18,
      "end": 18,
-     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+     "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
     },
     {
      "start": 19,
      "end": 19,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
     },
     {
      "start": 20,
      "end": 20,
-     "commit": "f3c7409bf5af7fdbf7f7c1ea1085360aae6e9413"
+     "commit": "4b988373e2e950842ea499a75ceefa3b6b18f9f8"
     },
     {
      "start": 21,
-     "end": 22,
-     "commit": "b331f346ac5ddfa0c3631b2e15ea9a9418420870"
+     "end": 21,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
     },
     {
-     "start": 23,
+     "start": 22,
+     "end": 23,
+     "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
+    },
+    {
+     "start": 24,
+     "end": 24,
+     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+    },
+    {
+     "start": 25,
      "end": 25,
-     "commit": "c0751195574c55b58fe21bcb7dabebeef18decfc"
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
      "start": 26,
      "end": 26,
-     "commit": "b4a3d46498d09d1973437ea7a523dff9d3cf7d41"
+     "commit": "f3c7409bf5af7fdbf7f7c1ea1085360aae6e9413"
     },
     {
      "start": 27,
      "end": 28,
-     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
+     "commit": "b331f346ac5ddfa0c3631b2e15ea9a9418420870"
     },
     {
      "start": 29,
      "end": 31,
-     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
+     "commit": "c0751195574c55b58fe21bcb7dabebeef18decfc"
     },
     {
      "start": 32,
      "end": 32,
-     "commit": "d25767687d751253903b9ca1ef13d08c6965d004"
+     "commit": "b4a3d46498d09d1973437ea7a523dff9d3cf7d41"
     },
     {
      "start": 33,
-     "end": 33,
-     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
-    },
-    {
-     "start": 34,
      "end": 34,
-     "commit": "d25767687d751253903b9ca1ef13d08c6965d004"
+     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
     },
     {
      "start": 35,
-     "end": 35,
-     "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
-    },
-    {
-     "start": 36,
-     "end": 36,
-     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
-    },
-    {
-     "start": 37,
      "end": 37,
-     "commit": "4b988373e2e950842ea499a75ceefa3b6b18f9f8"
+     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
     },
     {
      "start": 38,
+     "end": 38,
+     "commit": "d25767687d751253903b9ca1ef13d08c6965d004"
+    },
+    {
+     "start": 39,
      "end": 39,
-     "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
+     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
     },
     {
      "start": 40,
      "end": 40,
-     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
+     "commit": "d25767687d751253903b9ca1ef13d08c6965d004"
     },
     {
      "start": 41,
      "end": 41,
-     "commit": "e890002d2d58edefaa2f113bb7b7a560da16240d"
+     "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
     },
     {
      "start": 42,
      "end": 42,
-     "commit": "59a498d823bc34cf1c082cdcc7046c184ec528db"
+     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
     },
     {
      "start": 43,
      "end": 43,
-     "commit": "1ca89d43ae1b978e655f048afa8fcdeb77dbaef9"
+     "commit": "4b988373e2e950842ea499a75ceefa3b6b18f9f8"
     },
     {
      "start": 44,
-     "end": 44,
-     "commit": "fb470a29876a40cc8178fe8b1a2986820e753e46"
+     "end": 45,
+     "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
     },
     {
-     "start": 45,
+     "start": 46,
+     "end": 46,
+     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
+    },
+    {
+     "start": 47,
      "end": 47,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     },
     {
      "start": 48,
      "end": 49,
-     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
     },
     {
      "start": 50,
+     "end": 50,
+     "commit": "e890002d2d58edefaa2f113bb7b7a560da16240d"
+    },
+    {
+     "start": 51,
      "end": 51,
-     "commit": "53a2c30ad4a647f63ec2c396b4acd754762454e7"
+     "commit": "59a498d823bc34cf1c082cdcc7046c184ec528db"
     },
     {
      "start": 52,
      "end": 52,
-     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
+     "commit": "1ca89d43ae1b978e655f048afa8fcdeb77dbaef9"
     },
     {
      "start": 53,
-     "end": 54,
+     "end": 53,
+     "commit": "fb470a29876a40cc8178fe8b1a2986820e753e46"
+    },
+    {
+     "start": 54,
+     "end": 56,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 57,
+     "end": 58,
+     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+    },
+    {
+     "start": 59,
+     "end": 60,
+     "commit": "53a2c30ad4a647f63ec2c396b4acd754762454e7"
+    },
+    {
+     "start": 61,
+     "end": 61,
+     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
+    },
+    {
+     "start": 62,
+     "end": 63,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     }
    ],
@@ -705,8 +745,8 @@
      9
     ],
     [
-     55,
-     294
+     64,
+     303
     ]
    ],
    "upstream_sources": [],
@@ -764,22 +804,32 @@
    "category": "docs",
    "origin": "upstream file",
    "binary": false,
-   "lines": 269,
-   "his": 0,
+   "lines": 270,
+   "his": 1,
    "upstream": 269,
    "upstream_trivial": 103,
-   "his_blocks": [],
+   "his_blocks": [
+    {
+     "start": 253,
+     "end": 253,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    }
+   ],
    "upstream_ranges": [
     [
      1,
-     269
+     252
+    ],
+    [
+     254,
+     270
     ]
    ],
    "upstream_sources": [],
    "added_by": null,
    "added_by_his": null,
-   "verdict": "skip",
-   "reason": "all lines upstream: nothing of his to port"
+   "verdict": "rewrite",
+   "reason": "port his 1 lines; rewrite 166 substantive upstream lines from a behaviour description"
   },
   {
    "path": "crawler/__init__.py",
@@ -1506,6 +1556,88 @@
    "reason": "port his 1128 lines; rewrite 12 substantive upstream lines from a behaviour description"
   },
   {
+   "path": "crawler/amazon.py",
+   "category": "code",
+   "origin": "fork-added",
+   "binary": false,
+   "lines": 541,
+   "his": 535,
+   "upstream": 6,
+   "upstream_trivial": 2,
+   "his_blocks": [
+    {
+     "start": 1,
+     "end": 24,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 31,
+     "end": 34,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 35,
+     "end": 35,
+     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+    },
+    {
+     "start": 36,
+     "end": 36,
+     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
+    },
+    {
+     "start": 37,
+     "end": 317,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 318,
+     "end": 325,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 326,
+     "end": 327,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 328,
+     "end": 331,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 332,
+     "end": 351,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 352,
+     "end": 356,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 357,
+     "end": 541,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    }
+   ],
+   "upstream_ranges": [
+    [
+     25,
+     30
+    ]
+   ],
+   "upstream_sources": [
+    "crawler/capture.py",
+    "crawler/site.py",
+    "tests/test_search_orchestrator.py"
+   ],
+   "added_by": null,
+   "added_by_his": null,
+   "verdict": "rewrite",
+   "reason": "port his 535 lines; rewrite 4 substantive upstream lines from a behaviour description"
+  },
+  {
    "path": "crawler/auth.py",
    "category": "code",
    "origin": "upstream file",
@@ -1973,9 +2105,9 @@
    "category": "code",
    "origin": "fork-added",
    "binary": false,
-   "lines": 1062,
-   "his": 1043,
-   "upstream": 19,
+   "lines": 1504,
+   "his": 1489,
+   "upstream": 15,
    "upstream_trivial": 3,
    "his_blocks": [
     {
@@ -2046,7 +2178,7 @@
     {
      "start": 47,
      "end": 47,
-     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
     },
     {
      "start": 48,
@@ -2076,7 +2208,7 @@
     {
      "start": 53,
      "end": 53,
-     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     },
     {
      "start": 54,
@@ -2086,7 +2218,7 @@
     {
      "start": 57,
      "end": 58,
-     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     },
     {
      "start": 59,
@@ -2110,918 +2242,733 @@
     },
     {
      "start": 92,
-     "end": 115,
+     "end": 95,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 116,
-     "end": 119,
-     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+     "start": 96,
+     "end": 97,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     },
     {
-     "start": 120,
-     "end": 122,
+     "start": 98,
+     "end": 116,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 123,
-     "end": 124,
+     "start": 117,
+     "end": 120,
      "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
     },
     {
-     "start": 125,
+     "start": 121,
+     "end": 123,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 124,
      "end": 125,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
     },
     {
      "start": 126,
      "end": 126,
-     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
      "start": 127,
-     "end": 137,
+     "end": 127,
+     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+    },
+    {
+     "start": 128,
+     "end": 138,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 138,
-     "end": 140,
+     "start": 139,
+     "end": 141,
      "commit": "53a2c30ad4a647f63ec2c396b4acd754762454e7"
     },
     {
-     "start": 141,
-     "end": 155,
+     "start": 142,
+     "end": 156,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 156,
-     "end": 158,
+     "start": 157,
+     "end": 159,
      "commit": "b4a3d46498d09d1973437ea7a523dff9d3cf7d41"
     },
     {
-     "start": 159,
-     "end": 161,
+     "start": 160,
+     "end": 162,
      "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
     },
     {
-     "start": 162,
-     "end": 177,
-     "commit": "b4a3d46498d09d1973437ea7a523dff9d3cf7d41"
-    },
-    {
-     "start": 178,
+     "start": 163,
      "end": 178,
-     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
+     "commit": "b4a3d46498d09d1973437ea7a523dff9d3cf7d41"
     },
     {
      "start": 179,
-     "end": 182,
+     "end": 179,
+     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
+    },
+    {
+     "start": 180,
+     "end": 183,
      "commit": "b4a3d46498d09d1973437ea7a523dff9d3cf7d41"
     },
     {
-     "start": 183,
-     "end": 221,
+     "start": 184,
+     "end": 222,
      "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
     },
     {
-     "start": 222,
-     "end": 223,
+     "start": 223,
+     "end": 224,
      "commit": "b4a3d46498d09d1973437ea7a523dff9d3cf7d41"
     },
     {
-     "start": 224,
-     "end": 228,
+     "start": 225,
+     "end": 229,
      "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
     },
     {
-     "start": 229,
-     "end": 270,
+     "start": 230,
+     "end": 271,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 271,
-     "end": 273,
+     "start": 272,
+     "end": 274,
      "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
     },
     {
-     "start": 274,
-     "end": 281,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 282,
+     "start": 275,
      "end": 282,
-     "commit": "b4a3d46498d09d1973437ea7a523dff9d3cf7d41"
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
      "start": 283,
-     "end": 291,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 292,
-     "end": 297,
-     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
-    },
-    {
-     "start": 298,
-     "end": 302,
-     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
-    },
-    {
-     "start": 303,
-     "end": 330,
-     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
-    },
-    {
-     "start": 331,
-     "end": 332,
-     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
-    },
-    {
-     "start": 333,
-     "end": 335,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 336,
-     "end": 336,
-     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
-    },
-    {
-     "start": 337,
-     "end": 351,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 352,
-     "end": 353,
-     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
-    },
-    {
-     "start": 354,
-     "end": 368,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 369,
-     "end": 399,
-     "commit": "c0751195574c55b58fe21bcb7dabebeef18decfc"
-    },
-    {
-     "start": 400,
-     "end": 402,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 403,
-     "end": 404,
-     "commit": "c0751195574c55b58fe21bcb7dabebeef18decfc"
-    },
-    {
-     "start": 405,
-     "end": 409,
+     "end": 283,
      "commit": "b4a3d46498d09d1973437ea7a523dff9d3cf7d41"
     },
     {
-     "start": 410,
+     "start": 284,
+     "end": 292,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 293,
+     "end": 298,
+     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
+    },
+    {
+     "start": 299,
+     "end": 303,
+     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
+    },
+    {
+     "start": 304,
+     "end": 331,
+     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
+    },
+    {
+     "start": 332,
+     "end": 340,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 341,
+     "end": 342,
+     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
+    },
+    {
+     "start": 343,
+     "end": 343,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 344,
+     "end": 345,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 346,
+     "end": 346,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 347,
+     "end": 347,
+     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
+    },
+    {
+     "start": 348,
+     "end": 362,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 363,
+     "end": 364,
+     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
+    },
+    {
+     "start": 365,
+     "end": 379,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 380,
      "end": 410,
      "commit": "c0751195574c55b58fe21bcb7dabebeef18decfc"
     },
     {
      "start": 411,
-     "end": 414,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+     "end": 504,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     },
     {
-     "start": 415,
-     "end": 421,
+     "start": 505,
+     "end": 505,
      "commit": "c0751195574c55b58fe21bcb7dabebeef18decfc"
     },
     {
-     "start": 422,
-     "end": 428,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 429,
-     "end": 430,
-     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
-    },
-    {
-     "start": 431,
-     "end": 431,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 432,
-     "end": 432,
-     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
-    },
-    {
-     "start": 433,
-     "end": 433,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 434,
-     "end": 435,
-     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
-    },
-    {
-     "start": 436,
-     "end": 460,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 461,
-     "end": 463,
-     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
-    },
-    {
-     "start": 464,
-     "end": 465,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 466,
-     "end": 466,
-     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
-    },
-    {
-     "start": 467,
-     "end": 473,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 474,
-     "end": 474,
-     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
-    },
-    {
-     "start": 475,
-     "end": 483,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 488,
-     "end": 495,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 496,
+     "start": 506,
      "end": 514,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     },
     {
      "start": 515,
-     "end": 515,
-     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
-    },
-    {
-     "start": 516,
-     "end": 516,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 517,
-     "end": 517,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 518,
      "end": 518,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
      "start": 519,
-     "end": 521,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+     "end": 524,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     },
     {
-     "start": 522,
-     "end": 522,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 523,
+     "start": 525,
      "end": 527,
-     "commit": "c0751195574c55b58fe21bcb7dabebeef18decfc"
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
      "start": 528,
-     "end": 530,
+     "end": 531,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 532,
+     "end": 533,
+     "commit": "c0751195574c55b58fe21bcb7dabebeef18decfc"
+    },
+    {
+     "start": 534,
+     "end": 538,
+     "commit": "b4a3d46498d09d1973437ea7a523dff9d3cf7d41"
+    },
+    {
+     "start": 539,
+     "end": 539,
+     "commit": "c0751195574c55b58fe21bcb7dabebeef18decfc"
+    },
+    {
+     "start": 540,
+     "end": 543,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 531,
-     "end": 551,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+     "start": 544,
+     "end": 550,
+     "commit": "c0751195574c55b58fe21bcb7dabebeef18decfc"
     },
     {
-     "start": 552,
-     "end": 552,
-     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
-    },
-    {
-     "start": 553,
-     "end": 556,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 557,
+     "start": 551,
      "end": 557,
-     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
      "start": 558,
      "end": 559,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
     },
     {
      "start": 560,
      "end": 560,
-     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
      "start": 561,
      "end": 561,
-     "commit": "1ca89d43ae1b978e655f048afa8fcdeb77dbaef9"
+     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
     },
     {
      "start": 562,
-     "end": 568,
+     "end": 562,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 569,
-     "end": 569,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+     "start": 563,
+     "end": 564,
+     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
     },
     {
-     "start": 570,
-     "end": 570,
-     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
-    },
-    {
-     "start": 571,
-     "end": 571,
-     "commit": "1ca89d43ae1b978e655f048afa8fcdeb77dbaef9"
-    },
-    {
-     "start": 572,
-     "end": 575,
+     "start": 565,
+     "end": 589,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 576,
-     "end": 577,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 578,
-     "end": 580,
+     "start": 590,
+     "end": 590,
      "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
     },
     {
-     "start": 581,
-     "end": 581,
+     "start": 591,
+     "end": 593,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 582,
-     "end": 585,
-     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+     "start": 594,
+     "end": 594,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
     },
     {
-     "start": 586,
-     "end": 587,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 588,
-     "end": 591,
-     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
-    },
-    {
-     "start": 592,
+     "start": 595,
      "end": 595,
-     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
+     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
     },
     {
      "start": 596,
-     "end": 596,
-     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
-    },
-    {
-     "start": 597,
      "end": 597,
-     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
-    },
-    {
-     "start": 598,
-     "end": 599,
-     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
-    },
-    {
-     "start": 600,
-     "end": 602,
-     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
-    },
-    {
-     "start": 603,
-     "end": 605,
-     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
-    },
-    {
-     "start": 606,
-     "end": 606,
-     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
-    },
-    {
-     "start": 607,
-     "end": 607,
-     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
-    },
-    {
-     "start": 608,
-     "end": 608,
-     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
-    },
-    {
-     "start": 609,
-     "end": 612,
-     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
-    },
-    {
-     "start": 613,
-     "end": 647,
-     "commit": "d25767687d751253903b9ca1ef13d08c6965d004"
-    },
-    {
-     "start": 648,
-     "end": 679,
-     "commit": "53a2c30ad4a647f63ec2c396b4acd754762454e7"
-    },
-    {
-     "start": 680,
-     "end": 685,
-     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
-    },
-    {
-     "start": 686,
-     "end": 694,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 695,
+     "start": 598,
+     "end": 601,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 602,
+     "end": 608,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 609,
+     "end": 609,
+     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+    },
+    {
+     "start": 610,
+     "end": 613,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 614,
+     "end": 632,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 633,
+     "end": 633,
+     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+    },
+    {
+     "start": 634,
+     "end": 634,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 635,
+     "end": 635,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 636,
+     "end": 636,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 637,
+     "end": 639,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 640,
+     "end": 640,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 641,
+     "end": 645,
+     "commit": "c0751195574c55b58fe21bcb7dabebeef18decfc"
+    },
+    {
+     "start": 646,
+     "end": 648,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 649,
+     "end": 669,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 670,
+     "end": 670,
+     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+    },
+    {
+     "start": 671,
+     "end": 674,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 675,
+     "end": 675,
+     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+    },
+    {
+     "start": 676,
+     "end": 677,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 678,
+     "end": 678,
+     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+    },
+    {
+     "start": 679,
+     "end": 679,
+     "commit": "1ca89d43ae1b978e655f048afa8fcdeb77dbaef9"
+    },
+    {
+     "start": 680,
+     "end": 686,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 687,
+     "end": 687,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 688,
+     "end": 688,
+     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+    },
+    {
+     "start": 689,
+     "end": 689,
+     "commit": "1ca89d43ae1b978e655f048afa8fcdeb77dbaef9"
+    },
+    {
+     "start": 690,
+     "end": 693,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 694,
      "end": 695,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
      "start": 696,
-     "end": 696,
-     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+     "end": 698,
+     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
     },
     {
-     "start": 697,
-     "end": 697,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 698,
-     "end": 701,
+     "start": 699,
+     "end": 699,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 702,
-     "end": 704,
-     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+     "start": 700,
+     "end": 703,
+     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
     },
     {
-     "start": 705,
+     "start": 704,
      "end": 705,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
      "start": 706,
-     "end": 706,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 707,
-     "end": 707,
-     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
-    },
-    {
-     "start": 708,
-     "end": 708,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 709,
      "end": 709,
-     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
-    },
-    {
-     "start": 710,
-     "end": 721,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 722,
-     "end": 722,
-     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
-    },
-    {
-     "start": 723,
-     "end": 723,
-     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
-    },
-    {
-     "start": 724,
-     "end": 726,
-     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
-    },
-    {
-     "start": 727,
-     "end": 727,
-     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
-    },
-    {
-     "start": 728,
-     "end": 729,
-     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
-    },
-    {
-     "start": 730,
-     "end": 730,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 731,
-     "end": 733,
-     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
-    },
-    {
-     "start": 734,
-     "end": 739,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 740,
-     "end": 740,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 741,
-     "end": 744,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 745,
-     "end": 746,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 747,
-     "end": 749,
-     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
-    },
-    {
-     "start": 750,
-     "end": 756,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 757,
-     "end": 758,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 759,
-     "end": 762,
      "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
     },
     {
-     "start": 763,
-     "end": 765,
-     "commit": "53a2c30ad4a647f63ec2c396b4acd754762454e7"
-    },
-    {
-     "start": 766,
-     "end": 767,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 768,
-     "end": 772,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 773,
-     "end": 775,
-     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
-    },
-    {
-     "start": 776,
-     "end": 778,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 779,
-     "end": 781,
-     "commit": "b4a3d46498d09d1973437ea7a523dff9d3cf7d41"
-    },
-    {
-     "start": 782,
-     "end": 783,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 784,
-     "end": 786,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 787,
-     "end": 788,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 789,
-     "end": 796,
-     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
-    },
-    {
-     "start": 797,
-     "end": 798,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 799,
-     "end": 800,
+     "start": 710,
+     "end": 713,
      "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
     },
     {
-     "start": 801,
-     "end": 801,
+     "start": 714,
+     "end": 714,
+     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
+    },
+    {
+     "start": 715,
+     "end": 715,
+     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
+    },
+    {
+     "start": 716,
+     "end": 717,
+     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
+    },
+    {
+     "start": 718,
+     "end": 720,
+     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
+    },
+    {
+     "start": 721,
+     "end": 723,
+     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
+    },
+    {
+     "start": 724,
+     "end": 724,
+     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
+    },
+    {
+     "start": 725,
+     "end": 725,
+     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
+    },
+    {
+     "start": 726,
+     "end": 726,
+     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
+    },
+    {
+     "start": 727,
+     "end": 730,
+     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
+    },
+    {
+     "start": 731,
+     "end": 743,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 744,
+     "end": 744,
+     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
+    },
+    {
+     "start": 745,
+     "end": 745,
+     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
+    },
+    {
+     "start": 746,
+     "end": 788,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 789,
+     "end": 823,
      "commit": "d25767687d751253903b9ca1ef13d08c6965d004"
     },
     {
-     "start": 802,
-     "end": 803,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 804,
-     "end": 813,
-     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
-    },
-    {
-     "start": 814,
-     "end": 816,
-     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
-    },
-    {
-     "start": 817,
-     "end": 820,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 821,
-     "end": 821,
-     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
-    },
-    {
-     "start": 822,
-     "end": 823,
-     "commit": "b4a3d46498d09d1973437ea7a523dff9d3cf7d41"
-    },
-    {
      "start": 824,
-     "end": 826,
-     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
-    },
-    {
-     "start": 827,
-     "end": 827,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 828,
-     "end": 830,
-     "commit": "b4a3d46498d09d1973437ea7a523dff9d3cf7d41"
-    },
-    {
-     "start": 831,
-     "end": 842,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 843,
-     "end": 856,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 857,
-     "end": 871,
+     "end": 831,
      "commit": "53a2c30ad4a647f63ec2c396b4acd754762454e7"
     },
     {
-     "start": 872,
-     "end": 872,
+     "start": 832,
+     "end": 832,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 833,
+     "end": 840,
+     "commit": "53a2c30ad4a647f63ec2c396b4acd754762454e7"
+    },
+    {
+     "start": 841,
+     "end": 841,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 842,
+     "end": 855,
+     "commit": "53a2c30ad4a647f63ec2c396b4acd754762454e7"
+    },
+    {
+     "start": 856,
+     "end": 861,
+     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+    },
+    {
+     "start": 862,
+     "end": 863,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 878,
+     "start": 864,
      "end": 883,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     },
     {
      "start": 884,
-     "end": 888,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+     "end": 884,
+     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
     },
     {
-     "start": 889,
-     "end": 890,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+     "start": 885,
+     "end": 904,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     },
     {
-     "start": 891,
-     "end": 902,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 903,
+     "start": 905,
      "end": 905,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
     },
     {
      "start": 906,
      "end": 906,
-     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
     },
     {
      "start": 907,
-     "end": 907,
-     "commit": "53a2c30ad4a647f63ec2c396b4acd754762454e7"
-    },
-    {
-     "start": 908,
      "end": 912,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 913,
+     "end": 913,
+     "commit": "d25767687d751253903b9ca1ef13d08c6965d004"
+    },
+    {
+     "start": 914,
+     "end": 938,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 939,
+     "end": 945,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 918,
-     "end": 922,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+     "start": 946,
+     "end": 946,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 923,
-     "end": 931,
-     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
-    },
-    {
-     "start": 932,
-     "end": 933,
-     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
-    },
-    {
-     "start": 934,
-     "end": 936,
-     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
-    },
-    {
-     "start": 937,
+     "start": 947,
      "end": 947,
-     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
-    },
-    {
-     "start": 948,
-     "end": 949,
      "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
     },
     {
-     "start": 950,
-     "end": 950,
-     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
+     "start": 948,
+     "end": 948,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 951,
+     "start": 949,
+     "end": 952,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 953,
      "end": 955,
      "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
     },
     {
      "start": 956,
-     "end": 959,
-     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
+     "end": 956,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 960,
-     "end": 962,
-     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
-    },
-    {
-     "start": 963,
-     "end": 970,
-     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
-    },
-    {
-     "start": 971,
-     "end": 972,
-     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
-    },
-    {
-     "start": 973,
-     "end": 974,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 975,
-     "end": 975,
-     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
-    },
-    {
-     "start": 976,
-     "end": 977,
-     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
-    },
-    {
-     "start": 978,
-     "end": 985,
-     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
-    },
-    {
-     "start": 986,
-     "end": 986,
-     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
-    },
-    {
-     "start": 987,
+     "start": 957,
      "end": 994,
-     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     },
     {
      "start": 995,
-     "end": 1001,
+     "end": 996,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 997,
+     "end": 997,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 998,
+     "end": 998,
+     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
+    },
+    {
+     "start": 999,
+     "end": 999,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1000,
+     "end": 1000,
      "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
     },
     {
-     "start": 1002,
-     "end": 1011,
-     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
+     "start": 1001,
+     "end": 1008,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 1012,
+     "start": 1009,
+     "end": 1019,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 1020,
      "end": 1020,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
      "start": 1021,
-     "end": 1028,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 1029,
-     "end": 1029,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 1030,
-     "end": 1030,
+     "end": 1021,
      "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
     },
     {
-     "start": 1031,
-     "end": 1031,
-     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
+     "start": 1022,
+     "end": 1022,
+     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
     },
     {
-     "start": 1032,
-     "end": 1032,
+     "start": 1023,
+     "end": 1025,
+     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
+    },
+    {
+     "start": 1026,
+     "end": 1026,
+     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+    },
+    {
+     "start": 1027,
+     "end": 1028,
+     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
+    },
+    {
+     "start": 1029,
+     "end": 1042,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 1043,
+     "end": 1043,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 1033,
-     "end": 1037,
-     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
-    },
-    {
-     "start": 1038,
-     "end": 1044,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 1045,
-     "end": 1045,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 1046,
+     "start": 1044,
      "end": 1046,
-     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
+     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
     },
     {
      "start": 1047,
@@ -3031,21 +2978,506 @@
     {
      "start": 1053,
      "end": 1053,
-     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
      "start": 1054,
-     "end": 1054,
+     "end": 1055,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 1056,
+     "end": 1059,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 1060,
+     "end": 1061,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1062,
+     "end": 1064,
+     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
+    },
+    {
+     "start": 1065,
+     "end": 1071,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 1072,
+     "end": 1073,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1074,
+     "end": 1128,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 1129,
+     "end": 1132,
+     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+    },
+    {
+     "start": 1133,
+     "end": 1135,
+     "commit": "53a2c30ad4a647f63ec2c396b4acd754762454e7"
+    },
+    {
+     "start": 1136,
+     "end": 1137,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1138,
+     "end": 1142,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 1143,
+     "end": 1145,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 1146,
+     "end": 1148,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1149,
+     "end": 1151,
      "commit": "b4a3d46498d09d1973437ea7a523dff9d3cf7d41"
     },
     {
-     "start": 1055,
-     "end": 1060,
+     "start": 1152,
+     "end": 1153,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1154,
+     "end": 1155,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 1156,
+     "end": 1158,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 1159,
+     "end": 1159,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 1160,
+     "end": 1161,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1162,
+     "end": 1169,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 1170,
+     "end": 1171,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1172,
+     "end": 1179,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 1180,
+     "end": 1181,
+     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
+    },
+    {
+     "start": 1182,
+     "end": 1188,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 1189,
+     "end": 1189,
+     "commit": "d25767687d751253903b9ca1ef13d08c6965d004"
+    },
+    {
+     "start": 1190,
+     "end": 1190,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1191,
+     "end": 1193,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 1194,
+     "end": 1194,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1195,
+     "end": 1204,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 1205,
+     "end": 1207,
+     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
+    },
+    {
+     "start": 1208,
+     "end": 1211,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 1212,
+     "end": 1213,
+     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
+    },
+    {
+     "start": 1214,
+     "end": 1232,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 1233,
+     "end": 1234,
+     "commit": "b4a3d46498d09d1973437ea7a523dff9d3cf7d41"
+    },
+    {
+     "start": 1235,
+     "end": 1236,
+     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
+    },
+    {
+     "start": 1237,
+     "end": 1237,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 1238,
+     "end": 1240,
+     "commit": "b4a3d46498d09d1973437ea7a523dff9d3cf7d41"
+    },
+    {
+     "start": 1241,
+     "end": 1252,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 1253,
+     "end": 1256,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1257,
+     "end": 1259,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 1260,
+     "end": 1268,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1269,
+     "end": 1272,
+     "commit": "53a2c30ad4a647f63ec2c396b4acd754762454e7"
+    },
+    {
+     "start": 1273,
+     "end": 1273,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 1274,
+     "end": 1283,
+     "commit": "53a2c30ad4a647f63ec2c396b4acd754762454e7"
+    },
+    {
+     "start": 1284,
+     "end": 1287,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 1288,
+     "end": 1294,
+     "commit": "53a2c30ad4a647f63ec2c396b4acd754762454e7"
+    },
+    {
+     "start": 1295,
+     "end": 1297,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 1298,
+     "end": 1298,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1304,
+     "end": 1309,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1310,
+     "end": 1314,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 1315,
+     "end": 1316,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1317,
+     "end": 1320,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 1321,
+     "end": 1329,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 1330,
+     "end": 1331,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 1332,
+     "end": 1332,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 1333,
+     "end": 1337,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 1338,
+     "end": 1340,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1341,
+     "end": 1341,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 1342,
+     "end": 1342,
+     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
+    },
+    {
+     "start": 1343,
+     "end": 1343,
+     "commit": "53a2c30ad4a647f63ec2c396b4acd754762454e7"
+    },
+    {
+     "start": 1344,
+     "end": 1345,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1346,
+     "end": 1347,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 1348,
+     "end": 1349,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1355,
+     "end": 1359,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1360,
+     "end": 1368,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 1369,
+     "end": 1370,
+     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
+    },
+    {
+     "start": 1371,
+     "end": 1373,
+     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
+    },
+    {
+     "start": 1374,
+     "end": 1374,
+     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
+    },
+    {
+     "start": 1375,
+     "end": 1379,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 1380,
+     "end": 1389,
+     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
+    },
+    {
+     "start": 1390,
+     "end": 1391,
+     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+    },
+    {
+     "start": 1392,
+     "end": 1392,
+     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
+    },
+    {
+     "start": 1393,
+     "end": 1397,
+     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+    },
+    {
+     "start": 1398,
+     "end": 1401,
+     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
+    },
+    {
+     "start": 1402,
+     "end": 1404,
+     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+    },
+    {
+     "start": 1405,
+     "end": 1412,
+     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
+    },
+    {
+     "start": 1413,
+     "end": 1414,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 1415,
+     "end": 1416,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1417,
+     "end": 1417,
+     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+    },
+    {
+     "start": 1418,
+     "end": 1419,
+     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
+    },
+    {
+     "start": 1420,
+     "end": 1427,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 1428,
+     "end": 1428,
+     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
+    },
+    {
+     "start": 1429,
+     "end": 1436,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 1437,
+     "end": 1443,
+     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+    },
+    {
+     "start": 1444,
+     "end": 1453,
+     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
+    },
+    {
+     "start": 1454,
+     "end": 1462,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 1463,
+     "end": 1470,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1471,
+     "end": 1471,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 1472,
+     "end": 1472,
+     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+    },
+    {
+     "start": 1473,
+     "end": 1473,
      "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
     },
     {
-     "start": 1061,
-     "end": 1062,
+     "start": 1474,
+     "end": 1474,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1475,
+     "end": 1479,
+     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
+    },
+    {
+     "start": 1480,
+     "end": 1486,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 1487,
+     "end": 1487,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 1488,
+     "end": 1488,
+     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
+    },
+    {
+     "start": 1489,
+     "end": 1494,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 1495,
+     "end": 1495,
+     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+    },
+    {
+     "start": 1496,
+     "end": 1496,
+     "commit": "b4a3d46498d09d1973437ea7a523dff9d3cf7d41"
+    },
+    {
+     "start": 1497,
+     "end": 1502,
+     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
+    },
+    {
+     "start": 1503,
+     "end": 1504,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     }
    ],
@@ -3055,28 +3487,202 @@
      43
     ],
     [
-     484,
-     487
+     1299,
+     1303
     ],
     [
-     873,
-     877
-    ],
-    [
-     913,
-     917
+     1350,
+     1354
     ]
    ],
    "upstream_sources": [
     "crawler/__init__.py",
     "crawler/config.py",
-    "crawler/env.py",
-    "crawler/mcp_server.py"
+    "crawler/env.py"
    ],
    "added_by": null,
    "added_by_his": null,
    "verdict": "rewrite",
-   "reason": "port his 1043 lines; rewrite 16 substantive upstream lines from a behaviour description"
+   "reason": "port his 1489 lines; rewrite 12 substantive upstream lines from a behaviour description"
+  },
+  {
+   "path": "crawler/firecrawl_local.py",
+   "category": "code",
+   "origin": "fork-added",
+   "binary": false,
+   "lines": 796,
+   "his": 784,
+   "upstream": 12,
+   "upstream_trivial": 3,
+   "his_blocks": [
+    {
+     "start": 1,
+     "end": 52,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 56,
+     "end": 60,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 61,
+     "end": 64,
+     "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
+    },
+    {
+     "start": 65,
+     "end": 69,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 70,
+     "end": 71,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 72,
+     "end": 74,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 79,
+     "end": 304,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 310,
+     "end": 310,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 311,
+     "end": 377,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 378,
+     "end": 381,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 382,
+     "end": 425,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 426,
+     "end": 431,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 432,
+     "end": 432,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 433,
+     "end": 447,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 448,
+     "end": 449,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 450,
+     "end": 456,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 457,
+     "end": 465,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 466,
+     "end": 467,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 468,
+     "end": 475,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 476,
+     "end": 480,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 481,
+     "end": 481,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 482,
+     "end": 484,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 485,
+     "end": 494,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 495,
+     "end": 506,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 507,
+     "end": 508,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 509,
+     "end": 515,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 516,
+     "end": 516,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 517,
+     "end": 527,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 528,
+     "end": 796,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    }
+   ],
+   "upstream_ranges": [
+    [
+     53,
+     55
+    ],
+    [
+     75,
+     78
+    ],
+    [
+     305,
+     309
+    ]
+   ],
+   "upstream_sources": [
+    "crawler/__init__.py",
+    "crawler/site.py"
+   ],
+   "added_by": null,
+   "added_by_his": null,
+   "verdict": "rewrite",
+   "reason": "port his 784 lines; rewrite 9 substantive upstream lines from a behaviour description"
   },
   {
    "path": "crawler/firecrawl_tier.py",
@@ -3409,8 +4015,8 @@
    "category": "code",
    "origin": "upstream file",
    "binary": false,
-   "lines": 1279,
-   "his": 632,
+   "lines": 1311,
+   "his": 664,
    "upstream": 647,
    "upstream_trivial": 181,
    "his_blocks": [
@@ -3486,592 +4092,627 @@
     },
     {
      "start": 121,
-     "end": 121,
-     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
-    },
-    {
-     "start": 122,
      "end": 122,
-     "commit": "a69702017cb805928fcfff1daaa114e5daa4dec0"
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     },
     {
      "start": 123,
      "end": 123,
-     "commit": "4b988373e2e950842ea499a75ceefa3b6b18f9f8"
+     "commit": "a69702017cb805928fcfff1daaa114e5daa4dec0"
     },
     {
      "start": 124,
-     "end": 126,
-     "commit": "e9d1097aeaefb19c9c9822f95a10e8c63fb99a0a"
-    },
-    {
-     "start": 127,
-     "end": 131,
+     "end": 124,
      "commit": "4b988373e2e950842ea499a75ceefa3b6b18f9f8"
     },
     {
-     "start": 135,
-     "end": 135,
-     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+     "start": 125,
+     "end": 127,
+     "commit": "e9d1097aeaefb19c9c9822f95a10e8c63fb99a0a"
+    },
+    {
+     "start": 128,
+     "end": 132,
+     "commit": "4b988373e2e950842ea499a75ceefa3b6b18f9f8"
     },
     {
      "start": 136,
      "end": 136,
+     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+    },
+    {
+     "start": 137,
+     "end": 137,
      "commit": "4b988373e2e950842ea499a75ceefa3b6b18f9f8"
     },
     {
-     "start": 138,
-     "end": 140,
+     "start": 139,
+     "end": 141,
      "commit": "4b988373e2e950842ea499a75ceefa3b6b18f9f8"
     },
     {
-     "start": 143,
-     "end": 243,
+     "start": 144,
+     "end": 244,
      "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
     },
     {
-     "start": 263,
-     "end": 291,
+     "start": 264,
+     "end": 292,
      "commit": "b331f346ac5ddfa0c3631b2e15ea9a9418420870"
     },
     {
-     "start": 313,
-     "end": 314,
+     "start": 314,
+     "end": 315,
      "commit": "fb470a29876a40cc8178fe8b1a2986820e753e46"
     },
     {
-     "start": 342,
-     "end": 345,
+     "start": 343,
+     "end": 346,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 348,
-     "end": 348,
+     "start": 349,
+     "end": 349,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 351,
-     "end": 352,
+     "start": 352,
+     "end": 353,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 356,
-     "end": 359,
+     "start": 357,
+     "end": 360,
      "commit": "53a2c30ad4a647f63ec2c396b4acd754762454e7"
     },
     {
-     "start": 416,
-     "end": 421,
+     "start": 417,
+     "end": 422,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 422,
-     "end": 423,
-     "commit": "c3aba154837c9e204406a427ec3e61e88914c142"
-    },
-    {
-     "start": 424,
+     "start": 423,
      "end": 424,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+     "commit": "c3aba154837c9e204406a427ec3e61e88914c142"
     },
     {
      "start": 425,
      "end": 425,
-     "commit": "c3aba154837c9e204406a427ec3e61e88914c142"
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
      "start": 426,
-     "end": 430,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 431,
-     "end": 432,
+     "end": 426,
      "commit": "c3aba154837c9e204406a427ec3e61e88914c142"
     },
     {
-     "start": 433,
-     "end": 435,
-     "commit": "f3c7409bf5af7fdbf7f7c1ea1085360aae6e9413"
-    },
-    {
-     "start": 436,
-     "end": 438,
+     "start": 427,
+     "end": 431,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 439,
-     "end": 447,
+     "start": 432,
+     "end": 433,
+     "commit": "c3aba154837c9e204406a427ec3e61e88914c142"
+    },
+    {
+     "start": 434,
+     "end": 436,
+     "commit": "f3c7409bf5af7fdbf7f7c1ea1085360aae6e9413"
+    },
+    {
+     "start": 437,
+     "end": 439,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 440,
+     "end": 448,
      "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
     },
     {
-     "start": 448,
-     "end": 456,
+     "start": 449,
+     "end": 457,
      "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
     },
     {
-     "start": 457,
-     "end": 473,
-     "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
-    },
-    {
-     "start": 474,
+     "start": 458,
      "end": 474,
-     "commit": "f3c7409bf5af7fdbf7f7c1ea1085360aae6e9413"
+     "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
     },
     {
      "start": 475,
-     "end": 494,
+     "end": 475,
+     "commit": "f3c7409bf5af7fdbf7f7c1ea1085360aae6e9413"
+    },
+    {
+     "start": 476,
+     "end": 495,
      "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
     },
     {
-     "start": 495,
-     "end": 496,
+     "start": 496,
+     "end": 497,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 497,
-     "end": 506,
+     "start": 498,
+     "end": 507,
      "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
     },
     {
-     "start": 507,
-     "end": 513,
+     "start": 508,
+     "end": 514,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 514,
-     "end": 514,
-     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
-    },
-    {
      "start": 515,
-     "end": 517,
-     "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
-    },
-    {
-     "start": 518,
-     "end": 520,
+     "end": 515,
      "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
     },
     {
-     "start": 521,
-     "end": 523,
-     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
+     "start": 516,
+     "end": 518,
+     "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
     },
     {
-     "start": 524,
+     "start": 519,
+     "end": 521,
+     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+    },
+    {
+     "start": 522,
      "end": 524,
-     "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
+     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
     },
     {
      "start": 525,
      "end": 525,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+     "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
     },
     {
      "start": 526,
-     "end": 527,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 529,
-     "end": 530,
+     "end": 526,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 531,
-     "end": 531,
+     "start": 527,
+     "end": 528,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 530,
+     "end": 531,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
      "start": 532,
-     "end": 544,
+     "end": 532,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 533,
+     "end": 545,
      "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
     },
     {
-     "start": 545,
-     "end": 546,
+     "start": 546,
+     "end": 547,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 548,
-     "end": 549,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 550,
+     "start": 549,
      "end": 550,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
      "start": 551,
-     "end": 555,
+     "end": 551,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 552,
+     "end": 556,
      "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
     },
     {
-     "start": 557,
-     "end": 558,
-     "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
-    },
-    {
-     "start": 559,
+     "start": 558,
      "end": 559,
-     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
+     "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
     },
     {
      "start": 560,
-     "end": 564,
-     "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
-    },
-    {
-     "start": 565,
-     "end": 577,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 578,
-     "end": 578,
+     "end": 560,
      "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
     },
     {
-     "start": 587,
-     "end": 587,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+     "start": 561,
+     "end": 565,
+     "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
     },
     {
-     "start": 588,
-     "end": 589,
+     "start": 566,
+     "end": 578,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 590,
+     "start": 579,
+     "end": 579,
+     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
+    },
+    {
+     "start": 588,
+     "end": 588,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 589,
      "end": 590,
-     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
      "start": 591,
      "end": 591,
-     "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
+     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
     },
     {
      "start": 592,
      "end": 592,
+     "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
+    },
+    {
+     "start": 593,
+     "end": 593,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 595,
-     "end": 601,
+     "start": 596,
+     "end": 602,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 602,
-     "end": 603,
+     "start": 603,
+     "end": 604,
      "commit": "c0751195574c55b58fe21bcb7dabebeef18decfc"
     },
     {
      "start": 605,
-     "end": 609,
-     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
+     "end": 606,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     },
     {
-     "start": 610,
+     "start": 608,
      "end": 612,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
     },
     {
      "start": 613,
-     "end": 626,
-     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
-    },
-    {
-     "start": 627,
-     "end": 627,
+     "end": 615,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 628,
-     "end": 632,
+     "start": 616,
+     "end": 629,
+     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
+    },
+    {
+     "start": 630,
+     "end": 630,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 631,
+     "end": 635,
      "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
     },
     {
-     "start": 633,
-     "end": 635,
-     "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
-    },
-    {
      "start": 636,
-     "end": 639,
-     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
-    },
-    {
-     "start": 640,
-     "end": 640,
+     "end": 638,
      "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
     },
     {
-     "start": 641,
+     "start": 639,
      "end": 642,
-     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
     },
     {
      "start": 643,
+     "end": 643,
+     "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
+    },
+    {
+     "start": 644,
      "end": 645,
-     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
     },
     {
      "start": 646,
      "end": 648,
-     "commit": "4c877c13aa7709a203127b5d6ac5b723dfd19d48"
+     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
     },
     {
      "start": 649,
-     "end": 649,
+     "end": 651,
+     "commit": "4c877c13aa7709a203127b5d6ac5b723dfd19d48"
+    },
+    {
+     "start": 652,
+     "end": 652,
      "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
     },
     {
-     "start": 650,
-     "end": 653,
+     "start": 653,
+     "end": 656,
      "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
     },
     {
-     "start": 655,
-     "end": 655,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
      "start": 658,
-     "end": 660,
+     "end": 658,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
      "start": 661,
-     "end": 662,
-     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
+     "end": 663,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
      "start": 664,
-     "end": 666,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+     "end": 665,
+     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
     },
     {
      "start": 667,
      "end": 669,
-     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
-    },
-    {
-     "start": 670,
-     "end": 674,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 675,
-     "end": 675,
-     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
-    },
-    {
-     "start": 676,
-     "end": 681,
-     "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
-    },
-    {
-     "start": 684,
-     "end": 684,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 698,
-     "end": 700,
+     "start": 670,
+     "end": 672,
+     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
+    },
+    {
+     "start": 673,
+     "end": 677,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 706,
-     "end": 709,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 720,
-     "end": 721,
-     "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
-    },
-    {
-     "start": 722,
-     "end": 723,
+     "start": 678,
+     "end": 678,
      "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+    },
+    {
+     "start": 679,
+     "end": 684,
+     "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
+    },
+    {
+     "start": 687,
+     "end": 687,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 701,
+     "end": 703,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 709,
+     "end": 712,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 723,
+     "end": 724,
+     "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
     },
     {
      "start": 725,
      "end": 726,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 727,
-     "end": 728,
      "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
     },
     {
-     "start": 729,
-     "end": 734,
-     "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
-    },
-    {
-     "start": 735,
-     "end": 735,
-     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
-    },
-    {
-     "start": 736,
-     "end": 738,
+     "start": 728,
+     "end": 729,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 740,
+     "start": 730,
+     "end": 731,
+     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+    },
+    {
+     "start": 732,
+     "end": 737,
+     "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
+    },
+    {
+     "start": 738,
+     "end": 738,
+     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
+    },
+    {
+     "start": 739,
      "end": 741,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 742,
-     "end": 742,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
      "start": 743,
-     "end": 743,
-     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
-    },
-    {
-     "start": 744,
      "end": 744,
-     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
      "start": 745,
+     "end": 745,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 746,
      "end": 746,
+     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+    },
+    {
+     "start": 747,
+     "end": 747,
+     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
+    },
+    {
+     "start": 748,
+     "end": 749,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 749,
-     "end": 749,
+     "start": 752,
+     "end": 752,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 753,
-     "end": 753,
+     "start": 756,
+     "end": 756,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 773,
-     "end": 773,
+     "start": 776,
+     "end": 776,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 779,
-     "end": 787,
+     "start": 782,
+     "end": 790,
      "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
     },
     {
-     "start": 790,
-     "end": 790,
+     "start": 793,
+     "end": 793,
      "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
     },
     {
-     "start": 801,
-     "end": 801,
+     "start": 804,
+     "end": 804,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 805,
-     "end": 806,
-     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
-    },
-    {
      "start": 808,
-     "end": 811,
-     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
-    },
-    {
-     "start": 871,
-     "end": 871,
-     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
-    },
-    {
-     "start": 942,
-     "end": 943,
+     "end": 809,
      "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
     },
     {
-     "start": 1011,
-     "end": 1030,
-     "commit": "c0751195574c55b58fe21bcb7dabebeef18decfc"
+     "start": 811,
+     "end": 814,
+     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
     },
     {
-     "start": 1031,
-     "end": 1032,
+     "start": 874,
+     "end": 874,
+     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
+    },
+    {
+     "start": 945,
+     "end": 946,
      "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
     },
     {
-     "start": 1033,
-     "end": 1048,
+     "start": 1014,
+     "end": 1033,
      "commit": "c0751195574c55b58fe21bcb7dabebeef18decfc"
     },
     {
-     "start": 1050,
-     "end": 1081,
+     "start": 1034,
+     "end": 1035,
+     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
+    },
+    {
+     "start": 1036,
+     "end": 1051,
      "commit": "c0751195574c55b58fe21bcb7dabebeef18decfc"
     },
     {
-     "start": 1083,
-     "end": 1085,
+     "start": 1053,
+     "end": 1084,
      "commit": "c0751195574c55b58fe21bcb7dabebeef18decfc"
     },
     {
      "start": 1086,
-     "end": 1107,
+     "end": 1088,
+     "commit": "c0751195574c55b58fe21bcb7dabebeef18decfc"
+    },
+    {
+     "start": 1089,
+     "end": 1110,
      "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
     },
     {
-     "start": 1108,
-     "end": 1110,
-     "commit": "a69702017cb805928fcfff1daaa114e5daa4dec0"
-    },
-    {
      "start": 1111,
-     "end": 1111,
-     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
+     "end": 1122,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     },
     {
-     "start": 1112,
-     "end": 1112,
+     "start": 1123,
+     "end": 1126,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 1127,
+     "end": 1127,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 1128,
+     "end": 1130,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 1131,
+     "end": 1133,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 1134,
+     "end": 1136,
      "commit": "a69702017cb805928fcfff1daaa114e5daa4dec0"
     },
     {
-     "start": 1113,
-     "end": 1115,
+     "start": 1137,
+     "end": 1137,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 1138,
+     "end": 1138,
+     "commit": "a69702017cb805928fcfff1daaa114e5daa4dec0"
+    },
+    {
+     "start": 1139,
+     "end": 1141,
      "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
     },
     {
-     "start": 1116,
-     "end": 1118,
+     "start": 1142,
+     "end": 1144,
      "commit": "e9d1097aeaefb19c9c9822f95a10e8c63fb99a0a"
     },
     {
-     "start": 1119,
-     "end": 1124,
+     "start": 1145,
+     "end": 1150,
      "commit": "a69702017cb805928fcfff1daaa114e5daa4dec0"
     },
     {
-     "start": 1238,
-     "end": 1251,
+     "start": 1248,
+     "end": 1253,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 1270,
+     "end": 1283,
      "commit": "b331f346ac5ddfa0c3631b2e15ea9a9418420870"
     },
     {
-     "start": 1258,
-     "end": 1258,
+     "start": 1290,
+     "end": 1290,
      "commit": "b331f346ac5ddfa0c3631b2e15ea9a9418420870"
     },
     {
-     "start": 1266,
-     "end": 1268,
+     "start": 1298,
+     "end": 1300,
      "commit": "b331f346ac5ddfa0c3631b2e15ea9a9418420870"
     }
    ],
@@ -4101,172 +4742,176 @@
      97
     ],
     [
-     132,
-     134
+     133,
+     135
     ],
     [
-     137,
-     137
+     138,
+     138
     ],
     [
-     141,
-     142
+     142,
+     143
     ],
     [
-     244,
-     262
+     245,
+     263
     ],
     [
-     292,
-     312
+     293,
+     313
     ],
     [
-     315,
-     341
+     316,
+     342
     ],
     [
-     346,
-     347
+     347,
+     348
     ],
     [
-     349,
-     350
+     350,
+     351
     ],
     [
-     353,
-     355
+     354,
+     356
     ],
     [
-     360,
-     415
+     361,
+     416
     ],
     [
-     528,
-     528
+     529,
+     529
     ],
     [
-     547,
-     547
+     548,
+     548
     ],
     [
-     556,
-     556
+     557,
+     557
     ],
     [
-     579,
-     586
+     580,
+     587
     ],
     [
-     593,
-     594
+     594,
+     595
     ],
     [
-     604,
-     604
+     607,
+     607
     ],
     [
-     654,
-     654
-    ],
-    [
-     656,
+     657,
      657
     ],
     [
-     663,
-     663
+     659,
+     660
     ],
     [
-     682,
-     683
+     666,
+     666
     ],
     [
      685,
-     697
+     686
     ],
     [
-     701,
-     705
+     688,
+     700
     ],
     [
-     710,
-     719
+     704,
+     708
     ],
     [
-     724,
-     724
+     713,
+     722
     ],
     [
-     739,
-     739
+     727,
+     727
     ],
     [
-     747,
-     748
+     742,
+     742
     ],
     [
      750,
-     752
+     751
     ],
     [
-     754,
-     772
+     753,
+     755
     ],
     [
-     774,
-     778
+     757,
+     775
     ],
     [
-     788,
-     789
+     777,
+     781
     ],
     [
      791,
-     800
+     792
     ],
     [
-     802,
-     804
+     794,
+     803
     ],
     [
-     807,
+     805,
      807
     ],
     [
-     812,
-     870
+     810,
+     810
     ],
     [
-     872,
-     941
+     815,
+     873
     ],
     [
-     944,
-     1010
+     875,
+     944
     ],
     [
-     1049,
-     1049
+     947,
+     1013
     ],
     [
-     1082,
-     1082
+     1052,
+     1052
     ],
     [
-     1125,
-     1237
+     1085,
+     1085
     ],
     [
-     1252,
-     1257
+     1151,
+     1247
     ],
     [
-     1259,
-     1265
+     1254,
+     1269
     ],
     [
-     1269,
-     1279
+     1284,
+     1289
+    ],
+    [
+     1291,
+     1297
+    ],
+    [
+     1301,
+     1311
     ]
    ],
    "upstream_sources": [
@@ -4275,7 +4920,7 @@
    "added_by": null,
    "added_by_his": null,
    "verdict": "rewrite",
-   "reason": "port his 632 lines; rewrite 466 substantive upstream lines from a behaviour description"
+   "reason": "port his 664 lines; rewrite 466 substantive upstream lines from a behaviour description"
   },
   {
    "path": "crawler/ocr.py",
@@ -4735,8 +5380,8 @@
    "category": "code",
    "origin": "fork-added",
    "binary": false,
-   "lines": 302,
-   "his": 302,
+   "lines": 315,
+   "his": 315,
    "upstream": 0,
    "upstream_trivial": 0,
    "his_blocks": [
@@ -4757,147 +5402,167 @@
     },
     {
      "start": 19,
-     "end": 103,
+     "end": 69,
      "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
     },
     {
-     "start": 104,
-     "end": 109,
-     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
+     "start": 70,
+     "end": 72,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
     },
     {
-     "start": 110,
-     "end": 110,
+     "start": 73,
+     "end": 86,
      "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
     },
     {
-     "start": 111,
-     "end": 111,
-     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
+     "start": 87,
+     "end": 96,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
     },
     {
-     "start": 112,
-     "end": 112,
+     "start": 97,
+     "end": 116,
      "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
     },
     {
-     "start": 113,
-     "end": 121,
+     "start": 117,
+     "end": 122,
      "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
     },
     {
-     "start": 122,
+     "start": 123,
      "end": 123,
      "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
     },
     {
      "start": 124,
-     "end": 145,
+     "end": 124,
      "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
     },
     {
-     "start": 146,
-     "end": 147,
+     "start": 125,
+     "end": 125,
      "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
     },
     {
-     "start": 148,
-     "end": 151,
+     "start": 126,
+     "end": 134,
      "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
     },
     {
-     "start": 152,
-     "end": 162,
+     "start": 135,
+     "end": 136,
      "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
     },
     {
-     "start": 163,
-     "end": 163,
+     "start": 137,
+     "end": 158,
      "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
     },
     {
-     "start": 164,
-     "end": 166,
+     "start": 159,
+     "end": 160,
      "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
     },
     {
-     "start": 167,
-     "end": 197,
+     "start": 161,
+     "end": 164,
      "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
     },
     {
-     "start": 198,
-     "end": 199,
+     "start": 165,
+     "end": 175,
      "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
     },
     {
-     "start": 200,
-     "end": 200,
+     "start": 176,
+     "end": 176,
      "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
     },
     {
-     "start": 201,
-     "end": 201,
+     "start": 177,
+     "end": 179,
      "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
     },
     {
-     "start": 202,
-     "end": 202,
+     "start": 180,
+     "end": 210,
      "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
     },
     {
-     "start": 203,
-     "end": 207,
+     "start": 211,
+     "end": 212,
      "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
     },
     {
-     "start": 208,
-     "end": 208,
-     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
-    },
-    {
-     "start": 209,
+     "start": 213,
      "end": 213,
-     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
+     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
     },
     {
      "start": 214,
      "end": 214,
-     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
+     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
     },
     {
      "start": 215,
-     "end": 217,
+     "end": 215,
+     "commit": "bd832548ef82efcfb63a6e9fc6a953a8e11d66bc"
+    },
+    {
+     "start": 216,
+     "end": 220,
      "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
     },
     {
-     "start": 218,
-     "end": 248,
+     "start": 221,
+     "end": 221,
      "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
     },
     {
-     "start": 249,
-     "end": 252,
+     "start": 222,
+     "end": 226,
+     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
+    },
+    {
+     "start": 227,
+     "end": 227,
+     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
+    },
+    {
+     "start": 228,
+     "end": 230,
+     "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
+    },
+    {
+     "start": 231,
+     "end": 261,
+     "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
+    },
+    {
+     "start": 262,
+     "end": 265,
      "commit": "d3e080c6e7c3611088f05863d0a4d77aabf21583"
     },
     {
-     "start": 253,
-     "end": 282,
+     "start": 266,
+     "end": 295,
      "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
     },
     {
-     "start": 283,
-     "end": 286,
+     "start": 296,
+     "end": 299,
      "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
     },
     {
-     "start": 287,
-     "end": 289,
+     "start": 300,
+     "end": 302,
      "commit": "d9686ba9a2f34274d826edd192f2a0879aa7fc20"
     },
     {
-     "start": 290,
-     "end": 302,
+     "start": 303,
+     "end": 315,
      "commit": "3e034f5ad1b558dafb2913ed033a69ba518fcc93"
     }
    ],
@@ -5517,15 +6182,20 @@
    "category": "code",
    "origin": "fork-added",
    "binary": false,
-   "lines": 358,
-   "his": 358,
+   "lines": 368,
+   "his": 368,
    "upstream": 0,
    "upstream_trivial": 0,
    "his_blocks": [
     {
      "start": 1,
-     "end": 4,
+     "end": 3,
      "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
+    },
+    {
+     "start": 4,
+     "end": 4,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
     },
     {
      "start": 5,
@@ -5599,156 +6269,136 @@
     },
     {
      "start": 74,
-     "end": 136,
+     "end": 77,
      "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
     },
     {
-     "start": 137,
-     "end": 144,
+     "start": 78,
+     "end": 87,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 88,
+     "end": 146,
+     "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
+    },
+    {
+     "start": 147,
+     "end": 154,
      "commit": "a69702017cb805928fcfff1daaa114e5daa4dec0"
     },
     {
-     "start": 145,
-     "end": 151,
-     "commit": "e890002d2d58edefaa2f113bb7b7a560da16240d"
-    },
-    {
-     "start": 152,
-     "end": 152,
-     "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
-    },
-    {
-     "start": 153,
-     "end": 153,
-     "commit": "e890002d2d58edefaa2f113bb7b7a560da16240d"
-    },
-    {
-     "start": 154,
-     "end": 154,
-     "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
-    },
-    {
      "start": 155,
-     "end": 175,
+     "end": 161,
      "commit": "e890002d2d58edefaa2f113bb7b7a560da16240d"
     },
     {
-     "start": 176,
-     "end": 182,
+     "start": 162,
+     "end": 162,
      "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
     },
     {
-     "start": 183,
-     "end": 183,
+     "start": 163,
+     "end": 163,
      "commit": "e890002d2d58edefaa2f113bb7b7a560da16240d"
     },
     {
-     "start": 184,
+     "start": 164,
+     "end": 164,
+     "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
+    },
+    {
+     "start": 165,
      "end": 185,
-     "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
+     "commit": "e890002d2d58edefaa2f113bb7b7a560da16240d"
     },
     {
      "start": 186,
-     "end": 187,
+     "end": 192,
+     "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
+    },
+    {
+     "start": 193,
+     "end": 193,
      "commit": "e890002d2d58edefaa2f113bb7b7a560da16240d"
     },
     {
-     "start": 188,
-     "end": 204,
+     "start": 194,
+     "end": 195,
      "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
     },
     {
-     "start": 205,
-     "end": 206,
-     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
+     "start": 196,
+     "end": 197,
+     "commit": "e890002d2d58edefaa2f113bb7b7a560da16240d"
     },
     {
-     "start": 207,
-     "end": 220,
+     "start": 198,
+     "end": 214,
      "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
     },
     {
-     "start": 221,
-     "end": 293,
+     "start": 215,
+     "end": 216,
      "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
     },
     {
-     "start": 294,
-     "end": 294,
+     "start": 217,
+     "end": 230,
      "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
     },
     {
-     "start": 295,
-     "end": 301,
+     "start": 231,
+     "end": 303,
      "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
     },
     {
-     "start": 302,
-     "end": 309,
+     "start": 304,
+     "end": 304,
      "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
     },
     {
-     "start": 310,
-     "end": 310,
+     "start": 305,
+     "end": 311,
      "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
     },
     {
-     "start": 311,
-     "end": 329,
+     "start": 312,
+     "end": 319,
      "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
     },
     {
-     "start": 330,
-     "end": 330,
+     "start": 320,
+     "end": 320,
      "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
     },
     {
-     "start": 331,
-     "end": 333,
+     "start": 321,
+     "end": 339,
      "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
     },
     {
-     "start": 334,
-     "end": 334,
+     "start": 340,
+     "end": 340,
      "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
     },
     {
-     "start": 335,
-     "end": 336,
-     "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
-    },
-    {
-     "start": 337,
-     "end": 338,
-     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
-    },
-    {
-     "start": 339,
-     "end": 341,
-     "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
-    },
-    {
-     "start": 342,
-     "end": 342,
-     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
-    },
-    {
-     "start": 343,
+     "start": 341,
      "end": 343,
      "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
     },
     {
      "start": 344,
-     "end": 346,
+     "end": 344,
      "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
     },
     {
-     "start": 347,
-     "end": 347,
+     "start": 345,
+     "end": 346,
      "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
     },
     {
-     "start": 348,
+     "start": 347,
      "end": 348,
      "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
     },
@@ -5769,7 +6419,37 @@
     },
     {
      "start": 354,
+     "end": 356,
+     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
+    },
+    {
+     "start": 357,
+     "end": 357,
+     "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
+    },
+    {
+     "start": 358,
      "end": 358,
+     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
+    },
+    {
+     "start": 359,
+     "end": 361,
+     "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
+    },
+    {
+     "start": 362,
+     "end": 362,
+     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
+    },
+    {
+     "start": 363,
+     "end": 363,
+     "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
+    },
+    {
+     "start": 364,
+     "end": 368,
      "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
     }
    ],
@@ -5953,49 +6633,69 @@
    "category": "skill",
    "origin": "fork-added",
    "binary": false,
-   "lines": 126,
-   "his": 126,
+   "lines": 132,
+   "his": 132,
    "upstream": 0,
    "upstream_trivial": 0,
    "his_blocks": [
     {
      "start": 1,
-     "end": 24,
+     "end": 19,
      "commit": "4b988373e2e950842ea499a75ceefa3b6b18f9f8"
     },
     {
-     "start": 25,
-     "end": 26,
+     "start": 20,
+     "end": 20,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 21,
+     "end": 25,
+     "commit": "4b988373e2e950842ea499a75ceefa3b6b18f9f8"
+    },
+    {
+     "start": 26,
+     "end": 27,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 27,
-     "end": 97,
+     "start": 28,
+     "end": 31,
      "commit": "4b988373e2e950842ea499a75ceefa3b6b18f9f8"
     },
     {
-     "start": 98,
-     "end": 102,
+     "start": 32,
+     "end": 36,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 37,
+     "end": 103,
+     "commit": "4b988373e2e950842ea499a75ceefa3b6b18f9f8"
+    },
+    {
+     "start": 104,
+     "end": 108,
      "commit": "5d3bce3e84bae61b610d00ae7b8204ed96c79880"
     },
     {
-     "start": 103,
-     "end": 105,
+     "start": 109,
+     "end": 111,
      "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
     },
     {
-     "start": 106,
-     "end": 109,
+     "start": 112,
+     "end": 115,
      "commit": "4b988373e2e950842ea499a75ceefa3b6b18f9f8"
     },
     {
-     "start": 110,
-     "end": 117,
+     "start": 116,
+     "end": 123,
      "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
     },
     {
-     "start": 118,
-     "end": 126,
+     "start": 124,
+     "end": 132,
      "commit": "4b988373e2e950842ea499a75ceefa3b6b18f9f8"
     }
    ],
@@ -6728,6 +7428,29 @@
    "reason": "all lines upstream: nothing of his to port"
   },
   {
+   "path": "docs/usage/firecrawl-local.md",
+   "category": "docs",
+   "origin": "fork-added",
+   "binary": false,
+   "lines": 91,
+   "his": 91,
+   "upstream": 0,
+   "upstream_trivial": 0,
+   "his_blocks": [
+    {
+     "start": 1,
+     "end": 91,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    }
+   ],
+   "upstream_ranges": [],
+   "upstream_sources": [],
+   "added_by": null,
+   "added_by_his": null,
+   "verdict": "move",
+   "reason": "all lines his"
+  },
+  {
    "path": "docs/usage/installation.md",
    "category": "docs",
    "origin": "upstream file",
@@ -6814,15 +7537,15 @@
    "category": "docs",
    "origin": "upstream file",
    "binary": false,
-   "lines": 222,
-   "his": 64,
-   "upstream": 158,
-   "upstream_trivial": 59,
+   "lines": 235,
+   "his": 75,
+   "upstream": 160,
+   "upstream_trivial": 60,
    "his_blocks": [
     {
      "start": 3,
      "end": 3,
-     "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     },
     {
      "start": 9,
@@ -6831,77 +7554,127 @@
     },
     {
      "start": 13,
-     "end": 14,
+     "end": 13,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 15,
+     "start": 14,
      "end": 15,
-     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     },
     {
      "start": 16,
      "end": 16,
-     "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
      "start": 17,
      "end": 17,
-     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
     },
     {
-     "start": 30,
-     "end": 32,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 33,
-     "end": 33,
-     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
-    },
-    {
-     "start": 34,
-     "end": 38,
+     "start": 18,
+     "end": 18,
      "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
     },
     {
-     "start": 60,
-     "end": 63,
+     "start": 19,
+     "end": 19,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 20,
+     "end": 20,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 33,
+     "end": 35,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 64,
-     "end": 66,
+     "start": 36,
+     "end": 36,
      "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+    },
+    {
+     "start": 37,
+     "end": 41,
+     "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
+    },
+    {
+     "start": 63,
+     "end": 66,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
      "start": 67,
      "end": 69,
+     "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+    },
+    {
+     "start": 70,
+     "end": 72,
      "commit": "1f75f546cf891c2a2ccd4a1e0f594fc013940cd6"
     },
     {
-     "start": 79,
-     "end": 79,
+     "start": 82,
+     "end": 82,
      "commit": "6c7569905e2df1403c3bcd8424651e6d566a60a7"
     },
     {
-     "start": 183,
-     "end": 185,
+     "start": 186,
+     "end": 188,
      "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
     },
     {
-     "start": 186,
-     "end": 192,
+     "start": 189,
+     "end": 190,
      "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
     },
     {
-     "start": 193,
+     "start": 191,
+     "end": 191,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 192,
      "end": 195,
+     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
+    },
+    {
+     "start": 196,
+     "end": 198,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 201,
+     "end": 203,
      "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
     },
     {
-     "start": 200,
-     "end": 222,
+     "start": 204,
+     "end": 205,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 206,
+     "end": 208,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 213,
+     "end": 223,
+     "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
+    },
+    {
+     "start": 224,
+     "end": 224,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 225,
+     "end": 235,
      "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
     }
    ],
@@ -6919,24 +7692,28 @@
      12
     ],
     [
-     18,
-     29
+     21,
+     32
     ],
     [
-     39,
-     59
+     42,
+     62
     ],
     [
-     70,
-     78
+     73,
+     81
     ],
     [
-     80,
-     182
+     83,
+     185
     ],
     [
-     196,
-     199
+     199,
+     200
+    ],
+    [
+     209,
+     212
     ]
    ],
    "upstream_sources": [
@@ -6946,7 +7723,7 @@
    "added_by": null,
    "added_by_his": null,
    "verdict": "rewrite",
-   "reason": "port his 64 lines; rewrite 99 substantive upstream lines from a behaviour description"
+   "reason": "port his 75 lines; rewrite 100 substantive upstream lines from a behaviour description"
   },
   {
    "path": "docs/usage/output-formats.md",
@@ -7025,8 +7802,8 @@
    "category": "docs",
    "origin": "fork-added",
    "binary": false,
-   "lines": 99,
-   "his": 99,
+   "lines": 123,
+   "his": 123,
    "upstream": 0,
    "upstream_trivial": 0,
    "his_blocks": [
@@ -7072,7 +7849,17 @@
     },
     {
      "start": 92,
-     "end": 99,
+     "end": 95,
+     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
+    },
+    {
+     "start": 96,
+     "end": 119,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 120,
+     "end": 123,
      "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
     }
    ],
@@ -7403,25 +8190,40 @@
    "category": "test",
    "origin": "upstream file",
    "binary": false,
-   "lines": 44,
-   "his": 20,
+   "lines": 145,
+   "his": 121,
    "upstream": 24,
    "upstream_trivial": 9,
    "his_blocks": [
     {
      "start": 25,
-     "end": 37,
+     "end": 36,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 38,
-     "end": 43,
+     "start": 37,
+     "end": 44,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 45,
+     "end": 45,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 46,
+     "end": 51,
      "commit": "9c33fdb2c6e725534fd12ef778c6d4780574b23c"
     },
     {
-     "start": 44,
-     "end": 44,
+     "start": 52,
+     "end": 52,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 53,
+     "end": 145,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     }
    ],
    "upstream_ranges": [
@@ -7434,7 +8236,7 @@
    "added_by": null,
    "added_by_his": null,
    "verdict": "rewrite",
-   "reason": "port his 20 lines; rewrite 15 substantive upstream lines from a behaviour description"
+   "reason": "port his 121 lines; rewrite 15 substantive upstream lines from a behaviour description"
   },
   {
    "path": "tests/container_smoke.py",
@@ -7563,6 +8365,167 @@
      "start": 1,
      "end": 1,
      "commit": "c6a21f4c3cad6012497d3acf8c5c8259e765cd01"
+    }
+   ],
+   "upstream_ranges": [],
+   "upstream_sources": [],
+   "added_by": null,
+   "added_by_his": null,
+   "verdict": "move",
+   "reason": "all lines his"
+  },
+  {
+   "path": "tests/fixtures/amazon/air-duster-B0GC4RH7HT.html",
+   "category": "fixture",
+   "origin": "fork-added",
+   "binary": false,
+   "lines": 32,
+   "his": 32,
+   "upstream": 0,
+   "upstream_trivial": 0,
+   "his_blocks": [
+    {
+     "start": 1,
+     "end": 32,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    }
+   ],
+   "upstream_ranges": [],
+   "upstream_sources": [],
+   "added_by": null,
+   "added_by_his": null,
+   "verdict": "move",
+   "reason": "all lines his"
+  },
+  {
+   "path": "tests/fixtures/amazon/air-duster-slots.txt",
+   "category": "fixture",
+   "origin": "fork-added",
+   "binary": false,
+   "lines": 31,
+   "his": 31,
+   "upstream": 0,
+   "upstream_trivial": 0,
+   "his_blocks": [
+    {
+     "start": 1,
+     "end": 31,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    }
+   ],
+   "upstream_ranges": [],
+   "upstream_sources": [],
+   "added_by": null,
+   "added_by_his": null,
+   "verdict": "move",
+   "reason": "all lines his"
+  },
+  {
+   "path": "tests/fixtures/amazon/tee-B06XW46R2R.html",
+   "category": "fixture",
+   "origin": "fork-added",
+   "binary": false,
+   "lines": 40,
+   "his": 40,
+   "upstream": 0,
+   "upstream_trivial": 0,
+   "his_blocks": [
+    {
+     "start": 1,
+     "end": 40,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    }
+   ],
+   "upstream_ranges": [],
+   "upstream_sources": [],
+   "added_by": null,
+   "added_by_his": null,
+   "verdict": "move",
+   "reason": "all lines his"
+  },
+  {
+   "path": "tests/fixtures/amazon/tee-slots-batch1.txt",
+   "category": "fixture",
+   "origin": "fork-added",
+   "binary": false,
+   "lines": 127,
+   "his": 127,
+   "upstream": 0,
+   "upstream_trivial": 0,
+   "his_blocks": [
+    {
+     "start": 1,
+     "end": 127,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    }
+   ],
+   "upstream_ranges": [],
+   "upstream_sources": [],
+   "added_by": null,
+   "added_by_his": null,
+   "verdict": "move",
+   "reason": "all lines his"
+  },
+  {
+   "path": "tests/fixtures/firecrawl_local/arxiv.json",
+   "category": "fixture",
+   "origin": "fork-added",
+   "binary": false,
+   "lines": 17,
+   "his": 17,
+   "upstream": 0,
+   "upstream_trivial": 0,
+   "his_blocks": [
+    {
+     "start": 1,
+     "end": 17,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    }
+   ],
+   "upstream_ranges": [],
+   "upstream_sources": [],
+   "added_by": null,
+   "added_by_his": null,
+   "verdict": "move",
+   "reason": "all lines his"
+  },
+  {
+   "path": "tests/fixtures/firecrawl_local/docx.json",
+   "category": "fixture",
+   "origin": "fork-added",
+   "binary": false,
+   "lines": 16,
+   "his": 16,
+   "upstream": 0,
+   "upstream_trivial": 0,
+   "his_blocks": [
+    {
+     "start": 1,
+     "end": 16,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    }
+   ],
+   "upstream_ranges": [],
+   "upstream_sources": [],
+   "added_by": null,
+   "added_by_his": null,
+   "verdict": "move",
+   "reason": "all lines his"
+  },
+  {
+   "path": "tests/fixtures/firecrawl_local/scanned.json",
+   "category": "fixture",
+   "origin": "fork-added",
+   "binary": false,
+   "lines": 19,
+   "his": 19,
+   "upstream": 0,
+   "upstream_trivial": 0,
+   "his_blocks": [
+    {
+     "start": 1,
+     "end": 19,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     }
    ],
    "upstream_ranges": [],
@@ -7899,6 +8862,51 @@
    "reason": "port his 455 lines; rewrite 1 substantive upstream lines from a behaviour description"
   },
   {
+   "path": "tests/test_amazon.py",
+   "category": "test",
+   "origin": "fork-added",
+   "binary": false,
+   "lines": 389,
+   "his": 388,
+   "upstream": 1,
+   "upstream_trivial": 0,
+   "his_blocks": [
+    {
+     "start": 1,
+     "end": 13,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 15,
+     "end": 33,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 34,
+     "end": 34,
+     "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
+    },
+    {
+     "start": 35,
+     "end": 389,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    }
+   ],
+   "upstream_ranges": [
+    [
+     14,
+     14
+    ]
+   ],
+   "upstream_sources": [
+    "tests/test_search_orchestrator.py"
+   ],
+   "added_by": null,
+   "added_by_his": null,
+   "verdict": "rewrite",
+   "reason": "port his 388 lines; rewrite 1 substantive upstream lines from a behaviour description"
+  },
+  {
    "path": "tests/test_auth_core.py",
    "category": "test",
    "origin": "upstream file",
@@ -8228,8 +9236,8 @@
    "category": "test",
    "origin": "fork-added",
    "binary": false,
-   "lines": 649,
-   "his": 642,
+   "lines": 735,
+   "his": 728,
    "upstream": 7,
    "upstream_trivial": 0,
    "his_blocks": [
@@ -8585,103 +9593,128 @@
     },
     {
      "start": 493,
-     "end": 527,
+     "end": 505,
      "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
     },
     {
-     "start": 528,
-     "end": 531,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+     "start": 506,
+     "end": 506,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     },
     {
-     "start": 532,
-     "end": 554,
+     "start": 507,
+     "end": 528,
      "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
     },
     {
-     "start": 555,
-     "end": 566,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 567,
-     "end": 568,
+     "start": 529,
+     "end": 532,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 569,
-     "end": 576,
+     "start": 533,
+     "end": 555,
+     "commit": "55159e22f0ee19a1624d60a53f9aa99d9428d3f8"
+    },
+    {
+     "start": 556,
+     "end": 567,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 577,
-     "end": 582,
+     "start": 568,
+     "end": 569,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 583,
+     "start": 570,
+     "end": 577,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 578,
      "end": 583,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
      "start": 584,
-     "end": 585,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
-    },
-    {
-     "start": 586,
-     "end": 587,
+     "end": 584,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 588,
-     "end": 594,
+     "start": 585,
+     "end": 586,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 595,
+     "start": 587,
+     "end": 588,
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 589,
      "end": 595,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
      "start": 596,
      "end": 596,
-     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
      "start": 597,
-     "end": 603,
-     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
-    },
-    {
-     "start": 604,
-     "end": 605,
+     "end": 597,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 606,
-     "end": 612,
+     "start": 598,
+     "end": 604,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 613,
+     "start": 605,
+     "end": 606,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 607,
      "end": 613,
-     "commit": "53a2c30ad4a647f63ec2c396b4acd754762454e7"
+     "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
      "start": 614,
-     "end": 623,
+     "end": 614,
+     "commit": "53a2c30ad4a647f63ec2c396b4acd754762454e7"
+    },
+    {
+     "start": 615,
+     "end": 624,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
     },
     {
-     "start": 624,
-     "end": 625,
+     "start": 625,
+     "end": 626,
      "commit": "5848f667222562f91a4babb781a8179e0dae697b"
     },
     {
-     "start": 626,
-     "end": 649,
+     "start": 627,
+     "end": 650,
      "commit": "0e58a5a56c787d9de1d8399857436c776ae234e3"
+    },
+    {
+     "start": 651,
+     "end": 728,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 729,
+     "end": 729,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 730,
+     "end": 735,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
     }
    ],
    "upstream_ranges": [
@@ -8705,7 +9738,85 @@
    "added_by": null,
    "added_by_his": null,
    "verdict": "rewrite",
-   "reason": "port his 642 lines; rewrite 7 substantive upstream lines from a behaviour description"
+   "reason": "port his 728 lines; rewrite 7 substantive upstream lines from a behaviour description"
+  },
+  {
+   "path": "tests/test_firecrawl_local.py",
+   "category": "test",
+   "origin": "fork-added",
+   "binary": false,
+   "lines": 369,
+   "his": 369,
+   "upstream": 0,
+   "upstream_trivial": 0,
+   "his_blocks": [
+    {
+     "start": 1,
+     "end": 1,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 2,
+     "end": 6,
+     "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
+    },
+    {
+     "start": 7,
+     "end": 369,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    }
+   ],
+   "upstream_ranges": [],
+   "upstream_sources": [],
+   "added_by": null,
+   "added_by_his": null,
+   "verdict": "move",
+   "reason": "all lines his"
+  },
+  {
+   "path": "tests/test_firecrawl_local_binary.py",
+   "category": "test",
+   "origin": "fork-added",
+   "binary": false,
+   "lines": 104,
+   "his": 101,
+   "upstream": 3,
+   "upstream_trivial": 1,
+   "his_blocks": [
+    {
+     "start": 1,
+     "end": 7,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 11,
+     "end": 75,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 76,
+     "end": 76,
+     "commit": "57d8e884a8350c44f8e3e9b3085662e14f9a4048"
+    },
+    {
+     "start": 77,
+     "end": 104,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    }
+   ],
+   "upstream_ranges": [
+    [
+     8,
+     10
+    ]
+   ],
+   "upstream_sources": [
+    "crawler/site.py"
+   ],
+   "added_by": null,
+   "added_by_his": null,
+   "verdict": "rewrite",
+   "reason": "port his 101 lines; rewrite 2 substantive upstream lines from a behaviour description"
   },
   {
    "path": "tests/test_init.py",
@@ -8728,6 +9839,121 @@
    "added_by_his": null,
    "verdict": "skip",
    "reason": "all lines upstream: nothing of his to port"
+  },
+  {
+   "path": "tests/test_local_tier.py",
+   "category": "test",
+   "origin": "fork-added",
+   "binary": false,
+   "lines": 435,
+   "his": 431,
+   "upstream": 4,
+   "upstream_trivial": 0,
+   "his_blocks": [
+    {
+     "start": 1,
+     "end": 4,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 5,
+     "end": 11,
+     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
+    },
+    {
+     "start": 12,
+     "end": 13,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 15,
+     "end": 15,
+     "commit": "6d3a76b2d934cd8f90861cc2d6dc1882b7f9ede2"
+    },
+    {
+     "start": 16,
+     "end": 17,
+     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
+    },
+    {
+     "start": 18,
+     "end": 24,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 28,
+     "end": 30,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 31,
+     "end": 37,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 38,
+     "end": 43,
+     "commit": "7ec3d32284ccd4b516b3a7f40e36a8c8603af240"
+    },
+    {
+     "start": 44,
+     "end": 50,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 51,
+     "end": 62,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 63,
+     "end": 66,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 67,
+     "end": 134,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 135,
+     "end": 135,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 136,
+     "end": 368,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 369,
+     "end": 369,
+     "commit": "5848f667222562f91a4babb781a8179e0dae697b"
+    },
+    {
+     "start": 370,
+     "end": 435,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    }
+   ],
+   "upstream_ranges": [
+    [
+     14,
+     14
+    ],
+    [
+     25,
+     27
+    ]
+   ],
+   "upstream_sources": [
+    "crawler/__init__.py",
+    "tests/test_search_orchestrator.py"
+   ],
+   "added_by": null,
+   "added_by_his": null,
+   "verdict": "rewrite",
+   "reason": "port his 431 lines; rewrite 4 substantive upstream lines from a behaviour description"
   },
   {
    "path": "tests/test_markdown_dedup.py",
@@ -9723,8 +10949,8 @@
    "category": "test",
    "origin": "fork-added",
    "binary": false,
-   "lines": 213,
-   "his": 213,
+   "lines": 214,
+   "his": 214,
    "upstream": 0,
    "upstream_trivial": 0,
    "his_blocks": [
@@ -9950,12 +11176,22 @@
     },
     {
      "start": 192,
-     "end": 201,
+     "end": 198,
      "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
     },
     {
-     "start": 202,
-     "end": 213,
+     "start": 199,
+     "end": 200,
+     "commit": "edd64096995c25823bfaf366106111caa1a80e18"
+    },
+    {
+     "start": 201,
+     "end": 202,
+     "commit": "0a91a3fcf7bab95e2a6921d4a0b754905ddbefa7"
+    },
+    {
+     "start": 203,
+     "end": 214,
      "commit": "e890002d2d58edefaa2f113bb7b7a560da16240d"
     }
    ],
@@ -10240,14 +11476,24 @@
    "category": "test",
    "origin": "fork-added",
    "binary": false,
-   "lines": 55,
-   "his": 55,
+   "lines": 56,
+   "his": 56,
    "upstream": 0,
    "upstream_trivial": 0,
    "his_blocks": [
     {
      "start": 1,
-     "end": 55,
+     "end": 37,
+     "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
+    },
+    {
+     "start": 38,
+     "end": 38,
+     "commit": "4f17c91e946961e93410d5e0aca4754c704642a9"
+    },
+    {
+     "start": 39,
+     "end": 56,
      "commit": "7e27ada3954d541beed271e87d7b34aa272438cf"
     }
    ],
@@ -11402,79 +12648,79 @@
    "file": "crawler/mcp_server.py",
    "name": "crawl",
    "kind": "tool",
-   "lines": 110,
-   "his": 86,
+   "lines": 112,
+   "his": 88,
    "upstream": 24,
    "his_ranges": [
     [
-     595,
-     603
+     596,
+     606
     ],
     [
-     605,
-     653
-    ],
-    [
-     655,
-     655
+     608,
+     656
     ],
     [
      658,
-     662
+     658
     ],
     [
-     664,
-     681
+     661,
+     665
     ],
     [
-     684,
+     667,
      684
     ],
     [
-     698,
-     700
+     687,
+     687
+    ],
+    [
+     701,
+     703
     ]
    ],
    "upstream_ranges": [
     [
-     581,
-     581
+     582,
+     582
     ],
     [
-     585,
-     585
+     586,
+     586
     ],
     [
-     594,
-     594
+     595,
+     595
     ],
     [
-     604,
-     604
+     607,
+     607
     ],
     [
-     654,
-     654
-    ],
-    [
-     656,
+     657,
      657
     ],
     [
-     663,
-     663
+     659,
+     660
     ],
     [
-     682,
-     683
+     666,
+     666
     ],
     [
      685,
-     697
+     686
     ],
     [
-     701,
-     701
+     688,
+     700
+    ],
+    [
+     704,
+     704
     ]
    ]
   },
@@ -11487,34 +12733,34 @@
    "upstream": 37,
    "his_ranges": [
     [
-     805,
-     806
+     808,
+     809
     ],
     [
-     808,
-     811
+     811,
+     814
     ]
    ],
    "upstream_ranges": [
-    [
-     796,
-     796
-    ],
     [
      799,
      799
     ],
     [
-     803,
-     804
+     802,
+     802
     ],
     [
-     807,
+     806,
      807
     ],
     [
-     812,
-     843
+     810,
+     810
+    ],
+    [
+     815,
+     846
     ]
    ]
   },
@@ -11527,22 +12773,22 @@
    "upstream": 48,
    "his_ranges": [
     [
-     942,
-     943
+     945,
+     946
     ]
    ],
    "upstream_ranges": [
     [
-     911,
-     911
+     914,
+     914
     ],
     [
-     922,
-     941
+     925,
+     944
     ],
     [
-     944,
-     970
+     947,
+     973
     ]
    ]
   },
@@ -11555,12 +12801,12 @@
    "upstream": 0,
    "his_ranges": [
     [
-     1019,
-     1020
+     1022,
+     1023
     ],
     [
-     1025,
-     1042
+     1028,
+     1045
     ]
    ],
    "upstream_ranges": []
@@ -11574,8 +12820,8 @@
    "upstream": 0,
    "his_ranges": [
     [
-     1060,
-     1072
+     1063,
+     1075
     ]
    ],
    "upstream_ranges": []
@@ -11589,8 +12835,23 @@
    "upstream": 0,
    "his_ranges": [
     [
-     1088,
-     1100
+     1091,
+     1103
+    ]
+   ],
+   "upstream_ranges": []
+  },
+  {
+   "file": "crawler/mcp_server.py",
+   "name": "firecrawl_local_log",
+   "kind": "tool",
+   "lines": 14,
+   "his": 14,
+   "upstream": 0,
+   "his_ranges": [
+    [
+     1113,
+     1126
     ]
    ],
    "upstream_ranges": []
@@ -11604,8 +12865,8 @@
    "upstream": 0,
    "his_ranges": [
     [
-     1110,
-     1119
+     1136,
+     1145
     ]
    ],
    "upstream_ranges": []
@@ -11614,13 +12875,13 @@
    "file": "crawler/mcp_server.py",
    "name": "SERVER_INSTRUCTIONS",
    "kind": "text",
-   "lines": 11,
-   "his": 11,
+   "lines": 12,
+   "his": 12,
    "upstream": 0,
    "his_ranges": [
     [
      116,
-     126
+     127
     ]
    ],
    "upstream_ranges": []

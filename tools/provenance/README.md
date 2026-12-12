@@ -39,8 +39,9 @@ Verdicts:
 - **skip**: nothing of his (all upstream), or a generated file (lockfiles, licence,
   changelog; see `OVERRIDES` in the script).
 
-Not covered by the run on fork `main`: fork branches that have not merged yet (the
-Amazon variant prices PR, the Firecrawl Local tier). Rerun with `--ref` once they land.
+The committed report covers fork `origin/main` at `4f17c91`, which includes the Amazon
+variant prices (#19) and the Firecrawl Local tier (#20). Rerun with `--ref` when the fork
+gains more commits; S2 ports from the commit named in the report.
 
 ## copycheck: no upstream runs in frankenweb
 
