@@ -592,8 +592,25 @@ def make_app(core: Core, admin: bool):
                 return JSONResponse({"sessions": "unlocked", "op_whoami": who})
             except SessionLocked as exc:
                 return JSONResponse({"sessions": "locked", "error": str(exc)})
-            except OpError:
-                return JSONResponse({"sessions": "unlocked", "error": "account check failed"})
+            except OpError as exc:
+                # Keep the admin probe useful without forwarding arbitrary stderr.
+                detail = str(exc).lower()
+                reason = "account check failed"
+                if detail.startswith("op whoami failed:"):
+                    reason = "op whoami failed"
+                    if any(
+                        s in detail
+                        for s in (
+                            "permission denied",
+                            "operation not permitted",
+                            "not owned",
+                            "safely access",
+                        )
+                    ):
+                        reason = "account check failed: permission denied"
+                elif detail == "op whoami timed out":
+                    reason = detail
+                return JSONResponse({"sessions": "unlocked", "error": reason})
 
         async def sessions(_req: Request) -> JSONResponse:
             out = []

@@ -1047,3 +1047,31 @@ def test_cursor_does_not_refetch_bad_or_ineligible_entries(
         assert response.status_code == 410
     assert http.calls == [ITEM]
     assert [r["status"] for r in rows(paths, rec)] == ["cursor_expired"] * 2
+
+
+@pytest.mark.parametrize(
+    ("diagnostic", "expected"),
+    [
+        ("op whoami failed: invalid account", "op whoami failed"),
+        ("op whoami failed: Permission denied", "account check failed: permission denied"),
+        (
+            "op whoami failed: cannot safely access config",
+            "account check failed: permission denied",
+        ),
+        ("setup failed", "account check failed"),
+    ],
+)
+def test_admin_probe_classifies_failure_without_echoing_stderr(
+    paths, monkeypatch: pytest.MonkeyPatch, diagnostic: str, expected: str
+) -> None:
+    from frankenweb.secrets import OpError
+
+    def fail() -> dict:
+        raise OpError(f"{diagnostic} {CANARY}")
+
+    reader = Reader()
+    monkeypatch.setattr(reader, "whoami", fail)
+    c, rec = make_core(paths, reader=reader)
+    answer = TestClient(core.make_app(c, admin=True)).get("/v0/secrets")
+    rec.close()
+    assert answer.json()["error"] == expected and CANARY not in answer.text
