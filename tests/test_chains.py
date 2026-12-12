@@ -1337,6 +1337,27 @@ def test_http_limit_never_asks_for_paid_fallback(
     assert res.warnings == ["response size limit"]
 
 
+@pytest.mark.parametrize("url", [URL, URL + ".pdf"])
+def test_oversized_raw_reply_stops_before_metered_parser(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    # An engine can return ok without enforcing the byte limit itself.
+    raw = b"%PDF-1.7 oversized"
+    monkeypatch.setattr(chains.budget, "MAX_BYTES", len(raw) - 1)
+    http = FakeFetcher("h", reply=EngineReply("ok", 200, url, "application/pdf", raw=raw))
+    parser, paid, ledger = FakeDocParser("d"), FakeFetcher("p", reply=ok()), Ledger()
+    res = run(
+        full(http=["h"], docs=["d"], paid=["p"]),
+        {**slots(http), **slots(parser, cost="metered"), **slots(paid, cost="paid")},
+        url=url,
+        guard=ledger,
+    )
+    assert http.calls == [url]
+    assert not ledger.asked and not ledger.spends and not parser.calls and not paid.calls
+    assert res.status == "error" and res.tiers_tried == ["http: error (response size limit)"]
+    assert res.warnings == ["response size limit"]
+
+
 def test_size_limit_keeps_earlier_partial_page() -> None:
     http = FakeFetcher("h", reply=ok(SHORT))
     browser = FakeBrowser("b", reply=EngineReply("too_large", 200, URL))
