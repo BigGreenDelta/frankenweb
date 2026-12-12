@@ -484,6 +484,10 @@ def test_script_app_fixture_table(key):
         (app(f"<p>{TEXT}</p><my-app></my-app>" + JS), True),
         (app(f"<main><p>{TEXT}</p><my-app></my-app></main>" + JS), False),
         (app(f'<p>{TEXT}</p><div id="q-app"></div>' + JS), True),
+        (app(f'<p>{TEXT}</p><div id="Q-APP"></div>' + JS), True),
+        (app(f'<div id="q-app">{TEXT}</div><div id="root"></div>' + JS), True),
+        (app(f'<div id="q-app"><div id="root"></div>{TEXT}</div>' + JS), True),
+        (app(f'<div id="root">{TEXT}</div><site-footer></site-footer>' + JS), False),
         (app(f'<main><p>{TEXT}</p><div id="q-app"></div></main>' + JS), False),
         # Void elements do not open a level: the mount after them is still a body child.
         (app(f'<p>{TEXT}</p><br><img src="/a.png"><hr/><my-app></my-app>' + JS), True),
@@ -507,6 +511,13 @@ def test_script_app_fixture_table(key):
 )
 def test_strong_and_weak_mounts(html: str, shell: bool) -> None:
     assert (judge.script_app(html) is not None) is shell, judge.script_app(html)
+
+
+def test_distinct_unclosed_widgets_are_bounded() -> None:
+    parser = judge._AppPage()
+    # Malformed markup repeatedly starts a new body before closing the last widget.
+    parser.feed("".join(f"<body><x-{i}>" for i in range(2 * judge.MAX_OPEN_MOUNTS)))
+    assert len(parser.weak_open) == judge.MAX_OPEN_MOUNTS
 
 
 @pytest.mark.parametrize(

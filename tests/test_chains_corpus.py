@@ -337,6 +337,18 @@ def test_common_shells_stay_partial_on_the_shipped_chains(key):
     assert res.tiers_tried[0].startswith("http: shell (script app (empty mount ")
 
 
+@pytest.mark.parametrize("before", [True, False])
+def test_widget_text_does_not_fill_the_empty_root(before: bool) -> None:
+    html = (SCRIPT_APP_PAGES / "n1.html").read_text()
+    if before:
+        html = html.replace("<body>", "<body><site-header>Store</site-header>")
+    else:
+        html = html.replace("</body>", "<site-footer>Store</site-footer></body>")
+    http = FakeFetcher("h", reply=EngineReply("ok", 200, SHOP_URL, "text/html", html=html))
+    res = asyncio.run(shipped(http).run(SHOP_URL, 5))
+    assert res.status == "partial" and "empty mount #root" in res.tiers_tried[0]
+
+
 def test_immediate_meta_redirect_stays_partial_on_the_shipped_chains() -> None:
     res = asyncio.run(shipped(fixture_fetcher("n6")).run(SHOP_URL, 5))
     assert res.status == "partial", res.tiers_tried

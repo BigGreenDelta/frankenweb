@@ -301,10 +301,12 @@ class _AppPage(HTMLParser):
         self.skip = 0
         self.depth = 0  # open elements, void ones left out
         self.body_depth: int | None = None
-        self.open: dict[str, int] = {}
+        self.strong_open: dict[str, int] = {}
+        self.weak_open: dict[str, int] = {}
         self.strong: str | None = None
         self.weak: str | None = None
-        self.filled = False
+        self.strong_filled = False
+        self.weak_filled = False
         self.redirect = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -326,18 +328,19 @@ class _AppPage(HTMLParser):
             self.body_depth = self.depth
         if tag not in VOID_TAGS:
             self.depth += 1
-        if self.filled:
+        if self.strong_filled:
             return
-        if tag in self.open:
-            self.open[tag] += 1
-        if len(self.open) < MAX_OPEN_MOUNTS and (found := _mount_label(tag, attrs, body_child)):
-            self.open.setdefault(tag, 1)
-            # Any visible text inside any mount rules out the empty-mount verdict.
-            # Until then only the first label of each kind matters, even at EOF.
+        # A strong div can be nested inside a weak div. Count their ends separately.
+        for mounts in (self.strong_open, self.weak_open):
+            if tag in mounts:
+                mounts[tag] += 1
+        if found := _mount_label(tag, attrs, body_child):
             label, strong = found
-            if strong:
+            if strong:  # bounded by the fixed set of strong tags
+                self.strong_open.setdefault(tag, 1)
                 self.strong = self.strong or label
-            else:
+            elif not self.weak_filled and len(self.weak_open) < MAX_OPEN_MOUNTS:
+                self.weak_open.setdefault(tag, 1)
                 self.weak = self.weak or label
 
     def handle_endtag(self, tag: str) -> None:
@@ -349,17 +352,21 @@ class _AppPage(HTMLParser):
             self.depth -= 1
         if tag == "body":
             self.body_depth = None
-        if tag in self.open:
-            self.open[tag] -= 1
-            if not self.open[tag]:
-                del self.open[tag]
+        for mounts in (self.strong_open, self.weak_open):
+            if tag in mounts:
+                mounts[tag] -= 1
+                if not mounts[tag]:
+                    del mounts[tag]
 
     def handle_data(self, data: str) -> None:
         if self.inside:
             self.code += len(data.strip())
-        if not self.skip and self.open and data.strip():
-            self.filled = True
-            self.open.clear()
+        if not self.skip and (self.strong_open or self.weak_open) and data.strip():
+            # Rendered app content rules out empty widgets, never the reverse.
+            self.strong_filled = bool(self.strong_open)
+            self.weak_filled = True
+            self.strong_open.clear()
+            self.weak_open.clear()
 
 
 def _squash(parts: list[str]) -> int:
@@ -488,11 +495,11 @@ def script_app(html: str, *, include_redirects: bool = False) -> str | None:
     # A strong mount counts before the body cap: a server-rendered header and footer
     # around an empty island root show text, but the page itself never loaded. The
     # caller already gates on markdown under min_chars.
-    if scripts.strong and not scripts.filled:
+    if scripts.strong and not scripts.strong_filled:
         return f"script app (empty mount {scripts.strong}, {shown} chars shown in <body>)"
     if shown >= EMPTY_BODY_CHARS:
         return None
-    if scripts.weak and not scripts.filled:
+    if scripts.weak and not scripts.weak_filled:
         return f"script app (empty mount {scripts.weak}, {shown} chars shown in <body>)"
     if scripts.code >= APP_MIN_INLINE_CODE and scripts.code >= APP_CODE_RATIO * shown:
         return f"script app ({scripts.code} chars of inline script, {shown} chars shown in <body>)"
