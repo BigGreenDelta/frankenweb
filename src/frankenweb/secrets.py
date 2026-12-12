@@ -4,8 +4,9 @@ Path of the token: a loader on the host pipes it into `fw secrets load`
 (stdin), which hands it to the launcher over the control socket. The launcher
 keeps it in process memory and writes it to the core child over a pipe (the
 FW_TOKEN_FD descriptor). The core puts it only into the environment of each
-`op` child. It is never in argv, a file, the compose config, a log or the
-cache.
+`op` call: the opreap wrapper and the op child under it, both gone when the
+call ends (opreap also kills the daemon op forks). It is never in argv, a
+file, the compose config, a log or the cache.
 
 Pipe frames: 4-byte big-endian length, then the token. Length 0 clears it.
 """
