@@ -40,7 +40,7 @@ with sync_playwright() as p:
         except OSError:
             continue
         name = os.path.basename(argv[0].decode(errors="replace"))
-        if name in ("node", "headless_shell", "chrome") or b"run-driver" in argv:
+        if name == "node" or name.startswith(("chrome", "headless_shell")):
             procs.append({"name": name, "uid": st["Uid"].split(), "capeff": st["CapEff"].strip(),
                           "nnp": st.get("NoNewPrivs", "").strip()})
     b.close()
@@ -128,7 +128,7 @@ def test_the_driver_and_browser_run_as_fw_without_capabilities(stack):
     procs = json.loads(stack.exec(py, "-I", "-B", "-c", LAUNCH_AND_LIST).stdout)
     print(procs)
     names = {p["name"] for p in procs}
-    assert "headless_shell" in names and "node" in names, procs
+    assert "node" in names and any(n.startswith("chrome") for n in names), procs
     for p in procs:
         assert p["uid"] == [FW_UID] * 4, p
         assert p["capeff"] == "0000000000000000", p
@@ -165,7 +165,7 @@ def test_a_killed_core_leaves_no_browser_processes(stack):
         before: list[dict] = []
         while time.monotonic() < deadline:
             before = scan()
-            if any(p["argv0"].endswith("headless_shell") for p in before):
+            if any("chrome" in p["argv0"].rsplit("/", 1)[-1] for p in before):
                 time.sleep(1)  # let the browser settle its helpers
                 before = scan()
                 break
