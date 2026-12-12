@@ -340,6 +340,17 @@ def test_markdown_front_matter_and_block_tables():
     assert "| pic | https://x.test/i.png | text in pic |" in text
 
 
+def test_variant_id_columns_show_only_when_filled():
+    row = {"options": {"C": "r"}, "asin": "", "sku": "", "price": None, "was": None}
+    block = {"type": "variants", "dimensions": ["C"], "rows": [row | {"availability": "x"}]}
+    assert "| C | price | was | availability |" in r.block_markdown(block)
+    block["rows"].append(row | {"sku": "123", "availability": "y"})
+    md = r.block_markdown(block)
+    assert "| C | sku | price | was | availability |" in md and "| r | 123 |  |  | y |" in md
+    block["rows"].append(row | {"asin": "B0", "availability": "z"})
+    assert "| C | asin | sku | price |" in r.block_markdown(block)
+
+
 def test_block_markdown_edge_cases():
     assert r.block_markdown({"type": "table", "caption": "", "columns": [], "rows": []}) == (
         "### Table\n\n(empty)"

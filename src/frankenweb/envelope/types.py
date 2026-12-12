@@ -79,10 +79,12 @@ class ProductFacts:
 @dataclass
 class VariantRow:
     options: dict[str, str] = field(default_factory=dict)
-    asin: str = ""
+    asin: str = ""  # Amazon's id of the variant
     price: Price | None = None
     was: Price | None = None
     availability: str = ""
+    sku: str = ""  # any other shop's id of the variant (AliExpress SKU id); last, so
+    # positional VariantRow(...) calls written before it keep their meaning
 
 
 @dataclass

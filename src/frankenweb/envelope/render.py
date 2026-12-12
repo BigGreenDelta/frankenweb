@@ -203,11 +203,12 @@ def block_markdown(block: dict[str, Any]) -> str:
         return "### Product facts\n\n" + _table(["field", "value"], rows)
     if kind == "variants":
         dims = list(block["dimensions"])
-        cols = [*dims, "asin", "price", "was", "availability"]
+        ids = [k for k in ("asin", "sku") if any(r[k] for r in block["rows"])]
+        cols = [*dims, *ids, "price", "was", "availability"]
         rows = [
             [
                 *(r["options"].get(d, "") for d in dims),
-                r["asin"],
+                *(r[k] for k in ids),
                 r["price"],
                 r["was"],
                 r["availability"],
