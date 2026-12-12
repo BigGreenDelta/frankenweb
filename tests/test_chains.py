@@ -1086,3 +1086,18 @@ def test_to_markdown_uses_an_engines_one_pass_markdown():
     title, md = chains.to_markdown(MAIN, ARTICLE, URL)
     assert title == "A" and md == MAIN.markdown(ARTICLE, URL) and "## Part 3" in md
     assert chains.page_title("<html><body>no title</body></html>") == ""
+
+
+def test_a_short_page_after_a_browser_shell_stays_partial():
+    """The browser saw loading placeholders; a short stealth page is not known to be whole."""
+    loading = ok("<html><body><p>Loading...</p><p>Please wait</p></body></html>")
+    http, br, st = (
+        FakeFetcher("h", reply=BLOCKED),
+        FakeBrowser("b", reply=loading),
+        FakeBrowser("s", reply=ok(SHORT)),
+    )
+    res = run(full(http=["h"], browser=["b"], stealth=["s"]), slots(http, br, st))
+    assert res.tiers_tried[1].startswith("browser: shell (loading placeholders")
+    assert res.tiers_tried[2] == "stealth: thin (thin page (26 chars))"
+    assert res.status == "partial" and res.step == "stealth"
+    assert res.warnings[-1] == "short page: no step returned more than this"
