@@ -226,6 +226,17 @@ def check_privileges(module_name: str, mode: str) -> None:
     from frankenweb import secrets
 
     secrets.assert_unprivileged(f"worker {module_name}")
+    try:
+        user = secrets.worker_user()
+        if (
+            os.getresuid() != (user.pw_uid,) * 3
+            or os.getresgid() != (user.pw_gid,) * 3
+            or os.getgroups()
+        ):
+            raise OSError(f"expected {user.pw_name} with no supplementary groups")
+    except OSError as exc:
+        print(f"worker {module_name}: refusing to run engine code: {exc}", file=sys.stderr)
+        raise SystemExit(126) from None
 
 
 def _pdeathsig() -> None:

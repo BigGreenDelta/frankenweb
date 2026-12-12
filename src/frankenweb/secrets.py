@@ -13,11 +13,11 @@ The launcher, the core and opreap are non-dumpable with RLIMIT_CORE 0 (see
 hardening), so a process of the same uid cannot read their memory. op is the
 one process with the token in its environment. In the container the core runs
 as root without CAP_SYS_PTRACE and opreap runs op as its own user (fwop): the
-browsers the core's engines launch run as fw with no capabilities
-(frankenweb.kinds.browsers), and fw cannot read another uid's
+browsers the core launches run as fw, workers and their children as fwworker.
+Neither has capabilities or can read another uid's
 /proc/<pid>/environ. `op_separation()` says whether that holds; browsers refuse
 to launch where it does not (a plain `uv run` on a desktop, where op runs under
-the caller's uid, or an op user that shares the browser user's uid, group or
+the caller's uid, or an op user that shares a browser or worker uid, group or
 home). Swap is the one way left to disk: the stack assumes a host without swap
 for the container, or encrypted swap.
 
@@ -43,6 +43,7 @@ Pipe frames: 4-byte big-endian length, then the token. Length 0 clears it.
 import json
 import os
 import pwd
+import re
 import shutil
 import string
 import struct
@@ -115,6 +116,7 @@ UNSAFE_SAME_UID_OP = "FW_UNSAFE_SAME_UID_OP"
 OP_USER_ENV = "FW_OP_USER"  # also read by opreap
 DEFAULT_OP_USER = "fwop"
 BROWSER_USER = "fw"  # deploy/browser-node drops the drivers and browsers to this user
+WORKER_USER = "fwworker"
 CAP_SETUID = 7
 CAP_SETGID = 6
 
@@ -135,40 +137,78 @@ def op_separation() -> str | None:
     if os.geteuid() != 0:
         return "op runs under the caller's uid (only root can run it as its own user)"
     name = os.environ.get(OP_USER_ENV) or DEFAULT_OP_USER
-    try:
-        user = pwd.getpwnam(name)
-    except KeyError:
+    user = account(name)
+    if user is None:
         return f"there is no user {name!r} to run op as"
     return op_user_problem(user)
 
 
+def account(name: str) -> pwd.struct_passwd | None:
+    """Image accounts need not exist on a development host."""
+    try:
+        return pwd.getpwnam(name)
+    except KeyError:
+        return None
+
+
+def _overlap(user: pwd.struct_passwd, other: pwd.struct_passwd) -> bool:
+    return (
+        user.pw_uid == other.pw_uid
+        or user.pw_gid == other.pw_gid
+        or os.path.realpath(user.pw_dir) == os.path.realpath(other.pw_dir)
+    )
+
+
 def op_user_problem(user: pwd.struct_passwd) -> str | None:
-    """Why op must not run as this user, or None. Not root, not our own uid, and
-    nothing shared with the browser user: a browser of the same uid could read op's
-    environment, one of the same group or home could read op's config."""
+    """Keep op's environment, config and temporary files private to its account."""
     name = user.pw_name
     if user.pw_uid == 0 or user.pw_gid == 0:
         return f"user {name!r} is root"
     if user.pw_uid in (os.getuid(), os.geteuid()):
         return f"user {name!r} is our own uid"
-    try:
-        browser = pwd.getpwnam(BROWSER_USER)
-    except KeyError:
-        return None  # no browser user: browser-node cannot start a browser at all
-    same_home = os.path.realpath(user.pw_dir) == os.path.realpath(browser.pw_dir)
-    if user.pw_uid == browser.pw_uid or user.pw_gid == browser.pw_gid or same_home:
-        return f"user {name!r} shares its uid, group or home with the browser user {BROWSER_USER!r}"
+    for role, target in (("browser", BROWSER_USER), ("worker", WORKER_USER)):
+        other = account(target)
+        if other and _overlap(user, other):
+            return f"user {name!r} shares its uid, group or home with the {role} user {target!r}"
     return None
 
 
-def engine_drop_argv(user: str = BROWSER_USER) -> list[str]:
-    """The prefix that starts an engine process unprivileged, as browser-node does:
-    another uid and gid, no supplementary groups, no capabilities (inheritable and
-    bounding), and no_new_privs, so it cannot regain root or switch to the op user."""
+def worker_user() -> pwd.struct_passwd:
+    """A dropped worker needs its own account even if the unsafe host opt-in is set."""
+    user = account(WORKER_USER)
+    if user is None:
+        raise OSError(f"no worker user {WORKER_USER!r}")
+    if not user.pw_uid or not user.pw_gid:
+        raise OSError("worker user has root uid or group")
+    browser = account(BROWSER_USER)
+    if browser and _overlap(user, browser):
+        raise OSError("worker user shares its uid, group or home with the browser user")
+    return user
+
+
+def engine_drop_argv(user: str | pwd.struct_passwd = BROWSER_USER) -> list[str]:
+    """Drop to a named account or the exact ids used for worker state ownership.
+
+    The browser recipe can be built outside the image. Reject numeric spellings
+    that setpriv could interpret as ids instead of looking up an account name.
+    Check the configured op identity here, before filtering FW_* out of the child.
+    """
+    if isinstance(user, str):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", user):
+            raise ValueError("engine drop requires an account name")
+        name = uid = gid = user
+        target = account(name)
+    else:
+        name, uid, gid = user.pw_name, str(user.pw_uid), str(user.pw_gid)
+        target = user
+    for op_name in {DEFAULT_OP_USER, os.environ.get(OP_USER_ENV) or DEFAULT_OP_USER}:
+        op = account(op_name)
+        if name == op_name or (target and op and _overlap(target, op)):
+            raise OSError("refusing engine drop: account overlaps the op user")
     return [
         "setpriv",
-        f"--reuid={user}",
-        f"--regid={user}",
+        f"--reuid={uid}",
+        f"--regid={gid}",
         "--clear-groups",
         "--inh-caps=-all",
         "--bounding-set=-all",
@@ -192,10 +232,8 @@ CAP_SETS = ("CapEff", "CapPrm", "CapInh", "CapAmb", "CapBnd")
 
 def _op_uid() -> int | None:
     """The op user's uid (FW_OP_USER, default fwop), or None when there is no such user."""
-    try:
-        return pwd.getpwnam(os.environ.get(OP_USER_ENV) or DEFAULT_OP_USER).pw_uid
-    except KeyError:
-        return None
+    user = account(os.environ.get(OP_USER_ENV) or DEFAULT_OP_USER)
+    return user.pw_uid if user else None
 
 
 def privilege_problem(status: str | None = None, euid: int | None = None) -> str | None:

@@ -59,7 +59,7 @@ class Stack:
     def vol_args(self) -> list[str]:
         return [a for k, dest in MOUNTS.items() for a in ("-v", f"{self.volumes[k]}:{dest}")]
 
-    def up(self) -> None:
+    def up(self, *command: str) -> None:
         rt_run("run", "--rm", *self.vol_args(), IMAGE, "fw", "engines", "sync", "--locked")
         rt_run(
             "run",
@@ -72,6 +72,7 @@ class Stack:
             "127.0.0.1::9555",
             *self.vol_args(),
             IMAGE,
+            *command,
         )
         # The bridge IP first: some hosts (WSL in mirrored mode) cannot reach their
         # own published ports. Rootless podman needs the published port instead.

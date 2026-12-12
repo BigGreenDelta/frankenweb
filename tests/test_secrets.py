@@ -151,7 +151,7 @@ def test_opreap_switches_op_to_its_user_as_root(monkeypatch):
     monkeypatch.setattr(
         opreap.pwd,
         "getpwnam",
-        lambda name: _user(name, 10001 if name == "fw" else 10002, f"/home/{name}"),
+        lambda name: _user(name, {"fw": 10001, "fwop": 10002}[name], f"/home/{name}"),
     )
     user = opreap.op_user()
     assert user is not None and user.pw_uid == 10002
@@ -402,13 +402,18 @@ def test_opreap_never_touches_bytecode_in_the_store(tmp_path, monkeypatch):
     assert out == [str(prefix).encode(), b"True"]
 
 
-OPREAP_AS_ROOT = """
+OPREAP_USERS = """
 import os, pwd, subprocess, sys
 from frankenweb import opreap
 opreap.os.geteuid = lambda: 0
-opreap.pwd.getpwnam = lambda name: pwd.struct_passwd(
-    (name, "x", 10002, 10003, "", "/home/fwop", "/usr/sbin/nologin") if name != "fw"
-    else (name, "x", 10001, 10001, "", "/home/fw", "/usr/sbin/nologin"))
+def lookup(name):
+    uid, gid = {"fwop": (10002, 10003), "fw": (10001, 10001)}[name]
+    return pwd.struct_passwd((name, "x", uid, gid, "", f"/home/{name}", "/usr/sbin/nologin"))
+opreap.pwd.getpwnam = lookup
+"""
+OPREAP_AS_ROOT = (
+    OPREAP_USERS
+    + """
 real = subprocess.Popen
 def popen(cmd, **kw):
     print("switch", kw.pop("user", None), kw.pop("group", None), kw.pop("extra_groups", None),
@@ -417,6 +422,7 @@ def popen(cmd, **kw):
 opreap.subprocess.Popen = popen
 sys.exit(opreap.main([str(os.getppid()), "10", "true"]))
 """
+)
 
 
 def test_opreap_as_root_starts_op_with_the_op_users_ids(tmp_path):
@@ -435,18 +441,15 @@ def test_opreap_as_root_starts_op_with_the_op_users_ids(tmp_path):
     assert out.split() == [b"switch", b"10002", b"10003", b"[]", b"/home/fwop"]
 
 
-OPREAP_NO_SETUID = """
-import os, pwd, subprocess, sys
-from frankenweb import opreap
-opreap.os.geteuid = lambda: 0
-opreap.pwd.getpwnam = lambda name: pwd.struct_passwd(
-    (name, "x", 10002, 10003, "", "/home/fwop", "/usr/sbin/nologin") if name != "fw"
-    else (name, "x", 10001, 10001, "", "/home/fw", "/usr/sbin/nologin"))
+OPREAP_NO_SETUID = (
+    OPREAP_USERS
+    + """
 def popen(cmd, **kw):
     raise PermissionError(1, "Operation not permitted")
 opreap.subprocess.Popen = popen
 sys.exit(opreap.main([str(os.getppid()), "10", "true"]))
 """
+)
 
 
 def test_opreap_fails_when_it_cannot_switch_to_the_op_user():
@@ -667,6 +670,50 @@ def test_assert_unprivileged_exits(monkeypatch, capsys):
     assert "worker x: refusing to run engine code" in capsys.readouterr().err
     monkeypatch.setattr(secrets, "privilege_problem", lambda: None)
     secrets.assert_unprivileged("worker x")
+
+
+@pytest.mark.parametrize("name", ["fwop", "alias", "custom", "other"])
+def test_engine_drop_refuses_op_and_uid_aliases(monkeypatch, name):
+    _users_as_root(
+        monkeypatch,
+        {
+            "fwop": (10002, 10002, "/home/fwop"),
+            "alias": (10002, 10006, "/home/alias"),
+            "custom": (10007, 10007, "/home/custom"),
+            "other": (10007, 10008, "/home/other"),
+        },
+    )
+    monkeypatch.setenv(secrets.OP_USER_ENV, "custom")
+    with pytest.raises(OSError, match="op user"):
+        secrets.engine_drop_argv(name)
+
+
+@pytest.mark.parametrize("name", ["10002", "+10002", "010002", " 10002"])
+def test_engine_drop_refuses_numeric_spellings(name):
+    with pytest.raises(ValueError, match="account name"):
+        secrets.engine_drop_argv(name)
+
+
+def test_engine_drop_recipe_without_image_accounts(monkeypatch):
+    _users_as_root(monkeypatch, {})
+    assert secrets.engine_drop_argv()[1:3] == ["--reuid=fw", "--regid=fw"]
+    for name in ("fwop", "custom"):
+        monkeypatch.setenv(secrets.OP_USER_ENV, name)
+        with pytest.raises(OSError, match="op user"):
+            secrets.engine_drop_argv(name)
+
+
+@pytest.mark.parametrize("ids", [(10003, 17, "/x"), (17, 10003, "/x"), (17, 17, "/w/")])
+def test_op_is_separate_from_workers_even_without_fw(monkeypatch, ids):
+    from frankenweb import opreap
+
+    _users_as_root(monkeypatch, {"fwworker": (10003, 10003, "/w"), "custom": ids})
+    monkeypatch.setenv(secrets.OP_USER_ENV, "custom")
+    assert "worker user" in (secrets.op_separation() or "")
+    with pytest.raises(KeyError, match="worker user"):
+        opreap.op_user()
+    with pytest.raises(OSError, match="op user"):
+        secrets.engine_drop_argv(secrets.worker_user())
 
 
 def test_engine_drop_argv_is_the_full_recipe():
