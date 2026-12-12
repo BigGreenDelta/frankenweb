@@ -5,7 +5,7 @@ import copy
 import tomllib
 
 import pytest
-from routefakes import REPO
+from routefakes import REPO, Store
 
 from frankenweb import chains, routes
 from frankenweb.engines.base import EngineContext, EngineReply
@@ -52,6 +52,8 @@ class Enriching(Scripted):
             markdown="## Extra",
             blocks=[Links([LinkItem("x", "https://x.test")])],
             warnings=["enriched"],
+            no_cache=True,
+            cache_variant="session",
         )
 
 
@@ -123,7 +125,7 @@ def test_ok_route_answers_and_gets_only_free_engines():
             cache_variant="session",
         )
     )
-    store = object()
+    store = Store()
     r, http, browser, paid = runner(route, doc({"browser": "b", "session": "shop"}), sessions=store)
     res = go(r)
     assert res.status == "ok" and res.step == "route:scripted" and res.engine_id == "h"
@@ -137,8 +139,8 @@ def test_ok_route_answers_and_gets_only_free_engines():
     assert go(r, session="other") and route.contexts[-1].session == "other"
 
 
-@pytest.mark.parametrize("cost", ["paid", "metered"])
-def test_a_paid_engine_is_never_handed_to_a_route(cost: str) -> None:
+@pytest.mark.parametrize("cost", ["paid", "metered", "free-remote"])
+def test_only_local_free_engines_are_handed_to_a_route(cost: str) -> None:
     route = Scripted(RouteResult("ok", "p", markdown="x"))
     r, *_ = runner(route, doc(http=["p"]))
     r.engines["p"] = chains.Slot(r.engines["p"].engine, cost)
@@ -156,6 +158,16 @@ def test_failed_route_hands_over_with_its_warnings_and_no_cache():
     assert res.tiers_tried[:2] == ["route:scripted: error (no data)", "http: ok"]
     assert res.status == "ok" and res.step == "http" and res.warnings[0] == "route said so"
     assert res.no_cache and http.calls == [URL]
+
+
+@pytest.mark.parametrize("failure", ["missing", "blocked", "crash"])
+def test_configured_session_vetoes_logged_out_fallback_cache(failure: str) -> None:
+    route = Scripted(RuntimeError() if failure == "crash" else RouteResult("blocked"))
+    r, *_ = runner(route, doc({"session": "shop"}), sessions=Store({"shop": None}))
+    if failure == "missing":
+        r.routes.clear()
+    res = go(r)
+    assert res.step == "http" and res.no_cache and res.cache_variant == ""
 
 
 def test_blocked_route_skips_the_steps_it_ran():
@@ -218,6 +230,7 @@ def test_enricher_adds_to_a_page_the_chain_found():
     route = Enriching(RouteResult("failed", "h", reason="no"))
     r, *_ = runner(route)
     res = go(r)
+    assert res.no_cache and res.cache_variant == "session"
     assert res.markdown.startswith("## Extra\n") and res.warnings[-1] == "enriched"
     assert res.blocks == [Links([LinkItem("x", "https://x.test")])]
 

@@ -828,13 +828,19 @@ class Runner:
         route = self.routes.get(site.route) if site and site.route else None
         if site is None or not site.route:
             return await self._chain(url, timeout_s, attempts, opts)
+        # A fallback step has no site session. It cannot populate the cache
+        # for a configured session, including after a route timeout or crash.
+        session = opts.session or site.session
+        skip_cache = bool(session and self.sessions and self.sessions.configured(session))
         if route is None:
             attempts.append(
                 Attempt(f"route:{site.route}", "", "skipped", reason="route not loaded")
             )
             if site.chain == ():
                 return self._route_only(site.route, None, url, attempts)
-            return await self._chain(url, timeout_s, attempts, opts)
+            res = await self._chain(url, timeout_s, attempts, opts)
+            res.no_cache |= skip_cache
+            return res
         ctx = self._route_context(route, site, url, timeout_s, opts)
         done = await self._run_route(route, ctx, url, attempts) if ctx else None
         if ctx is None:
@@ -857,6 +863,7 @@ class Runner:
             skip=done.tried if done else frozenset(),
             blocked=done is not None and done.status == "blocked",
         )
+        res.no_cache |= skip_cache
         if done is not None:
             res.warnings[:0] = done.warnings
             res.no_cache = res.no_cache or done.no_cache
@@ -873,13 +880,16 @@ class Runner:
                 res.markdown = extra.markdown + ("\n" + res.markdown if res.markdown else "")
                 res.blocks.extend(extra.blocks)
                 res.warnings.extend(extra.warnings)
+                res.no_cache |= extra.no_cache
+                res.cache_variant = extra.cache_variant or res.cache_variant
         return res
 
     # ---------------------------------------------------------------- site routes
 
     def _free(self, eid: str) -> Any:
         slot = self.engines.get(eid)
-        if slot is None or slot.cost in PAID_COSTS:
+        # Routes may send session cookies or captured content to these engines.
+        if slot is None or slot.cost != "free":
             return None
         return slot.engine
 

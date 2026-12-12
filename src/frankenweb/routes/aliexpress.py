@@ -784,6 +784,17 @@ def outcome(reply: EngineReply) -> Load:
     return Load(None, why, status, region)
 
 
+def _site_cookies(cookies: Cookies) -> Cookies:
+    """The route always opens the .com site, even for a .us item link."""
+    return [
+        c
+        for c in cookies
+        if re.fullmatch(
+            r"\.?(?:[a-z0-9-]+\.)*aliexpress\.com", str(c.get("domain", "")), re.I | re.ASCII
+        )
+    ]
+
+
 def _with_region(cookies: Cookies) -> Cookies:
     """The session's cookies plus the UK / GBP region cookies where the session has
     none of its own: never overwrite a cookie of the user's."""
@@ -819,7 +830,10 @@ class AliExpressRoute:
             return None, SESSION_ERROR, ""
         if session.state != "logged_in":
             return None, EXPIRED, session.why
-        return list(session.cookies), LOGGED_IN, ""
+        cookies = _site_cookies(store.cookies_for(session, ctx.url) or [])
+        if not cookies:
+            return None, EXPIRED, "no cookies for this site"
+        return cookies, LOGGED_IN, ""
 
     async def _load(self, ctx: RouteContext, cookies: Cookies | None) -> Load:
         assert ctx.browser is not None  # needs browser: the runner checks
@@ -841,7 +855,10 @@ class AliExpressRoute:
         reply = await ctx.browser.run_page(ctx.url, opts, keep_cookies)
         load = outcome(reply)
         if cookies is not None and ctx.sessions is not None:
-            load.still_logged_in = bool(after) and ctx.sessions.logged_in(ctx.session, after[0])
+            remaining = _site_cookies(after[0]) if after else []
+            load.still_logged_in = bool(remaining) and ctx.sessions.logged_in(
+                ctx.session, remaining
+            )
         return load
 
     async def _description(self, ctx: RouteContext, url: str) -> str | None:

@@ -286,6 +286,30 @@ def test_logged_in_load_keeps_the_users_region_cookie():
     assert "fake-login" not in res.markdown and "fake-login" not in " ".join(res.warnings)
 
 
+def test_session_scope_before_and_after_loading_the_item() -> None:
+    other = [dict(COOKIES[0], domain=d) for d in ("notaliexpress.com", ".aliexpress.us")]
+    store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES + other)})
+    br = Browser(page(pdp_capture(WELCOME)), after=other)
+    res = run(br, pid=WELCOME, store=store)
+    assert {c["domain"] for c in br.opts[0].cookies or []} == {".aliexpress.com"}
+    assert not store.checked and res.no_cache and res.cache_variant == ""
+    assert 4.89 not in all_prices(res.blocks) and "4.89" not in res.markdown
+
+
+def test_session_store_can_withhold_cookies_for_this_url() -> None:
+    expected = url(WELCOME)
+
+    class Denied(Store):
+        def cookies_for(self, session: Session, url: str) -> None:
+            assert url == expected
+
+    store = Denied({"aliexpress": Session("aliexpress", "logged_in", COOKIES)})
+    br = Browser(page(pdp_capture(WELCOME)))
+    res = run(br, pid=WELCOME, store=store)
+    assert [c["name"] for c in br.opts[0].cookies or []] == ["aep_usuc_f", "intl_locale"]
+    assert res.no_cache and "4.89" not in res.markdown
+
+
 def test_session_the_site_no_longer_accepts_is_labelled_expired():
     store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)}, login=False)
     res = run(Browser(page(pdp_capture(WELCOME))), pid=WELCOME, store=store)

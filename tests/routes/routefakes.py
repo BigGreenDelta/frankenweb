@@ -83,6 +83,9 @@ class Store:
         self.checked.append(cookies)
         return self.login
 
+    def cookies_for(self, session: Session, url: str) -> Cookies | None:
+        return session.cookies
+
 
 def broken_store(why: str = "store locked") -> Store:
     return Store({"aliexpress": SessionError(why), "amazon": SessionError(why)})

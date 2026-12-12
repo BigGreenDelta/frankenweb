@@ -403,7 +403,8 @@ async def session_for(ctx: RouteContext) -> SessionInfo:
         return SessionInfo(None, True, f"session could not be read ({exc})")
     if session is None:
         return SessionInfo(None, True, "session could not be read")
-    cookies = [c for c in session.cookies if on_domain(c, LOGIN_DOMAIN)]
+    scoped = store.cookies_for(session, ctx.url) or []
+    cookies = [c for c in scoped if on_domain(c, LOGIN_DOMAIN)]
     if not cookies:
         return SessionInfo(None, True, "the saved session has no amazon.co.uk cookies")
     # The cookies go out either way and the page's own greeting decides; without a
