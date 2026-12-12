@@ -11,10 +11,14 @@ row in stats.sqlite.
 import argparse
 import asyncio
 import datetime as dt
+import hashlib
+import hmac
 import importlib
 import json
 import logging
 import os
+import re
+import secrets as secrets_mod
 import sys
 import time
 from dataclasses import dataclass, field
@@ -28,6 +32,25 @@ from .stats import Call, Recorder, domain_of, tokens_est
 
 LOG = logging.getLogger("frankenweb.core")
 FORMATS = ("markdown", "json")
+HEALTH_EVERY_S = 60.0
+TIMEOUT_RANGE_S = (1.0, 120.0)
+CLIENT_RE = re.compile(r"[a-z0-9._-]{1,40}")
+# Per-process key: session ids are stored as a keyed hash, never as sent.
+SESSION_KEY = secrets_mod.token_bytes(32)
+
+
+def client_label(raw: str) -> str:
+    """x-fw-client as a short token; anything else (an address, a host name) is dropped."""
+    label = raw.strip().lower()
+    return label if CLIENT_RE.fullmatch(label) else ("other" if label else "")
+
+
+def session_label(raw: str) -> str:
+    if not raw:
+        return ""
+    return hmac.new(SESSION_KEY, raw.encode(), hashlib.sha256).hexdigest()[:12]
+
+
 FRONT_MATTER_KEYS = (
     "url",
     "final_url",
@@ -122,16 +145,30 @@ class Core:
             except Exception as exc:  # noqa: BLE001
                 self.health[e.id] = {"ok": False, "detail": type(exc).__name__, "at": time.time()}
 
+    async def health_loop(self, every_s: float = HEALTH_EVERY_S) -> None:
+        """Re-check every engine: one failed probe at boot must not disable it for good."""
+        while True:
+            await self.check_health()
+            await asyncio.sleep(every_s)
+
     async def fetch(self, url: str, timeout_s: float = 15.0) -> dict[str, Any]:
         started = time.monotonic()
         tried: list[dict[str, Any]] = []
         reply: EngineReply | None = None
         winner = None
-        for eng in self.fetchers:
-            if self.health.get(eng.id, {}).get("ok") is False:
-                tried.append({"engine": eng.id, "outcome": "down", "wall_s": 0})
+        warnings: list[str] = []
+        # Engines marked down by the last health check go last, not never.
+        up = [e for e in self.fetchers if self.health.get(e.id, {}).get("ok") is not False]
+        down = [e for e in self.fetchers if e not in up]
+        for eng in [*up, *down]:
+            try:
+                r = await eng.fetch(url, FetchOpts(timeout_s=timeout_s))
+            except Exception as exc:  # noqa: BLE001 - one engine's bug is that engine's failure
+                tried.append({"engine": eng.id, "outcome": "error", "wall_s": 0})
+                warnings.append(f"{eng.id}: {type(exc).__name__}")
                 continue
-            r = await eng.fetch(url, FetchOpts(timeout_s=timeout_s))
+            if eng in down and r.status in ("ok", "not_found"):
+                self.health[eng.id] = {"ok": True, "detail": "answered a fetch", "at": time.time()}
             tried.append(
                 {
                     "engine": eng.id,
@@ -158,7 +195,7 @@ class Core:
             "next_cursor": None,
             "cost": {"class": "free", "wall_s": 0.0, "credits": 0},
             "tiers_tried": [f"{t['engine']}: {t['outcome']}" for t in tried],
-            "warnings": [] if self.tokens.loaded else ["session locked"],
+            "warnings": warnings + ([] if self.tokens.loaded else ["session locked"]),
             "markdown": "",
             "blocks": [],
         }
@@ -204,22 +241,47 @@ def make_app(core: Core, admin: bool):
         call = Call(
             tool="fetch",
             generation=core.generation,
-            client=req.headers.get("x-fw-client", "")[:80],
-            session=req.headers.get("mcp-session-id", "")[:80],
+            client=client_label(req.headers.get("x-fw-client", "")),
+            session=session_label(req.headers.get("mcp-session-id", "")),
         )
         try:
+            if not isinstance(body, dict):
+                raise InputError("body must be a JSON object")
             formats = parse_format(body.get("format"))
             url = body.get("url")
             if not isinstance(url, str) or not url.startswith(("http://", "https://")):
                 raise InputError("url must be an http(s) URL")
             max_chars = body.get("max_chars")
-            if max_chars is not None and (not isinstance(max_chars, int) or max_chars < 1):
+            if max_chars is not None and (
+                not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars < 1
+            ):
                 raise InputError("max_chars must be a positive integer")
+            timeout = body.get("timeout", 15)
+            lo, hi = TIMEOUT_RANGE_S
+            if (
+                not isinstance(timeout, int | float)
+                or isinstance(timeout, bool)
+                or not lo <= timeout <= hi
+            ):
+                raise InputError(f"timeout must be a number of seconds from {lo:g} to {hi:g}")
         except InputError as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
         call.format = "+".join(formats)
         call.domain = domain_of(url)
-        env = await core.fetch(url, float(body.get("timeout", 15)))
+        try:
+            return await _fetch_and_render(url, float(timeout), max_chars, formats, call)
+        except Exception:
+            LOG.exception("fetch failed inside the core")
+            call.status = "error"
+            return JSONResponse({"error": "internal error"}, status_code=500)
+        finally:
+            if core.recorder:
+                core.recorder.record(call)
+
+    async def _fetch_and_render(
+        url: str, timeout: float, max_chars: int | None, formats: list[str], call: Call
+    ) -> JSONResponse:
+        env = await core.fetch(url, timeout)
         env["markdown"], env["truncated"] = cut(env["markdown"], max_chars)
         env["chars"] = len(env["markdown"])
         blocks = render(env, formats)
@@ -232,8 +294,6 @@ def make_app(core: Core, admin: bool):
         call.chars = sum(len(b) for b in blocks)
         call.tokens_est = sum(tokens_est(len(b), f) for b, f in zip(blocks, formats, strict=True))
         call.wall_s = env["cost"]["wall_s"]
-        if core.recorder:
-            core.recorder.record(call)
         return JSONResponse({"blocks": blocks, "formats": formats})
 
     routes = [Route("/health", health), Route("/v0/fetch", fetch, methods=["POST"])]
@@ -311,7 +371,7 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
     recorder = Recorder(paths.stats_db, retention)
     core = Core.load(paths, generation, tokens, recorder)
     await core.start()
-    asyncio.get_running_loop().create_task(core.check_health())
+    health_task = asyncio.get_running_loop().create_task(core.health_loop())
     paths.run.mkdir(parents=True, exist_ok=True)
     paths.core_sock.unlink(missing_ok=True)
     public = uvicorn.Server(
@@ -331,6 +391,7 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
     try:
         await asyncio.gather(public.serve(), admin.serve())
     finally:
+        health_task.cancel()
         recorder.close()
 
 

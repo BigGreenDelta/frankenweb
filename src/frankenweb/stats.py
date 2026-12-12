@@ -2,7 +2,8 @@
 
 Stored: time, tool, format, domain (host only) and route, engines tried with
 outcome and latency, the winner and its version, generation, status, chars,
-estimated tokens, cache hit and entry age, cost, client and session.
+estimated tokens, cache hit and entry age, cost, client (a short [a-z0-9._-] label,
+else "other") and session (a keyed hash per core process, never the raw id).
 Never stored: page content, cookies or other session data, full URLs, queries.
 """
 

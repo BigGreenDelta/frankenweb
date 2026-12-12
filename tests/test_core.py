@@ -128,3 +128,127 @@ def test_cookie_summary_counts_only():
 def test_configured_sessions(monkeypatch):
     monkeypatch.setenv("SITE_SESSIONS", "AliExpress=op://v/i/f, bad=https://x, x")
     assert core.configured_sessions() == {"aliexpress": "op://v/i/f"}
+
+
+class Raising(FakeFetcher):
+    async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+        self.calls += 1
+        raise RuntimeError("engine bug")
+
+
+class Exploding:
+    """A main-content engine that fails: the core error path, not an engine fallthrough."""
+
+    id, version = "mc", "1"
+
+    async def start(self) -> None: ...
+
+    async def stop(self) -> None: ...
+
+    async def health(self) -> Health:
+        return Health(True)
+
+    def to_markdown(self, html: str, url: str) -> tuple[str, str]:
+        raise RuntimeError("parser bug")
+
+
+def test_bad_bodies_are_input_errors_not_500(paths):
+    """F10: a non-object body and a bad timeout are 422."""
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
+    c, rec = _core(paths, ok)
+    client = TestClient(core.make_app(c, admin=False))
+    assert client.post("/v0/fetch", json=["x"]).status_code == 422
+    for bad in ("x", 0, 10_000, True, None):
+        r = client.post(
+            "/v0/fetch", json={"url": "https://x.test/", "format": "json", "timeout": bad}
+        )
+        assert r.status_code == 422, bad
+    rec.close()
+
+
+def test_engine_exception_is_a_failed_tier_with_a_row(paths):
+    """F10: an engine that raises is that engine's failure; the call still gets a row."""
+    bad = Raising("a", EngineReply("ok", 200, "https://x.test/", "text/html"))
+    good = FakeFetcher("b", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
+    c, rec = _core(paths, bad, good)
+    r = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch", json={"url": "https://x.test/", "format": "json"}
+    )
+    assert r.status_code == 200
+    env = json.loads(r.json()["blocks"][0])
+    assert env["tiers_tried"] == ["a: error", "b: ok"] and "a: RuntimeError" in env["warnings"]
+    rec.close()
+    assert len(stats.recent(paths.stats_db, 10)) == 1
+
+
+def test_core_error_returns_500_and_still_records(paths):
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
+    c, rec = _core(paths, ok)
+    c.main_content = Exploding()
+    client = TestClient(core.make_app(c, admin=False), raise_server_exceptions=False)
+    r = client.post("/v0/fetch", json={"url": "https://x.test/", "format": "json"})
+    assert r.status_code == 500 and r.json() == {"error": "internal error"}
+    rec.close()
+    rows = stats.recent(paths.stats_db, 10)
+    assert len(rows) == 1 and rows[0]["status"] == "error" and rows[0]["domain"] == "x.test"
+
+
+def test_a_down_engine_is_tried_last_and_recovers(paths):
+    """F9: one failed probe does not disable the only fetcher."""
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
+    c, rec = _core(paths, ok)
+    c.health["http"] = {"ok": False, "detail": "boot probe failed", "at": 0}
+    env = json.loads(
+        TestClient(core.make_app(c, admin=False))
+        .post("/v0/fetch", json={"url": "https://x.test/", "format": "json"})
+        .json()["blocks"][0]
+    )
+    rec.close()
+    assert env["status"] == "ok" and ok.calls == 1
+    assert c.health["http"]["ok"] is True
+
+
+def test_health_loop_rechecks(paths):
+    import asyncio
+
+    class Flaky(FakeFetcher):
+        n = 0
+
+        async def health(self) -> Health:
+            Flaky.n += 1
+            return Health(Flaky.n > 1)
+
+    f = Flaky("http", EngineReply("ok", 200, "https://x.test/", "text/html"))
+    c, rec = _core(paths, f)
+
+    async def run() -> None:
+        task = asyncio.create_task(c.health_loop(every_s=0.01))
+        for _ in range(500):
+            await asyncio.sleep(0.01)
+            if Flaky.n > 1 and c.health.get("http", {}).get("ok"):
+                break
+        task.cancel()
+
+    asyncio.run(run())
+    rec.close()
+    assert Flaky.n > 1 and c.health["http"]["ok"] is True
+
+
+def test_client_and_session_headers_are_bounded(paths):
+    """F22: no free text (an address, a host name, a raw session id) reaches the DB."""
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
+    c, rec = _core(paths, ok)
+    client = TestClient(core.make_app(c, admin=False))
+    headers = {"x-fw-client": "alice@example.org home-laptop", "mcp-session-id": "CANARY-abc"}
+    client.post("/v0/fetch", json={"url": "https://x.test/", "format": "json"}, headers=headers)
+    client.post(
+        "/v0/fetch",
+        json={"url": "https://x.test/", "format": "json"},
+        headers={"x-fw-client": "Claude-Code", "mcp-session-id": "CANARY-abc"},
+    )
+    rec.close()
+    rows = stats.recent(paths.stats_db, 10)
+    dump = json.dumps(rows)
+    assert "alice" not in dump and "CANARY" not in dump
+    assert {r["client"] for r in rows} == {"other", "claude-code"}
+    assert len({r["session"] for r in rows}) == 1 and len(rows[0]["session"]) == 12
