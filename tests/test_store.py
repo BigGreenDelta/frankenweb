@@ -43,18 +43,20 @@ def fake_engines(monkeypatch, paths):
     monkeypatch.setattr(pypi, "_install_python", fake_install)
     python_dir = pypi.python_dir
 
-    def sync_group(store_dir: Path, group, project, wheel):
+    def sync_group(store_dir: Path, group, project, wheel, *, verified_python=None):
         venv = store_dir / "engines" / f"group-{group}" / pypi.venv_key(project, wheel)
         if not (venv / ".fw-complete").exists():
             (venv / "bin").mkdir(parents=True)
-            (venv / "bin" / "python").symlink_to(python_dir(store_dir) / "bin" / "python3.14")
+            (venv / "bin" / "python").symlink_to(
+                (verified_python or python_dir(store_dir)) / "bin" / "python3.14"
+            )
             (venv / ".fw-tree").write_text(tree_sha256(venv))
             (venv / ".fw-complete").write_text("")
             built.append(group)
         return venv, (venv / ".fw-tree").read_text()
 
     def sync_release(spec, mise_dir, store_dir):
-        d = store_dir / "mise" / "installs" / spec.id / "1"
+        d = github_release.install_path(spec, store_dir)
         d.mkdir(parents=True, exist_ok=True)
         (d / spec.id).write_text("binary")
         return d, tree_sha256(d)
@@ -65,6 +67,54 @@ def fake_engines(monkeypatch, paths):
     dist.mkdir()
     (dist / "frankenweb-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
     return built
+
+
+@pytest.mark.parametrize("damage", ["stdlib", "marker", "bytecode", "venv", "pointer", "none"])
+def test_stage_leaves_live_files_intact(paths, fake_engines, damage, monkeypatch):
+    (paths.local / "engines.local.toml").write_text("[engines.bin]\nenabled = true\n")
+    lock.make(paths, local=False)
+    lock.make(paths, local=True)
+    live = store.sync(paths).genid
+    old = store.resolved(paths, live)
+    py = Path(old["python"]["path"])
+    venv = Path(old["groups"]["core"]["venv"])
+    install = Path(old["engines"]["bin"]["path"])
+    if damage == "stdlib":
+        (py / "lib/os.py").write_text("changed")
+    elif damage == "venv":
+        (venv / "extra.py").write_text("changed")
+    elif damage == "marker":
+        pypi.python_marker(py).write_text("changed")
+    elif damage == "bytecode":
+        (py / "__pycache__").mkdir()
+        (py / "__pycache__/old.pyc").write_text("changed")
+    (paths.local / "engines.local.toml").write_text(
+        '[engines.bin]\nenabled = true\n[engines.http]\nupdate = "strict"\n'
+    )
+    lock.make(paths, local=True)
+
+    def snapshot():
+        return {
+            f: (f.stat().st_ino, f.stat().st_mtime_ns, f.read_bytes())
+            for d in [py.parent, venv, install, paths.gen_dir / live]
+            for f in d.rglob("*")
+            if f.is_file()
+        }
+
+    before = snapshot()
+    monkeypatch.setattr(pypi, "python_dir", lambda *_: pytest.fail("live interpreter repair"))
+    monkeypatch.setattr(github_release, "sync", lambda *_: pytest.fail("shared release reinstall"))
+    if damage == "none":
+        new = store.sync(paths, activate="no", stage_live=live)
+        assert new.genid != live and not new.activated and not store.verify(paths, new.genid)
+    else:
+        with pytest.raises(store.StoreError):
+            store.sync(paths, activate="no", stage_live="wrong" if damage == "pointer" else live)
+    assert snapshot() == before
+    assert (
+        store.read_pointer(paths, "current") == live
+        and store.read_pointer(paths, "previous") is None
+    )
 
 
 def test_first_sync_goes_live_second_stays_beside(paths, fake_engines):
@@ -289,6 +339,9 @@ def test_sync_group_rebuilds_a_changed_venv(tmp_path, monkeypatch):
     venv, tree = pypi.sync_group(st, "core", project, None)
     assert pypi.sync_group(st, "core", project, None) == (venv, tree) and len(builds) == 1
     (venv / "lib.py").write_text("tampered")
+    with pytest.raises(pypi.ToolError, match="staging"):
+        pypi.sync_group(st, "core", project, None, verified_python=pypi.python_dir(st))
+    assert (venv / "lib.py").read_text() == "tampered" and len(builds) == 1
     venv2, tree2 = pypi.sync_group(st, "core", project, None)
     assert venv2 == venv and tree2 == tree and len(builds) == 2
     assert list(venv.parent.glob(".bad-*"))  # the changed tree is kept aside

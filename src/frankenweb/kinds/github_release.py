@@ -95,6 +95,11 @@ def read_lock(specs: list[EngineSpec], mise_dir: Path) -> dict[str, dict[str, st
     return out
 
 
+def install_path(spec: EngineSpec, store: Path) -> Path:
+    slug = tool_key(spec).replace(":", "-").replace("/", "-")
+    return store / "mise" / "installs" / slug / tool_version(spec)
+
+
 def sync(spec: EngineSpec, mise_dir: Path, store: Path) -> tuple[Path, str]:
     """mise install --locked for one engine; returns its install dir and tree hash.
 
@@ -102,8 +107,7 @@ def sync(spec: EngineSpec, mise_dir: Path, store: Path) -> tuple[Path, str]:
     install; one that changed is removed and installed again (mise checks the
     asset against mise.lock)."""
     env = _env(mise_dir, store)
-    slug = tool_key(spec).replace(":", "-").replace("/", "-")
-    dest = store / "mise" / "installs" / slug / tool_version(spec)
+    dest = install_path(spec, store)
     marker = dest / ".fw-tree"
     if marker.is_file() and tree_sha256(dest) != marker.read_text().strip():
         shutil.rmtree(dest)

@@ -226,6 +226,24 @@ def parse_html(html: str) -> Any:
         return None
 
 
+def detail_price(html: str) -> ProductFacts | None:
+    """Read one product detail panel, excluding listings and related products."""
+    tree = parse_html(html)
+    if tree is None:
+        return None
+    panels = tree.find_class("product_main")
+    if len(panels) != 1 or len(panels[0].xpath("./h1[normalize-space()]")) != 1:
+        return None
+    prices = panels[0].find_class("price_color")
+    if len(prices) != 1:
+        return None
+    text = _clean(prices[0].text_content())
+    if len(text) > 64 or len(_AMOUNT.findall(text)) != 1:
+        return None
+    price = parse_price(text)
+    return ProductFacts(price) if price else None
+
+
 def facts(html: str, url: str) -> dict[str, str]:
     """The facts found in html, by label (Title, Rating, Price, ...); {} for none."""
     tree = parse_html(html)

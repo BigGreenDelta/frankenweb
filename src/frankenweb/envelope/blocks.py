@@ -11,6 +11,7 @@ so a 2 MB page gives a block list of known size. Empty blocks are left out.
 import json
 from html.parser import HTMLParser
 
+from . import normalise
 from .types import Block, ImageItem, Images, LinkItem, Links, Table
 from .urls import resolve, warn
 
@@ -151,6 +152,39 @@ class _Scan(HTMLParser):
             t.columns = row
         elif len(t.rows) < ROWS_MAX:
             t.rows.append(row)
+
+
+def markdown_tables(markdown: str, warnings: list[str] | None = None) -> list[Block]:
+    """Tables from normalized Markdown, with the same limits as HTML tables."""
+    scan = _Scan("", warnings)
+    out: list[Block] = []
+    for code, lines in normalise.segments(markdown.split("\n")):
+        if code:
+            continue
+        i = 0
+        while i + 1 < len(lines):
+            if not (
+                lines[i].startswith("| ")
+                and lines[i + 1].startswith("| ")
+                and normalise._is_delim(lines[i + 1])
+            ):
+                i += 1
+                continue
+            columns = [_clip(v) for v in normalise._cells(lines[i])[:COLS_MAX]]
+            if len(out) >= TABLES_MAX or not scan._reserve(*columns):
+                return out
+            table = Table(columns=columns)
+            i += 2
+            while i < len(lines) and lines[i].startswith("| "):
+                if len(table.rows) < ROWS_MAX:
+                    row = [_clip(v) for v in normalise._cells(lines[i])[:COLS_MAX]]
+                    if not scan._reserve(*row):
+                        return out
+                    table.rows.append(row)
+                i += 1
+            if table.rows:
+                out.append(table)
+    return out
 
 
 def generic_blocks(main_html: str, base_url: str, warnings: list[str] | None = None) -> list[Block]:
