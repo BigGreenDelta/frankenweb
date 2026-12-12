@@ -81,3 +81,80 @@ def test_licence_gate_unknown_licence_in_process(paths):
     (paths.local / "engines.local.toml").write_text('[engines.http]\nlicence = "Proprietary"\n')
     with pytest.raises(config.ConfigError, match="allowlist"):
         config.load(paths)
+
+
+def _local(paths, text):
+    (paths.local / "engines.local.toml").write_text(text)
+
+
+@pytest.mark.parametrize("value", ['"false"', "0", '"no"'])
+def test_enabled_must_be_a_bool(paths, value):
+    """F11: a string or number never leaves an engine enabled by accident."""
+    _local(paths, f"[engines.http]\nenabled = {value}\n")
+    with pytest.raises(config.ConfigError, match="enabled must be a true or false"):
+        config.load(paths)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[engine.http]\nenabled = false\n",  # top-level typo
+        "[engines.http]\nenabeld = false\n",  # key typo
+        '[engines.http]\nrun = { mdoe = "server" }\n',  # run key typo
+        '[defaults]\nupdtae = "strict"\n',
+    ],
+)
+def test_typos_are_errors(paths, text):
+    """F12"""
+    _local(paths, text)
+    with pytest.raises(config.ConfigError, match="unknown"):
+        config.load(paths)
+
+
+@pytest.mark.parametrize(
+    "licence",
+    ["MIT AND GPL-3.0-only", "GPL-2.0-or-later WITH Classpath-exception-2.0", "(MIT OR GPL-3.0)"],
+)
+def test_licence_expressions_with_copyleft_stay_out_of_process(paths, licence):
+    """F13: no prefix match; AND/WITH/parentheses mean every term must pass."""
+    _local(paths, f'[engines.http]\nlicence = "{licence}"\n')
+    with pytest.raises(config.ConfigError):
+        config.load(paths)
+
+
+def test_licence_or_choice_may_pick_the_permissive_term(paths):
+    _local(paths, '[engines.http]\nlicence = "MIT OR GPL-3.0-only"\n')
+    config.load(paths)
+
+
+def test_core_group_is_in_process_whatever_run_mode_says(paths):
+    """F13: AGPL with run.mode server in the core group would land in the core venv."""
+    _local(paths, '[engines.http]\nlicence = "AGPL-3.0-only"\nrun = { mode = "server" }\n')
+    with pytest.raises(config.ConfigError, match="core group run in-process|may only run"):
+        config.load(paths)
+
+
+@pytest.mark.parametrize("version", ['">=2.0"', '"~=0.5"', '"0.5.1"', '"==0.5.*"'])
+def test_pypi_version_must_be_one_exact_pin(paths, version):
+    """F14"""
+    _local(paths, f"[engines.http]\nversion = {version}\n")
+    with pytest.raises(config.ConfigError, match="exact pin"):
+        config.load(paths)
+
+
+@pytest.mark.parametrize("tag", ["latest", "main", "nightly"])
+def test_release_tag_must_not_move(paths, tag):
+    _local(paths, f'[engines.bin]\ntag = "{tag}"\n')
+    with pytest.raises(config.ConfigError, match="can move"):
+        config.load(paths)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['[engines.http]\nrun = "server"\n', '[engines.http]\ncaps = "x"\n', "engines = 3\n"],
+)
+def test_wrong_types_are_config_errors(paths, text):
+    """F15: a ConfigError, not a traceback."""
+    _local(paths, text)
+    with pytest.raises(config.ConfigError):
+        config.load(paths)

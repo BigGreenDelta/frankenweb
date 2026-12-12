@@ -9,6 +9,7 @@ prints it.
 import copy
 import hashlib
 import json
+import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,8 +40,71 @@ UPDATE_RULES = {"strict", "patch", "minor"}
 RUN_MODES = {"inproc", "worker", "server", "service", "remote", "wasm"}
 COSTS = {"free", "free-remote", "metered", "paid"}
 # SPDX ids that may run in-process (imported into the core or a worker).
-INPROC_LICENCES = ("MIT", "BSD", "Apache-2.0", "ISC", "MPL-2.0", "PSF", "Unlicense")
+INPROC_LICENCES = ("MIT", "BSD", "Apache-2.0", "ISC", "MPL-2.0", "PSF", "Unlicense", "LGPL")
 BOUNDARY_ONLY = ("AGPL", "GPL", "SSPL")
+
+TOP_KEYS = {"schema", "defaults", *SECTIONS}
+DEFAULT_KEYS = {"env_allow", "platforms", "update", "cost", "timeout_s"}
+COMMON_KEYS = {
+    "kind",
+    "enabled",
+    "group",
+    "entry",
+    "licence",
+    "cost",
+    "update",
+    "run",
+    "caps",
+    "health",
+    "env_allow",
+    "platforms",
+    "sessions",
+    "notes",
+}
+KIND_KEYS = {
+    "pypi": {"package", "version"},
+    "github-release": {"repo", "tag", "asset"},
+    "remote": {"base_url"},
+}
+# Kinds declared for later stages (always disabled for now) may carry their source keys.
+LATER_KEYS = {
+    "package",
+    "version",
+    "repo",
+    "tag",
+    "asset",
+    "url",
+    "commit",
+    "image",
+    "digest",
+    "model",
+    "revision",
+    "path",
+    "base_url",
+    "args",
+    "env",
+}
+RUN_KEYS = {"mode", "protocol", "port", "args", "env", "ready_file", "health"}
+EXACT_VERSION = re.compile(r"==\d+(\.\d+)*((a|b|rc)\d+)?(\.post\d+)?(\.dev\d+)?")
+MOVING_TAGS = {"latest", "main", "master", "head", "nightly", "stable", "dev", "edge", "trunk"}
+TYPES: dict[str, type | tuple[type, ...]] = {
+    "kind": str,
+    "enabled": bool,
+    "group": str,
+    "entry": str,
+    "licence": str,
+    "cost": str,
+    "update": str,
+    "run": dict,
+    "caps": list,
+    "health": dict,
+    "package": str,
+    "version": str,
+    "repo": str,
+    "tag": str,
+    "asset": (str, dict),
+    "base_url": str,
+}
 
 
 class ConfigError(ValueError):
@@ -73,7 +137,10 @@ def merge(base: dict[str, Any], local: dict[str, Any]) -> dict[str, Any]:
                     raise ConfigError(f"[{top}.{name}] must be a table")
                 target.setdefault(name, {}).update(table)
         else:
-            out[top] = copy.deepcopy(value)
+            raise ConfigError(
+                f"unknown top-level key {top!r} in engines.local.toml "
+                f"(allowed: {', '.join(sorted(TOP_KEYS))})"
+            )
     return out
 
 
@@ -109,6 +176,11 @@ class EngineSpec:
     @property
     def update(self) -> str:
         return self.get("update", "patch")
+
+    @property
+    def in_core(self) -> bool:
+        """Installed into the core venv: in-process whatever run.mode says."""
+        return self.kind == "pypi" and self.group == "core"
 
     @property
     def run_mode(self) -> str:
@@ -165,22 +237,99 @@ def load(paths: Paths, use_local: bool = True) -> Config:
     return cfg
 
 
+def spdx_terms(expr: str) -> tuple[str, list[str]]:
+    """Split an SPDX expression: ("or", terms) when it is a plain OR list, else ("and", terms).
+
+    Anything with AND, WITH or parentheses is read conservatively as "and": every
+    term must pass."""
+    tokens = re.findall(r"\(|\)|[^\s()]+", expr)
+    ops = {t.upper() for t in tokens if t.upper() in {"AND", "OR", "WITH"}}
+    terms = [t for t in tokens if t.upper() not in {"AND", "OR", "WITH", "(", ")"}]
+    if ops == {"OR"} and "(" not in tokens:
+        return "or", terms
+    return "and", terms
+
+
+def _term_inproc_ok(term: str) -> bool:
+    t = term.upper()
+    if t.startswith("LGPL"):
+        return True
+    if t.startswith(BOUNDARY_ONLY):
+        return False
+    return term.startswith(INPROC_LICENCES)
+
+
 def licence_problem(spec: EngineSpec) -> str | None:
     """The licence gate: copyleft engines only across a process or network boundary."""
     lic = str(spec.get("licence", ""))
     if not lic:
         return f"{spec.id}: no licence recorded"
-    if spec.run_mode not in {"inproc", "worker", "wasm"}:
+    mode = "inproc" if spec.in_core else spec.run_mode
+    if mode not in {"inproc", "worker", "wasm"}:
         return None
-    if lic.upper().startswith(BOUNDARY_ONLY):
-        return f"{spec.id}: {lic} may only run as server, service or remote, not {spec.run_mode}"
-    if lic.startswith("LGPL") or lic.startswith(INPROC_LICENCES):
+    op, terms = spdx_terms(lic)
+    ok = [_term_inproc_ok(t) for t in terms]
+    if terms and (any(ok) if op == "or" else all(ok)):
         return None
+    if any(t.upper().startswith(BOUNDARY_ONLY) and not t.upper().startswith("LGPL") for t in terms):
+        return f"{spec.id}: {lic} may only run as server, service or remote, not {mode}"
     return f"{spec.id}: licence {lic} is not on the in-process allowlist"
 
 
-def validate(cfg: Config) -> None:
+def _shape_problems(cfg: Config) -> list[str]:
+    """Keys and value types, checked before any property reads them."""
     problems: list[str] = []
+    merged = cfg.merged
+    for top in merged:
+        if top not in TOP_KEYS:
+            problems.append(f"unknown top-level key {top!r}")
+    defaults = merged.get("defaults", {})
+    if not isinstance(defaults, dict):
+        return [*problems, "[defaults] must be a table"]
+    for k in defaults:
+        if k not in DEFAULT_KEYS:
+            problems.append(f"[defaults]: unknown key {k!r}")
+    for section in SECTIONS:
+        tables = merged.get(section, {})
+        if not isinstance(tables, dict):
+            problems.append(f"[{section}] must be a table")
+            continue
+        for name, table in tables.items():
+            if not isinstance(table, dict):
+                problems.append(f"[{section}.{name}] must be a table")
+                continue
+            kind = table.get("kind")
+            allowed = COMMON_KEYS | KIND_KEYS.get(kind, LATER_KEYS if kind in KINDS else set())
+            for k, v in table.items():
+                if k not in allowed:
+                    problems.append(f"{name}: unknown key {k!r}")
+                elif k in TYPES and not isinstance(v, TYPES[k]):
+                    problems.append(f"{name}: {k} must be a {_type_name(TYPES[k])}")
+            run = table.get("run")
+            if isinstance(run, dict):
+                for k in run:
+                    if k not in RUN_KEYS:
+                        problems.append(f"{name}: unknown key run.{k!r}")
+                if "mode" in run and not isinstance(run["mode"], str):
+                    problems.append(f"{name}: run.mode must be a string")
+            caps = table.get("caps")
+            if isinstance(caps, list) and not all(isinstance(c, str) for c in caps):
+                problems.append(f"{name}: caps must be a list of strings")
+    if not isinstance(defaults.get("update", ""), str):
+        problems.append("[defaults]: update must be a string")
+    return problems
+
+
+def _type_name(t: type | tuple[type, ...]) -> str:
+    names: dict[type, str] = {bool: "true or false", str: "string", dict: "table", list: "list"}
+    ts = t if isinstance(t, tuple) else (t,)
+    return " or ".join(names.get(x, x.__name__) for x in ts)
+
+
+def validate(cfg: Config) -> None:
+    problems = _shape_problems(cfg)
+    if problems:
+        raise ConfigError("; ".join(problems))
     if cfg.merged.get("schema") != SCHEMA:
         problems.append(f"schema must be {SCHEMA}")
     for s in cfg.specs():
@@ -198,6 +347,19 @@ def validate(cfg: Config) -> None:
             problems.append(f"{s.id}: kind {kind} is not supported yet; set enabled = false")
         if kind == "pypi" and not (s.table.get("package") and s.table.get("version")):
             problems.append(f"{s.id}: pypi needs package and version")
+        elif kind == "pypi" and not EXACT_VERSION.fullmatch(s.table["version"]):
+            problems.append(
+                f"{s.id}: version must be one exact pin (==X.Y.Z), not {s.table['version']!r}"
+            )
+        if s.in_core and (s.table.get("run") or {}).get("mode", "inproc") != "inproc":
+            problems.append(f"{s.id}: engines in the core group run in-process; drop run.mode")
+        tag = s.table.get("tag")
+        if (
+            kind == "github-release"
+            and tag
+            and (tag.lower() in MOVING_TAGS or not re.search(r"\d", tag))
+        ):
+            problems.append(f"{s.id}: tag {tag!r} can move; pin a release tag")
         if kind == "github-release" and not (
             s.table.get("repo") and s.table.get("tag") and s.table.get("asset")
         ):

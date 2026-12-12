@@ -91,8 +91,8 @@ def make(paths: Paths, local: bool) -> Path:
             got = versions.get(name)
             if got is None:
                 raise LockError(f"{s.id}: {name} is not in the {group} group's uv.lock")
-            want = str(s.table["version"]).lstrip("=")
-            if want[:1].isdigit() and got != want:
+            want = str(s.table["version"]).removeprefix("==")  # validate: one exact pin
+            if got != want:
                 raise LockError(f"{s.id}: config pins {want} but uv.lock resolved {got}")
             engines[s.id] = {
                 "kind": "pypi",
