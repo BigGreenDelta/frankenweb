@@ -75,7 +75,8 @@ def test_headings_in_code_are_left_alone():
 
 
 def test_links_resolve_against_the_page_b2():
-    out = n("[a](#part) [b](../x.html) [c](https://o.test/y) [d](//cdn.test/z) [e](mailto:m@x.test)")
+    md = "[a](#part) [b](../x.html) [c](https://o.test/y) [d](//cdn.test/z) [e](mailto:m@x.test)"
+    out = n(md)
     assert link_targets(out) == [
         f"{URL}#part",
         "https://x.test/x.html",
