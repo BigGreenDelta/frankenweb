@@ -208,3 +208,21 @@ def test_markdown_only_replies_are_normalised_in_the_chain():
     assert res.markdown.startswith("# Title\n\n")
     title, md, html = chains.convert(reply, None, CONV)
     assert md == normalise(reply.markdown or "", URL, CONV.convert) and not html and not title
+
+
+def test_literal_examples_and_closing_hashes():
+    literal = "``[a](path) ` ![x](DATA:image/png;base64,abc)``"
+    indented = "    [b](path)\n    # literal"
+    md = f"# a # #\n\n{literal} ![alt](DATA:image/png;base64,AAAA)\n\n{indented}"
+    assert n(md) == f"# a\n\n{literal} alt\n\n{indented}\n"
+    assert n(n(md)) == n(md)
+    assert n(indented) == indented + "\n"
+    assert n("# C# #") == "# C#\n"
+    for code in (literal, indented, "```md\n[a](rel)\n```"):
+        assert absolute_links(code, URL) == code
+
+
+def test_many_unclosed_tables_never_convert():
+    for count in (6000, 12000):
+        raw = "<table>" * count
+        assert normalise(raw, URL, lambda *_: pytest.fail("unclosed table")) == raw + "\n"

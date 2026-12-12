@@ -234,3 +234,40 @@ def test_anchors_scan_quotes_tags_entities_and_cap():
     ]
     many = '<a href="/x">t</a>' * (convert.ANCHORS_MAX + 3)
     assert len(convert.anchors(many)) == convert.ANCHORS_MAX
+
+
+@pytest.mark.parametrize(
+    "raw", ["http://[", "java&#9;script:alert", "https://x.test:bad/", "DATA:text/html,x"]
+)
+def test_invalid_targets_and_real_base(raw):
+    html = (
+        f'<!--<base href="/fake/">--><script><base href="/fake/"></script>'
+        f'<base data-href="/fake/" href = "{raw}">'
+        f'<a href="{raw}">a long anchor label</a><img src="{raw}">'
+        '<a href="ok">a good anchor label</a>'
+    )
+    assert convert.base_url(html, URL) == URL
+    assert (
+        convert.base_url(html.replace(f'href = "{raw}"', "href = /real/"), URL)
+        == "https://x.test/real/"
+    )
+    got = convert.html_to_markdown(html, URL, Passthrough(), CONV)
+    assert convert.links_lost(html, "a long anchor label", URL) == (0, 0)
+    (links,) = got.blocks
+    assert links.type == "links" and [link.href for link in links.items] == [
+        "https://x.test/docs/ok"
+    ]
+
+
+def test_oversized_base_and_link_warn_once():
+    path = "x" * 20000
+    html = f'<base href="/{path}/"><a href="{path}">label</a>'
+    got = convert.html_to_markdown(html, URL, Passthrough(), CONV)
+    assert not got.blocks and got.warnings == ("skipped oversized URL",)
+    assert path not in got.markdown
+
+
+def test_unclosed_metadata_scan():
+    for count in (6000, 12000):
+        assert not convert.page_title("<title>" * count)
+        assert len(convert.anchors("<a>" * count)) == convert.ANCHORS_MAX

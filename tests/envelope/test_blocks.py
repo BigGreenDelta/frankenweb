@@ -68,7 +68,9 @@ def test_bounds(monkeypatch: pytest.MonkeyPatch):
     assert isinstance(images, Images) and len(images.items) == b.IMAGES_MAX
     row = "<tr>" + "<td>c</td>" * (b.COLS_MAX + 5) + "</tr>"
     table = "<table>" + row * (b.ROWS_MAX + 5) + "</table>"
-    got = b.generic_blocks(table * (b.TABLES_MAX + 2), URL)
+    # Exercise each dimension separately from the aggregate byte budget.
+    monkeypatch.setattr(b, "BLOCK_BYTES_MAX", 4_000_000)
+    got = b.generic_blocks(table + "<table><td>x</table>" * (b.TABLES_MAX + 2), URL)
     assert len(got) == b.TABLES_MAX
     first = got[0]
     assert isinstance(first, Table)
@@ -78,3 +80,17 @@ def test_bounds(monkeypatch: pytest.MonkeyPatch):
 def test_nothing_gives_no_blocks():
     assert b.generic_blocks("<p>plain text</p>", URL) == []
     assert b.generic_blocks("", URL) == []
+
+
+def test_budget_and_unclosed_anchors():
+    for count in (4000, 8000):
+        html = "".join(f'<a href="/{i}">x' for i in range(count)) + "</a>" * count
+        (links,) = b.generic_blocks(html, URL)
+        assert isinstance(links, Links) and len(links.items) == b.LINKS_MAX
+        assert all(link.text == "x" for link in links.items)
+    warnings = []
+    html = "".join(f'<a href="{i}">x</a>' for i in range(500))
+    (links,) = b.generic_blocks(html, URL + "a" * 3000 + "/", warnings)
+    assert isinstance(links, Links)
+    assert 1 < len(links.items) < 200
+    assert warnings == ["generic blocks reached the byte limit"]

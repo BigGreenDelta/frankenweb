@@ -16,19 +16,20 @@ found it needs:
 - Links: resolved against the page URL, or its <base href> when it sets one (B2).
 """
 
-import html as htmllib
 import re
 from dataclasses import dataclass
-from urllib.parse import urljoin
+from html.parser import HTMLParser
+from urllib.parse import urlsplit
 
 from ..engines.base import Converter, MainContent
 from .blocks import generic_blocks
 from .normalise import absolute_links, link_targets
 from .types import Block
+from .urls import resolve
 
-_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
-_BASE_HREF = re.compile(r"<base\s[^>]*href=[\"']([^\"']+)[\"']", re.I)
-_PRE_TAG = re.compile(r"<(/?)pre\b[^>]*>", re.I)
+_PRE_TAG = re.compile(r"<(/?)pre\b[^<>]*>", re.I)
+ANCHORS_MAX = 5000
+TITLE_MAX = 1024
 
 # Link-loss fallback (see links_lost). Measured on the corpus (PR notes): the
 # listing page loses 84 of the 84 links whose text it kept; the worst article loses
@@ -46,18 +47,95 @@ class Converted:
     # Generic typed blocks (blocks.generic_blocks) of the HTML the Markdown came from:
     # the selection, or the whole page when the fallback ran.
     blocks: tuple[Block, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+
+class _Page(HTMLParser):
+    """Visit real tags once. At most one title and one anchor are open."""
+
+    def __init__(self, html: str, url: str) -> None:
+        super().__init__()
+        self.warnings: list[str] = []
+        self.base = url
+        self._based = False
+        self.title = ""
+        self._title: str | None = None
+        self.anchors: list[tuple[str, str]] = []
+        self._anchor: tuple[str, str] | None = None
+        self._html = html
+        self._line = 1
+        self._offset = 0
+        self._edits: list[tuple[int, int, str]] = []
+        self.feed(html)
+        self.close()
+        self._end_anchor()
+
+    def _replace_tag(self, tag: str) -> None:
+        # Even the selector can discard the entire article on a malformed base.
+        # Use parser positions so comments and script literals stay intact.
+        line, col = self.getpos()
+        while self._line < line:
+            self._offset = self._html.index("\n", self._offset) + 1
+            self._line += 1
+        start = self._offset + col
+        self._edits.append((start, start + len(self.get_starttag_text() or ""), tag))
+
+    def cleaned(self) -> str:
+        if not self._edits:
+            return self._html
+        out = []
+        last = 0
+        for start, end, replacement in self._edits:
+            out.extend([self._html[last:start], replacement])
+            last = end
+        out.append(self._html[last:])
+        return "".join(out)
+
+    def _end_anchor(self) -> None:
+        if self._anchor:
+            self.anchors.append(self._anchor)
+            self._anchor = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "title" and not self.title and self._title is None:
+            self._title = ""
+        elif tag == "base" and not self._based and "href" in dict(attrs):
+            self._based = True
+            base = resolve(self.base, dict(attrs)["href"], self.warnings)
+            if base and urlsplit(base).scheme in ("http", "https"):
+                self.base = base
+            else:
+                self._replace_tag("")
+        elif tag == "a":
+            self._end_anchor()
+            if len(self.anchors) < ANCHORS_MAX:
+                href = dict(attrs).get("href") or ""
+                if href and not resolve(self.base, href, self.warnings):
+                    self._replace_tag("<a>")
+                    href = ""
+                self._anchor = href, ""
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "a":
+            self._end_anchor()
+        elif tag == "title" and self._title is not None:
+            self.title = " ".join(self._title.split())
+            self._title = None
+
+    def handle_data(self, data: str) -> None:
+        if self._title is not None:
+            self._title += data[: TITLE_MAX - len(self._title)]
+        if self._anchor:
+            href, text = self._anchor
+            self._anchor = href, text + data[: TITLE_MAX - len(text)]
 
 
 def page_title(html: str) -> str:
-    """The page's <title>, unescaped, whitespace collapsed; "" when it has none."""
-    m = _TITLE.search(html)
-    return " ".join(htmllib.unescape(m.group(1)).split()) if m else ""
+    return _Page(html, "").title
 
 
 def base_url(html: str, page_url: str) -> str:
-    """What relative links resolve against: <base href> when the page sets one."""
-    m = _BASE_HREF.search(html[:20000])
-    return urljoin(page_url, htmllib.unescape(m.group(1))) if m else page_url
+    return _Page(html, page_url).base
 
 
 def flatten_pre(html: str) -> str:
@@ -80,31 +158,13 @@ def flatten_pre(html: str) -> str:
     return "".join(out)
 
 
-_ANCHOR = re.compile(r"<a\b([^>]*)>(.*?)</a\s*>", re.I | re.S)
-_HREF = re.compile(r"""\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.I)
-_TAG = re.compile(r"<[^>]*>")
-ANCHORS_MAX = 5000  # anchors looked at per page: bounds the scan on huge pages
-
-
 def anchors(html: str) -> list[tuple[str, str]]:
-    """(href, text) of the page's <a> elements, text without tags, unescaped.
-
-    A regular expression, not a parser: about ten times faster on a 2 MB shop page,
-    and exact enough for counting (links_lost). Nested or unclosed <a> are skipped.
-    """
-    found = []
-    for m in _ANCHOR.finditer(html):
-        h = _HREF.search(m.group(1))
-        href = htmllib.unescape(next(g for g in h.groups() if g is not None)) if h else ""
-        found.append((href, htmllib.unescape(_TAG.sub("", m.group(2)))))
-        if len(found) >= ANCHORS_MAX:
-            break
-    return found
+    return _Page(html, "").anchors
 
 
 def _flat(markdown: str) -> str:
     """Markdown text with link targets cut out, whitespace collapsed."""
-    return " ".join(re.sub(r"\]\([^)]*\)", "]", markdown).split())
+    return " ".join(re.sub(r"\]\([^()]*\)", "]", markdown).split())
 
 
 def links_lost(html: str, markdown: str, base: str) -> tuple[int, int]:
@@ -115,16 +175,21 @@ def links_lost(html: str, markdown: str, base: str) -> tuple[int, int]:
     count. A link whose text is gone was dropped as boilerplate, which is fine;
     one whose text stayed but whose target did not is a lost link.
     """
+    return _loss(anchors(html), markdown, base)
+
+
+def _loss(items: list[tuple[str, str]], markdown: str, base: str) -> tuple[int, int]:
     targets = set(link_targets(markdown))
     flat = _flat(markdown)
     lost = kept = 0
-    for href, raw_text in anchors(html):
+    for href, raw_text in items:
         text = " ".join(raw_text.split())
         if len(text) < ANCHOR_MIN_CHARS or not href or href.startswith(("#", "javascript:")):
             continue
-        if text in flat:
+        target = resolve(base, href)
+        if target and text in flat:
             kept += 1
-            if urljoin(base, href.strip()) not in targets:
+            if target not in targets:
                 lost += 1
     return lost, kept
 
@@ -142,25 +207,26 @@ def html_to_markdown(
     without a main-content engine the whole page is converted with the converter's
     own boilerplate removal.
     """
-    title = page_title(html)
-    base = base_url(html, url)
+    page = _Page(html, url)
+    html = page.cleaned()
+    base = page.base
+
+    def result(md: str, source: str, whole: bool = False) -> Converted:
+        blocks = tuple(generic_blocks(source, base, page.warnings))
+        return Converted(page.title, md, whole, blocks, tuple(page.warnings))
 
     def whole_page() -> Converted:
         assert converter is not None
-        md = absolute_links(converter.convert_page(html, base), base)
-        return Converted(title, md, True, tuple(generic_blocks(html, base)))
+        md = absolute_links(converter.convert_page(html, base), base, page.warnings)
+        return result(md, html, True)
 
     if converter is None:
         selected = main.select(html, url) if main is not None else html
-        return Converted(title, absolute_links(selected, base), False, _blocks(selected, base))
+        return result(absolute_links(selected, base, page.warnings), selected)
     if main is None:
         return whole_page()
     selected = flatten_pre(main.select(html, url))
-    md = absolute_links(converter.convert(selected, base), base)
-    if lost_too_many(*links_lost(html, md, base)):
+    md = absolute_links(converter.convert(selected, base), base, page.warnings)
+    if lost_too_many(*_loss(page.anchors, md, base)):
         return whole_page()
-    return Converted(title, md, False, _blocks(selected, base))
-
-
-def _blocks(html: str, base: str) -> tuple[Block, ...]:
-    return tuple(generic_blocks(html, base))
+    return result(md, selected)

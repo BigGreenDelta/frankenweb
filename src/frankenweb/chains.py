@@ -464,11 +464,12 @@ def convert(
 
 
 def convert_blocks(
-    reply: EngineReply, main: MainContent | None, converter: Converter | None = None
+    reply: EngineReply,
+    main: MainContent | None,
+    converter: Converter | None = None,
+    warnings: list[str] | None = None,
 ) -> tuple[str, str, str, list[Block]]:
-    """(title, markdown, html the judge should look at) for a text reply.
-
-    (title, markdown, html the judge should look at, generic blocks) for a text reply.
+    """(title, markdown, html the judge should look at, generic blocks) for a text reply.
 
     HTML goes through the main-content step and the converter
     (frankenweb.envelope.convert), which also gives the generic blocks; Markdown from
@@ -479,10 +480,12 @@ def convert_blocks(
         if main is None:
             return "", "", reply.html, []
         got = convert_mod.html_to_markdown(reply.html, reply.final_url, main, converter)
+        if warnings is not None:
+            warnings.extend(got.warnings)
         return got.title, got.markdown, reply.html, list(got.blocks)
     if reply.markdown and not reply.html:
         to_md = converter.convert if converter is not None else None
-        return "", normalise.normalise(reply.markdown, reply.final_url, to_md), "", []
+        return "", normalise.normalise(reply.markdown, reply.final_url, to_md, warnings), "", []
     text = reply.html
     if not text and reply.raw is not None:
         text = reply.raw.decode("utf-8", errors="replace")
@@ -889,7 +892,7 @@ class Runner:
                     title, md, html, blocks = (
                         ("", "", "", [])
                         if kind
-                        else convert_blocks(reply, self.main, self.converter)
+                        else convert_blocks(reply, self.main, self.converter, warnings)
                     )
                 except Exception as exc:
                     # A main-content bug is the core's failure, not this engine's: it

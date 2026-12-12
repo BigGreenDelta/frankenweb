@@ -17,16 +17,15 @@ normalise(x).
 
 import re
 from collections.abc import Callable, Iterator
-from urllib.parse import urljoin
+
+from .tokens import ATX, FENCE, code_spans, heading_text
+from .urls import resolve
 
 # A Markdown link or image target, allowing one level of parentheses (Wikipedia).
 _LINK = re.compile(r"(\]\()((?:[^()\s]|\([^()\s]*\))+)((?:\s+\"[^\"]*\")?\))")
-_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
-_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-_ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
 _SETEXT = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
-_DATA_IMG = re.compile(r"!\[([^\]]*)\]\(\s*<?data:[^)]*\)")
-_DATA_IMG_TAG = re.compile(r"<img\b[^>]*\bsrc\s*=\s*[\"']?data:[^>]*>", re.I)
+_DATA_IMG = re.compile(r"!\[([^\[\]]*)\]\(\s*<?data:[^)]*\)", re.I)
+_DATA_IMG_TAG = re.compile(r"<img\b[^<>]*\bsrc\s*=\s*[\"']?data:[^<>]*>", re.I)
 _DELIM_CELL = re.compile(r"^\s*(:?)-+(:?)\s*$")
 _LIST_OR_QUOTE = re.compile(r"^ {0,3}([-*+>]|\d+[.)])(\s|$)")
 DUP_MIN_CHARS = 40
@@ -34,18 +33,36 @@ DUP_MIN_CHARS = 40
 type HtmlToMarkdown = Callable[[str, str], str]  # (html, base_url) -> Markdown
 
 
-def absolute_links(markdown: str, base: str) -> str:
-    """B2: resolve every relative link and #fragment against base (the page URL, or
-    its <base href>). A bare "#part" becomes "<page path>#part"; "../x.html" is
-    resolved from the page path, not from the host root."""
+def _prose(text: str, transform: Callable[[str], str]) -> str:
+    if "`" not in text:
+        return transform(text)
+    out = []
+    start = 0
+    for a, b in code_spans(text):
+        out.extend((transform(text[start:a]), text[a:b]))
+        start = b
+    out.append(transform(text[start:]))
+    return "".join(out)
 
+
+def _links(text: str, base: str, warnings: list[str] | None) -> str:
     def fix(m: re.Match[str]) -> str:
         href = m.group(2)
-        if _SCHEME.match(href) or href.startswith("//"):
-            return m.group(0)
-        return f"{m.group(1)}{urljoin(base, href)}{m.group(3)}"
+        url = resolve(base, href, warnings)
+        if href.startswith("//") and url:
+            return m.group()
+        return f"{m.group(1)}{url}{m.group(3)}"
 
-    return _LINK.sub(fix, markdown)
+    return _LINK.sub(fix, text)
+
+
+def absolute_links(markdown: str, base: str, warnings: list[str] | None = None) -> str:
+    """Resolve links and fragments in prose, leaving literal examples intact."""
+    return "\n".join(
+        text if code else _prose(text, lambda part: _links(part, base, warnings))
+        for code, chunk in segments(markdown.split("\n"))
+        for text in ["\n".join(chunk)]
+    )
 
 
 def link_targets(markdown: str) -> list[str]:
@@ -62,7 +79,19 @@ def segments(lines: list[str]) -> Iterator[tuple[bool, list[str]]]:
     text: list[str] = []
     i = 0
     while i < len(lines):
-        m = _FENCE.match(lines[i])
+        if lines[i].startswith(("    ", "\t")) and (not text or not text[-1].strip()):
+            if text:
+                yield False, text
+                text = []
+            j = i + 1
+            while j < len(lines) and (lines[j].startswith(("    ", "\t")) or not lines[j].strip()):
+                j += 1
+            while j > i + 1 and not lines[j - 1].strip():
+                j -= 1
+            yield True, lines[i:j]
+            i = j
+            continue
+        m = FENCE.match(lines[i])
         if not m:
             text.append(lines[i])
             i += 1
@@ -92,7 +121,7 @@ def _setext_to_atx(lines: list[str]) -> list[str]:
         if (
             m
             and prev.strip()
-            and not _ATX.match(prev)
+            and not ATX.match(prev)
             and "|" not in prev
             and not _LIST_OR_QUOTE.match(prev)
             and (len(out) < 2 or not out[-2].strip())  # a one-line paragraph only
@@ -122,9 +151,9 @@ class _Outline:
 def _headings(lines: list[str], outline: _Outline) -> list[str]:
     out = []
     for line in lines:
-        m = _ATX.match(line)
+        m = ATX.match(line)
         if m:
-            text = (m.group(2) or "").strip()
+            text = heading_text(m)
             hashes = "#" * outline.level(len(m.group(1)))
             line = f"{hashes} {text}" if text else hashes
         out.append(line)
@@ -178,11 +207,22 @@ def _html_tables(text: str, base: str, convert: HtmlToMarkdown | None) -> str:
     if convert is None:
         return text
 
-    def one(m: re.Match[str]) -> str:
-        md = convert(m.group(0), base).strip()
-        return f"\n\n{md}\n\n" if md else m.group(0)
-
-    return re.sub(r"<table\b.*?</table\s*>", one, text, flags=re.I | re.S)
+    out = []
+    last = depth = start = 0
+    for tag in re.finditer(r"<(/?)table\b[^<>]*>", text, re.I):
+        if not tag.group(1):
+            if not depth:
+                start = tag.start()
+            depth += 1
+        elif depth:
+            depth -= 1
+            if not depth:
+                table = text[start : tag.end()]
+                md = convert(table, base).strip()
+                out.extend([text[last:start], f"\n\n{md}\n\n" if md else table])
+                last = tag.end()
+    out.append(text[last:])
+    return "".join(out)
 
 
 # ---------------------------------------------------------------- duplicates
@@ -205,7 +245,7 @@ def _dedupe(parts: list[tuple[bool, list[str]]]) -> list[str]:
         chunks = [lines] if is_code else _blocks(lines)
         for chunk in chunks:
             key = " ".join(" ".join(chunk).split())
-            droppable = not is_code and len(key) >= DUP_MIN_CHARS and not _ATX.match(chunk[0])
+            droppable = not is_code and len(key) >= DUP_MIN_CHARS and not ATX.match(chunk[0])
             if droppable and key in seen:
                 continue
             if droppable:
@@ -219,7 +259,12 @@ def _dedupe(parts: list[tuple[bool, list[str]]]) -> list[str]:
 # ---------------------------------------------------------------- the pass
 
 
-def normalise(markdown: str, url: str, convert: HtmlToMarkdown | None = None) -> str:
+def normalise(
+    markdown: str,
+    url: str,
+    convert: HtmlToMarkdown | None = None,
+    warnings: list[str] | None = None,
+) -> str:
     """Normalise Markdown that an engine gave instead of HTML. url: the page URL,
     for links. convert: the core's converter, for HTML tables left in the text."""
     lines = markdown.replace("\r\n", "\n").replace("\r", "\n").split("\n")
@@ -229,11 +274,14 @@ def normalise(markdown: str, url: str, convert: HtmlToMarkdown | None = None) ->
         if is_code:
             parts.append((True, chunk))
             continue
-        text = "\n".join(chunk)
-        text = _html_tables(text, url, convert)
-        text = _DATA_IMG_TAG.sub("", _DATA_IMG.sub(r"\1", text))
-        text = absolute_links(text, url)
+
+        def process(text: str) -> str:
+            text = _html_tables(text, url, convert)
+            text = _DATA_IMG_TAG.sub("", _DATA_IMG.sub(r"\1", text))
+            return _links(text, url, warnings)
+
+        text = _prose("\n".join(chunk), process)
         body = _tables(_headings(_setext_to_atx(text.split("\n")), outline))
         parts.append((False, body))
-    out = "\n".join(_dedupe(parts)).strip()
+    out = "\n".join(_dedupe(parts)).strip("\n")
     return out + "\n" if out else ""

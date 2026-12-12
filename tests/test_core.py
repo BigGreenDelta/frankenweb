@@ -779,3 +779,30 @@ def test_generic_blocks_reach_the_envelope(paths):
         "blocks"
     ]
     assert "### Links" not in md and "### Table" not in md  # both repeat the body
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        '<base href="http://[">',
+        '<a href="http://[">a long anchor label</a>',
+        '<base href="/' + "x" * 5000 + '/">',
+    ],
+    ids=["base", "anchor", "oversized"],
+)
+def test_malformed_page_urls_keep_readable_text(paths, tag):
+    html = PAGE.replace("<article>", "<article>" + tag)
+    fetcher = FakeFetcher(
+        "http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=html)
+    )
+    c, rec = _core(paths, fetcher)
+    response = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch", json={"url": "https://x.test/p", "format": "json"}
+    )
+    rec.close()
+    assert response.status_code == 200
+    env = json.loads(response.json()["blocks"][0])
+    assert env["status"] == "ok" and "Part 3" in env["markdown"]
+    if len(tag) > 4096:
+        assert "skipped oversized URL" in env["warnings"]
+    assert stats.recent(paths.stats_db, 1)[0]["status"] == "ok"

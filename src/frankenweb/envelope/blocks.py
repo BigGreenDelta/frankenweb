@@ -8,18 +8,19 @@ Pure and bounded: no network, no session data, and every count and text has a ca
 so a 2 MB page gives a block list of known size. Empty blocks are left out.
 """
 
+import json
 from html.parser import HTMLParser
-from urllib.parse import urljoin
 
 from .types import Block, ImageItem, Images, LinkItem, Links, Table
+from .urls import resolve, warn
 
+BLOCK_BYTES_MAX = 512 * 1024
 LINKS_MAX = 500
 IMAGES_MAX = 200
 TABLES_MAX = 50
 ROWS_MAX = 500  # rows per table
 COLS_MAX = 50  # cells per row
 TEXT_MAX = 300  # characters of a link text, an alt text or a table cell
-_SKIP_SCHEMES = ("javascript:", "data:", "vbscript:")
 _BREAKS = {"br", "p", "div", "li", "tr", "td", "th"}
 
 
@@ -28,38 +29,58 @@ def _clip(text: str) -> str:
     return text if len(text) <= TEXT_MAX else text[: TEXT_MAX - 1] + "…"
 
 
+def _append(text: str, data: str) -> str:
+    return text + data[: TEXT_MAX + 1 - len(text)]
+
+
 class _Scan(HTMLParser):
-    def __init__(self, base: str) -> None:
+    def __init__(self, base: str, warnings: list[str] | None) -> None:
         super().__init__(convert_charrefs=True)
         self.base = base
+        self.warnings = warnings
+        self.remaining = BLOCK_BYTES_MAX
         self.links: dict[str, str] = {}  # href -> first text, in page order
         self.images: dict[str, str] = {}  # src -> alt
         self.tables: list[Table] = []
-        self._a: list[list[str]] = []  # open <a>: [href, text]
+        self._a: tuple[str, str] | None = None
         self._depth = 0  # <table> nesting; only the outermost makes a block
         self._table: Table | None = None
         self._row: list[str] | None = None
         self._row_heads = True  # every cell of the current row so far is a <th>
-        self._cell: list[str] | None = None
-        self._caption: list[str] | None = None
+        self._cell: str | None = None
+        self._caption: str | None = None
 
-    def _url(self, raw: str | None) -> str:
-        raw = (raw or "").strip()
-        if not raw or raw.lower().startswith(_SKIP_SCHEMES):
-            return ""
-        try:
-            return urljoin(self.base, raw)
-        except ValueError:
-            return ""
+    def _reserve(self, *values: str) -> bool:
+        # Charge the JSON string bytes and a conservative allowance for
+        # keys, delimiters and nested arrays before retaining each item.
+        size = 64 + sum(len(json.dumps(v, ensure_ascii=False).encode()) for v in values)
+        if size > self.remaining:
+            warn(self.warnings, "generic blocks reached the byte limit")
+            return False
+        self.remaining -= size
+        return True
+
+    def _end_anchor(self) -> None:
+        if self._a:
+            href, text = self._a
+            if href and href not in self.links and len(self.links) < LINKS_MAX:
+                text = _clip(text)
+                if self._reserve(href, text):
+                    self.links[href] = text
+            self._a = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         a = dict(attrs)
         if tag == "a":
-            self._a.append([self._url(a.get("href")), ""])
+            self._end_anchor()
+            if len(self.links) < LINKS_MAX:
+                self._a = resolve(self.base, a.get("href"), self.warnings), ""
         elif tag == "img":
-            src = self._url(a.get("src"))
+            src = resolve(self.base, a.get("src"), self.warnings)
             if src and src not in self.images and len(self.images) < IMAGES_MAX:
-                self.images[src] = _clip(a.get("alt") or "")
+                alt = _clip(a.get("alt") or "")
+                if self._reserve(src, alt):
+                    self.images[src] = alt
         elif tag == "table":
             self._depth += 1
             if self._depth == 1 and len(self.tables) < TABLES_MAX:
@@ -72,18 +93,16 @@ class _Scan(HTMLParser):
                 self._end_cell()
                 if self._row is None:
                     self._row, self._row_heads = [], True
-                self._cell = []
+                self._cell = ""
                 self._row_heads = self._row_heads and tag == "th"
             elif tag == "caption":
-                self._caption = []
+                self._caption = ""
         if tag in _BREAKS and self._cell is not None:
-            self._cell.append(" ")  # words of two blocks in one cell stay apart
+            self._cell = _append(self._cell, " ")  # words of two blocks in one cell stay apart
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "a" and self._a:
-            href, text = self._a.pop()
-            if href and href not in self.links and len(self.links) < LINKS_MAX:
-                self.links[href] = _clip(text)
+        if tag == "a":
+            self._end_anchor()
         elif tag == "table" and self._depth:
             if self._depth == 1:
                 self.finish()
@@ -94,20 +113,24 @@ class _Scan(HTMLParser):
             elif tag == "tr":
                 self._end_row()
             elif tag == "caption" and self._caption is not None:
-                self._table.caption = _clip("".join(self._caption))
+                caption = _clip(self._caption)
+                if self._reserve(caption):
+                    self._table.caption = caption
                 self._caption = None
 
     def handle_data(self, data: str) -> None:
-        for open_a in self._a:
-            open_a[1] += data
+        if self._a:
+            self._a = self._a[0], _append(self._a[1], data)
         if self._cell is not None:
-            self._cell.append(data)
+            self._cell = _append(self._cell, data)
         if self._caption is not None:
-            self._caption.append(data)
+            self._caption = _append(self._caption, data)
 
     def _end_cell(self) -> None:
         if self._cell is not None and self._row is not None and len(self._row) < COLS_MAX:
-            self._row.append(_clip("".join(self._cell)))
+            cell = _clip(self._cell)
+            if self._reserve(cell):
+                self._row.append(cell)
         self._cell = None
 
     def finish(self) -> None:
@@ -130,13 +153,14 @@ class _Scan(HTMLParser):
             t.rows.append(row)
 
 
-def generic_blocks(main_html: str, base_url: str) -> list[Block]:
+def generic_blocks(main_html: str, base_url: str, warnings: list[str] | None = None) -> list[Block]:
     """Links, tables and images of a main-content selection, links and image
     sources resolved against base_url. javascript:, data: and empty targets are
     dropped; each link and image appears once (its first text)."""
-    scan = _Scan(base_url)
+    scan = _Scan(base_url, warnings)
     scan.feed(main_html)
     scan.close()
+    scan._end_anchor()
     scan.finish()
     out: list[Block] = []
     if scan.links:
