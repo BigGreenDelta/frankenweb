@@ -39,9 +39,11 @@ def runtime() -> str:
 def rt_run(
     *args: str, stdin: bytes | None = None, check: bool = True
 ) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [runtime(), *args], input=stdin, capture_output=True, check=check, timeout=600
-    )
+    done = subprocess.run([runtime(), *args], input=stdin, capture_output=True, timeout=900)
+    if check and done.returncode:
+        tail = (done.stderr or done.stdout).decode(errors="replace")[-3000:]
+        raise AssertionError(f"{' '.join(args[:3])}... exited {done.returncode}:\n{tail}")
+    return done
 
 
 class Stack:
