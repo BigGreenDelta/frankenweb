@@ -202,7 +202,9 @@ def _value(tp: Any, raw: Any, where: str) -> Any:
     if origin is dict:
         if not isinstance(raw, dict):
             raise ValueError(f"{where}: an object expected")
-        return {k: _value(args[1], v, f"{where}.{k}") for k, v in raw.items()}
+        return {
+            _value(args[0], k, where): _value(args[1], v, f"{where}.{k}") for k, v in raw.items()
+        }
     if origin is Literal:
         if raw not in args:
             raise ValueError(f"{where}: {raw!r} is not one of {list(args)}")
@@ -256,6 +258,8 @@ def from_json(doc: dict[str, Any]) -> Envelope:
 def restore_cursor(doc: dict[str, Any]) -> Envelope:
     """Decode a cursor hit. A corrupt entry expires without falling back to a fetch."""
     try:
+        if not isinstance(doc, dict) or not {"schema_version", "markdown", "blocks"} <= doc.keys():
+            raise ValueError("incomplete cached envelope")
         return from_json(doc)
     except ValueError:
         raise cursor_mod.CursorExpired("invalid cached envelope") from None
@@ -435,7 +439,7 @@ def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendere
 
     named = set(BLOCK_TYPES) if opts.fields and "blocks" in opts.fields else set()
     named |= {f.split(".", 1)[1] for f in opts.fields or () if f.startswith("blocks.")}
-    flat_body = " ".join(full.split())
+    flat_body = " ".join(full.split()) if "markdown" in opts.formats and doc.get("blocks") else ""
 
     def texts() -> list[str]:
         out = []

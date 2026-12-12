@@ -7,6 +7,8 @@ inside a code block is not a block boundary.
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from io import StringIO
+from itertools import islice
 
 from .tokens import ATX, FENCE, LINK, code_spans, heading_text
 
@@ -48,15 +50,13 @@ def plain(text: str) -> str:
     return " ".join(text.split())
 
 
-def headings(markdown: str) -> list[Heading]:
-    found = []
+def headings(markdown: str) -> Iterator[Heading]:
     for pos, line, code in _lines(markdown):
         if code:
             continue
         m = ATX.match(line.rstrip("\r\n"))
         if m:
-            found.append(Heading(len(m.group(1)), plain(heading_text(m)), pos))
-    return found
+            yield Heading(len(m.group(1)), plain(heading_text(m)), pos)
 
 
 def select(markdown: str, wanted: tuple[str, ...]) -> tuple[str, list[str]]:
@@ -69,14 +69,21 @@ def select(markdown: str, wanted: tuple[str, ...]) -> tuple[str, list[str]]:
     """
     heads = headings(markdown)
     keys = [" ".join(w.split()).casefold() for w in wanted]
-    spans: list[tuple[int, int]] = []
+    body = StringIO()
+
+    def append(start: int, end: int) -> None:
+        if body.tell():
+            body.write("\n")
+        body.write(markdown[start:end].strip("\n"))
+        body.write("\n")
+
     hit = [False] * len(keys)
     # A selected parent already covers matching descendants. End it only
     # on a sibling or ancestor, but still record hits inside the selection.
     active: Heading | None = None
     for h in heads:
         if active and h.level <= active.level:
-            spans.append((active.start, h.start))
+            append(active.start, h.start)
             active = None
         folded = h.text.casefold()
         matched = [k for k, key in enumerate(keys) if key in folded]
@@ -87,14 +94,13 @@ def select(markdown: str, wanted: tuple[str, ...]) -> tuple[str, list[str]]:
         if active is None:
             active = h
     if active:
-        spans.append((active.start, len(markdown)))
-    body = "\n\n".join(markdown[a:b].strip("\n") for a, b in spans)
+        append(active.start, len(markdown))
     missing = [w for w, ok in zip(wanted, hit, strict=True) if not ok]
-    return (body + "\n" if body else ""), missing
+    return body.getvalue(), missing
 
 
 def outline(markdown: str) -> list[str]:
-    return [h.text[:200] for h in headings(markdown)[:OUTLINE_MAX]]
+    return [h.text[:200] for h in islice(headings(markdown), OUTLINE_MAX)]
 
 
 def cut(text: str, start: int, max_chars: int | None) -> int:

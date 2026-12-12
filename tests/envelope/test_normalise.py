@@ -226,3 +226,10 @@ def test_many_unclosed_tables_never_convert():
     for count in (6000, 12000):
         raw = "<table>" * count
         assert normalise(raw, URL, lambda *_: pytest.fail("unclosed table")) == raw + "\n"
+
+
+def test_mixed_unmatched_and_paired_code_marks():
+    md = "``` unmatched"
+    text = "text ``` [x](a) `[y](b)` ``[z](c)``"
+    assert absolute_links(text, URL) == text.replace("(a)", "(https://x.test/docs/a)")
+    assert n(md) == md + "\n"

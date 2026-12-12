@@ -249,3 +249,13 @@ def test_from_json_is_strict(change, msg):
         restore_cursor(to_json(full_envelope()) | change)
     with pytest.raises(ValueError, match=msg):
         from_json(to_json(full_envelope()) | change)
+
+
+def test_cursor_restore_requires_the_full_cache_shape():
+    from frankenweb.envelope.render import restore_cursor
+
+    for key in ("schema_version", "markdown", "blocks"):
+        doc = to_json(full_envelope())
+        del doc[key]
+        with pytest.raises(c.CursorExpired):
+            restore_cursor(doc)

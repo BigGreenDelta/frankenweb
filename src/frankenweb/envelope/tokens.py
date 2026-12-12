@@ -1,6 +1,7 @@
 """Small Markdown tokens shared by normalisation and pagination."""
 
 import re
+from collections import Counter
 from collections.abc import Iterator
 
 ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]++(.*))?$")
@@ -26,18 +27,16 @@ def heading_text(match: re.Match[str]) -> str:
 
 def code_spans(text: str) -> Iterator[tuple[int, int]]:
     """Pair runs of exactly the same length, skipping unmatched openers."""
-    ticks = list(re.finditer(r"`+", text))
-    next_tick: dict[int, int] = {}
-    closing: dict[int, int] = {}
-    for i in reversed(range(len(ticks))):
-        length = ticks[i].end() - ticks[i].start()
-        if length in next_tick:
-            closing[i] = next_tick[length]
-        next_tick[length] = i
-    i = 0
-    while i < len(ticks):
-        if i in closing:
-            j = closing[i]
-            yield ticks[i].start(), ticks[j].end()
-            i = j
-        i += 1
+    # Count delimiter lengths so even a line of alternating delimiters
+    # and letters needs no list of every match and its closing index.
+    remaining = Counter(len(m.group()) for m in re.finditer(r"`+", text))
+    opening = start = 0
+    for tick in re.finditer(r"`+", text):
+        length = len(tick.group())
+        remaining[length] -= 1
+        if length == opening:
+            yield start, tick.end()
+            opening = 0
+        elif not opening and remaining[length]:
+            start = tick.start()
+            opening = length
