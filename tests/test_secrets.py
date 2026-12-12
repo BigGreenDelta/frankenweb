@@ -396,3 +396,35 @@ def test_opreap_never_touches_bytecode_in_the_store(tmp_path, monkeypatch):
         timeout=30,
     ).stdout.split()
     assert out == [str(prefix).encode(), b"True"]
+
+
+OPREAP_AS_ROOT = """
+import os, pwd, subprocess, sys
+from frankenweb import opreap
+opreap.os.geteuid = lambda: 0
+opreap.pwd.getpwnam = lambda name: pwd.struct_passwd(
+    (name, "x", 10002, 10003, "", "/home/fwop", "/usr/sbin/nologin"))
+real = subprocess.Popen
+def popen(cmd, **kw):
+    print("switch", kw.pop("user", None), kw.pop("group", None), kw.pop("extra_groups", None),
+          kw["env"]["HOME"], flush=True)
+    return real(cmd, **kw)
+opreap.subprocess.Popen = popen
+sys.exit(opreap.main([str(os.getppid()), "10", "true"]))
+"""
+
+
+def test_opreap_as_root_starts_op_with_the_op_users_ids(tmp_path):
+    """Run opreap's main (in a child, pretending to be root): the Popen of op carries
+    the op user's uid, gid and no supplementary groups."""
+    import subprocess
+
+    proc = subprocess.Popen(
+        [*secrets.opreap_python(), "-c", OPREAP_AS_ROOT],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    out, err = proc.communicate(secrets.frame(b"ops_x"), timeout=30)
+    assert proc.returncode == 0, err
+    assert out.split() == [b"switch", b"10002", b"10003", b"[]", b"/home/fwop"]
