@@ -8,8 +8,8 @@ Roles (plan section 7). One engine may play several; the core registers it once 
   its action. Server engines (Obscura over CDP) connect with a pinned Playwright
   client and pass its Page. The core never imports Playwright: Page is opaque here.
 - DocParser: raw document bytes (PDF, Office) in, Markdown out.
-- MainContent: HTML in, (title, Markdown) out. S2.4 may split it into select plus a
-  converter after the bake-off.
+- MainContent: page HTML in, main-content HTML out (select). A converter turns it
+  into Markdown (S2.4's bake-off); the core takes the title from the page.
 - Searcher: a query in, ranked hits out.
 
 Engines know nothing about sites, budgets, sessions, the envelope or MCP.
@@ -168,18 +168,16 @@ class DocParser(Engine, Protocol):
 @runtime_checkable
 class MainContent(Engine, Protocol):
     """Main-content selection (plan section 7): page HTML in, the main-content HTML
-    out. One converter (plan 8.1) turns that into Markdown.
+    out. One converter (plan 8.1) turns that into Markdown; the core owns the title
+    (the page's <title>).
 
-    to_markdown is a compat wrapper for the core's current path (select and convert
-    in one call); S2.4 moves the core to select() plus its converter and removes it.
+    select is all the role requires. Until S2.4 the core goes through the free helper
+    chains.to_markdown, which uses an engine's own one-pass markdown(html, url) when
+    it has one; that method is not part of this protocol.
     """
 
     def select(self, html: str, url: str) -> str:
         """The main-content part of html, as HTML; "" when nothing was found."""
-        ...
-
-    def to_markdown(self, html: str, url: str) -> tuple[str, str]:
-        """HTML in; (title, Markdown) out. Compat: removed in S2.4."""
         ...
 
 

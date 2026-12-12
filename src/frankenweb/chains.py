@@ -41,12 +41,13 @@ step, not skipped: one failed probe must not disable it for good.
 import asyncio
 import copy
 import fnmatch
+import html as htmllib
 import json
 import os
 import re
 import time
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -61,6 +62,7 @@ from .engines.base import (
     Fetcher,
     FetchOpts,
     MainContent,
+    PageWait,
 )
 from .envelope.types import CostClass, Status
 from .paths import Paths
@@ -441,6 +443,7 @@ def load(
 _LINK = re.compile(r"(\]\()((?:[^()\s]|\([^()\s]*\))+)((?:\s+\"[^\"]*\")?\))")
 _BASE_HREF = re.compile(r"<base\s[^>]*href=[\"']([^\"']+)[\"']", re.IGNORECASE)
 _SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 
 
 def absolute_links(markdown: str, page_url: str, html: str = "") -> str:
@@ -467,6 +470,27 @@ def _is_html(content_type: str) -> bool:
     return not ct or "html" in ct
 
 
+def page_title(html: str) -> str:
+    """The page's <title>, unescaped; "" when it has none. The core owns the title:
+    a MainContent engine selects the body only."""
+    m = _TITLE.search(html)
+    return htmllib.unescape(m.group(1)).strip() if m else ""
+
+
+def to_markdown(main: MainContent, html: str, url: str) -> tuple[str, str]:
+    """(title, Markdown) for a page through a main-content engine. Compat until S2.4,
+    outside the MainContent protocol: S2.4 replaces it with select() plus a converter.
+
+    The title is the page's <title>. The Markdown comes from the engine's own one-pass
+    markdown(html, url) when it has one (trafilatura does; it is not part of the
+    protocol). A select-only engine gives its selected HTML as it is (HTML is valid
+    Markdown) until S2.4's converter turns it into Markdown.
+    """
+    one_pass = getattr(main, "markdown", None)
+    md = one_pass(html, url) if callable(one_pass) else main.select(html, url)
+    return page_title(html), md
+
+
 def convert(reply: EngineReply, main: MainContent | None) -> tuple[str, str, str]:
     """(title, markdown, html the judge should look at) for a text reply.
 
@@ -476,7 +500,7 @@ def convert(reply: EngineReply, main: MainContent | None) -> tuple[str, str, str
     if reply.html and _is_html(reply.content_type):
         if main is None:
             return "", "", reply.html
-        title, md = main.to_markdown(reply.html, reply.final_url)
+        title, md = to_markdown(main, reply.html, reply.final_url)
         return title, absolute_links(md, reply.final_url, reply.html), reply.html
     if reply.markdown and not reply.html:
         return "", absolute_links(reply.markdown, reply.final_url), ""
@@ -500,17 +524,74 @@ class Decision:
     reason: str = ""
 
 
-class Guard(Protocol):
-    """The spending guard (S2.3). Asked before any paid or metered engine runs."""
+# The caller's answer to a spending question (S2.3: asked of the calling MCP session).
+# In: the question to show; out: the caller's decision.
+type Approver = Callable[[str], Awaitable[Decision]]
 
-    async def allow(self, url: str, step: str, engine_id: str, cost: str) -> Decision: ...
+
+@dataclass(frozen=True)
+class RequestOpts:
+    """What one caller asks of one request. Core.fetch passes it to Runner.run, which
+    passes it to every engine call (_call) and to the guard (GuardRequest.opts).
+
+    One type for every lane: a lane that needs a new per-request input adds a field
+    here, with a default, instead of a keyword argument on run, fetch and _call. The
+    timeout stays a separate argument. Fields nothing reads yet are typed now, so
+    S2.2 to S2.4 build on one shape.
+    """
+
+    # An explicit wait from the caller (S2.2 routes). Passed into the engines'
+    # FetchOpts and BrowserOpts; skipping http on an explicit wait is S2.2's.
+    wait: PageWait | None = None
+    # The name of a configured site session (S2.3). A name only: never cookies or
+    # tokens, which stay in the session store, in memory.
+    session: str = ""
+    # Bypass the cache (S2.3).
+    fresh: bool = False
+    # OCR scanned documents (S2.3: the docs step and the cache key).
+    ocr: bool = False
+    # Who answers a spending question for this request (S2.3). None: nobody can be
+    # asked, the guard decides alone. Not compared, not in repr.
+    approver: Approver | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class GuardRequest:
+    """One paid or metered call: what the guard is asked about, then told the cost of."""
+
+    url: str
+    step: str
+    engine_id: str
+    cost: str  # the slot's cost class (an engine on the paid step is asked whatever it is)
+    # The credits the call is expected to cost. None: unknown. No engine or config
+    # gives an estimate yet; S2.3 may add one.
+    estimate: float | None = None
+    opts: RequestOpts = field(default_factory=RequestOpts)
+
+
+class Guard(Protocol):
+    """The spending guard (S2.3). Asked before any paid or metered engine runs, and
+    told afterwards what the call cost.
+
+    Every allow() that allows is followed by exactly one spent() for the same request
+    object once the engine call is over, before the page is judged. credits is the
+    reply's credits, or None when the call raised (its cost is unknown). A denied
+    request gets no spent().
+    """
+
+    async def allow(self, req: GuardRequest) -> Decision: ...
+
+    async def spent(self, req: GuardRequest, credits: float | None) -> None: ...
 
 
 class DenyAll:
     """Until S2.3 lands: no paid or metered engine ever runs."""
 
-    async def allow(self, url: str, step: str, engine_id: str, cost: str) -> Decision:
+    async def allow(self, req: GuardRequest) -> Decision:
         return Decision(False, "paid steps are off: no spending guard yet")
+
+    async def spent(self, req: GuardRequest, credits: float | None) -> None:
+        return None
 
 
 # ---------------------------------------------------------------- the runner
@@ -630,17 +711,21 @@ class Runner:
         timeout_s: float,
         proxy: str | None,
         doc_bytes: EngineReply | None,
+        opts: RequestOpts | None = None,
     ) -> EngineReply:
+        wait = (opts or RequestOpts()).wait
         eng = slot.engine
         if step.name == "docs" and isinstance(eng, DocParser):
             if doc_bytes is None or doc_bytes.raw is None:  # run() checks before the call
                 raise RuntimeError("the docs step ran without document bytes")
             return await eng.parse(doc_bytes.raw, doc_bytes.content_type, doc_bytes.final_url)
         if step.name in RENDERED_STEPS and isinstance(eng, BrowserProvider):
-            return await eng.run_page(url, BrowserOpts(timeout_s=timeout_s, proxy=proxy))
+            browser_opts = BrowserOpts(timeout_s=timeout_s, proxy=proxy, wait=wait)
+            return await eng.run_page(url, browser_opts)
         if isinstance(eng, Fetcher):
             want = frozenset({"raw"}) if step.name == "docs" else frozenset({"html"})
-            return await eng.fetch(url, FetchOpts(timeout_s=timeout_s, proxy=proxy, want=want))
+            fetch_opts = FetchOpts(timeout_s=timeout_s, proxy=proxy, wait=wait, want=want)
+            return await eng.fetch(url, fetch_opts)
         raise TypeError(f"{type(eng).__name__} cannot play the {step.name} step")
 
     async def _bytes(
@@ -683,10 +768,16 @@ class Runner:
         return None
 
     async def run(
-        self, url: str, timeout_s: float = 15.0, attempts: list[Attempt] | None = None
+        self,
+        url: str,
+        timeout_s: float = 15.0,
+        attempts: list[Attempt] | None = None,
+        opts: RequestOpts | None = None,
     ) -> ChainResult:
         """Run the chain for one URL. attempts, when given, is filled as steps run, so a
-        caller still has them when the run raises."""
+        caller still has them when the run raises. opts: what the caller asked of this
+        request; it reaches every engine call and the guard."""
+        opts = opts or RequestOpts()
         doc_kind = judge.document_url(url)
         chain, site = self.chains.plan(url, document=doc_kind is not None)
         queue = paid_last(chain.steps)
@@ -752,12 +843,8 @@ class Runner:
             attempts.extend(skipped)
             for eid in ids:
                 slot = self.engines[eid]
-                if name == "paid" or slot.cost in PAID_COSTS:
-                    decision = await self.guard.allow(url, name, eid, slot.cost)
-                    if not decision.allowed:
-                        attempts.append(Attempt(name, eid, "skipped", reason=decision.reason))
-                        declined = decision.reason
-                        continue
+                # The bytes come first, so the guard is asked only about a call that
+                # will happen (and a 404 document never reaches the guard).
                 if name == "docs" and isinstance(slot.engine, DocParser) and doc_bytes is None:
                     doc_bytes = await self._bytes(url, timeout_s, proxy, attempts)
                     if doc_bytes is not None and doc_bytes.status == "not_found":
@@ -774,9 +861,19 @@ class Runner:
                     if doc_bytes is None:
                         attempts.append(Attempt(name, eid, "error", reason="no document bytes"))
                         continue
+                guarded: GuardRequest | None = None
+                if name == "paid" or slot.cost in PAID_COSTS:
+                    guarded = GuardRequest(url, name, eid, slot.cost, opts=opts)
+                    decision = await self.guard.allow(guarded)
+                    if not decision.allowed:
+                        attempts.append(Attempt(name, eid, "skipped", reason=decision.reason))
+                        declined = decision.reason
+                        continue
                 started = time.monotonic()
+                credits: float | None = None
                 try:
-                    reply = await self._call(step, slot, url, timeout_s, proxy, doc_bytes)
+                    reply = await self._call(step, slot, url, timeout_s, proxy, doc_bytes, opts)
+                    credits = reply.credits
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 - one engine's bug is that engine's failure
@@ -786,6 +883,10 @@ class Runner:
                     warnings.append(f"{eid}: {type(exc).__name__}")
                     blocked_seen = True
                     continue
+                finally:
+                    # Exactly one spent() per allowed call: None when the call raised.
+                    if guarded is not None:
+                        await self.guard.spent(guarded, credits)
                 wall = reply.wall_s or (time.monotonic() - started)
                 if self.health.get(eid, {}).get("ok") is False and reply.status in (
                     "ok",

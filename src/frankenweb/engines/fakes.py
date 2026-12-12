@@ -59,11 +59,13 @@ class FakeFetcher(_Base):
 class FakeBrowser(_Base):
     reply: Reply = field(default_factory=lambda: EngineReply("failed", None, ""))
     page: object = None
+    opts: list[BrowserOpts] = field(default_factory=list)
 
     async def run_page(
         self, url: str, opts: BrowserOpts, action: PageAction | None = None
     ) -> EngineReply:
         self.calls.append(url)
+        self.opts.append(opts)
         if action is not None:
             await action(self.page)
         return _answer(self.reply, url)

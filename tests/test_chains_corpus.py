@@ -159,9 +159,12 @@ class Recording:
     def __init__(self) -> None:
         self.asked: list[str] = []
 
-    async def allow(self, url: str, step: str, engine_id: str, cost: str) -> chains.Decision:
-        self.asked.append(engine_id)
+    async def allow(self, req: chains.GuardRequest) -> chains.Decision:
+        self.asked.append(req.engine_id)
         return chains.Decision(True)
+
+    async def spent(self, req: chains.GuardRequest, credits: float | None) -> None:
+        return None
 
 
 @pytest.mark.parametrize("case_id", REPLAYED)

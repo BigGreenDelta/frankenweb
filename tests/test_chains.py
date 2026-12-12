@@ -253,9 +253,12 @@ class AllowAll:
     def __init__(self) -> None:
         self.asked: list[tuple[str, str, str]] = []
 
-    async def allow(self, url, step, engine_id, cost):
-        self.asked.append((step, engine_id, cost))
+    async def allow(self, req: chains.GuardRequest) -> chains.Decision:
+        self.asked.append((req.step, req.engine_id, req.cost))
         return chains.Decision(True)
+
+    async def spent(self, req: chains.GuardRequest, credits: float | None) -> None:
+        return None
 
 
 def test_paid_runs_only_through_the_guard():
@@ -365,8 +368,8 @@ def test_shell_goes_to_a_browser_and_falls_back_to_partial():
         def select(self, html: str, url: str) -> str:
             return html
 
-        def to_markdown(self, html: str, url: str) -> tuple[str, str]:
-            return "T", "From metadata only. " * 40
+        def markdown(self, html: str, url: str) -> str:
+            return "From metadata only. " * 40
 
     http, br = FakeFetcher("h", reply=meta_md_page), FakeBrowser("b", reply=ok())
     res = asyncio.run(
@@ -601,10 +604,10 @@ class TableMain:
     def select(self, html: str, url: str) -> str:
         return html
 
-    def to_markdown(self, html: str, url: str) -> tuple[str, str]:
+    def markdown(self, html: str, url: str) -> str:
         if html in self.pages:
-            return "T", self.pages[html]
-        return MAIN.to_markdown(html, url)
+            return self.pages[html]
+        return MAIN.markdown(html, url)
 
 
 APP_ROOT = "<html><head><title>T</title></head><body><div id='app'></div></body></html>"
@@ -724,7 +727,8 @@ def test_a_short_document_from_the_paid_step_is_judged_as_a_document_m46():
 
 
 def test_main_content_selects_html_q1():
-    """Plan section 7: select() gives the main content as HTML; to_markdown is compat."""
+    """Plan section 7: select() gives the main content as HTML. The one-pass markdown()
+    is no role: an engine with only that does not play main_content."""
     from frankenweb.engines.base import MainContent as MainContentRole
     from frankenweb.engines.base import roles_of
 
@@ -750,8 +754,8 @@ def test_main_content_selects_html_q1():
         async def health(self) -> Health:
             return Health(True)
 
-        def to_markdown(self, html: str, url: str) -> tuple[str, str]:
-            return "", ""
+        def markdown(self, html: str, url: str) -> str:
+            return ""
 
     assert not isinstance(OnlyMarkdown(), MainContentRole)
 
@@ -871,3 +875,185 @@ def test_the_document_switch_keeps_paid_last_v12():
     res = run(c, {**slots(http, FakeDocParser("d")), **slots(p, cost="paid")}, url=url, guard=guard)
     assert res.step == "docs" and res.status == "ok"
     assert p.calls == [] and guard.asked == []
+
+
+# ---------------------------------------------------------------- request options and guard
+
+
+class Ledger:
+    """A guard that allows (or denies) and keeps every allow() and spent() it got."""
+
+    def __init__(self, allow: bool = True) -> None:
+        self.allowed = allow
+        self.asked: list[chains.GuardRequest] = []
+        self.spends: list[tuple[chains.GuardRequest, float | None]] = []
+
+    async def allow(self, req: chains.GuardRequest) -> chains.Decision:
+        self.asked.append(req)
+        return chains.Decision(self.allowed, "" if self.allowed else "no")
+
+    async def spent(self, req: chains.GuardRequest, credits: float | None) -> None:
+        self.spends.append((req, credits))
+
+
+def test_request_opts_reach_every_engine_call_and_the_guard():
+    from frankenweb.engines.base import PageWait
+
+    wait = PageWait(selector="#main", ms=500)
+    opts = chains.RequestOpts(wait=wait, session="shop", fresh=True, ocr=True)
+    http, br = FakeFetcher("h", reply=BLOCKED), FakeFetcher("p", reply=ok())
+    browser = FakeBrowser("b", reply=BLOCKED)
+    guard = Ledger()
+    c = full(http=["h"], browser=["b"], paid=["p"])
+    engines = {**slots(http, browser), **slots(br, cost="paid")}
+    runner = chains.Runner(c, engines, MAIN, guard=guard, env={})
+    res = asyncio.run(runner.run(URL, 5, None, opts))
+    assert res.step == "paid" and res.status == "ok"
+    assert http.opts[0].wait == wait and browser.opts[0].wait == wait and br.opts[0].wait == wait
+    (req,) = guard.asked
+    assert req.opts is opts and req.url == URL and req.step == "paid" and req.engine_id == "p"
+    assert req.cost == "paid" and req.estimate is None
+    # No options: the engines get no wait, the guard gets the defaults.
+    guard = Ledger()
+    asyncio.run(chains.Runner(c, engines, MAIN, guard=guard, env={}).run(URL, 5))
+    assert http.opts[-1].wait is None and guard.asked[0].opts == chains.RequestOpts()
+
+
+def test_request_opts_keep_the_approver_out_of_repr_and_equality():
+    async def approver(question: str) -> chains.Decision:
+        return chains.Decision(True)
+
+    opts = chains.RequestOpts(session="shop", approver=approver)
+    assert "approver" not in repr(opts) and opts == chains.RequestOpts(session="shop")
+
+
+def test_the_guard_is_told_what_an_allowed_call_spent():
+    paid = FakeFetcher(
+        "p", reply=EngineReply("ok", 200, URL, "text/html", html=ARTICLE, credits=2.5)
+    )
+    http = FakeFetcher("h", reply=BLOCKED)
+    guard = Ledger()
+    res = run(
+        full(http=["h"], paid=["p"]), {**slots(http), **slots(paid, cost="paid")}, guard=guard
+    )
+    assert res.status == "ok" and res.credits == 2.5
+    assert len(guard.spends) == 1 and guard.spends[0] == (guard.asked[0], 2.5)
+    assert guard.spends[0][0] is guard.asked[0]
+
+
+def test_a_failed_paid_reply_still_reports_its_credits():
+    """The spend is reported before the judge: a refused page may still have cost."""
+    paid = FakeFetcher("p", reply=EngineReply("blocked", 403, URL, "text/html", credits=1.0))
+    http = FakeFetcher("h", reply=BLOCKED)
+    guard = Ledger()
+    res = run(
+        full(http=["h"], paid=["p"]), {**slots(http), **slots(paid, cost="paid")}, guard=guard
+    )
+    assert res.status != "ok" and [c for _, c in guard.spends] == [1.0]
+
+
+def test_a_paid_call_that_raises_reports_an_unknown_cost():
+    paid = FakeFetcher("p", reply=RuntimeError("boom"))
+    http = FakeFetcher("h", reply=BLOCKED)
+    guard = Ledger()
+    run(full(http=["h"], paid=["p"]), {**slots(http), **slots(paid, cost="paid")}, guard=guard)
+    assert [c for _, c in guard.spends] == [None] and len(guard.asked) == 1
+
+
+def test_no_spend_for_a_denied_call_or_a_free_step():
+    paid = FakeFetcher("p", reply=ok())
+    http = FakeFetcher("h", reply=BLOCKED)
+    guard = Ledger(allow=False)
+    run(full(http=["h"], paid=["p"]), {**slots(http), **slots(paid, cost="paid")}, guard=guard)
+    assert len(guard.asked) == 1 and guard.spends == [] and paid.calls == []
+    guard = Ledger()
+    res = run(full(http=["h"]), slots(FakeFetcher("h", reply=ok())), guard=guard)
+    assert res.status == "ok" and guard.asked == [] and guard.spends == []
+
+
+def test_a_metered_engine_on_a_free_step_is_guarded_and_accounted():
+    http = FakeFetcher(
+        "h", reply=EngineReply("ok", 200, URL, "text/html", html=ARTICLE, credits=0.1)
+    )
+    guard = Ledger()
+    res = run(full(http=["h"]), slots(http, cost="metered"), guard=guard)
+    assert res.status == "ok" and res.cost_class == "metered"
+    assert [(r.step, r.cost) for r in guard.asked] == [("http", "metered")]
+    assert [c for _, c in guard.spends] == [0.1]
+
+
+def test_deny_all_is_a_guard_and_spends_nothing():
+    guard = chains.DenyAll()
+    req = chains.GuardRequest(URL, "paid", "p", "paid")
+    decision = asyncio.run(guard.allow(req))
+    assert not decision.allowed and asyncio.run(guard.spent(req, 1.0)) is None
+
+
+def test_a_metered_parser_is_asked_only_once_the_bytes_are_there():
+    """The bytes come before the guard: a 404 document never asks about the parser."""
+    pdf_url = "https://x.test/a.pdf"
+    gone = FakeFetcher("h", reply=EngineReply("not_found", 404, pdf_url, "text/html"))
+    parser = FakeDocParser("d")
+    guard = Ledger()
+    c = full(http=["h"], docs=["d"])
+    res = run(c, {**slots(gone), **slots(parser, cost="metered")}, url=pdf_url, guard=guard)
+    assert res.tiers_tried == ["http: not_found (HTTP 404)"] and guard.asked == []
+    pdf = EngineReply("ok", 200, pdf_url, "application/pdf", raw=b"%PDF-1.7 x")
+    guard = Ledger()
+    res = run(
+        c,
+        {**slots(FakeFetcher("h", reply=pdf)), **slots(parser, cost="metered")},
+        url=pdf_url,
+        guard=guard,
+    )
+    assert res.status == "ok" and [r.step for r in guard.asked] == ["docs"]
+    assert [c for _, c in guard.spends] == [0.0]
+
+
+@pytest.mark.parametrize(
+    ("ctype", "body"), [("image/png", b"\x89PNG\r\n\x1a\nxx"), ("text/html", b"%PDF-1.7 x")]
+)
+def test_a_blocked_raw_reply_goes_on_and_is_never_sniffed(ctype, body):
+    """503 with binary or document bytes: blocked (R1 maps raw replies), never a stop."""
+    http = FakeFetcher("h", reply=EngineReply("blocked", 503, URL, ctype, raw=body))
+    br = FakeBrowser("b", reply=ok())
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.status == "ok" and res.step == "browser"
+    assert res.tiers_tried[0] == "http: blocked (HTTP 503)"
+
+
+# ---------------------------------------------------------------- main content
+
+
+class SelectOnly:
+    """A main-content engine with select() alone, as the protocol asks."""
+
+    id, version = "s", "1"
+
+    async def start(self) -> None: ...
+
+    async def stop(self) -> None: ...
+
+    async def health(self) -> Health:
+        return Health(True)
+
+    def select(self, html: str, url: str) -> str:
+        return "<p>" + "chosen words " * 80 + '<a href="#x">x</a></p>'
+
+
+def test_a_select_only_engine_plays_main_content():
+    from frankenweb.engines.base import MainContent as MainContentRole
+    from frankenweb.engines.base import roles_of
+
+    assert isinstance(SelectOnly(), MainContentRole) and roles_of(SelectOnly()) == ["main_content"]
+    title, md = chains.to_markdown(SelectOnly(), "<title>T &amp; U</title><p>x</p>", URL)
+    assert title == "T & U" and md.startswith("<p>chosen words")
+    res = runner(full(http=["h"]), slots(FakeFetcher("h", reply=ok())), SelectOnly())
+    assert res.status == "ok" and res.title == "A" and "chosen words" in res.markdown
+
+
+def test_to_markdown_uses_an_engines_one_pass_markdown():
+    """trafilatura's markdown() is used, not select(): the corpus Markdown stays as it was."""
+    title, md = chains.to_markdown(MAIN, ARTICLE, URL)
+    assert title == "A" and md == MAIN.markdown(ARTICLE, URL) and "## Part 3" in md
+    assert chains.page_title("<html><body>no title</body></html>") == ""

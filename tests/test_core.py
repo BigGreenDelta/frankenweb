@@ -158,7 +158,7 @@ class Exploding:
     def select(self, html: str, url: str) -> str:
         return html
 
-    def to_markdown(self, html: str, url: str) -> tuple[str, str]:
+    def markdown(self, html: str, url: str) -> str:
         raise RuntimeError(f"parser bug on {url}")
 
 
@@ -624,8 +624,11 @@ def test_stats_row_carries_the_cost_of_a_paid_win(paths):
     c.slots["p"] = chains.Slot(paid, "paid")
 
     class Yes:
-        async def allow(self, url, step, engine_id, cost):
+        async def allow(self, req):
             return chains.Decision(True)
+
+        async def spent(self, req, credits):
+            return None
 
     c.guard = Yes()
     r = TestClient(core.make_app(c, admin=False)).post(
@@ -636,3 +639,37 @@ def test_stats_row_carries_the_cost_of_a_paid_win(paths):
     (row,) = stats.recent(paths.stats_db, 10)
     assert env["cost"]["class"] == "paid" and env["cost"]["credits"] == 2.5
     assert row["cost_class"] == "paid" and row["credits"] == 2.5 and row["winner"] == "p"
+
+
+def test_core_fetch_passes_the_request_opts_to_the_chain(paths):
+    """Core.fetch threads one RequestOpts to every engine call and to the guard."""
+    from frankenweb.engines import fakes
+    from frankenweb.engines.base import PageWait
+
+    blocked = fakes.FakeFetcher(
+        "h", reply=EngineReply("blocked", 403, "https://x.test/", "text/html")
+    )
+    paid = fakes.FakeFetcher(
+        "p", reply=EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE)
+    )
+    c, rec = _core(paths, blocked)
+    c.chains = chains.http_only(["h"])
+    c.chains.steps["paid"] = chains.Step("paid", ("p",))
+    c.chains.chains["default"] = chains.Chain("default", ("http", "paid"), 0)
+    c.slots["p"] = chains.Slot(paid, "paid")
+    seen: list[chains.GuardRequest] = []
+
+    class Yes:
+        async def allow(self, req):
+            seen.append(req)
+            return chains.Decision(True)
+
+        async def spent(self, req, credits):
+            return None
+
+    c.guard = Yes()
+    opts = chains.RequestOpts(wait=PageWait(ms=100), fresh=True)
+    env, res = asyncio.run(c.fetch("https://x.test/", 5, None, opts))
+    rec.close()
+    assert res.step == "paid" and env["status"] == "ok"
+    assert seen[0].opts is opts and blocked.opts[0].wait == PageWait(ms=100)

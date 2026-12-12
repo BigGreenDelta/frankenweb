@@ -192,12 +192,17 @@ class Core:
         )
 
     async def fetch(
-        self, url: str, timeout_s: float = 15.0, attempts: list[chains_mod.Attempt] | None = None
+        self,
+        url: str,
+        timeout_s: float = 15.0,
+        attempts: list[chains_mod.Attempt] | None = None,
+        opts: chains_mod.RequestOpts | None = None,
     ) -> tuple[dict[str, Any], Any]:
         """(envelope as a JSON dict, the chain result) for one URL. attempts, when
-        given, is filled as the chain runs, so the caller keeps them on an exception."""
+        given, is filled as the chain runs, so the caller keeps them on an exception.
+        opts: what the caller asked of this request (chains.RequestOpts)."""
         started = time.monotonic()
-        res = await self.runner().run(url, timeout_s, attempts)
+        res = await self.runner().run(url, timeout_s, attempts, opts)
         env = Envelope(
             url=url,
             final_url=res.final_url or url,
