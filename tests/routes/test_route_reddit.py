@@ -364,3 +364,32 @@ def test_unrelated_json_is_not_a_listing_or_comment_tree() -> None:
         run_thread(get)
     with pytest.raises(reddit.RedditError, match="invalid post"):
         asyncio.run(reddit.posts(get, "test", query="query", base=ARCTIC))
+
+
+@pytest.mark.parametrize(
+    "feed",
+    [
+        b'<feed xmlns="http://www.w3.org/2005/Atom"><entry/></feed>',
+        RSS.replace(b"Live title", b" "),
+        RSS.replace(b"t3_abc123", b"t3_xyz123"),
+        RSS.replace(b"www.reddit.com", b"wrong.test"),
+        RSS.replace(b"/r/test/", b"/r/other/"),
+    ],
+)
+def test_invalid_feed_falls_back_to_verified_posts(feed: bytes) -> None:
+    get = Script((r"\.rss", answer(200, feed)), (r"posts/search", answer(200, {"data": [POST]})))
+    listing = asyncio.run(reddit.posts(get, "test", base=ARCTIC))
+    assert listing.warnings and "Hello" in listing.markdown
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_comment_must_belong_to_the_requested_thread(nested: bool) -> None:
+    comment = {"kind": "t1", "data": {"body": "unrelated", "link_id": "t3_xyz123"}}
+    parent = {"body": "text", "link_id": "t3_abc123", "replies": {"data": {"children": [comment]}}}
+    tree = [{"kind": "t1", "data": parent} if nested else comment]
+    get = Script(
+        (r"posts/ids", answer(200, {"data": [POST]})),
+        (r"comments/tree", answer(200, {"data": tree})),
+    )
+    with pytest.raises(reddit.RedditError, match="another thread"):
+        run_thread(get)

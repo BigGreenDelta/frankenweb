@@ -117,8 +117,10 @@ async def _get_json(get: Get, base: str, path: str, params: dict, sleep: Sleep) 
                 break
             await sleep(RETRY_DELAYS[attempt])
             continue
-        if code != 200:
+        if code != 200 or reply.status != "ok":
             raise RedditError(f"Arctic Shift HTTP {code}")
+        if reply.final_url and reply.final_url != url:
+            raise RedditError("unexpected archive destination")
         if error:
             raise RedditError("Arctic Shift answered an error")
         data = body.get("data")
@@ -167,11 +169,10 @@ async def _rss_title(get: Get, pid: str) -> str | None:
     """The live title from the thread's RSS feed, or None."""
     try:
         reply = await get(f"https://www.reddit.com/comments/{pid}/.rss")
-        if reply.http_status != 200:
+        if reply.http_status != 200 or reply.status != "ok":
             return None
-        entry = ET.fromstring(_body(reply).encode()).find(f"{_ATOM}entry")  # noqa: S314
-        title = entry.findtext(f"{_ATOM}title") if entry is not None else None
-        return title.strip() if title else None
+        entries = await asyncio.to_thread(_parse_feed, _body(reply))
+        return next((e["title"] for e in entries if e["id"] == pid), None)
     except Exception:  # noqa: BLE001 - the archived title stands
         return None
 
@@ -192,7 +193,7 @@ class Comment:
     more: int = 0  # collapsed replies not loaded
 
 
-def parse_tree(nodes: list, depth: int = 0) -> tuple[list[Comment], int]:
+def parse_tree(nodes: list, pid: str, depth: int = 0) -> tuple[list[Comment], int]:
     comments: list[Comment] = []
     more = 0
     for node in nodes or []:
@@ -200,6 +201,8 @@ def parse_tree(nodes: list, depth: int = 0) -> tuple[list[Comment], int]:
             raise RedditError("Arctic Shift returned invalid comment data")
         kind = node.get("kind")
         data = node.get("data") or {}
+        if "link_id" in data and data["link_id"] not in (pid, f"t3_{pid}"):
+            raise RedditError("comment belongs to another thread")
         if kind == "more":
             more += int(data.get("count") or len(data.get("children") or []) or 0)
             continue
@@ -211,7 +214,7 @@ def parse_tree(nodes: list, depth: int = 0) -> tuple[list[Comment], int]:
             if isinstance(replies_raw, dict)
             else []
         )
-        kids, kid_more = parse_tree(children, depth + 1)
+        kids, kid_more = parse_tree(children, pid, depth + 1)
         comments.append(
             Comment(
                 author=data.get("author") or "[deleted]",
@@ -297,7 +300,7 @@ async def thread(
         if live:
             post = {**post, "title": live}
 
-    comments, top_more = parse_tree(tree if isinstance(tree, list) else [])
+    comments, top_more = parse_tree(tree, pid)
     age_h = 0.0
     try:
         stamp = datetime.now(UTC).timestamp() if now is None else now
@@ -342,13 +345,16 @@ async def thread(
 
 async def rss_entries(get: Get, subreddit: str, sort: str, time: str, limit: int) -> list[dict]:
     query = f"?limit={limit}" + (f"&t={time}" if sort in ("top", "controversial") else "")
-    reply = await get(f"https://www.reddit.com/r/{subreddit}/{sort}/.rss{query}")
-    if reply.http_status != 200:
+    url = f"https://www.reddit.com/r/{subreddit}/{sort}/.rss{query}"
+    reply = await get(url)
+    if reply.http_status != 200 or reply.status != "ok":
         raise RedditError(f"Reddit RSS HTTP {reply.http_status}")
-    return await asyncio.to_thread(_parse_feed, _body(reply))
+    if reply.final_url and reply.final_url != url:
+        raise RedditError("unexpected feed destination")
+    return await asyncio.to_thread(_parse_feed, _body(reply), subreddit)
 
 
-def _parse_feed(body: str) -> list[dict]:
+def _parse_feed(body: str, subreddit: str = "") -> list[dict]:
     try:
         root = ET.fromstring(body.encode())  # noqa: S314
     except ET.ParseError as exc:
@@ -358,18 +364,38 @@ def _parse_feed(body: str) -> list[dict]:
     entries = []
     for e in root.findall(f"{_ATOM}entry"):
         link = e.find(f"{_ATOM}link")
+        pid = (e.findtext(f"{_ATOM}id") or "").removeprefix("t3_")
+        title = (e.findtext(f"{_ATOM}title") or "").strip()
+        href = link.get("href", "") if link is not None else ""
+        try:
+            parts = urlparse(href)
+        except ValueError:
+            continue
+        match = re.fullmatch(r"/(?:r/([\w]+)/)?comments/([a-z0-9]+)(?:/.*)?", parts.path, re.I)
+        if (
+            not title
+            or not _BARE_ID_RE.fullmatch(pid)
+            or parts.scheme != "https"
+            or not _HOST.search(parts.hostname or "")
+            or not match
+            or match[2] != pid
+            or (subreddit and (match[1] or "").lower() != subreddit.lower())
+        ):
+            continue
         author = e.find(f"{_ATOM}author/{_ATOM}name")
         content = e.find(f"{_ATOM}content")
         entries.append(
             {
-                "id": (e.findtext(f"{_ATOM}id") or "").removeprefix("t3_"),
-                "title": e.findtext(f"{_ATOM}title") or "",
+                "id": pid,
+                "title": title,
                 "author": (author.text if author is not None else "") or "",
                 "created": e.findtext(f"{_ATOM}published") or "",
-                "url": link.get("href") if link is not None else "",
+                "url": href,
                 "text": html_to_text(content.text or "" if content is not None else ""),
             }
         )
+    if not entries:
+        raise RedditError("Reddit RSS contained no usable entries")
     return entries
 
 
