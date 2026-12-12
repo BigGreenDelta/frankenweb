@@ -489,6 +489,7 @@ def test_script_app_fixture_table(key):
         (app(f'<p>{TEXT}</p><br><img src="/a.png"><hr/><my-app></my-app>' + JS), True),
         # Strong mounts count anywhere.
         (app(f'<main><p>{TEXT}</p><div id="root"></div></main>' + JS), True),
+        (app(f"<main><p>{TEXT}</p><app-root></app-root></main>" + JS), True),
         # Portals are never mounts, strong-looking or weak.
         (app(f'<p>{TEXT}</p><div id="modal-root"></div>' + JS), False),
         (app(f'<p>{TEXT}</p><div id="app-overlay"></div>' + JS), False),
@@ -506,3 +507,20 @@ def test_script_app_fixture_table(key):
 )
 def test_strong_and_weak_mounts(html: str, shell: bool) -> None:
     assert (judge.script_app(html) is not None) is shell, judge.script_app(html)
+
+
+@pytest.mark.parametrize(
+    ("html", "label"),
+    [
+        (app(f'<p>{TEXT}</p><div id="__NEXT"></div>' + JS), "#__NEXT"),  # any case
+        (app(f'<p>{TEXT}</p><div id=" __nuxt "></div>' + JS), "#__nuxt"),  # stripped
+        (app(f'<p>{TEXT}</p><article id="root"></article>' + JS), "#root"),
+        (app(f'<p>{TEXT}</p><div id="svelte"></div>' + JS), "#svelte"),
+        (app(f'<p>{TEXT}</p><div id="__nuxt"></div>' + JS), "#__nuxt"),
+        (app(f'<p>{TEXT}</p><div id="___gatsby"></div>' + JS), "#___gatsby"),
+        # Two empty mounts: the reason names the first.
+        (app(f'<p>{TEXT}</p><div id="root"></div><div id="app"></div>' + JS), "#root"),
+    ],
+)
+def test_every_strong_mount_id_r4(html: str, label: str) -> None:
+    assert judge.script_app(html) == f"script app (empty mount {label}, 60 chars shown in <body>)"

@@ -340,11 +340,6 @@ class _AppPage(HTMLParser):
             else:
                 self.weak = self.weak or label
 
-    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self.handle_starttag(tag, attrs)
-        if tag not in VOID_TAGS:
-            self.handle_endtag(tag)
-
     def handle_endtag(self, tag: str) -> None:
         if tag == "script":
             self.inside = False
