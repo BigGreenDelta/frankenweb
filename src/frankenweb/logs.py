@@ -77,6 +77,12 @@ class JsonFormatter(logging.Formatter):
 
 _COOKIE_HEADER = re.compile(r"(?i)\b((?:set-)?cookie\s*:\s*)[^\r\n]*")
 _MIN_DISTINCTIVE = 6
+# JSON, stringified JSON, HTML-quoted JSON and a logged dict repr. Keep the
+# source spans so surrounding Markdown and unrelated fields are untouched.
+_RECORD_TOKEN = re.compile(
+    r"""[{}]|(?P<quote>\\?"|'|&quot;|&#x27;)(?P<key>[\w.-]+)(?P=quote)"""
+    r"""\s*:\s*(?P=quote)(?P<data>(?:(?!(?P=quote))(?:\\.|[^\\]))*)(?P=quote)"""
+)
 
 
 def _forms(value: str) -> set[str]:
@@ -91,18 +97,20 @@ class CookieMask:
     def __init__(self, cookies: Cookies) -> None:
         self.fields: dict[str, set[str]] = {}
         self.patterns: list[re.Pattern[str]] = []
+        short: dict[str, set[str]] = {}
         values: set[str] = set()
         for cookie in cookies:
             name, value = cookie["name"], cookie["value"]
             if not value:
                 continue
             forms = _forms(value)
+            self.fields.setdefault(name, set()).update(forms)
             if len(value) >= _MIN_DISTINCTIVE:
                 values.update(forms)
             else:
-                self.fields.setdefault(name, set()).update(forms)
+                short.setdefault(name, set()).update(forms)
         self.values = sorted(values, key=len, reverse=True)
-        for name, variants in self.fields.items():
+        for name, variants in short.items():
             options = "|".join(re.escape(v) for v in sorted(variants, key=len, reverse=True))
             self.patterns.append(
                 re.compile(
@@ -111,7 +119,46 @@ class CookieMask:
                 )
             )
 
+    def matches(self, name: object, value: object) -> bool:
+        return (
+            isinstance(name, str) and isinstance(value, str) and value in self.fields.get(name, ())
+        )
+
+    def _records(self, text: str) -> str:
+        """Match sibling fields in either order, never across objects."""
+        stack: list[dict[str, tuple[str, int, int]]] = []
+        spans: list[tuple[int, int]] = []
+        for token in _RECORD_TOKEN.finditer(text):
+            if token[0] == "{":
+                stack.append({})
+            elif not stack:
+                continue
+            elif token[0] == "}":
+                record = stack.pop()
+                if "name" in record and "value" in record:
+                    value, start, end = record["value"]
+                    if self.matches(record["name"][0], value):
+                        spans.append((start, end))
+            elif token["key"] in ("name", "value"):
+                data = token["data"]
+                if token["quote"] == '"' and "\\" in data:
+                    try:
+                        data = json.loads(f'"{data}"')
+                    except ValueError:
+                        continue
+                stack[-1][token["key"]] = (data, *token.span("data"))
+        if not spans:
+            return text
+        parts: list[str] = []
+        pos = 0
+        for start, end in sorted(spans):
+            parts.extend((text[pos:start], "<secret>"))
+            pos = end
+        return "".join(parts) + text[pos:]
+
     def __call__(self, text: str) -> str:
+        if self.fields and "name" in text and "value" in text and "{" in text:
+            text = self._records(text)
         for value in self.values:
             text = text.replace(value, "<secret>")
         for pattern in self.patterns:

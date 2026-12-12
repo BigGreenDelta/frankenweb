@@ -138,7 +138,7 @@ def _clean_block(value: Any, clean: logs.CookieMask) -> Any:
     if isinstance(value, dict):
         return {
             clean(k): "<secret>"
-            if isinstance(v, str) and v in clean.fields.get(k, ())
+            if clean.matches(k, v) or (k == "value" and clean.matches(value.get("name"), v))
             else _clean_block(v, clean)
             for k, v in value.items()
         }

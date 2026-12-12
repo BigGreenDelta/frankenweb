@@ -1218,3 +1218,104 @@ def test_short_preferences_only_redact_identified_fields(
     finally:
         rec.close()
         reader.set(None)
+
+
+@pytest.mark.parametrize("marker", ["q3w5z", "q3w5z678"])
+def test_cookie_records_on_loopback(paths, monkeypatch: pytest.MonkeyPatch, marker: str) -> None:
+    import html
+    import sqlite3
+    import threading
+    import zlib
+    from http.cookies import SimpleCookie
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from frankenweb.engines.scrapling import HttpEngine
+
+    received: list[bool] = []
+    filtered: list[str] = []
+    unrelated = '{"name":"size","value":"1"}'
+    controls = f"Part 1, ID 123, {unrelated}"
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            pass
+
+        def do_GET(self) -> None:
+            jar = SimpleCookie(self.headers.get("Cookie", ""))
+            received.append("sid" in jar and jar["sid"].value == marker)
+            value = jar["sid"].value
+            records = [
+                {"name": "sid", "value": value},
+                {"value": value, "path": "/", "name": "sid"},
+                {"name": "pref", "value": "1"},
+            ]
+            data = json.dumps(records)
+            content = f"sid={value} {data} {controls}"
+            record = logging.makeLogRecord({"msg": content})
+            logs.REDACTOR.filter(record)
+            filtered.append(record.getMessage())
+            body = PAGE.replace("Part 0", html.escape(content)).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    host = "127.0.0.1"
+    state = {
+        "cookies": [
+            {"name": "sid", "value": marker, "domain": host},
+            {"name": "pref", "value": "1", "domain": host},
+        ]
+    }
+    reader = Reader()
+    monkeypatch.setattr(reader, "read", lambda ref: json.dumps(state).encode())
+    c, rec = make_core(paths, HttpEngine(EngineContext("http", "0")), reader=reader)
+    c.sessions.refs.update(refs_from({"demo": ("op://example/demo/state", (host,))}))
+    c.cache._conn.close()
+    c.cache._conn = sqlite3.connect(":memory:", check_same_thread=False)
+    c.cache._conn.executescript(cache_mod.SCHEMA)
+    listener = ThreadingHTTPServer((host, 0), Handler)
+    threading.Thread(target=listener.serve_forever, args=(0.02,), daemon=True).start()
+    try:
+        url = f"http://{host}:{listener.server_port}/item/123"
+        client = TestClient(core.make_app(c, admin=False))
+        first, hit = (post(client, url=url, session="demo") for _ in range(2))
+        assert received == [True] and not first["from_cache"] and hit["from_cache"]
+        [(body,)] = c.cache._conn.execute("SELECT body FROM entries")
+        stored = zlib.decompress(body)
+        assert marker.encode() not in stored
+        assert len(filtered) == 1
+        for text in (
+            first["markdown"],
+            hit["markdown"],
+            json.loads(stored)["markdown"],
+            filtered[0],
+        ):
+            assert marker not in text and "sid=<secret>" in text
+            assert text.count('"value": "<secret>"') == 3
+            assert controls in text
+        assert first["url"] == hit["url"] == url
+    finally:
+        listener.shutdown()
+        listener.server_close()
+        c.cache.close()
+        rec.close()
+        reader.set(None)
+
+
+def test_cookie_record_boundaries_and_nested_fields() -> None:
+    mask = logs.CookieMask([{"name": "pref", "value": "1"}])
+    record = {"value": "1", "path": "/}", "meta": {"name": "size", "value": "1"}, "name": "pref"}
+    expected = dict(record, value="<secret>")
+    assert core._clean_block([record], mask) == [expected]
+    assert mask(json.dumps(record)) == json.dumps(expected)
+    assert mask(str(record)) == str(expected)
+    assert mask(json.dumps(json.dumps(record))) == json.dumps(json.dumps(expected))
+    assert mask(r'{"value":"\u0031","name":"pref"}') == '{"value":"<secret>","name":"pref"}'
+    controls = '[{"name":"pref","value":"12"},{"name":"size","value":"1"},{"value":"1"}]'
+    assert mask(controls) == controls
+    longer = logs.CookieMask([{"name": "sid", "value": "123456"}])
+    assert longer(r'{"value":"\u003123456","name":"sid"}') == '{"value":"<secret>","name":"sid"}'
