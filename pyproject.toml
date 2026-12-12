@@ -6,11 +6,29 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.14"
-dependencies = []
+# These are the core group: engines that resolve together with the core and run
+# in-process. The launcher, the CLI and the store code use the standard library
+# only, so the image can run them before any generation exists.
+dependencies = [
+    "scrapling[fetchers]==0.5.1",
+    "trafilatura==2.3.1",
+    "starlette>=0.47",
+    "uvicorn>=0.35",
+]
+
+[project.scripts]
+fw = "frankenweb.cli:main"
+frankenweb = "frankenweb.cli:main"
+fw-launcher = "frankenweb.launcher:main"
+
+[project.entry-points."frankenweb.engines"]
+scrapling-http = "frankenweb.engines.scrapling:HttpEngine"
+trafilatura = "frankenweb.engines.trafilatura:MainContent"
 
 [dependency-groups]
 dev = [
     "curl-cffi>=0.7",
+    "httpx>=0.29.0",
     "jsonschema>=4.23",
     "markdown-it-py>=4.0",
     "playwright>=1.66.0",

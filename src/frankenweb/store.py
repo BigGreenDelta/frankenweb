@@ -1,0 +1,265 @@
+"""The store volume: engine trees, generations and the live pointer.
+
+    <store>/engines/<id or group>/<pinhash>/   venvs and unpacked trees, never replaced
+    <store>/mise/ uv-cache/ python/             native tools' own data
+    <store>/cas/sha256/ab/abcd...               raw artifacts (the core wheel)
+    <store>/gen/<genid>/                        lock copy + resolved.json
+    <store>/current, <store>/previous           one genid each, replaced atomically
+
+A generation is the lock in use plus the core wheel. Its id is a hash of both.
+Sync builds into fresh directories and never touches a running generation;
+`use` flips the pointer.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from . import lock as lock_mod
+from .config import Config
+from .kinds import github_release, pypi
+from .paths import Paths
+from .util import atomic_write, sha256_bytes, sha256_file, tree_sha256
+
+
+class StoreError(RuntimeError):
+    pass
+
+
+# --- core wheel ------------------------------------------------------------------
+
+
+def core_wheel(paths: Paths) -> Path:
+    """The core wheel, copied into the content-addressed store.
+
+    The image ships it in <defaults>/dist. From a checkout it is built with uv.
+    """
+    dist = paths.defaults / "dist"
+    wheels = sorted(dist.glob("frankenweb-*.whl")) if dist.is_dir() else []
+    if not wheels:
+        if not (paths.defaults / "src" / "frankenweb").is_dir():
+            raise StoreError(f"no core wheel in {dist} and no source to build one")
+        out = paths.store / "build"
+        if out.exists():
+            shutil.rmtree(out)
+        subprocess.run(
+            ["uv", "build", "--wheel", "--out-dir", str(out), str(paths.defaults)],
+            check=True,
+            capture_output=True,
+            env={**os.environ, "SOURCE_DATE_EPOCH": "1765497600"},
+        )
+        wheels = sorted(out.glob("frankenweb-*.whl"))
+    if len(wheels) != 1:
+        raise StoreError(f"expected one core wheel, found {[w.name for w in wheels]}")
+    digest = sha256_file(wheels[0])
+    dest = paths.store / "cas" / "sha256" / digest[:2] / digest / wheels[0].name
+    if not dest.is_file():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + f".tmp-{os.getpid()}")
+        shutil.copyfile(wheels[0], tmp)
+        os.replace(tmp, dest)
+    return dest
+
+
+# --- pointers --------------------------------------------------------------------
+
+
+def read_pointer(paths: Paths, name: str) -> str | None:
+    p = paths.store / name
+    if not p.is_file():
+        return None
+    return p.read_text().strip() or None
+
+
+def set_current(paths: Paths, genid: str) -> None:
+    if not (paths.gen_dir / genid / "resolved.json").is_file():
+        raise StoreError(f"generation {genid} is not in the store")
+    cur = read_pointer(paths, "current")
+    if cur == genid:
+        return
+    if cur:
+        atomic_write(paths.store / "previous", cur + "\n")
+    atomic_write(paths.store / "current", genid + "\n")
+
+
+def use(paths: Paths, target: str) -> str:
+    """Flip the live generation to a genid, a unique genid prefix, or 'previous'."""
+    if target == "previous":
+        prev = read_pointer(paths, "previous")
+        if not prev:
+            raise StoreError("there is no previous generation")
+        target = prev
+    matches = [g.name for g in generations(paths) if g.name.startswith(target)]
+    if len(matches) != 1:
+        raise StoreError(f"{target!r} matches {len(matches)} generations")
+    set_current(paths, matches[0])
+    return matches[0]
+
+
+def generations(paths: Paths) -> list[Path]:
+    if not paths.gen_dir.is_dir():
+        return []
+    gens = [g for g in paths.gen_dir.iterdir() if (g / "resolved.json").is_file()]
+    return sorted(gens, key=lambda g: g.stat().st_mtime)
+
+
+def resolved(paths: Paths, genid: str | None = None) -> dict[str, Any]:
+    genid = genid or read_pointer(paths, "current")
+    if not genid:
+        raise StoreError("no live generation; run fw engines sync --locked")
+    return json.loads((paths.gen_dir / genid / "resolved.json").read_text())
+
+
+# --- sync ------------------------------------------------------------------------
+
+
+@dataclass
+class SyncResult:
+    genid: str
+    created: bool
+    activated: bool
+
+
+def _group_project(paths: Paths, lk: lock_mod.Lock, group: str) -> Path:
+    info = lk.data["groups"][group]
+    if group == "core":
+        project = paths.local / "groups" / "core" if info["source"] == "local" else paths.defaults
+    else:
+        project = lock_mod.group_dir(paths, group, info["source"] == "local")
+    uv_lock = project / "uv.lock"
+    if not uv_lock.is_file():
+        raise StoreError(f"{group}: {uv_lock} is missing")
+    if sha256_file(uv_lock) != info["uv_lock_sha256"]:
+        raise StoreError(f"{group}: uv.lock does not match the lock's hash; relock")
+    return project
+
+
+def sync(paths: Paths, activate: str = "if-none") -> SyncResult:
+    """fw engines sync --locked: fill the store for the chosen lock, refuse any mismatch.
+
+    activate: "yes" flips current to the new generation, "if-none" only when there
+    is no live one yet, "no" never.
+    """
+    cfg, lk = lock_mod.choose(paths)
+    wheel = core_wheel(paths)
+    genid = sha256_bytes((lk.identity + sha256_file(wheel)).encode())[:16]
+    gdir = paths.gen_dir / genid
+    created = False
+    if not (gdir / "resolved.json").is_file():
+        created = True
+        doc = _build(paths, cfg, lk, wheel, genid)
+        tmp = paths.gen_dir / f".{genid}.tmp-{os.getpid()}"
+        if tmp.exists():
+            shutil.rmtree(tmp)
+        tmp.mkdir(parents=True)
+        shutil.copyfile(lk.path, tmp / lk.path.name)
+        (tmp / "resolved.json").write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
+        if gdir.exists():
+            shutil.rmtree(gdir)
+        os.rename(tmp, gdir)
+    activated = False
+    if activate == "yes" or (activate == "if-none" and not read_pointer(paths, "current")):
+        set_current(paths, genid)
+        activated = True
+    return SyncResult(genid, created, activated)
+
+
+def _build(paths: Paths, cfg: Config, lk: lock_mod.Lock, wheel: Path, genid: str) -> dict:
+    enabled = cfg.enabled()
+    doc: dict[str, Any] = {
+        "genid": genid,
+        "lock": lk.path.name,
+        "lock_identity": lk.identity,
+        "config_sha256": cfg.sha256,
+        "core_wheel": {"name": wheel.name, "sha256": sha256_file(wheel)},
+        "groups": {},
+        "engines": {},
+    }
+    groups = {s.group for s in enabled if s.kind == "pypi"} | {"core"}
+    for group in sorted(groups):
+        if group not in lk.data.get("groups", {}):
+            raise StoreError(f"group {group} is not in {lk.path.name}")
+        project = _group_project(paths, lk, group)
+        venv, tree = pypi.sync_group(
+            paths.store, group, project, wheel if group == "core" else None
+        )
+        doc["groups"][group] = {"venv": str(venv), "tree_sha256": tree}
+    mise_dir = lock_mod.mise_dir(
+        paths, lk.is_local and lk.data.get("groups", {}).get("mise", {}).get("source") == "local"
+    )
+    for s in enabled:
+        locked = lk.data["engines"].get(s.id)
+        if locked is None:
+            raise StoreError(f"{s.id} is enabled but not in {lk.path.name}")
+        entry: dict[str, Any] = {
+            "kind": s.kind,
+            "resolved": locked["resolved"],
+            "update": s.update,
+            "run_mode": s.run_mode,
+            "entry": s.table.get("entry", ""),
+        }
+        if s.kind == "pypi":
+            entry["group"] = s.group
+        elif s.kind == "github-release":
+            if sha256_file(mise_dir / "mise.lock") != lk.data["groups"]["mise"]["mise_lock_sha256"]:
+                raise StoreError("mise.lock does not match the lock's hash; relock")
+            install, tree = github_release.sync(s, mise_dir, paths.store)
+            entry.update(path=str(install), tree_sha256=tree, asset_sha256=locked["asset_sha256"])
+        elif s.kind == "remote":
+            entry["base_url"] = locked["resolved"]
+        doc["engines"][s.id] = entry
+    return doc
+
+
+# --- verify, gc ------------------------------------------------------------------
+
+
+def verify(paths: Paths, genid: str | None = None) -> list[str]:
+    """Rehash every tree of a generation against what sync recorded (offline)."""
+    doc = resolved(paths, genid)
+    problems = []
+    for group, info in doc["groups"].items():
+        venv = Path(info["venv"])
+        if not venv.is_dir():
+            problems.append(f"group {group}: {venv} is missing")
+        elif tree_sha256(venv) != info["tree_sha256"]:
+            problems.append(f"group {group}: venv changed since sync")
+    for eid, e in doc["engines"].items():
+        if "tree_sha256" in e:
+            p = Path(e["path"])
+            if not p.is_dir():
+                problems.append(f"{eid}: {p} is missing")
+            elif tree_sha256(p) != e["tree_sha256"]:
+                problems.append(f"{eid}: install changed since sync")
+    wheel = doc["core_wheel"]
+    cas = paths.store / "cas" / "sha256" / wheel["sha256"][:2] / wheel["sha256"] / wheel["name"]
+    if not cas.is_file() or sha256_file(cas) != wheel["sha256"]:
+        problems.append("core wheel missing or changed in the store")
+    return problems
+
+
+def gc(paths: Paths, keep: int = 5) -> list[str]:
+    """Drop generations beyond the newest `keep` (live and previous always stay)."""
+    gens = generations(paths)
+    pinned = {read_pointer(paths, "current"), read_pointer(paths, "previous")}
+    keep_set = {g.name for g in gens[-keep:]} | {p for p in pinned if p}
+    dropped = []
+    for g in gens:
+        if g.name not in keep_set:
+            shutil.rmtree(g)
+            dropped.append(g.name)
+    referenced: set[str] = set()
+    for g in generations(paths):
+        doc = json.loads((g / "resolved.json").read_text())
+        referenced |= {str(Path(i["venv"])) for i in doc["groups"].values()}
+    groups_root = paths.engines_dir
+    if groups_root.is_dir():
+        for gdir in groups_root.glob("group-*/*"):
+            if gdir.is_dir() and not gdir.name.startswith(".") and str(gdir) not in referenced:
+                shutil.rmtree(gdir)
+                dropped.append(str(gdir.relative_to(paths.store)))
+    return dropped

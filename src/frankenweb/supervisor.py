@@ -1,0 +1,194 @@
+"""Run child processes the way engines and the core child must run.
+
+Every child starts in its own process group (a new session) with
+PR_SET_PDEATHSIG, so it dies with its parent, and stopping it kills the whole
+group, Chromium grandchildren included. It gets an empty environment plus an
+allowlist. A child that keeps failing is restarted with backoff and stays
+down after `max_starts` failed starts.
+"""
+
+import ctypes
+import os
+import signal
+import subprocess
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+
+PR_SET_PDEATHSIG = 1
+DEFAULT_ENV_ALLOW = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ")
+
+
+def _pdeathsig() -> None:  # runs in the child between fork and exec
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+    except OSError:
+        pass
+
+
+def least_env(allow: Sequence[str], extra: Mapping[str, str] | None = None) -> dict[str, str]:
+    env = {k: os.environ[k] for k in allow if k in os.environ}
+    if extra:
+        env.update(extra)
+    return env
+
+
+def spawn(
+    argv: Sequence[str],
+    env: Mapping[str, str],
+    pass_fds: Sequence[int] = (),
+    stdout: int | None = None,
+    stderr: int | None = None,
+) -> subprocess.Popen:
+    return subprocess.Popen(
+        list(argv),
+        env=dict(env),
+        stdin=subprocess.DEVNULL,
+        stdout=stdout,
+        stderr=stderr,
+        pass_fds=tuple(pass_fds),
+        start_new_session=True,
+        preexec_fn=_pdeathsig,  # noqa: PLW1509 - no threads touch state the hook needs
+    )
+
+
+def kill_group(proc: subprocess.Popen, grace_s: float = 5.0) -> None:
+    """SIGTERM the child's process group, then SIGKILL what is left."""
+    if proc.poll() is not None:
+        _reap_group(proc.pid)
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=grace_s)
+    except subprocess.TimeoutExpired:
+        pass
+    _reap_group(proc.pid)
+    try:
+        proc.wait(timeout=grace_s)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _reap_group(pgid: int) -> None:
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError, PermissionError:
+        pass
+
+
+@dataclass
+class Managed:
+    """One supervised child with health checks and restart backoff."""
+
+    name: str
+    make_argv: Callable[[], Sequence[str]]
+    make_env: Callable[[], Mapping[str, str]]
+    health: Callable[[], bool] | None = None
+    make_fds: Callable[[], Sequence[int]] = lambda: ()
+    on_start: Callable[[subprocess.Popen], None] | None = None
+    max_starts: int = 3
+    backoff_s: Sequence[float] = (1.0, 3.0, 10.0)
+    health_every_s: float = 60.0
+    proc: subprocess.Popen | None = None
+    state: str = "stopped"  # stopped, starting, up, down
+    last_error: str = ""
+    failed_starts: int = 0
+    _started_at: float = 0.0
+    _stop: threading.Event = field(default_factory=threading.Event)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+    _thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._stop.clear()
+        self.failed_starts = 0
+        self._thread = threading.Thread(target=self._loop, name=f"sup-{self.name}", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        with self._lock:
+            if self.proc is not None:
+                kill_group(self.proc)
+            self.state = "stopped"
+        if self._thread is not None:
+            self._thread.join(timeout=15)
+
+    def restart(self) -> None:
+        self.stop()
+        self.start()
+
+    def _launch(self) -> subprocess.Popen:
+        fds = list(self.make_fds())
+        proc = spawn(self.make_argv(), self.make_env(), pass_fds=fds)
+        for fd in fds:
+            os.close(fd)
+        return proc
+
+    def _loop(self) -> None:
+        last_health = 0.0
+        while not self._stop.is_set():
+            with self._lock:
+                if self._stop.is_set():
+                    return
+                if self.proc is None or self.proc.poll() is not None:
+                    if self.proc is not None:
+                        self.last_error = f"exited with {self.proc.returncode}"
+                        kill_group(self.proc)
+                        if time.monotonic() - self._started_at > 60:
+                            self.failed_starts = 0  # it ran fine for a while
+                        self.failed_starts += 1
+                    if self.failed_starts >= self.max_starts:
+                        self.state = "down"
+                        return
+                    if self.failed_starts:
+                        delay = self.backoff_s[min(self.failed_starts, len(self.backoff_s)) - 1]
+                        if self._stop.wait(delay):
+                            return
+                    self.state = "starting"
+                    try:
+                        self._started_at = time.monotonic()
+                        self.proc = self._launch()
+                    except OSError as exc:
+                        self.last_error = str(exc)
+                        self.failed_starts += 1
+                        self.proc = None
+                        continue
+                    if self.on_start:
+                        self.on_start(self.proc)
+                    last_health = 0.0
+            now = time.monotonic()
+            if self.health is not None and now - last_health >= (
+                self.health_every_s if self.state == "up" else 1.0
+            ):
+                last_health = now
+                ok = False
+                try:
+                    ok = self.health()
+                except Exception as exc:  # noqa: BLE001 - any failure is a failed check
+                    self.last_error = f"health: {type(exc).__name__}"
+                if ok:
+                    if self.state != "up":
+                        self.failed_starts = 0
+                    self.state = "up"
+                elif self.state == "up":
+                    self.last_error = "health check failed"
+                    with self._lock:
+                        if self.proc is not None:
+                            kill_group(self.proc)
+            elif self.health is None and self.state == "starting":
+                self.state = "up"
+            self._stop.wait(0.5)
+
+    def status(self) -> dict:
+        return {
+            "name": self.name,
+            "state": self.state,
+            "pid": self.proc.pid if self.proc and self.proc.poll() is None else None,
+            "failed_starts": self.failed_starts,
+            "last_error": self.last_error,
+        }
