@@ -259,6 +259,15 @@ def _sync(paths: Paths, activate: str) -> SyncResult:
     return SyncResult(genid, created, activated, live_problems)
 
 
+def fix_hint(genid: str) -> str:
+    """What to do about a live generation that fails verify (launcher log, fw engines status)."""
+    return (
+        "Fix: fw engines use <a generation that verifies> (fw engines status lists them;"
+        " fw engines use also restarts the core). If it belongs to the lock in use,"
+        f" fw engines sync --locked rebuilds it; then fw engines use {genid}."
+    )
+
+
 def _pre_fix(paths: Paths, genid: str) -> bool:
     """Built by an fw from before the pinned interpreter record (readable, no "python")."""
     try:

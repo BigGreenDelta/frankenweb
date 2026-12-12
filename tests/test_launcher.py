@@ -174,7 +174,9 @@ def test_a_live_generation_that_fails_verify_shows_in_status_and_log(paths, make
     (venv / "bin" / "planted.py").write_text("x")
     with caplog.at_level("ERROR", logger="frankenweb.launcher"), pytest.raises(OSError):
         launcher._argv()
-    assert "live generation g1 fails verify" in caplog.text and "fw engines sync" in caplog.text
+    assert "live generation g1 fails verify" in caplog.text
+    assert "fw engines use <a generation that verifies>" in caplog.text
+    assert "fw engines sync --locked rebuilds it; then fw engines use g1" in caplog.text
     a, b = socket.socketpair()
     try:
         lv = launcher._dispatch({"cmd": "status"}, a, b"")["live_verify"]

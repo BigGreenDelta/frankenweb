@@ -135,7 +135,9 @@ def test_engines_status_shows_a_live_generation_that_fails_verify(
     cap = capsys.readouterr()
     out = json.loads(cap.out)
     assert out["live_verify"]["ok"] is False and out["live_verify"]["problems"]
-    assert "g1 fails verify" in cap.err and "fw engines sync --locked" in cap.err
+    assert "g1 fails verify" in cap.err
+    assert "fw engines use <a generation that verifies>" in cap.err
+    assert "fw engines sync --locked rebuilds it; then fw engines use g1" in cap.err
 
 
 def test_engines_status_shows_a_healthy_live_generation(paths, make_gen, monkeypatch, capsys):

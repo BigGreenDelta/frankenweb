@@ -100,8 +100,7 @@ def cmd_status(paths: Paths, args) -> int:
         if problems:
             print(
                 f"the live generation {cur} fails verify; the launcher will not start the core"
-                " from it. Fix: fw engines sync --locked (rebuilds it) or fw engines use"
-                " <another genid>",
+                f" from it. {store.fix_hint(cur)}",
                 file=sys.stderr,
             )
     try:

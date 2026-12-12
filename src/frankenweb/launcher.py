@@ -101,10 +101,10 @@ class Launcher:
         self.live_verify = {"generation": self.genid, "ok": not problems, "problems": problems}
         if problems:
             LOG.error(
-                "the live generation %s fails verify, so the core stays down: %s. Fix: "
-                "fw engines sync --locked (rebuilds it) or fw engines use <another genid>",
+                "the live generation %s fails verify, so the core stays down: %s. %s",
                 self.genid,
                 "; ".join(problems),
+                store.fix_hint(self.genid),
             )
             raise OSError(f"generation {self.genid} failed verify: {'; '.join(problems)}"[:500])
         venv = Path(store.resolved(self.paths, self.genid)["groups"]["core"]["venv"])
