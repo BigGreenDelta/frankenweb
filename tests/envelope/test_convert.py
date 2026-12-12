@@ -222,7 +222,7 @@ def test_real_engines_end_to_end():
 
 def test_anchors_scan_quotes_tags_entities_and_cap():
     html = (
-        '<a href="/d">double</a><A HREF=\'/s\'>single</A><a class=x href=/u>unquoted</a>'
+        "<a href=\"/d\">double</a><A HREF='/s'>single</A><a class=x href=/u>unquoted</a>"
         '<a href="/e?a=1&amp;b=2">A &amp; <b>B</b></a><a name="n">none</a>'
     )
     assert convert.anchors(html) == [
