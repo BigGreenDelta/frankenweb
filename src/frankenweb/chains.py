@@ -795,6 +795,7 @@ class Runner:
         best: _Got | None = None
         partial: tuple[str, _Got] | None = None  # http text that looked incomplete
         shell: tuple[str, _Got] | None = None  # a browser rendered, content never came
+        spa_route = False  # a hash route: a script app by definition, like an http shell
         doc_bytes: EngineReply | None = None  # a document's bytes, for a DocParser
         blocked_seen = False
         challenged = False
@@ -824,6 +825,7 @@ class Runner:
             shape = "document" if name == "paid" and doc_kind else SHAPES[name]
             if name == "http" and judge.hash_route(url):
                 attempts.append(Attempt(name, "", "skipped", reason="a hash route needs a browser"))
+                spa_route = True
                 continue
             if name == "stealth" and best and not blocked_seen and not partial and not shell:
                 attempts.append(
@@ -999,10 +1001,11 @@ class Runner:
                 warnings.append(f"Incomplete page: {partial[0]}; {why}{note}")
                 return finish("partial", best)
             # A short page is the page (example.com): ok, with a warning that no step
-            # returned more. After a shell verdict it may be a render that came too
-            # early, so it stays partial.
+            # returned more. After a shell verdict, or on a hash route, it may be a
+            # render that came too early, so it stays partial.
             warnings.append("short page: no step returned more than this")
-            return finish("ok" if partial is None and shell is None else "partial", best)
+            whole = partial is None and shell is None and not spa_route
+            return finish("ok" if whole else "partial", best)
         if declined:
             warnings.append(f"paid step not allowed: {declined}")
         if doc_kind:

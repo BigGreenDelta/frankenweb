@@ -1101,3 +1101,29 @@ def test_a_short_page_after_a_browser_shell_stays_partial():
     assert res.tiers_tried[2] == "stealth: thin (thin page (26 chars))"
     assert res.status == "partial" and res.step == "stealth"
     assert res.warnings[-1] == "short page: no step returned more than this"
+
+
+def test_a_short_render_on_a_hash_route_stays_partial_h1():
+    """A hash route is a script app by definition: a short render may have come too early."""
+    http, br = FakeFetcher("h", reply=ok(SHORT)), FakeBrowser("b", reply=ok(SHORT))
+    res = run(full(http=["h"], browser=["b"]), slots(http, br), url="https://x.test/#/app")
+    assert http.calls == [] and res.tiers_tried[0].startswith("http: skipped (a hash route")
+    assert res.status == "partial" and res.step == "browser"
+    assert res.warnings[-1] == "short page: no step returned more than this"
+    # A full render on a hash route is ok.
+    res = run(
+        full(http=["h"], browser=["b"]),
+        slots(http, FakeBrowser("b", reply=ok())),
+        url="https://x.test/#/app",
+    )
+    assert res.status == "ok" and res.step == "browser"
+
+
+def test_a_short_render_after_an_http_block_is_ok_h2():
+    """Decided: no step judged a shell and the browser ran the scripts, so the short
+    page is taken as the page, with the short-page warning."""
+    http, br = FakeFetcher("h", reply=BLOCKED), FakeBrowser("b", reply=ok(SHORT))
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.tiers_tried[0] == "http: blocked (HTTP 403)"
+    assert res.status == "ok" and res.step == "browser"
+    assert res.warnings[-1] == "short page: no step returned more than this"
