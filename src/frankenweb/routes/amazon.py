@@ -324,15 +324,19 @@ async def _wait_turn() -> None:
         turns.last = _clock()
 
 
-# (ASIN, with a session) -> (time, price, was). In memory only.
-_answers: dict[tuple[str, bool], tuple[float, str, str]] = {}
+# (ASIN, page login verdict) -> (time, price, was). In memory only.
+_answers: dict[tuple[str, str | None], tuple[float, str, str]] = {}
 
 # (url, cookies) -> (HTTP status, body text)
 type SlotFetcher = Callable[[str, Cookies | None], Awaitable[tuple[int | None, str]]]
 
 
 async def price_variants(
-    page_url: str, tw: Twister, fetcher: SlotFetcher, cookies: Cookies | None = None
+    page_url: str,
+    tw: Twister,
+    fetcher: SlotFetcher,
+    cookies: Cookies | None = None,
+    login: str | None = None,
 ) -> list[str]:
     """Fill in price/was of the variants; returns the problems seen."""
     # The selected variant too, so every row has a price from one source.
@@ -343,7 +347,7 @@ async def price_variants(
     now = _clock()
     todo = []
     for v in wanted:
-        kept = _answers.get((v.asin, bool(cookies)))
+        kept = _answers.get((v.asin, login))
         if kept and now - kept[0] < SLOT_TTL_S:
             v.price, v.was, v.priced = kept[1], kept[2], True
         else:
@@ -365,7 +369,7 @@ async def price_variants(
             if v is not None:
                 v.price, v.was, v.priced = price, was, True
                 if price:
-                    _answers[(asin, bool(cookies))] = (_clock(), price, was)
+                    _answers[(asin, login)] = (_clock(), price, was)
         for asin in batch:
             by_asin[asin].priced = True  # asked and answered, priced or not
     return problems
@@ -534,7 +538,7 @@ async def sheet(
     if tw is not None:
         # The price calls carry the cookies the page request carried.
         cookies = info.cookies if info is not None else None
-        problems = await price_variants(url, tw, fetcher, cookies)
+        problems = await price_variants(url, tw, fetcher, cookies, login)
         avail = found.get("Availability", "")
         table = variants_markdown(tw, avail, problems)
         currency = (product_facts.parse_price(found.get("Price", "")) or Price(0, "GBP")).currency

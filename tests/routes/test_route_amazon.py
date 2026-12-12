@@ -285,3 +285,11 @@ def test_unpriced_product_keeps_accepted_http_description() -> None:
     res = asyncio.run(runner(http, stealth).run(URL_1D, 5))
     assert res.status == "ok" and "Product description" in res.markdown
     assert not res.blocks and http.calls == [URL_1D] and not stealth.calls
+
+
+def test_rejected_cookies_do_not_seed_logged_in_prices() -> None:
+    store = Store({"amazon": Session("amazon", "logged_in", COOKIES)})
+    run(Page(), sessions=store, session="amazon")
+    accepted = Page(PAGE_1D.replace(">Hello, sign in<", ">Hello, Pat<"))
+    run(accepted, sessions=store, session="amazon")
+    assert any(amazon.SLOT_PATH in u for u in accepted.calls)
