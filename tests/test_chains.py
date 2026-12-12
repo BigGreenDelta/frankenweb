@@ -360,6 +360,9 @@ def test_shell_goes_to_a_browser_and_falls_back_to_partial():
         async def health(self) -> Health:
             return Health(True)
 
+        def select(self, html: str, url: str) -> str:
+            return html
+
         def to_markdown(self, html: str, url: str) -> tuple[str, str]:
             return "T", "From metadata only. " * 40
 
@@ -593,6 +596,9 @@ class TableMain:
     async def health(self) -> Health:
         return Health(True)
 
+    def select(self, html: str, url: str) -> str:
+        return html
+
     def to_markdown(self, html: str, url: str) -> tuple[str, str]:
         if html in self.pages:
             return "T", self.pages[html]
@@ -713,3 +719,36 @@ def test_a_short_document_from_the_paid_step_is_judged_as_a_document_m46():
     res = run(full(paid=["p"]), slots(p, cost="paid"), url=pdf_url, guard=guard)
     assert guard.asked == [("paid", "p", "paid")] and len(p.calls) == 1
     assert res.step == "paid" and res.status == "ok" and "Form A." in res.markdown
+
+
+def test_main_content_selects_html_q1():
+    """Plan section 7: select() gives the main content as HTML; to_markdown is compat."""
+    from frankenweb.engines.base import MainContent as MainContentRole
+    from frankenweb.engines.base import roles_of
+
+    page = (
+        "<html><head><title>A</title></head><body><nav>Site menu</nav><article>"
+        + "<h2>Part</h2><p>"
+        + "word " * 80
+        + '<a href="#x">anchor</a></p><table><tr><td>a1</td><td>b1</td></tr></table>'
+        + "</article></body></html>"
+    )
+    out = MAIN.select(page, URL)
+    assert "<table>" in out and "a1" in out and 'href="#x"' in out and "word word" in out
+    assert MAIN.select("<html><body></body></html>", URL) == ""
+    assert "main_content" in roles_of(MAIN) and isinstance(MAIN, MainContentRole)
+
+    class OnlyMarkdown:
+        id, version = "m", "1"
+
+        async def start(self) -> None: ...
+
+        async def stop(self) -> None: ...
+
+        async def health(self) -> Health:
+            return Health(True)
+
+        def to_markdown(self, html: str, url: str) -> tuple[str, str]:
+            return "", ""
+
+    assert not isinstance(OnlyMarkdown(), MainContentRole)

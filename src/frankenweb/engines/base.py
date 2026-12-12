@@ -167,8 +167,19 @@ class DocParser(Engine, Protocol):
 
 @runtime_checkable
 class MainContent(Engine, Protocol):
+    """Main-content selection (plan section 7): page HTML in, the main-content HTML
+    out. One converter (plan 8.1) turns that into Markdown.
+
+    to_markdown is a compat wrapper for the core's current path (select and convert
+    in one call); S2.4 moves the core to select() plus its converter and removes it.
+    """
+
+    def select(self, html: str, url: str) -> str:
+        """The main-content part of html, as HTML; "" when nothing was found."""
+        ...
+
     def to_markdown(self, html: str, url: str) -> tuple[str, str]:
-        """HTML in; (title, Markdown) out."""
+        """HTML in; (title, Markdown) out. Compat: removed in S2.4."""
         ...
 
 

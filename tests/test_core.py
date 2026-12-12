@@ -155,6 +155,9 @@ class Exploding:
     async def health(self) -> Health:
         return Health(True)
 
+    def select(self, html: str, url: str) -> str:
+        return html
+
     def to_markdown(self, html: str, url: str) -> tuple[str, str]:
         raise RuntimeError(f"parser bug on {url}")
 
