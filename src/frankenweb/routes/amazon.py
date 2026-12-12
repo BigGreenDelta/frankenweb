@@ -588,7 +588,12 @@ class AmazonRoute:
         title, page_md = ctx.convert(html, reply.final_url or ctx.url) if ctx.convert else ("", "")
         out = await sheet(html, ctx.url, page_md, self._slot_fetcher(ctx), info)
         if out is None:
-            return RouteResult("failed", ctx.fetcher_id, reason="not a product page", tried=tried)
+            # An unavailable product may still have a useful description.
+            if not judge.judge(reply, page_md, html, "http", ctx.thresholds).accepted:
+                return RouteResult(
+                    "failed", ctx.fetcher_id, reason="not a product page", tried=tried
+                )
+            out = Sheet(page_md, [], [], page_login(html))
         logged_out = info.configured and out.login != LOGGED_IN
         return RouteResult(
             "ok",

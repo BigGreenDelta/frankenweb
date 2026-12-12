@@ -264,3 +264,16 @@ def test_route_exception_hands_over_to_the_chain():
     res = asyncio.run(runner(http, stealth).run(URL_1D, 5))
     assert res.tiers_tried[0] == "route:amazon-variants: error (ValueError)"
     assert res.status == "ok" and res.step == "stealth"
+
+
+def test_unpriced_product_keeps_accepted_http_description() -> None:
+    http = Page(
+        '<html><body><div id="dp-container"><span id="productTitle">Widget</span>'
+        "<article><p>Currently unavailable. "
+        + "Product description words. " * 60
+        + "</p></article></div></body></html>"
+    )
+    stealth = FakeBrowser("patchright-stealth")
+    res = asyncio.run(runner(http, stealth).run(URL_1D, 5))
+    assert res.status == "ok" and "Product description" in res.markdown
+    assert not res.blocks and http.calls == [URL_1D] and not stealth.calls

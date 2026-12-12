@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 from ..engines.base import BrowserProvider, Cookies, DocParser, Fetcher, FetchOpts
 from ..envelope.types import Block
+from ..judge import Thresholds
 
 if TYPE_CHECKING:
     from ..chains import RequestOpts
@@ -97,6 +98,8 @@ class RouteContext:
     session: str = ""  # the session name for this request: RequestOpts.session or the site's
     # html, url -> (title, Markdown): the core's main-content conversion.
     convert: Callable[[str, str], tuple[str, str]] | None = None
+
+    thresholds: Thresholds = field(default_factory=Thresholds)
 
     async def get(
         self,

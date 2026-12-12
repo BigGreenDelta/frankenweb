@@ -926,6 +926,7 @@ class Runner:
             sessions=self.sessions,
             session=opts.session or site.session,
             convert=to_md,
+            thresholds=replace(self.thresholds, min_chars=self.chains.plan(url)[0].min_chars),
         )
 
     async def _run_route(
