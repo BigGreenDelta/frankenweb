@@ -735,6 +735,29 @@ def test_a_full_queue_breaks_the_channel_without_blocking():
     assert proc.wait(timeout=10) is not None
 
 
+def test_a_frame_whose_caller_gave_up_is_never_sent(tmp_path):
+    """A slow reader: the writer is still on a big frame when a later call is cancelled."""
+    seen = tmp_path / "seen"
+    code = (
+        "import sys,time; time.sleep(1.5); out=open(sys.argv[1],'wb')\n"
+        "for line in sys.stdin.buffer: out.write(line[:80] + b'\\n'); out.flush()\n"
+    )
+    proc = supervisor.spawn(
+        [sys.executable, "-c", code, str(seen)], {}, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    )
+    rpc = Rpc(proc)
+    try:
+        rpc.request("big", {"pad": "a" * (1 << 18)}, 30.0)
+        rid, _fut = rpc.request("given-up", {}, 30.0)
+        rpc.cancel(rid, "timeout")
+        rpc.request("last", {}, 30.0)
+        assert _wait_for(lambda: seen.exists() and b'"last"' in seen.read_bytes(), 15)
+        got = seen.read_bytes()
+        assert b'"big"' in got and b'"given-up"' not in got
+    finally:
+        supervisor.kill_group(proc, grace_s=1)
+
+
 # --- review fixes: malformed answers stay inside the contract (N1) -----------------------------
 
 
@@ -781,16 +804,15 @@ def test_stop_kills_a_detached_child(tmp_path):
     assert _wait_for(lambda: not _alive(child), 10)
 
 
-def test_grandchildren_get_a_sigterm_before_the_sigkill(tmp_path):
+@pytest.mark.parametrize("detached", [False, True], ids=["same-group", "setsid"])
+def test_grandchildren_get_a_sigterm_before_the_sigkill(tmp_path, detached):
+    """The grace is the worker's; a grandchild gets its SIGTERM but no time of its own."""
     marker = tmp_path / "term-marker"
     w = _started(_spec(tmp_path))
     try:
-        child = int(
-            _run(w.call("engine_fetch", {"url": "fake://term-child", "marker": str(marker)}))[
-                "html"
-            ]
-        )
-        assert _alive(child)
+        args = {"url": "fake://term-child", "marker": str(marker), "detached": detached}
+        child = int(_run(w.call("engine_fetch", args))["html"])
+        assert _alive(child) and (os.getpgid(child) == child) is detached
     finally:
         w.stop()
     assert _wait_for(lambda: not _alive(child), 10)
@@ -976,3 +998,12 @@ def test_a_dotenv_above_the_worker_is_never_read(tmp_path):
     assert info["env"]["PYTHON_DOTENV_DISABLED"] == "1"  # dotenv loads nothing
     assert info["dotenv_found"] == str(state / "cwd" / ".env")  # the walk ends at the stopper
     assert "FW_DOTENV_CANARY" not in info["env"] and "YDC_API_KEY" not in info["env"]
+
+
+def test_the_supervisor_loads_fork_hooks_before_it_forks():
+    """A module that registers fork hooks during another thread's fork breaks a lock."""
+    code = "import sys, frankenweb.supervisor; print('concurrent.futures.thread' in sys.modules)"
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=30
+    )
+    assert out.stdout.strip() == "True"

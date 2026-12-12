@@ -118,7 +118,9 @@ async def fetch(args: dict[str, Any]) -> dict[str, Any]:
         return {"status": "ok", "http_status": 200, "final_url": url, "html": str(child.pid)}
     if url == "fake://term-child":  # a child that leaves a marker on SIGTERM
         child = subprocess.Popen(
-            [sys.executable, "-c", TERM_CHILD, args["marker"]], stdout=subprocess.PIPE
+            [sys.executable, "-c", TERM_CHILD, args["marker"]],
+            stdout=subprocess.PIPE,
+            start_new_session=bool(args.get("detached")),
         )
         assert child.stdout is not None and child.stdout.readline() == b"ready\n"
         return {"status": "ok", "http_status": 200, "final_url": url, "html": str(child.pid)}

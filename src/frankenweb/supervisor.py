@@ -22,6 +22,12 @@ subreaper. In the stack that is the launcher, whose reaper kills them within 2 s
 a bare run without the launcher leaves them to init.
 """
 
+# Imported here, before any supervisor thread forks: a module that registers fork
+# hooks (os.register_at_fork) while another thread is inside a fork gets its
+# after_in_parent hook run without its before hook. concurrent.futures.thread, which
+# asyncio.to_thread imports lazily, would then release the executor's global lock
+# from under a submit() in another thread: "RuntimeError: release unlocked lock".
+import concurrent.futures.thread  # noqa: F401
 import os
 import re
 import signal
