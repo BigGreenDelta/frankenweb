@@ -110,6 +110,8 @@ class Invocation:
         row.wall_s = max(0, time.time() - row.ts)
         row.engines_tried = [a.stats() for a in self.attempts]
         row.cost_class, row.credits = chains.total_cost(self.attempts)
+        if row.cost_class == "free" and any(a.cost_class == "free-remote" for a in self.attempts):
+            row.cost_class = "free-remote"
         logs.fetch_line(
             logging.getLogger(__name__),
             tool=row.tool,
@@ -319,11 +321,15 @@ class Invocation:
             pageno=args["pageno"],
             max_retries=args["max_retries"],
         )
-        for eid, slot in self.core.slots.items():
+        for eid, slot in sorted(self.core.slots.items(), key=lambda pair: pair[0] != "searxng"):
+            if q.providers == ("searxng",) and eid != "searxng":
+                continue
             engine = slot.engine
             if slot.cost not in ("free", "free-remote") or not isinstance(engine, Searcher):
                 continue
-            attempt = chains.Attempt("search", eid, "error")
+            if slot.cost == "free-remote":
+                env.cost.cost_class = "free-remote"
+            attempt = chains.Attempt("search", eid, "error", cost_class=env.cost.cost_class)
             self.attempts.append(attempt)
             start = time.monotonic()
             try:

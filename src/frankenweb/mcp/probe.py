@@ -61,7 +61,29 @@ def fetch(url: str, token: bytes, body: dict) -> tuple[int, dict]:
         return response.status, json.loads(response.read())
 
 
-def check(url: str, token: bytes, expected: str | None = None) -> str:
+def verify_hits(result: dict, generation: str) -> None:
+    require(not result.get("isError"))
+    (block,) = result["content"]
+    require(block["type"] == "text")
+    page = json.loads(block["text"])
+    require(page["status"] == "ok" and page["from_cache"] is False)
+    require(page["engine"]["id"] == "searxng" and page["engine"]["generation"] == generation)
+    require(page["cost"]["class"] == "free-remote" and page["cost"]["credits"] == 0)
+    for links in page["blocks"]:
+        if links["type"] == "links":
+            for item in links["items"]:
+                url = urlsplit(item["href"])
+                if (
+                    url.scheme in {"http", "https"}
+                    and url.hostname
+                    and url.username is None
+                    and item["text"].strip()
+                ):
+                    return
+    raise ValueError("Missing search results")
+
+
+def check(url: str, token: bytes, expected: str | None = None, *, search: bool = False) -> str:
     headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
     base = dict(
         jsonrpc="2.0",
@@ -75,9 +97,9 @@ def check(url: str, token: bytes, expected: str | None = None) -> str:
     )
 
     def send(
-        path: str, body: dict | None = None, status: int = 200, method: str = ""
+        path: str, body: dict | None = None, status: int = 200, method: str = "", timeout: int = 4
     ) -> tuple[dict, str]:
-        with closing(connect(url, 4)) as conn:
+        with closing(connect(url, timeout)) as conn:
             conn.request(
                 method or ("POST" if body else "GET"),
                 path,
@@ -123,8 +145,25 @@ def check(url: str, token: bytes, expected: str | None = None) -> str:
         for t in tools:
             if t["name"] in READ:
                 require("format" in t["inputSchema"]["required"] and "outputSchema" not in t)
+        if search:
+            args = dict(
+                query="Python programming language",
+                providers=["searxng"],
+                max_results=3,
+                max_retries=0,
+                fresh=True,
+                include_content=False,
+                format="json",
+                fields=["meta", "blocks.links"],
+            )
+            request = dict(
+                jsonrpc="2.0", method="tools/call", id=3, params=dict(name="search", arguments=args)
+            )
+            verify_hits(send("/mcp", request, timeout=10)[0], gen)
     finally:
-        send("/mcp", method="DELETE")
+        # Do not enter another blocking call after the command deadline.
+        if not isinstance(sys.exception(), TimeoutError):
+            send("/mcp", method="DELETE")
     require(send("/health")[0] == health)
     return gen
 
@@ -146,10 +185,13 @@ def command(paths: Paths, args: argparse.Namespace) -> int:
             )
             require(reply.get("ok") is True)
         else:
-            print(check(args.server, token, args.generation))
+            print(check(args.server, token, args.generation, search=args.search))
         return 0
     except Exception:
-        print("MCP bearer load or readiness check failed", file=sys.stderr)
+        msg = "MCP bearer load or readiness check failed"
+        if getattr(args, "search", False):
+            msg = "MCP readiness failed or fresh SearXNG results unavailable"
+        print(msg, file=sys.stderr)
         return 1
     finally:
         signal.alarm(0)

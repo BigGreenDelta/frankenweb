@@ -266,6 +266,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("mcp-check", help="verify web readiness with the bearer on stdin")
     p.add_argument("--server", required=True)
     p.add_argument("--generation")
+    p.add_argument("--search", action="store_true", help="also require fresh SearXNG results")
     p.set_defaults(fn=probe.command)
     p = sec.add_parser("status")
     p.add_argument("--check", action="store_true", help="also op whoami and the site sessions")

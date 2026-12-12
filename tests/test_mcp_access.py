@@ -1,13 +1,17 @@
 """A real launcher, Core and HTTP handshake with synthetic inputs only."""
 
 import http.client
+import json
 import secrets
 import socket
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import parse_qs
 
 import pytest
 
@@ -18,12 +22,70 @@ from frankenweb.mcp.access import FD
 from frankenweb.paths import Paths
 
 
+@pytest.fixture
+def provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[list]:
+    seen = []
+
+    class Search(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None: ...
+        def do_POST(self) -> None:
+            form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            seen.append(
+                (self.path, self.headers.get("authorization"), self.headers.get("cookie"), form)
+            )
+            hits = (
+                [dict(title="private result marker", url="https://docs.test/")]
+                if len(seen) == 1
+                else []
+            )
+            self.send_response(200 if len(seen) < 3 else 503)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(dict(results=hits)).encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Search) as server:
+        monkeypatch.setenv("SEARXNG_URL", f"http://127.0.0.1:{server.server_port}")
+        thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+        try:
+            yield seen
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def test_public_lifecycle(
-    paths: Paths, make_gen: Any, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+    paths: Paths,
+    make_gen: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    provider: list,
 ) -> None:
     one, two = "a" * 16, "b" * 16
     make_gen(one)
-    make_gen(two)
+    entry = "frankenweb.engines.searxng:Remote"
+    with (paths.defaults / "engines.toml").open("a") as file:
+        file.write(f"""
+[engines.searxng]
+kind="remote"
+entry="{entry}"
+base_url="env:SEARXNG_URL"
+cost="free-remote"
+licence="AGPL-3.0-or-later"
+update="strict"
+""")
+    make_gen(
+        two,
+        dict(
+            genid=two,
+            groups={},
+            engines=dict(
+                searxng=dict(
+                    run_mode="remote", entry=entry, cost="free-remote", base_url="env:SEARXNG_URL"
+                )
+            ),
+        ),
+    )
     store.set_current(paths, one)
     (paths.defaults / "chains.toml").write_text("""schema=1
 [steps]
@@ -92,6 +154,9 @@ core.main(["--port",sys.argv[1],"--generation",store.read_pointer(paths.resolve(
         assert not launcher._token
         assert cli("secrets", "load-mcp", stdin=b"different").returncode != 0
         assert probe.check(url, token, one) == one
+        search = ("mcp-check", "--server", url, "--search")
+        assert cli(*search).returncode != 0
+        assert not provider
         assert cli("mcp-check", "--server", url, stdin=b"wrong").returncode != 0
         assert cli("mcp-check", "--server", url, "--generation", two).returncode != 0
         assert cli("secrets", "load", stdin=b"fake-op").returncode == 0
@@ -100,6 +165,18 @@ core.main(["--port",sys.argv[1],"--generation",store.read_pointer(paths.resolve(
         wait(two)
         check = cli("mcp-check", "--server", url, "--generation", two)
         assert check.returncode == 0 and check.stdout == two.encode() + b"\n"
+        assert not provider
+        success = cli(*search, "--generation", two)
+        assert success.returncode == 0 and success.stdout == two.encode() + b"\n"
+        assert not success.stderr
+        for _ in range(2):
+            failed = cli(*search)
+            assert failed.returncode == 1 and not failed.stdout and b"SearXNG" in failed.stderr
+            assert b"private result marker" not in failed.stderr and token not in failed.stderr
+        assert len(provider) == 3
+        for path, auth, cookie, form in provider:
+            assert path == "/search" and auth is None and cookie is None
+            assert form["q"] == ["Python programming language"]
         assert token not in check.stderr and token not in str(launcher.status()).encode()
         assert FD not in launcher._env()
         assert token not in str(launcher._live_env()).encode()
@@ -108,7 +185,9 @@ core.main(["--port",sys.argv[1],"--generation",store.read_pointer(paths.resolve(
         stop.set()
         thread.join(20)
     assert not thread.is_alive()
-    assert token not in str(capfd.readouterr()).encode()
+    logs = str(capfd.readouterr()).encode()
+    assert token not in logs and b"private result marker" not in logs
+    assert b"Python programming language" not in logs
     for path in paths.data.rglob("*"):
         if path.is_file():
             assert token not in path.read_bytes()
@@ -130,3 +209,38 @@ def test_probe_rejects_open_server(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(http.client, "HTTPConnection", Open)
     with pytest.raises(ValueError):
         probe.check("http://127.0.0.1/mcp", b"fake")
+
+
+@pytest.mark.parametrize(
+    "mutation", ["generation", "provider", "credits", "error", "cache", "empty", "url"]
+)
+def test_unusable_search_result(mutation: str) -> None:
+    page: dict = dict(
+        status="ok",
+        from_cache=False,
+        engine=dict(id="searxng", generation="current"),
+        cost={"class": "free-remote", "credits": 0},
+        blocks=[dict(type="links", items=[dict(text="Hit", href="https://example.test")])],
+    )
+
+    def verify() -> None:
+        probe.verify_hits(dict(content=[dict(type="text", text=json.dumps(page))]), "current")
+
+    verify()
+    match mutation:
+        case "generation":
+            page["engine"]["generation"] = "other"
+        case "provider":
+            page["engine"]["id"] = "other"
+        case "credits":
+            page["cost"]["credits"] = 1
+        case "error":
+            page["status"] = "error"
+        case "cache":
+            page["from_cache"] = True
+        case "empty":
+            page["blocks"] = []
+        case "url":
+            page["blocks"][0]["items"][0]["href"] = "file:///secret"
+    with pytest.raises(ValueError):
+        verify()
