@@ -289,6 +289,16 @@ def test_document_problems(warning, pages, md, problem):
     assert (got is None) if problem is None else (problem in (got or ""))
 
 
+@pytest.mark.parametrize("label", ["Page 1 of 3", "p. 1"])
+def test_page_label_rejects_an_otherwise_readable_scan_heading(label: str) -> None:
+    data = {"warning": "1 page(s) of this PDF are scanned images"}
+    meta = {"engine": "local-pdf", "numPages": 1}
+    title = "## Annual Report Summary"
+    assert document_problem(data, meta, title) is None
+    problem = document_problem(data, meta, f"## {label}\n\n{title}")
+    assert problem and "scanned PDF" in problem
+
+
 def test_office_documents_have_no_per_page_minimum():
     assert document_problem({}, {"engine": "local-document"}, "Short form") is None
 
