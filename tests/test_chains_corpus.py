@@ -335,3 +335,54 @@ def test_common_shells_stay_partial_on_the_shipped_chains(key):
     res = asyncio.run(shipped(fixture_fetcher(key)).run(SHOP_URL, 5))
     assert res.status == "partial", res.tiers_tried
     assert res.tiers_tried[0].startswith("http: shell (script app (empty mount ")
+
+
+class AllowAll:
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    async def allow(self, req: chains.GuardRequest) -> chains.Decision:
+        self.asked.append(req.engine_id)
+        return chains.Decision(True)
+
+    async def spent(self, req: chains.GuardRequest, credits: float | None) -> None:
+        return None
+
+
+def http_browser_paid(key: str, rendered: str | None = None):
+    """http and browser get the fixture (or the browser gets rendered); a guard says yes."""
+    html = (SCRIPT_APP_PAGES / f"{key}.html").read_text()
+    d = copy.deepcopy(BASE)
+    d["steps"].update(http=["fixture-http"], browser=["fake-browser"], paid=["fake-paid"])
+    http = fixture_fetcher(key)
+    page = html if rendered is None else rendered
+    browser = FakeBrowser(
+        "fake-browser", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=page)
+    )
+    paid = FakeFetcher(
+        "fake-paid", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=html)
+    )
+    engines = {e.id: chains.Slot(e, "free") for e in (http, browser)}
+    engines["fake-paid"] = chains.Slot(paid, "paid")
+    guard = AllowAll()
+    res = asyncio.run(chains.Runner(chains.parse(d), engines, MAIN, guard, env={}).run(SHOP_URL, 5))
+    return res, paid, guard
+
+
+@pytest.mark.parametrize("key", ["j2", "j3", "j8"])
+def test_a_browser_that_renders_the_same_short_page_keeps_paid_away(key):
+    """F4: the http judge may call a whole short page a shell (J3, J8). When the browser
+    renders the same page, it replaces the http shell, and paid is never asked."""
+    res, paid, guard = http_browser_paid(key)
+    assert res.tiers_tried[0].startswith("http: shell (script app ("), res.tiers_tried
+    assert paid.calls == [] and guard.asked == []
+    assert "paid: skipped (a free step returned the page)" in res.tiers_tried
+    # Still partial: a shell was seen, so the short render is not known to be whole.
+    assert res.status == "partial" and res.step == "browser"
+
+
+def test_a_shorter_render_does_not_replace_the_http_shell():
+    """The browser did no better than the http shell: paid gets its go."""
+    res, paid, guard = http_browser_paid("j3", rendered="<html><body><p>Hi.</p></body></html>")
+    assert guard.asked == ["fake-paid"] and len(paid.calls) == 1
+    assert res.tiers_tried[-1].startswith("paid: ") and res.status == "partial"

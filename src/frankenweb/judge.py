@@ -116,8 +116,9 @@ APP_CODE_RATIO = 10
 APP_MOUNT_IDS = frozenset({"__next", "__nuxt", "___gatsby", "svelte"})
 APP_MOUNT_ID_PATTERN = r"(?:^|[-_])(?:root|app)(?:[-_]|$)"
 APP_MOUNT_TAGS = frozenset({"div", "main", "section", "article", "body"})
-# Script types a browser does not run: data blocks, templates, import maps.
-DATA_SCRIPT_TYPES = ("json", "template", "importmap", "speculationrules", "text/plain")
+# Script types a browser runs: no type, module, or a JavaScript type. Anything else
+# (JSON, ld+json, import maps, text/html or x-template templates) is data.
+RUNNABLE_SCRIPT_TYPES = ("javascript", "ecmascript")
 
 # Loading placeholders: "Loading...", "Checking the tracking number ...", rows of dots.
 PLACEHOLDER_PATTERNS = (
@@ -285,8 +286,8 @@ class _AppPage(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "script":
-            kind = (dict(attrs).get("type") or "").lower()
-            if not any(t in kind for t in DATA_SCRIPT_TYPES):
+            kind = (dict(attrs).get("type") or "").strip().lower()
+            if not kind or kind == "module" or any(t in kind for t in RUNNABLE_SCRIPT_TYPES):
                 self.count += 1
                 self.inside = True
         if tag in _Visible.SKIP:

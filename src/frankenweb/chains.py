@@ -958,13 +958,18 @@ class Runner:
                     challenged = challenged or verdict.kind == "challenge"
                     continue
                 # thin: a short page is a fallback, worth more than a loading skeleton.
+                # A render at least as long as the http shell replaces it too: the
+                # browser has loaded the page, so the paid step is not asked.
                 if md.strip() and (
                     best is None
                     or len(md) > len(best.markdown)
                     or (
                         partial is not None
                         and best is partial[1]
-                        and judge.loading_shell(best.markdown)
+                        and (
+                            judge.loading_shell(best.markdown)
+                            or (shape == "rendered" and len(md) >= len(best.markdown))
+                        )
                     )
                 ):
                     best = got

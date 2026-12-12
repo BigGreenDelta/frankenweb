@@ -362,3 +362,32 @@ def test_mount_labels(html, label):
 )
 def test_not_empty_mounts(html):
     assert judge.script_app(html) is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "runs"),
+    [
+        ("", True),
+        ("module", True),
+        (" Module ", True),
+        ("text/javascript", True),
+        ("TEXT/JavaScript; charset=utf-8", True),
+        ("application/ecmascript", True),
+        ("text/html", False),  # knockout templates (J13)
+        ("text/x-template", False),
+        ("text/babel", False),
+        ("application/json", False),
+        ("Application/JSON", False),
+        ("application/ld+json", False),
+        ("importmap", False),
+        ("speculationrules", False),
+    ],
+)
+def test_only_scripts_a_browser_runs_count(kind, runs):
+    attr = f' type="{kind}"' if kind else ""
+    html = app(f"<p>{TEXT}</p><script{attr}>" + "x" * 1000 + "</script>")
+    assert (judge.script_app(html) is not None) is runs
+
+
+def test_a_text_html_template_is_not_code_j13():
+    assert judge.script_app(script_app_page("j13")) is None
