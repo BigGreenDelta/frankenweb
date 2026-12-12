@@ -5,7 +5,9 @@ in, one text line per Markdown line out). This module owns the page-level rules:
 every image downloads at once (up to OCR_DOWNLOADS), images go to the parser in
 page order, and an image whose recognition has not started by the deadline is
 skipped, so the skipped ones are the tail of the page. Recognitions already
-running at the deadline finish.
+running at the deadline finish. A parser that runs several recognitions at once says
+how many in its parallel attribute (default 1); no more than that are handed to it at
+a time, so "started" means a recognition slot was free.
 
 Environment:
     OCR_BUDGET_S: wall-clock seconds per page for downloading and reading (default 15)
@@ -106,6 +108,9 @@ async def read_images(
     # handed[i] is set once image i went to the parser (or was dropped), so image
     # i + 1 waits its turn and recognition starts in page order.
     handed = [asyncio.Event() for _ in batch]
+    # As many recognitions at once as the parser runs in parallel, so an image whose
+    # recognition has not started by the deadline is still waiting here.
+    slots = asyncio.Semaphore(max(1, int(getattr(parser, "parallel", 1) or 1)))
     texts: dict[str, list[str]] = {}
     skipped: dict[str, str] = {}
 
@@ -120,7 +125,6 @@ async def read_images(
                 raise _OverBudget from None
 
     async def one(index: int, url: str) -> None:
-        work: asyncio.Task | None = None
         try:
             try:
                 data = await fetch(url)
@@ -135,17 +139,21 @@ async def read_images(
                 return
             if index:
                 await handed[index - 1].wait()
-            if clock() > deadline:
-                skipped[url] = over
-                return
-            work = asyncio.ensure_future(parser.parse(data, _mime(data), url))
+            # A parser slot, taken in page order: recognition starts when one is free.
+            await slots.acquire()
         finally:
             handed[index].set()
         try:
-            reply = await work
-        except Exception as exc:  # noqa: BLE001
-            skipped[url] = f"OCR failed: {type(exc).__name__}"
-            return
+            if clock() > deadline:
+                skipped[url] = over
+                return
+            try:
+                reply = await parser.parse(data, _mime(data), url)
+            except Exception as exc:  # noqa: BLE001
+                skipped[url] = f"OCR failed: {type(exc).__name__}"
+                return
+        finally:
+            slots.release()
         if reply.status != "ok":
             skipped[url] = f"OCR failed: {reply.error[:60] or reply.status}"
             return

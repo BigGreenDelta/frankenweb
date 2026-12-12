@@ -126,6 +126,11 @@ class RapidOcr:
         # Patchable in tests: bytes -> lines, run in a pool thread.
         self.recognise: Callable[[bytes], list[str]] = self._recognise
 
+    @property
+    def parallel(self) -> int:
+        """Recognitions this engine runs at once (its pool's threads)."""
+        return workers(self._env)
+
     async def start(self) -> None:
         return None
 

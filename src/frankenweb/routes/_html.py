@@ -68,7 +68,6 @@ class _Writer(HTMLParser):
         elif tag == "blockquote":
             self._newlines(2)
             self.quote += 1
-            self.out.append(self._prefix())
         elif tag == "pre":
             self._newlines(2)
             self.out.append("```\n")
@@ -135,6 +134,9 @@ class _Writer(HTMLParser):
             self.out.append(data)
             return
         text = _SPACES.sub(" ", data.replace("\n", " "))
+        line_start = not self.out or self.out[-1].endswith("\n")
+        if self.quote and line_start and text.strip():
+            text = self._prefix() + text.lstrip()  # each quoted line starts with "> "
         if text.strip() or (self.out and not self.out[-1].endswith((" ", "\n"))):
             self.out.append(text)
 
