@@ -26,13 +26,17 @@ def base() -> Iterator[Path]:
     shutil.rmtree(d, ignore_errors=True)
 
 
-def _project(base: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A one-package group, locked against the store's own pinned interpreter (a host
-    may have no other 3.14.10)."""
+def _project_env(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store = base / "store"
     pypi.python_dir(store)
     monkeypatch.setenv("UV_PYTHON_INSTALL_DIR", str(store / "python"))
     monkeypatch.setenv("UV_PYTHON_PREFERENCE", "only-managed")
+
+
+def _project(base: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A one-package group, locked against the store's own pinned interpreter (a host
+    may have no other 3.14.10)."""
+    _project_env(base, monkeypatch)
     project = base / "proj"
     project.mkdir()
     (project / "pyproject.toml").write_text(
@@ -60,49 +64,87 @@ def test_an_in_place_venv_edit_does_not_survive_the_rebuild(base, monkeypatch):
     assert venv2 == venv and _six(venv).read_text() == original and tree2 == tree
 
 
-def test_an_edited_cache_entry_does_not_reach_a_rebuild(base, monkeypatch):
-    """Append to the unpacked uv cache entry, force a rebuild: the venv is original."""
-    store, project = base / "store", _project(base, monkeypatch)
-    venv, tree = pypi.sync_group(store, "t", project, None)
-    original = _six(venv).read_text()
+def _as_older_fw(monkeypatch: pytest.MonkeyPatch, hardlink: bool) -> None:
+    """Build the way an older fw did: from the uv cache, optionally with hardlinks."""
+    real_run, real_env = pypi.run, pypi._uv_env
+
+    def run(argv, **kw):
+        return real_run([a for a in argv if a != "--no-cache"], **kw)
+
+    def env(s=None):
+        e = real_env(s)
+        return {**e, "UV_LINK_MODE": "hardlink"} if s and hardlink else e
+
+    monkeypatch.setattr(pypi, "run", run)
+    monkeypatch.setattr(pypi, "_uv_env", env)
+
+
+def _tamper_cache(store: Path) -> None:
     cached = [p for p in (store / "uv-cache").rglob("six.py") if p.is_file()]
     assert cached
     for p in cached:
         with p.open("a") as f:
             f.write('print("CACHE TAMPERED")\n')
-    with _six(venv).open("a") as f:
-        f.write("# force a rebuild\n")
-    pypi.sync_group(store, "t", project, None)
+
+
+def test_an_edited_cache_entry_does_not_reach_a_rebuild(base, monkeypatch):
+    """Append to the unpacked uv cache entry, force a rebuild: the venv is original."""
+    store = base / "store"
+    with monkeypatch.context() as m:
+        project = _project(base, m)
+        _as_older_fw(m, hardlink=False)
+        venv, _ = pypi.sync_group(store, "t", project, None)
+        original = _six(venv).read_text()
+    with monkeypatch.context() as m:
+        _project_env(base, m)
+        _tamper_cache(store)
+        with _six(venv).open("a") as f:
+            f.write("# force a rebuild\n")
+        pypi.sync_group(store, "t", project, None)
     assert _six(venv).read_text() == original
-    assert not any("CACHE TAMPERED" in p.read_text() for p in (store / "uv-cache").rglob("six.py"))
 
 
 def test_a_hardlinked_venv_from_an_older_fw_is_rebuilt_as_copies(base, monkeypatch):
-    store, project = base / "store", _project(base, monkeypatch)
-    real = pypi._uv_env
-    monkeypatch.setattr(
-        pypi, "_uv_env", lambda s=None: {**real(s), "UV_LINK_MODE": "hardlink"} if s else real(s)
-    )
-    venv, _ = pypi.sync_group(store, "t", project, None)
-    assert pypi.shares_inodes(venv)
-    monkeypatch.setattr(pypi, "_uv_env", real)
-    pypi.sync_group(store, "t", project, None)
+    store = base / "store"
+    with monkeypatch.context() as m:
+        project = _project(base, m)
+        _as_older_fw(m, hardlink=True)
+        venv, _ = pypi.sync_group(store, "t", project, None)
+        assert pypi.shares_inodes(venv)
+    with monkeypatch.context() as m:
+        _project_env(base, m)
+        pypi.sync_group(store, "t", project, None)
     assert not pypi.shares_inodes(venv)
 
 
 def test_an_old_hardlinked_venv_edit_does_not_reach_a_new_build(base, monkeypatch):
     """G1 migration: an older fw built group a with hardlinks, and an in-place edit of
     it changed the shared cache. A first build of another venv must not copy it."""
-    store, project = base / "store", _project(base, monkeypatch)
-    real = pypi._uv_env
-    monkeypatch.setattr(
-        pypi, "_uv_env", lambda s=None: {**real(s), "UV_LINK_MODE": "hardlink"} if s else real(s)
-    )
-    a, _ = pypi.sync_group(store, "a", project, None)
-    original = _six(a).read_text()
-    (store / pypi.CACHE_COPIES_MARKER).unlink()  # the store predates copy mode
-    with _six(a).open("a") as f:
-        f.write('print("TAMPERED")\n')
-    monkeypatch.setattr(pypi, "_uv_env", real)
-    b, _ = pypi.sync_group(store, "b", project, None)
+    store = base / "store"
+    with monkeypatch.context() as m:
+        project = _project(base, m)
+        _as_older_fw(m, hardlink=True)
+        a, _ = pypi.sync_group(store, "a", project, None)
+        original = _six(a).read_text()
+        with _six(a).open("a") as f:
+            f.write('print("TAMPERED")\n')
+    with monkeypatch.context() as m:
+        _project_env(base, m)
+        b, _ = pypi.sync_group(store, "b", project, None)
+    assert _six(b).read_text() == original
+
+
+def test_a_direct_cache_edit_does_not_reach_a_first_build(base, monkeypatch):
+    """N1: edit the unpacked uv cache entry, then build a new venv (what a new lock's
+    first build does): it gets the original."""
+    store = base / "store"
+    with monkeypatch.context() as m:
+        project = _project(base, m)
+        _as_older_fw(m, hardlink=False)
+        a, _ = pypi.sync_group(store, "a", project, None)
+        original = _six(a).read_text()
+    with monkeypatch.context() as m:
+        _project_env(base, m)
+        _tamper_cache(store)
+        b, _ = pypi.sync_group(store, "b", project, None)
     assert _six(b).read_text() == original

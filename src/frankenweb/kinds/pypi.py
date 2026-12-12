@@ -6,11 +6,11 @@ Venvs land in the store under the hash of their uv.lock (plus the core wheel),
 are built in a temporary directory and renamed into place, so a running
 generation's venv is never touched.
 
-Venv files are copies, never hardlinks into the uv cache: with hardlinks an in-place
-edit of a venv file also edits the cache (and every venv sharing the inode), so the
-rebuild would come back with the same edit. A venv that changed is rebuilt from fresh
-downloads (`--no-cache`), and the uv cache is cleared, since the change may have
-reached it through an older hardlinked venv.
+Every venv is built from fresh downloads (`--no-cache`), as copies: nothing a build
+installs comes from the uv cache, so an edit to the cache (or, with hardlinks, to a
+venv sharing its inodes) never reaches a venv. The cost: each build downloads its
+wheels again (a few hundred MB for the core group) and needs the network. uv unpacks
+into a temporary directory inside the store (TMPDIR), not the container's /tmp.
 """
 
 import os
@@ -50,6 +50,11 @@ def _uv_env(store: Path | None = None) -> dict[str, str]:
         env["UV_PYTHON_INSTALL_DIR"] = str(store / "python")
         env["UV_LINK_MODE"] = "copy"
         env["UV_PYTHON_PREFERENCE"] = "only-managed"
+        # --no-cache unpacks every wheel into a temporary cache: keep it on the store
+        # volume, not in the container's /tmp.
+        tmp = store / "tmp"
+        tmp.mkdir(parents=True, exist_ok=True)
+        env["TMPDIR"] = str(tmp)
     return env
 
 
@@ -226,29 +231,23 @@ def sync_group(store: Path, group: str, project: Path, wheel: Path | None) -> tu
 
     A reused venv is rehashed: one that changed since it was built, or that still
     shares files with the uv cache (built with hardlinks by an older fw), is
-    quarantined and built again from fresh downloads."""
+    quarantined and built again."""
     key = venv_key(project, wheel)
     dest = store / "engines" / f"group-{group}" / key
     py = python_dir(store)
-    fresh = False
     if (dest / ".fw-complete").is_file():
         recorded = (dest / ".fw-tree").read_text().strip()
         if tree_sha256(dest) == recorded and link_ok(dest, py) and not shares_inodes(dest):
             return dest, recorded
         quarantine(dest)
-        fresh = True
     elif dest.exists():
         quarantine(dest)  # half-built by a crashed sync
-        fresh = True
-    if fresh:
-        run(["uv", "cache", "clean"], env=_uv_env(store), what="uv cache clean")
-    ensure_clean_cache(store)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{key}.tmp-{os.getpid()}")
     if tmp.exists():
         shutil.rmtree(tmp)
     try:
-        _build_venv(store, group, project, wheel, tmp, py, fresh=fresh)
+        _build_venv(store, group, project, wheel, tmp, py)
         tree = tree_sha256(tmp)
         (tmp / ".fw-tree").write_text(tree + "\n")
         (tmp / ".fw-complete").write_text("")
@@ -257,21 +256,6 @@ def sync_group(store: Path, group: str, project: Path, wheel: Path | None) -> tu
         if tmp.exists():
             shutil.rmtree(tmp, ignore_errors=True)
     return dest, tree
-
-
-CACHE_COPIES_MARKER = ".fw-uv-cache-copies"
-
-
-def ensure_clean_cache(store: Path) -> None:
-    """A store from before copy mode may have a uv cache that an in-place edit of an old
-    hardlinked venv already changed; a first build would copy that edit. Clear it once,
-    before the first build with this fw (the marker sits outside uv-cache)."""
-    marker = store / CACHE_COPIES_MARKER
-    if marker.is_file():
-        return
-    if (store / "uv-cache").exists():
-        run(["uv", "cache", "clean"], env=_uv_env(store), what="uv cache clean")
-    marker.write_text("uv cache holds no files shared with venvs\n")
 
 
 def shares_inodes(tree: Path) -> bool:
@@ -291,10 +275,9 @@ def _build_venv(
     wheel: Path | None,
     tmp: Path,
     py: Path,
-    fresh: bool = False,
 ) -> None:
     env = _uv_env(store)
-    no_cache = ["--no-cache"] if fresh else []
+    no_cache = ["--no-cache"]  # never install from the uv cache (see the module docstring)
     run(
         ["uv", "venv", "--relocatable", "--python", PYTHON, "--no-project", str(tmp)],
         env=env,

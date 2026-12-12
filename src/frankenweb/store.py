@@ -2,6 +2,7 @@
 
     <store>/engines/<id or group>/<pinhash>/   venvs and unpacked trees, never replaced
     <store>/mise/ uv-cache/ python/             native tools' own data
+    <store>/tmp/                                uv's temporary files during a sync
     <store>/cas/sha256/ab/abcd...               raw artifacts (the core wheel)
     <store>/gen/<genid>/                        lock copy + resolved.json
     <store>/current, <store>/previous           one genid each, replaced atomically
@@ -68,6 +69,14 @@ def _pid_alive(pid: int) -> bool:
 def clean_stale_tmp(paths: Paths) -> list[str]:
     """Remove .<name>.tmp-<pid> and .<name>.old-<pid> directories left by a sync that died."""
     removed = []
+    tmp = paths.store / "tmp"  # uv's temporary files: nothing runs while we hold the lock
+    if tmp.is_dir():
+        for d in tmp.iterdir():
+            if d.is_dir() and not d.is_symlink():
+                shutil.rmtree(d, ignore_errors=True)
+            else:
+                d.unlink(missing_ok=True)
+            removed.append(str(d.relative_to(paths.store)))
     roots = [paths.gen_dir]
     if paths.engines_dir.is_dir():
         roots += list(paths.engines_dir.glob("group-*"))
