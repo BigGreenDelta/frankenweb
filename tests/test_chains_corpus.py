@@ -400,17 +400,18 @@ def test_a_browser_that_renders_the_same_short_page_keeps_paid_away(key):
 
 
 def test_a_shorter_render_does_not_replace_the_http_shell():
-    """The browser did no better than the http shell: paid gets its go."""
-    res, paid, guard = http_browser_paid("j3", rendered="<html><body><p>Hi.</p></body></html>")
+    """The browser did no better than a real empty root: paid gets its go."""
+    res, paid, guard = http_browser_paid("n7", rendered="<html><body><p>Hi.</p></body></html>")
     assert guard.asked == ["fake-paid"] and len(paid.calls) == 1
     assert res.tiers_tried[-1].startswith("paid: ") and res.status == "partial"
 
 
-def test_only_a_rendered_page_replaces_the_http_shell_at_equal_length():
+@pytest.mark.parametrize("key", ["n7", "j3", "j8"])
+def test_only_a_rendered_page_replaces_the_http_shell_at_equal_length(key: str) -> None:
     """The vpn step is plain http: the same text without the script is not a render, so
-    the http shell stays the fallback and paid still gets its go."""
-    html = (SCRIPT_APP_PAGES / "j3.html").read_text()
-    static = html.split("<script>")[0] + "</body></html>"
+    the http shell stays the fallback. Only the empty root warrants a paid call."""
+    html = (SCRIPT_APP_PAGES / f"{key}.html").read_text()
+    static = html.split("<script")[0] + "</body></html>"
     d = copy.deepcopy(BASE)
     d["steps"].update(
         http=["fixture-http"],
@@ -425,14 +426,65 @@ def test_only_a_rendered_page_replaces_the_http_shell_at_equal_length():
     paid = FakeFetcher(
         "fake-paid", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=static)
     )
-    engines = {e.id: chains.Slot(e, "free") for e in (fixture_fetcher("j3"), browser, vpn)}
+    engines = {e.id: chains.Slot(e, "free") for e in (fixture_fetcher(key), browser, vpn)}
     engines["fake-paid"] = chains.Slot(paid, "paid")
     guard = AllowAll()
     runner = chains.Runner(chains.parse(d), engines, MAIN, guard, env={"VPN": "http://127.0.0.1:1"})
     res = asyncio.run(runner.run(SHOP_URL, 5))
     vpn_try = [a for a in res.attempts if a.step == "vpn"]
     assert vpn_try and vpn_try[0].outcome == "thin", res.tiers_tried
-    assert guard.asked == ["fake-paid"] and len(paid.calls) == 1, res.tiers_tried
+    assert res.step == "http" and res.status == "partial"
+    if key == "n7":
+        assert guard.asked == ["fake-paid"] and len(paid.calls) == 1, res.tiers_tried
+    else:
+        assert guard.asked == [] and paid.calls == []
+
+
+@pytest.mark.parametrize("key", ["j3", "j8", "other"])
+@pytest.mark.parametrize(
+    "mode", ["missing", "error", "failed", "shorter", "tiny", "metered", "full"]
+)
+def test_inline_code_alone_only_warrants_free_recovery(key: str, mode: str) -> None:
+    if key == "other":
+        html = (
+            "<html><body><p>The office is open weekdays from nine until five. "
+            "Visitors can come to the front desk.</p><script>"
+            + "track();" * 200
+            + "</script></body></html>"
+        )
+    else:
+        html = (SCRIPT_APP_PAGES / f"{key}.html").read_text()
+    http = FakeFetcher("h", reply=EngineReply("ok", 200, SHOP_URL, "text/html", html=html))
+    rendered = html.replace(".</p>", "</p>")
+    if mode == "tiny":
+        rendered = "<html><body><p>Hi.</p></body></html>"
+    if mode == "full":
+        rendered = "<html><body><p>" + "New content. " * 80 + "</p></body></html>"
+    browser = FakeBrowser("b", reply=EngineReply("ok", 200, SHOP_URL, "text/html", html=rendered))
+    if mode == "error":
+        browser.reply = RuntimeError()
+    if mode == "failed":
+        browser.reply = EngineReply("failed", 500, SHOP_URL)
+    paid = FakeFetcher("p")
+    d = copy.deepcopy(BASE)
+    d["steps"].update(http=["h"], browser=[] if mode == "missing" else ["b"], paid=["p"])
+    engines = {
+        "h": chains.Slot(http, "free"),
+        "b": chains.Slot(browser, "metered" if mode == "metered" else "free"),
+        "p": chains.Slot(paid, "paid"),
+    }
+    guard = AllowAll()
+    runner = chains.Runner(chains.parse(d), engines, MAIN, guard, env={})
+    res = asyncio.run(runner.run(SHOP_URL, 5))
+    assert "inline script" in res.tiers_tried[0]
+    assert guard.asked == [] and paid.calls == []
+    assert browser.calls == ([] if mode in {"missing", "metered"} else [SHOP_URL])
+    if mode == "full":
+        assert res.step == "browser" and res.status == "ok" and "New content" in res.markdown
+    else:
+        assert res.step == "http" and res.markdown.endswith(".")
+        if mode == "shorter":
+            assert res.attempts[1].reason == f"thin page ({len(res.markdown) - 1} chars)"
 
 
 @pytest.mark.parametrize("key", ["f1", "f2", "g1", "g2", "g3"])

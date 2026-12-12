@@ -223,6 +223,7 @@ class Verdict:
     reason: str = ""
     document: DocKind | None = None
     redirect: bool = False
+    inline_only: bool = False  # enough to try a free render, too weak to justify spending
 
     @property
     def accepted(self) -> bool:
@@ -496,27 +497,38 @@ def script_app(html: str, *, include_redirects: bool = False) -> str | None:
     scripts = _AppPage.parse(html)
     if include_redirects and scripts.redirect:
         return "meta refresh redirect"
-    return _script_reason(scripts, html)
+    verdict = _script_verdict(scripts, html)
+    return verdict.reason if verdict else None
 
 
-def _script_reason(scripts: _AppPage, html: str) -> str | None:
+def _script_verdict(scripts: _AppPage, html: str) -> Verdict | None:
     if not scripts.count:
         return None
     visible, body = visible_text(html)
     shown = visible if body is None else body
     if shown < APP_BARE_BODY_CHARS:
-        return f"script app ({shown} chars shown in <body>, {scripts.count} scripts)"
+        return Verdict(
+            "shell", f"script app ({shown} chars shown in <body>, {scripts.count} scripts)"
+        )
     # A strong mount counts before the body cap: a server-rendered header and footer
     # around an empty island root show text, but the page itself never loaded. The
     # caller already gates on markdown under min_chars.
     if scripts.strong and not scripts.strong_filled:
-        return f"script app (empty mount {scripts.strong}, {shown} chars shown in <body>)"
+        return Verdict(
+            "shell", f"script app (empty mount {scripts.strong}, {shown} chars shown in <body>)"
+        )
     if shown >= EMPTY_BODY_CHARS:
         return None
     if scripts.weak and not scripts.weak_filled:
-        return f"script app (empty mount {scripts.weak}, {shown} chars shown in <body>)"
+        return Verdict(
+            "shell", f"script app (empty mount {scripts.weak}, {shown} chars shown in <body>)"
+        )
     if scripts.code >= APP_MIN_INLINE_CODE and scripts.code >= APP_CODE_RATIO * shown:
-        return f"script app ({scripts.code} chars of inline script, {shown} chars shown in <body>)"
+        return Verdict(
+            "shell",
+            f"script app ({scripts.code} chars of inline script, {shown} chars shown in <body>)",
+            inline_only=True,
+        )
     return None
 
 
@@ -647,8 +659,8 @@ def judge(reply: EngineReply, markdown: str, html: str, shape: StepShape, t: Thr
         if reason := loading_shell(markdown):
             return Verdict("shell", reason)
         # A short script app is a shell too: only a browser shows its content.
-        if shape == "http" and scripts and (reason := _script_reason(scripts, html)):
-            return Verdict("shell", reason)
+        if shape == "http" and scripts and (app := _script_verdict(scripts, html)):
+            return app
         return Verdict("thin", f"thin page ({text} chars)")
     if shape == "http":
         if reason := needs_browser(markdown, html, t):
