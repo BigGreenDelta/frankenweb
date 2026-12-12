@@ -694,7 +694,22 @@ def test_ocr_recogniser_inherits_the_remaining_route_time() -> None:
     ctx = context(url(A), fetcher=Desc(A), ocr=Parser("rapidocr"))
     deadline = time.monotonic() + 2
     asyncio.run(route._ocr(ctx, ["https://x.alicdn.com/image"], deadline))
-    assert len(deadlines) == 1 and deadlines[0] <= deadline + 0.01
+    assert len(deadlines) == 1 and deadlines[0] < deadline - 0.5
+
+
+def test_slow_ocr_preserves_the_item_at_the_route_deadline() -> None:
+    class Slow(OcrParser):
+        async def parse(self, raw: bytes, mime: str, url: str) -> EngineReply:
+            await asyncio.sleep(1)
+            return EngineReply("ok", 200, url)
+
+    runner, _ = shipped_runner(Browser(page(pdp_capture(A))))
+    runner.engines["scrapling-http"] = chains.Slot(Desc(A), "free")
+    runner.engines["ocr"] = chains.Slot(Slow("ocr"), "free")
+    res = asyncio.run(runner.run(url(A), 0.1, opts=chains.RequestOpts(ocr=True)))
+    assert res.status == "ok" and 160.49 in all_prices(res.blocks)
+    assert "OCR skipped" in res.markdown and "OCR time budget" in res.warnings[0]
+    assert len(res.attempts) == 1 and res.attempts[0].outcome == "ok"
 
 
 @pytest.mark.parametrize(

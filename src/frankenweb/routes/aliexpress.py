@@ -924,7 +924,9 @@ class AliExpressRoute:
         # Cancellation stops awaiting the executor but cannot stop its thread.
         # Give the recogniser the time remaining after page and description loads.
         remaining = max(0.0, deadline - time.monotonic())
-        limits = replace(limits, budget_s=min(limits.budget_s, remaining))
+        # Leave time to render the item even if every image runs out of time.
+        reserve = min(1.0, remaining / 3)
+        limits = replace(limits, budget_s=min(limits.budget_s, remaining - reserve))
 
         async def download(url: str) -> bytes | None:
             if not _seller_asset(url):
@@ -1001,6 +1003,9 @@ class AliExpressRoute:
         note = ""
         if images and ctx.opts.ocr:
             texts, skipped, _seconds = await self._ocr(ctx, images, deadline)
+            timed_out = sum("OCR time budget" in why for why in skipped.values())
+            if timed_out:
+                warnings.append(f"OCR time budget reached, skipped {timed_out} images")
             read = sum(1 for u in images if u in texts)
             note = (
                 f"OCR: {read} of {len(images)} description images read on this server "
