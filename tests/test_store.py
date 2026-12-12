@@ -268,3 +268,38 @@ def test_sync_group_rebuilds_a_changed_venv(tmp_path, monkeypatch):
     venv2, tree2 = pypi.sync_group(st, "core", project, None)
     assert venv2 == venv and tree2 == tree and len(builds) == 2
     assert list(venv.parent.glob(".bad-*"))  # the changed tree is kept aside
+
+
+def test_uv_pip_sync_requires_hashes(tmp_path, monkeypatch):
+    """Mutation M13: the group venv installs only hash-pinned requirements."""
+    calls: list[list[str]] = []
+
+    def run(argv, **_kw):
+        calls.append(list(argv))
+        if argv[:2] == ["uv", "venv"]:
+            tmp = Path(argv[-1])
+            (tmp / "bin").mkdir(parents=True)
+            (tmp / "bin" / "python").symlink_to(py / "bin" / "python3.14")
+        return ""
+
+    py = tmp_path / "py"
+    (py / "bin").mkdir(parents=True)
+    monkeypatch.setattr(pypi, "run", run)
+    pypi._build_venv(tmp_path, "core", tmp_path, None, tmp_path / "v", py)
+    sync = next(c for c in calls if c[:3] == ["uv", "pip", "sync"])
+    assert "--require-hashes" in sync
+
+
+def test_generation_is_published_by_one_rename(paths, fake_engines, monkeypatch):
+    """Mutation M19: a generation appears whole (rename of a dot tmp dir), never piecemeal."""
+    renames: list[tuple[str, str]] = []
+    real = store.os.rename
+
+    def rename(src, dst):
+        renames.append((Path(src).name, Path(dst).name))
+        return real(src, dst)
+
+    monkeypatch.setattr(store.os, "rename", rename)
+    lock.make(paths, local=False)
+    res = store.sync(paths)
+    assert any(s.startswith(f".{res.genid}.tmp-") and d == res.genid for s, d in renames)

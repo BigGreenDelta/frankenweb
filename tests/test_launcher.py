@@ -1,3 +1,4 @@
+import os
 import sys
 import threading
 import time
@@ -156,3 +157,23 @@ def test_core_never_starts_from_a_changed_generation(paths, make_gen):
     (venv / "bin" / "planted.py").write_text("x")
     with pytest.raises(OSError, match="failed verify"):
         launcher._argv()
+
+
+def test_token_never_reaches_the_log(paths, caplog, capsys):
+    """Mutation M17 (hosted): no log record or stderr line carries the token."""
+    import logging
+    import socket
+
+    caplog.set_level(logging.DEBUG)
+    launcher = Launcher(paths, "127.0.0.1", 0)
+    r, w = os.pipe()
+    launcher._wfd = w
+    a, b = socket.socketpair()
+    with a, b:
+        launcher._dispatch({"cmd": "token", "len": 16}, a, b"ops_logcanary123")
+        launcher._dispatch({"cmd": "status"}, a, b"")
+        launcher._dispatch({"cmd": "lock"}, a, b"")
+    os.close(r)
+    os.close(w)
+    out = capsys.readouterr()
+    assert "logcanary" not in caplog.text + out.out + out.err

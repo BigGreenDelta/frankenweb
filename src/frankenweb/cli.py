@@ -15,6 +15,7 @@ fw stats [--days N] [--recent N]
 
 import argparse
 import json
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -22,6 +23,7 @@ import urllib.request
 from . import config as config_mod
 from . import control, lock, stats, store
 from .paths import Paths, resolve
+from .util import ToolError
 
 
 def _print(obj) -> None:
@@ -47,7 +49,8 @@ def cmd_sync(paths: Paths, args) -> int:
     activate = "yes" if args.activate else ("no" if args.no_activate else "if-none")
     res = store.sync(paths, activate=activate)
     state = "built" if res.created else "already in the store"
-    live = "live" if res.activated else "not live (fw engines use " + res.genid + ")"
+    is_live = res.activated or store.read_pointer(paths, "current") == res.genid
+    live = "live" if is_live else "not live (fw engines use " + res.genid + ")"
     print(f"generation {res.genid}: {state}, {live}")
     return 0
 
@@ -244,6 +247,8 @@ def main(argv: list[str] | None = None) -> int:
         store.StoreError,
         control.Unreachable,
         FileNotFoundError,
+        ToolError,
+        subprocess.CalledProcessError,
     ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

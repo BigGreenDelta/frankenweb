@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from frankenweb import opreap, secrets
+from frankenweb import secrets
 
 
 def test_frames_over_a_pipe():
@@ -43,35 +43,23 @@ def test_holder_puts_token_only_into_op_env(monkeypatch):
 
 def test_op_daemon_does_not_outlive_the_call(tmp_path, monkeypatch):
     """op forks a daemon that inherits the token: run_op must not leave it running."""
-    seen = tmp_path / "seen"
+    canary = f"ops_{stdlib_secrets.token_hex(16)}"
+    log = tmp_path / "pids.log"
     fake = tmp_path / "op"
     fake.write_text(
-        f"#!{sys.executable}\n"
-        "import os, sys, time\n"
-        "if os.fork() == 0:\n"
-        "    os.setsid()\n"
-        "    time.sleep(60)\n"
-        "    os._exit(0)\n"
-        f"open({str(seen)!r}, 'w').write(' '.join([os.environ['OP_CACHE'], *sys.argv[1:]]))\n"
-        "print('ok')\n"
+        FAKE_OP.format(python=sys.executable, log=str(log), canary=canary).replace(
+            "time.sleep(3)\n", "time.sleep(0.3)\n"
+        )
     )
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
-    before = set(opreap.children(os.getpid()))
-    canary = f"ops_{stdlib_secrets.token_hex(16)}"  # unique: other workers run op fakes too
     h = secrets.TokenHolder()
     h.set(canary.encode())
     assert h.run_op(["whoami"]) == b"ok\n"
-    assert seen.read_text().split() == ["false", "--cache=false", "whoami"]
-    with_token = []
-    for env in Path("/proc").glob("[0-9]*/environ"):
-        try:
-            if canary.encode() in env.read_bytes():
-                with_token.append(env.parent.name)
-        except OSError:
-            pass
-    assert with_token == []
-    assert set(opreap.children(os.getpid())) == before
+    lines = log.read_text().splitlines()
+    assert [ln.split()[0] for ln in lines] == ["op", "daemon"]
+    assert all(ln.endswith("yes") for ln in lines)  # both held the token
+    assert not any(_alive(int(ln.split()[1])) for ln in lines)
 
 
 def test_op_timeout_is_reported(tmp_path, monkeypatch):
@@ -126,15 +114,40 @@ except secrets.OpError:
 """
 
 
-def _holders(canary: str) -> list[int]:
-    found = []
-    for env in Path("/proc").glob("[0-9]*/environ"):
-        try:
-            if canary.encode() in env.read_bytes():
-                found.append(int(env.parent.name))
-        except OSError:
-            pass
-    return found
+def _alive(pid: int) -> bool:
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError, ProcessLookupError:
+        return False
+
+
+def _reported(log: Path) -> list[int]:
+    """Pids the fake op and its daemon reported (each line also says if it held the canary).
+
+    /proc/<pid>/environ cannot be read here: opreap sets PR_SET_DUMPABLE 0, which
+    op and its daemon inherit across exec. So the fake reports for itself."""
+    pids = []
+    for line in log.read_text().splitlines() if log.exists() else []:
+        pids.append(int(line.split()[1]))
+    return pids
+
+
+FAKE_OP = """#!{python}
+import os, sys, time
+def report(role):
+    with open({log!r}, "a") as f:
+        held = "yes" if os.environ.get("OP_SERVICE_ACCOUNT_TOKEN") == {canary!r} else "no"
+        f.write(f"{{role}} {{os.getpid()}} {{held}}\\n")
+report("op")
+if os.fork() == 0:
+    os.setsid()
+    report("daemon")
+    time.sleep(120)
+    os._exit(0)
+time.sleep(3)
+print("ok")
+"""
 
 
 @pytest.mark.parametrize("how", ["group-term", "core-kill", "normal"])
@@ -145,19 +158,11 @@ def test_no_token_holder_survives_a_signalled_core(tmp_path, how):
     import subprocess
     import time
 
-    fake = tmp_path / "op"
-    fake.write_text(
-        f"#!{sys.executable}\n"
-        "import os, time\n"
-        "if os.fork() == 0:\n"
-        "    os.setsid()\n"
-        "    time.sleep(120)\n"
-        "    os._exit(0)\n"
-        "time.sleep(3)\n"
-        "print('ok')\n"
-    )
-    fake.chmod(0o755)
     canary = f"ops_{stdlib_secrets.token_hex(16)}"
+    log = tmp_path / "pids.log"
+    fake = tmp_path / "op"
+    fake.write_text(FAKE_OP.format(python=sys.executable, log=str(log), canary=canary))
+    fake.chmod(0o755)
     core = subprocess.Popen(
         [sys.executable, "-c", CORE_SCRIPT, canary],
         env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
@@ -167,9 +172,11 @@ def test_no_token_holder_survives_a_signalled_core(tmp_path, how):
     assert core.stdout is not None
     core.stdout.readline()
     deadline = time.monotonic() + 10
-    while len(_holders(canary)) < 3 and time.monotonic() < deadline:  # core, opreap, op
-        time.sleep(0.1)
-    time.sleep(0.5)  # the daemon has forked by now
+    while len(_reported(log)) < 2 and time.monotonic() < deadline:  # op, daemon
+        time.sleep(0.05)
+    pids = _reported(log)
+    assert len(pids) == 2 and all(_alive(p) for p in pids)
+    assert all(line.endswith("yes") for line in log.read_text().splitlines())
     if how == "group-term":  # supervisor.kill_group
         os.killpg(core.pid, signal.SIGTERM)
         try:
@@ -183,10 +190,10 @@ def test_no_token_holder_survives_a_signalled_core(tmp_path, how):
     elif how == "core-kill":
         core.kill()
     core.wait(30)
-    deadline = time.monotonic() + 5
-    while _holders(canary) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    left = _holders(canary)
+    deadline = time.monotonic() + 2  # well inside op's own 3 s: only a reap ends them this soon
+    while any(_alive(p) for p in pids) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    left = [p for p in pids if _alive(p)]
     for pid in left:
         os.kill(pid, signal.SIGKILL)
     assert left == []
@@ -219,3 +226,19 @@ def test_no_dumps_in_a_child():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, check=True, timeout=30)
     assert out.stdout.split() == [b"(0,", b"0)", b"0"]
+
+
+def test_op_runs_with_cache_off(tmp_path, monkeypatch):
+    seen = tmp_path / "seen"
+    fake = tmp_path / "op"
+    fake.write_text(
+        f"#!{sys.executable}\nimport os, sys\n"
+        f"open({str(seen)!r}, 'w').write(' '.join([os.environ['OP_CACHE'], *sys.argv[1:]]))\n"
+        "print('ok')\n"
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    h = secrets.TokenHolder()
+    h.set(b"ops_x")
+    assert h.run_op(["whoami"]) == b"ok\n"
+    assert seen.read_text().split() == ["false", "--cache=false", "whoami"]

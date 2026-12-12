@@ -1,0 +1,67 @@
+import os
+import socket
+
+import pytest
+
+from frankenweb import cli, control, launcher, store
+from frankenweb.util import ToolError
+
+
+def _env(monkeypatch, paths):
+    for k in ("defaults", "local", "store", "cache", "data", "run"):
+        monkeypatch.setenv(f"FW_{k.upper()}", str(getattr(paths, k)))
+
+
+def test_sync_reports_the_live_generation_as_live(paths, make_gen, monkeypatch, capsys):
+    """F19"""
+    _env(monkeypatch, paths)
+    make_gen("g1")
+    store.set_current(paths, "g1")
+    monkeypatch.setattr(store, "sync", lambda p, activate: store.SyncResult("g1", False, False))
+    assert cli.main(["engines", "sync", "--locked"]) == 0
+    assert "g1: already in the store, live" in capsys.readouterr().out
+
+
+def test_tool_errors_are_messages_not_tracebacks(paths, monkeypatch, capsys):
+    """F18"""
+    _env(monkeypatch, paths)
+
+    def boom(p, activate):
+        raise ToolError("uv pip sync core failed (exit 2)")
+
+    monkeypatch.setattr(store, "sync", boom)
+    assert cli.main(["engines", "sync", "--locked"]) == 1
+    assert capsys.readouterr().err.startswith("error: uv pip sync core failed")
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root is always an accepted peer")
+def test_token_is_not_sent_to_a_foreign_socket(monkeypatch):
+    """F20: SO_PEERCRED must be us or root."""
+    a, b = socket.socketpair()
+    with a, b:
+        control.check_peer(a)
+        monkeypatch.setattr(os, "getuid", lambda: os.geteuid() + 4242)
+        with pytest.raises(control.Unreachable, match="not by us"):
+            control.check_peer(a)
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root owns everything it creates")
+def test_run_dir_owned_by_someone_else_is_refused(tmp_path, monkeypatch):
+    """F20: a pre-created /tmp/frankenweb-<uid> of another user is not used."""
+    run = tmp_path / "frankenweb-1000" / "frankenweb"
+    launcher.secure_run_dir(run)
+    assert (run.stat().st_mode & 0o777) == 0o700
+    real = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: real + 4242)
+    with pytest.raises(OSError, match="owned by uid"):
+        launcher.secure_run_dir(run)
+
+
+def test_run_dir_symlink_is_refused(tmp_path):
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    parent = tmp_path / "p"
+    parent.mkdir(mode=0o700)
+    (parent / "frankenweb").symlink_to(target)
+    with pytest.raises(OSError, match="not a plain directory"):
+        launcher.secure_run_dir(parent / "frankenweb")

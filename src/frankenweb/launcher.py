@@ -12,6 +12,7 @@ import logging
 import os
 import signal
 import socket
+import stat
 import sys
 import threading
 from pathlib import Path
@@ -32,6 +33,26 @@ CHILD_ENV_PASS = (
 # Credentials never ride along with the FW_/UV_/MISE_ pass-through.
 SECRET_WORDS = ("PASSWORD", "TOKEN", "SECRET", "KEY", "AUTH", "CREDENTIAL")
 PR_SET_CHILD_SUBREAPER = 36
+
+
+def secure_run_dir(run: Path) -> None:
+    """Create the run directory 0700 and make sure nobody else owns it or its parent.
+
+    Without XDG_RUNTIME_DIR the parent is /tmp/frankenweb-<uid>, which another user
+    could create first and then swap our directory for theirs."""
+    uid = os.getuid()
+    for d in (run.parent, run):
+        try:
+            d.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+        st = d.lstat()
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            raise OSError(f"{d} is not a plain directory")
+        allowed = {uid, 0} if d == run.parent else {uid}
+        if st.st_uid not in allowed:
+            raise OSError(f"{d} is owned by uid {st.st_uid}, not by us; refusing to use it")
+    os.chmod(run, 0o700)
 
 
 class Launcher:
@@ -196,8 +217,7 @@ class Launcher:
 
     def bind_control(self) -> socket.socket:
         """Bind control.sock (0600 in a 0700 directory). Fails loudly, before the core starts."""
-        self.paths.run.mkdir(parents=True, exist_ok=True)
-        os.chmod(self.paths.run, 0o700)
+        secure_run_dir(self.paths.run)
         sock_path = self.paths.control_sock
         sock_path.unlink(missing_ok=True)
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
