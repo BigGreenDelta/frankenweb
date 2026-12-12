@@ -299,26 +299,31 @@ class Core:
             key = ref.partition(".")[0]
             if self.cache is None or key not in keys.values() or not eligible():
                 raise cache_mod.EntryGone
-            hit = self.cache.entry(ref, opts.cursor.cached_at)
+            variant = next(v for v, k in keys.items() if k == key)
+            hit = await asyncio.to_thread(self.cache.entry, ref, opts.cursor.cached_at)
+            result = await asyncio.to_thread(self._from_cache, hit, notes, started, variant)
             if not eligible():
                 raise cache_mod.EntryGone
-            variant = next(v for v, k in keys.items() if k == key)
-            return self._from_cache(hit, notes, started, variant)
+            return result
         if self.cache is not None and not opts.fresh:
             for variant, key in keys.items():
-                hit = self.cache.get(key)
-                if hit is not None and eligible():
-                    try:
-                        return self._from_cache(hit, notes, started, variant)
-                    except cache_mod.EntryGone:
-                        continue
+                hit = await asyncio.to_thread(self.cache.get, key)
+                if hit is None:
+                    continue
+                try:
+                    result = await asyncio.to_thread(self._from_cache, hit, notes, started, variant)
+                except cache_mod.EntryGone:
+                    continue
+                if eligible():
+                    return result
         with logs.REDACTOR.protect(cookies or []) as clean:
             res = await self.runner().run(url, timeout_s, attempts, opts, cookies)
             # Sanitize engine-controlled fields before both serialization paths.
             url = clean(url)
             res.final_url = clean(res.final_url)
             res.title = clean(res.title)
-            res.blocks = _clean_block(res.blocks, clean)
+            if cookies:
+                res.blocks = _clean_block(res.blocks, clean)
             res.content_type = clean(res.content_type)
             res.markdown = clean(res.markdown)
             res.warnings = [clean(w) for w in res.warnings]
@@ -342,10 +347,16 @@ class Core:
         env.chars_total = env.chars = len(env.markdown)
         if self.cache is not None and res.no_cache:
             for key in keys.values():
-                self.cache.discard(key)
+                await asyncio.to_thread(self.cache.discard, key)
         elif self.cache is not None and eligible() and res.cache_variant in keys:
             # The whole envelope, before any cut or rendering, without this request's notes.
-            stored = self.cache.put(keys[res.cache_variant], to_json(env))
+            cache = self.cache
+
+            def store_page() -> cache_mod.Hit | None:
+                doc = to_json(env)
+                return cache.put(keys[res.cache_variant], doc) if eligible() else None
+
+            stored = await asyncio.to_thread(store_page)
             if stored is not None:
                 res.cache_ref = stored.ref
                 env.cached_at, env.expires_at = stored.cached_at, stored.expires_at

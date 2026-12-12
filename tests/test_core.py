@@ -471,6 +471,28 @@ def test_paid_main_content_cannot_run_as_selection_fallback_or_probe(
         chains.Runner(c.chains, c.slots, main)
 
 
+@pytest.mark.parametrize("cost", ["paid", "metered"])
+def test_converter_requires_an_unguarded_free_role(
+    paths, make_gen, monkeypatch: pytest.MonkeyPatch, cost: str
+) -> None:
+    _loadable(paths, make_gen)
+    (paths.local / "engines.local.toml").write_text(
+        f'[engines.html-to-markdown]\ncost = "{cost}"\n'
+    )
+    with pytest.raises(chains.ChainError, match="convert.converter"):
+        core.Core.load(paths, "g1", TokenHolder(), None)
+    (paths.defaults / "chains.toml").write_text(CHAINS_TOML)
+    c = core.Core.load(paths, "g1", TokenHolder(), None)
+    assert c.converter is None and c.paid_ids() == {"html-to-markdown"}
+    converter = c.slots["html-to-markdown"].engine
+    monkeypatch.setattr(converter, "health", lambda: pytest.fail("paid probe"))
+    asyncio.run(c.check_health())
+    assert c.health["html-to-markdown"]["ok"] is None
+    assert c.chains is not None
+    with pytest.raises(chains.ChainError, match="convert.converter"):
+        chains.Runner(c.chains, c.slots, c.main_content, converter=converter)
+
+
 def test_paid_engine_never_runs_through_the_core(paths):
     """A paid engine on the chain is asked of the guard; the stub guard says no."""
     from frankenweb import chains
