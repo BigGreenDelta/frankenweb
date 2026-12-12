@@ -1,0 +1,20 @@
+# The Obscura release this spike measured. Same shape as the planned
+# [engines.obscura-stealth] entry (plan 5.5); the S4.4 engine copies it.
+repo = "h4ckf0r0day/obscura"
+tag = "v0.2.9"
+tag_commit = "96b49561f5682443c560bd602829360d81b7b25f"
+licence = "Apache-2.0"
+published = "2026-12-10"
+
+[asset.stealth]
+name = "obscura-x86_64-linux-stealth.tar.gz"
+sha256 = "4404ed0ca6f96152a1f57aae2dc3dd41e138da16ac5182d03cdec97a2de28d2f"
+
+[asset.plain]
+name = "obscura-x86_64-linux.tar.gz"
+sha256 = "c96b3997f6a9993b113d3f680d4c0799583dace51bc6329803b34d9ec9c71b25"
+
+# The release's own SHA256SUMS file, as a cross-check of both lines above.
+[asset.sums]
+name = "SHA256SUMS"
+sha256 = "e3c57542291e878a697ff7a0e27a381067c4474177752d6ec1c9c3c30b02597c"

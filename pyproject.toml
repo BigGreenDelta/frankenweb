@@ -12,6 +12,7 @@ dependencies = []
 dev = [
     "curl-cffi>=0.7",
     "jsonschema>=4.23",
+    "playwright>=1.66.0",
     "pytest>=8.4",
     "pytest-xdist>=3.8",
     "ruff>=0.14",
@@ -44,7 +45,7 @@ ignore = ["S603", "S607", "S404", "S101"]
 python-version = "3.14"
 
 [tool.ty.src]
-include = ["src", "tests", "scripts", "tools", "corpus"]
+include = ["src", "tests", "scripts", "tools", "corpus", "spikes"]
 
 [tool.ty.terminal]
 error-on-warning = true
