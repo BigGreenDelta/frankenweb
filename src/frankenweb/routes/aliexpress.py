@@ -32,7 +32,14 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from ..engines.base import BrowserOpts, Cookies, EngineReply, ResponseMatch, live_cookie
+from ..engines.base import (
+    BrowserOpts,
+    Cookies,
+    EngineReply,
+    ResponseMatch,
+    live_cookie,
+    request_cookies,
+)
 from ..envelope.types import (
     Block,
     ImageItem,
@@ -857,7 +864,7 @@ class AliExpressRoute:
             return None, SESSION_ERROR, ""
         if session.state != "logged_in":
             return None, EXPIRED, session.why
-        cookies = _site_cookies(store.cookies_for(session, ctx.url) or [])
+        cookies = request_cookies(ctx.url, _site_cookies(store.cookies_for(session, ctx.url) or []))
         if not cookies:
             return None, EXPIRED, "no cookies for this site"
         return cookies, LOGGED_IN, ""
@@ -881,10 +888,18 @@ class AliExpressRoute:
         )
         reply = await ctx.browser.run_page(ctx.url, opts, keep_cookies)
         load = outcome(reply, item_id(ctx.url) or "")
-        if cookies is not None and ctx.sessions is not None:
-            remaining = _site_cookies(after[0]) if after else []
-            load.still_logged_in = bool(remaining) and ctx.sessions.logged_in(
-                ctx.session, remaining
+        if cookies and ctx.sessions and load.product_url and after:
+            # A site-wide login marker can be host-only or restricted to /login.
+            # Require evidence applicable to both requests, before and after the load.
+            sent = request_cookies(load.product_url, cookies)
+            remaining = request_cookies(
+                load.product_url, request_cookies(reply.final_url, _site_cookies(after[0]))
+            )
+            load.still_logged_in = bool(
+                sent
+                and remaining
+                and ctx.sessions.logged_in(ctx.session, sent)
+                and ctx.sessions.logged_in(ctx.session, remaining)
             )
         return load
 

@@ -284,7 +284,7 @@ def test_logged_in_load_keeps_the_users_region_cookie():
     assert "your own, logged in" in res.markdown and "£128.39" in res.markdown
     sent = {c["name"]: c["value"] for c in br.opts[0].cookies or []}
     assert sent["aep_usuc_f"] == COOKIES[1]["value"] and sent["intl_locale"] == "en_US"
-    assert store.checked == [COOKIES] and len(br.calls) == 1
+    assert store.checked == [COOKIES, COOKIES] and len(br.calls) == 1
     assert "fake-login" not in res.markdown and "fake-login" not in " ".join(res.warnings)
 
 
@@ -732,3 +732,32 @@ def test_changed_item_destination_is_rejected(final: str) -> None:
 def test_failed_page_cannot_supply_product_data() -> None:
     res = run(Browser(page(pdp_capture(A), status=503)))
     assert res.status == "final" and res.no_cache and not res.blocks
+
+
+@pytest.mark.parametrize(
+    ("domain", "path"),
+    [
+        ("login.aliexpress.com", "/"),
+        (".aliexpress.com", "/login"),
+        ("www.aliexpress.com", "/"),
+        ("acs.aliexpress.com", "/"),
+        (".aliexpress.com", "/item"),
+        (".aliexpress.com", "/h5"),
+    ],
+)
+@pytest.mark.parametrize("before", [True, False])
+def test_signed_in_prices_need_applicable_login_on_both_requests(
+    domain: str, path: str, before: bool
+) -> None:
+    class MarkerStore(Store):
+        def logged_in(self, name: str, cookies: list[dict]) -> bool:
+            return any(c["name"] == "xman_t" for c in cookies)
+
+    restricted = [dict(COOKIES[0], domain=domain, path=path), COOKIES[1]]
+    initial, after = (restricted, COOKIES) if before else (COOKIES, restricted)
+    store = MarkerStore({"aliexpress": Session("aliexpress", "logged_in", initial)})
+    br = Browser(page(pdp_capture(WELCOME), final=url(WELCOME)), after=after)
+    res = run(br, pid=WELCOME, store=store)
+    assert res.status == "ok" and res.no_cache and res.cache_variant == ""
+    assert "regular prices only" in res.markdown and "4.89" not in res.markdown
+    assert set(all_prices(res.blocks)) == {12.04}
