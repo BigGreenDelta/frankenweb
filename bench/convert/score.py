@@ -22,6 +22,10 @@ from markdown_it.token import Token
 
 VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
 SKIP_TEXT = frozenset(("script", "style", "noscript", "template"))
+# Text inside these elements of the main element is kept apart, so expect.toml
+# strings can be checked against the structure they claim: tables, lists, code.
+WITHIN = {"tables": "table", "lists": "li", "code": "pre"}
+NESTING = frozenset(("table", "li", "pre", "ul", "ol"))
 
 # ---------------------------------------------------------------- HTML side
 
@@ -32,7 +36,8 @@ class MainRegion(HTMLParser):
     The element is the index-th one with the given tag whose attribute holds
     the value as a whole word (no attribute: any element with the tag). Only
     tags with the same name are counted to find its end, which survives the
-    unclosed <p>, <li> and <td> tags real pages are full of.
+    unclosed <p>, <li> and <td> tags real pages are full of. Inside it, an
+    open <li> closes at the next <li> of the same list or at the list's end.
     """
 
     def __init__(self, tag: str, attr: str | None = None, value: str | None = None, index: int = 0):
@@ -46,6 +51,8 @@ class MainRegion(HTMLParser):
         self.inside: list[str] = []
         self.outside: list[str] = []
         self.links: list[str] = []
+        self.open: list[str] = []  # NESTING elements open inside the main element
+        self.within: dict[str, list[str]] = {key: [] for key in WITHIN}
 
     def _matches(self, tag: str, attrs: list[tuple[str, str | None]]) -> bool:
         if tag != self.tag:
@@ -61,6 +68,10 @@ class MainRegion(HTMLParser):
         if self.depth:
             if tag == self.tag:
                 self.depth += 1
+            if tag == "li" and self.open and self.open[-1] == "li":
+                self.open.pop()
+            if tag in NESTING:
+                self.open.append(tag)
             if tag == "a":
                 href = dict(attrs).get("href")
                 if href:
@@ -85,6 +96,9 @@ class MainRegion(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if tag in SKIP_TEXT and self.skip:
             self.skip -= 1
+        if self.depth and tag in NESTING and tag in self.open:
+            while self.open.pop() != tag:
+                pass
         if self.depth and tag == self.tag:
             self.depth -= 1
             if not self.depth:
@@ -94,6 +108,10 @@ class MainRegion(HTMLParser):
         if self.skip:
             return
         (self.inside if self.depth else self.outside).append(data)
+        if self.depth:
+            for key, tag in WITHIN.items():
+                if tag in self.open:
+                    self.within[key].append(data)
 
 
 @dataclass(frozen=True)
@@ -102,6 +120,7 @@ class Region:
     inside: str
     outside: str
     links: tuple[str, ...]
+    within: dict[str, str]  # WITHIN key -> text inside those elements of the main element
 
 
 def squash(text: str) -> str:
@@ -114,6 +133,7 @@ def main_region(html: str, spec: dict[str, Any]) -> Region:
     parser.close()
     return Region(
         found=parser.found,
+        within={key: squash("".join(v)) for key, v in parser.within.items()},
         inside=squash("".join(parser.inside)),
         outside=squash("".join(parser.outside)),
         links=tuple(parser.links),

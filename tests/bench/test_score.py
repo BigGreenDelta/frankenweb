@@ -136,6 +136,19 @@ def test_main_region_unclosed_and_nested_tags() -> None:
     assert r.links == ("a.html",)
 
 
+def test_main_region_text_within_structure() -> None:
+    html = (
+        "<p>before</p><main><p>intro</p><ul><li>one<li>two</ul><p>after list</p>"
+        "<table><tr><td>cell</table><pre>code()</pre><ol><li>three</ol></main>"
+        "<ul><li>outside item</ul>"
+    )
+    r = main_region(html, {"tag": "main"})
+    assert r.within["lists"] == "onetwothree"
+    assert r.within["tables"] == "cell"
+    assert r.within["code"] == "code()"
+    assert "after list" not in r.within["lists"] and "outside" not in r.within["lists"]
+
+
 def test_main_region_index_and_missing() -> None:
     html = "<div class='c'>first</div><div class='c'>second</div>"
     assert (

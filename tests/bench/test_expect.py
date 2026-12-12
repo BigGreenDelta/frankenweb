@@ -25,12 +25,13 @@ def test_main_element_found(case_id: str) -> None:
 
 
 @pytest.mark.parametrize("case_id", HEADLINE)
-def test_content_strings_inside_main(case_id: str) -> None:
+def test_content_strings_inside_their_structure(case_id: str) -> None:
+    """tables, lists and code strings sit in a <table>, <li> or <pre> of the main element."""
     spec = EXPECT[case_id]
-    inside = squash(main_region(PAGES[case_id].html, spec["main"]).inside)
+    region = main_region(PAGES[case_id].html, spec["main"])
     for key in ("tables", "lists", "code"):
         for s in spec.get(key, []):
-            assert squash(s) in inside, f"{key} {s!r} not in the main element"
+            assert squash(s) in region.within[key], f"{key} {s!r} not in a {key} element"
 
 
 @pytest.mark.parametrize("case_id", HEADLINE)
