@@ -232,8 +232,8 @@ def app(body: str = "", head: str = "") -> str:
     return f"<html><head><title>T</title>{head}</head><body>{body}</body></html>"
 
 
-CODE = "<script>" + "x" * judge.APP_MIN_INLINE_CODE + "</script>"
-SHORT_CODE = "<script>" + "x" * (judge.APP_MIN_INLINE_CODE - 1) + "</script>"
+CODE = "<script>" + "x" * 1000 + "</script>"  # the floor, APP_MIN_INLINE_CODE
+SHORT_CODE = "<script>" + "x" * 999 + "</script>"
 JS = '<script src="/app.js"></script>'
 
 
