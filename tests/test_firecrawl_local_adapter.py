@@ -39,7 +39,7 @@ class Fake:
         fake = self
 
         class H(BaseHTTPRequestHandler):
-            def log_message(self, *a: Any) -> None:
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return None
 
             def _send(self, status: int, body: dict) -> None:
