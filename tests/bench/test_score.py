@@ -72,6 +72,9 @@ def test_code_blocks_fenced_and_indented() -> None:
     blocks = code_blocks(md)
     assert any("async def main():" in b for b in blocks)
     assert any("indented code" in b for b in blocks)
+    # A longer fence holds a shorter one; the closing fence needs at least the same length.
+    nested = code_blocks("````\n```\nGET / HTTP/1.1\n```\n````\n")
+    assert nested == ["```\nGET / HTTP/1.1\n```"]
     # A list item's indented continuation is not code.
     assert code_blocks("- item\n\n    more of the item\n") == []
 

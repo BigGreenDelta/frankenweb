@@ -131,7 +131,7 @@ REF_LINK = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s|$)", re.M)
 AUTO_LINK = re.compile(r"<((?:https?|mailto):[^>\s]+)>")
 TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
 LIST_ITEM = re.compile(r"^(\s*)(?:[-*+•]|\d{1,3}[.)])\s+(.*)$")
-FENCE = re.compile(r"^\s*(```|~~~)")
+FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 
 
 def link_targets(md: str) -> list[str]:
@@ -191,7 +191,13 @@ def code_blocks(md: str) -> list[str]:
     for line in lines:
         m = FENCE.match(line)
         if fence is not None:
-            if m and m.group(1) == fence:
+            # CommonMark: the closing fence uses the same character, at least as many times.
+            if (
+                m
+                and m.group(1)[0] == fence[0]
+                and len(m.group(1)) >= len(fence)
+                and not line.strip()[len(m.group(1)) :]
+            ):
                 blocks.append("\n".join(buf))
                 fence, buf = None, []
             else:
