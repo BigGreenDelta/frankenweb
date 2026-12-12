@@ -92,6 +92,15 @@ def test_fixture(paths: Paths, key: str) -> None:
     assert not paths.cache.exists()
 
 
+def test_recorded_example_title_stays_out_of_the_body(paths: Paths) -> None:
+    """The real pipeline keeps the recorded <title> out of the scored body."""
+    case = CASES["example-domain"]
+    title_only = {**case, "expect": {**case["expect"], "must_contain": ["Example Domain"]}}
+    core = reader(paths, Replay("example-domain"))
+    result = asyncio.run(probe(core, title_only, stats.Call("crawl"), []))
+    assert result["status"] == "ok" and result["failed"] == ["must_contain"]
+
+
 class Permissive(chains.DenyAll):
     async def allow(self, req: chains.GuardRequest) -> chains.Decision:
         return chains.Decision(True)

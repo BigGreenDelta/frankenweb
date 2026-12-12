@@ -142,7 +142,10 @@ to its step through `chains.toml`.
 
 Text assertions use titles and headings, never prices or exact counts. Live
 thresholds sit at about half of what was observed, so normal page drift does
-not turn the gate red.
+not turn the gate red. They read the Markdown body only, never the `<title>`,
+and match case exactly: a page whose name is only in its `<title>` gets a
+phrase from its body, and a small-caps title is written as the PDF text
+layer holds it (upper case).
 
 Block limits: `min_count` (blocks of that type), `min_rows`, `max_rows`
 (variants and tables), `min_items` (links and images), `priced` (every row,
