@@ -22,6 +22,10 @@ It must never reach Firecrawl cloud:
   off; /health must name firecrawl-local. Anything else: no scrape;
 - a result marked blocked is a blocked step, never retried elsewhere.
 
+Every call has one total deadline (the probes PROBE_TIMEOUT_S, a scrape the
+request's timeout_s + 5): a watchdog shuts the socket when it passes, so a server
+that drips one byte at a time cannot hold a caller longer.
+
 Spec (engines.toml / resolved.json): base_url = "http://127.0.0.1:<port>", or
 run.port. A server engine is started by the supervisor (not in this module).
 """
@@ -32,6 +36,8 @@ import ipaddress
 import json
 import logging
 import re
+import socket
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -48,6 +54,8 @@ UP_TTL_S = 60.0  # a passed cloud check is trusted this long
 DOWN_TTL_S = 30.0  # a failed one this long
 PROBE_TIMEOUT_S = 3.0
 MAX_ANSWER = 64 * 1024 * 1024
+CHUNK = 64 * 1024
+SCRAPE_SLACK_S = 5.0  # a scrape may take the page timeout plus this, in total
 _SCANNED = re.compile(r"(\d+) page\(s\) of this PDF are scanned images")
 
 
@@ -122,36 +130,67 @@ class FirecrawlLocal:
     def _request(
         self, method: str, path: str, body: dict[str, Any] | None, timeout: float
     ) -> Answer:
+        """One call, done within `timeout` seconds in total or TimeoutError."""
         if self.base is None:
             raise ConnectionRefusedError("no loopback base")
         host, port = self.base
+        deadline = time.monotonic() + timeout
         conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        watchdog: threading.Timer | None = None
         try:
+            conn.connect()  # bounded by the socket timeout; the watchdog needs the socket
+            # With Connection: close, getresponse() clears conn.sock and leaves
+            # the response reading from the original socket.
+            watchdog = threading.Timer(max(deadline - time.monotonic(), 0.0), _cut, (conn.sock,))
+            watchdog.daemon = True
+            watchdog.start()
             data = json.dumps(body).encode() if body is not None else None
             headers = {"Accept": "application/json"}
             if data is not None:
                 headers["Content-Type"] = "application/json"
             conn.request(method, path, body=data, headers=headers)
             resp = conn.getresponse()
-            return Answer(resp.status, resp.read(MAX_ANSWER))
+            chunks: list[bytes] = []
+            left = MAX_ANSWER
+            while left > 0:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("firecrawl-local deadline passed")
+                chunk = resp.read1(min(CHUNK, left))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                left -= len(chunk)
+            if time.monotonic() >= deadline:
+                raise TimeoutError("firecrawl-local deadline passed")
+            return Answer(resp.status, b"".join(chunks))
+        except (OSError, http.client.HTTPException) as exc:
+            if time.monotonic() >= deadline:  # the watchdog cut it
+                raise TimeoutError("firecrawl-local deadline passed") from exc
+            raise
         finally:
+            if watchdog is not None:
+                watchdog.cancel()
             conn.close()
 
     async def _call(
         self, method: str, path: str, body: dict[str, Any] | None, timeout: float
     ) -> Answer:
-        return await asyncio.to_thread(self._request, method, path, body, timeout)
+        # The thread cannot be cancelled; the watchdog ends it. wait_for makes sure the
+        # caller is back on time even if the thread lingers.
+        return await asyncio.wait_for(
+            asyncio.to_thread(self._request, method, path, body, timeout), timeout
+        )
 
     # ---- the cloud check
 
     async def _probe(self) -> tuple[str, str]:
         try:
             health = await self._call("GET", "/health", None, PROBE_TIMEOUT_S)
-        except OSError:
+        except OSError, http.client.HTTPException:
             return judge_probe(None, None)
         try:
             options = await self._call("OPTIONS", "/v2/search", None, PROBE_TIMEOUT_S)
-        except OSError:
+        except OSError, http.client.HTTPException:
             options = None
         return judge_probe(health, options)
 
@@ -189,16 +228,22 @@ class FirecrawlLocal:
         def failed(error: str, status: Any = "failed", code: int | None = None) -> EngineReply:
             return EngineReply(status, code, url, error=error[:300], wall_s=self.clock() - started)
 
-        why = await self.ready()
-        if why is not None:
-            return failed(f"firecrawl-local unavailable: {why}")
-        body = {"url": url, "formats": ["markdown"], "timeout": int(opts.timeout_s * 1000)}
+        budget = opts.timeout_s + SCRAPE_SLACK_S
+        deadline = time.monotonic() + budget
         try:
-            answer = await self._call("POST", "/v2/scrape", body, opts.timeout_s + 5)
-        except ConnectionError as exc:
+            why = await asyncio.wait_for(self.ready(), budget)
+            if why is not None:
+                return failed(f"firecrawl-local unavailable: {why}")
+            body = {"url": url, "formats": ["markdown"], "timeout": int(opts.timeout_s * 1000)}
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            answer = await self._call("POST", "/v2/scrape", body, remaining)
+        except (ConnectionError, http.client.HTTPException) as exc:
+            # not running, or not speaking HTTP: probe again only after DOWN_TTL_S
             self._state = ("down", f"not running ({type(exc).__name__})", self.clock())
             return failed(f"firecrawl-local: {type(exc).__name__}")
-        except OSError as exc:
+        except OSError as exc:  # TimeoutError included
             return failed(f"firecrawl-local: {type(exc).__name__}")
         return self.reply(url, answer, document="raw" in opts.want, wall=self.clock() - started)
 
@@ -234,6 +279,15 @@ class FirecrawlLocal:
             if problem is not None:
                 return EngineReply("failed", status, final, ctype, error=problem, wall_s=wall)
         return EngineReply("ok", status or 200, final, ctype, markdown=markdown, wall_s=wall)
+
+
+def _cut(sock: socket.socket | None) -> None:
+    """The watchdog: end any read or write still blocked on this connection."""
+    if sock is not None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
 
 def _dict(value: Any) -> dict[str, Any]:

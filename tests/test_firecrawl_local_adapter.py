@@ -3,6 +3,7 @@
 import asyncio
 import json
 import threading
+import time
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -11,6 +12,7 @@ import pytest
 
 from frankenweb import chains as chains_mod
 from frankenweb.chains import Decision, GuardRequest, RequestOpts, Runner, Slot, Step
+from frankenweb.engines import firecrawl_local as fl
 from frankenweb.engines.base import EngineContext, FetchOpts
 from frankenweb.engines.fakes import FakeFetcher
 from frankenweb.engines.firecrawl_local import FirecrawlLocal, document_problem, loopback_base
@@ -316,3 +318,191 @@ def test_the_engine_entry_passes_the_s1_shape_check():
     bad["engines"]["firecrawl-local"]["run"]["mode"] = "inproc"
     with pytest.raises(config.ConfigError, match="AGPL"):
         config.validate(config.Config(bad, False))
+
+
+# ---- review R3: one total deadline per call; HTTP protocol errors are "down"
+
+
+class Drip(BaseHTTPRequestHandler):
+    """Passes the cloud check; drips the answer one byte at a time, never idle long."""
+
+    drip_on = "POST"
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return None
+
+    def _answer(self, status: int, body: dict) -> None:
+        if self.command == self.drip_on:
+            self.send_response(200)
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            try:
+                for _ in range(40):  # 0.1 s apart: 4 s if nobody cuts it
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(0.1)
+            except OSError:
+                pass
+            return
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self) -> None:
+        self._answer(200, {"engine": "firecrawl-local"})
+
+    def do_OPTIONS(self) -> None:
+        self._answer(501, {"code": "CLOUD_ONLY"})
+
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        self._answer(200, PDF)
+
+
+def serve(handler: type[BaseHTTPRequestHandler]) -> ThreadingHTTPServer:
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, args=(0.02,), daemon=True).start()
+    return srv
+
+
+def at(srv: ThreadingHTTPServer) -> FirecrawlLocal:
+    port = srv.server_address[1]
+    return FirecrawlLocal(EngineContext("fcl", "0", {"base_url": f"http://127.0.0.1:{port}"}))
+
+
+def test_a_dripping_scrape_ends_at_its_deadline(monkeypatch):
+    monkeypatch.setattr(fl, "SCRAPE_SLACK_S", 0.5)
+    srv = serve(Drip)
+    try:
+        eng = at(srv)
+        t0 = time.monotonic()
+        r = run(eng.fetch("https://docs.example/a.pdf", FetchOpts(timeout_s=0.1, want=DOCS.want)))
+        took = time.monotonic() - t0
+    finally:
+        srv.shutdown()
+    assert r.status == "failed" and "TimeoutError" in (r.error or "")
+    assert took < 0.6 + 0.5  # the deadline, not the 4 s drip
+
+
+def test_a_dripping_probe_ends_at_its_deadline(monkeypatch):
+    monkeypatch.setattr(fl, "PROBE_TIMEOUT_S", 0.3)
+
+    class DripHealth(Drip):
+        drip_on = "GET"
+
+    srv = serve(DripHealth)
+    try:
+        eng = at(srv)
+        t0 = time.monotonic()
+        why = run(eng.ready())
+        took = time.monotonic() - t0
+    finally:
+        srv.shutdown()
+    assert why == "not running" and eng._state[0] == "down"
+    assert took < 0.3 + 0.5
+
+
+def test_the_deadline_holds_even_if_the_thread_lingers(monkeypatch):
+    eng = FirecrawlLocal(EngineContext("fcl", "0", {"base_url": "http://127.0.0.1:9"}))
+
+    def stuck(*_a: Any) -> fl.Answer:
+        time.sleep(3)
+        return fl.Answer(200, b"{}")
+
+    monkeypatch.setattr(eng, "_request", stuck)
+
+    async def go() -> tuple[str, float]:
+        t0 = time.monotonic()
+        try:
+            await eng._call("GET", "/health", None, 0.2)
+        except TimeoutError:
+            return "timeout", time.monotonic() - t0
+        return "answer", time.monotonic() - t0
+
+    # (asyncio.run itself then waits for the stuck thread to finish)
+    got, took = run(go())
+    assert got == "timeout" and took < 1
+
+
+def test_probing_and_scraping_share_the_fetch_deadline(fake, monkeypatch):
+    eng = engine(fake)
+    monkeypatch.setattr(fl, "SCRAPE_SLACK_S", 0.1)
+
+    async def slow_probe():
+        await asyncio.sleep(0.1)
+        return None
+
+    async def scrape(method, path, body, timeout):
+        assert 0 < timeout <= 0.21
+        return fl.Answer(200, json.dumps(PDF).encode())
+
+    monkeypatch.setattr(eng, "ready", slow_probe)
+    monkeypatch.setattr(eng, "_call", scrape)
+    assert run(eng.fetch("https://docs.example/a.pdf", replace(DOCS, timeout_s=0.2))).status == "ok"
+
+
+def test_a_server_that_does_not_speak_http_is_down():
+    class Garbage(Drip):
+        def do_GET(self) -> None:
+            self.wfile.write(b"HELLO\r\n\r\n")
+
+    srv = serve(Garbage)
+    try:
+        eng = at(srv)
+        r = run(eng.fetch("https://docs.example/a.pdf", DOCS))
+    finally:
+        srv.shutdown()
+    assert r.status == "failed" and "not running" in (r.error or "")
+    assert eng._state[0] == "down"  # remembered: the next fetch does not probe again
+
+
+def test_a_garbage_scrape_answer_is_a_failed_step_and_down():
+    class GarbagePost(Drip):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.wfile.write(b"HELLO\r\n\r\n")
+
+    srv = serve(GarbagePost)
+    try:
+        eng = at(srv)
+        r = run(eng.fetch("https://docs.example/a.pdf", DOCS))
+    finally:
+        srv.shutdown()
+    assert r.status == "failed" and "BadStatusLine" in (r.error or "")
+    assert eng._state[0] == "down"
+
+
+def test_dripping_headers_end_at_the_deadline(monkeypatch):
+    """Only the watchdog can stop this one: http.client reads header lines whole."""
+    monkeypatch.setattr(fl, "SCRAPE_SLACK_S", 0.5)
+
+    class DripHeaders(Drip):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            try:
+                self.wfile.write(b"HTTP/1.0 200 OK\r\nX-Pad: ")
+                for _ in range(40):
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.1)
+            except OSError:
+                pass
+
+    srv = serve(DripHeaders)
+    try:
+        eng = at(srv)
+
+        async def go() -> tuple[str, float]:
+            t0 = time.monotonic()
+            r = await eng.fetch(
+                "https://docs.example/a.pdf", FetchOpts(timeout_s=0.1, want=DOCS.want)
+            )
+            return r.error or "", time.monotonic() - t0
+
+        error, took = run(go())
+    finally:
+        srv.shutdown()
+    assert "TimeoutError" in error and took < 0.6 + 0.5
