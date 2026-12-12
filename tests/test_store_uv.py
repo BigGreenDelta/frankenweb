@@ -26,7 +26,13 @@ def base() -> Iterator[Path]:
     shutil.rmtree(d, ignore_errors=True)
 
 
-def _project(base: Path) -> Path:
+def _project(base: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A one-package group, locked against the store's own pinned interpreter (a host
+    may have no other 3.14.10)."""
+    store = base / "store"
+    pypi.python_dir(store)
+    monkeypatch.setenv("UV_PYTHON_INSTALL_DIR", str(store / "python"))
+    monkeypatch.setenv("UV_PYTHON_PREFERENCE", "only-managed")
     project = base / "proj"
     project.mkdir()
     (project / "pyproject.toml").write_text(
@@ -42,9 +48,9 @@ def _six(venv: Path) -> Path:
     return venv / "lib" / "python3.14" / "site-packages" / "six.py"
 
 
-def test_an_in_place_venv_edit_does_not_survive_the_rebuild(base):
+def test_an_in_place_venv_edit_does_not_survive_the_rebuild(base, monkeypatch):
     """The reviewer's probe: append to a venv file, sync, the original is back."""
-    store, project = base / "store", _project(base)
+    store, project = base / "store", _project(base, monkeypatch)
     venv, tree = pypi.sync_group(store, "t", project, None)
     original = _six(venv).read_text()
     assert not pypi.shares_inodes(venv)
@@ -54,9 +60,9 @@ def test_an_in_place_venv_edit_does_not_survive_the_rebuild(base):
     assert venv2 == venv and _six(venv).read_text() == original and tree2 == tree
 
 
-def test_an_edited_cache_entry_does_not_reach_a_rebuild(base):
+def test_an_edited_cache_entry_does_not_reach_a_rebuild(base, monkeypatch):
     """Append to the unpacked uv cache entry, force a rebuild: the venv is original."""
-    store, project = base / "store", _project(base)
+    store, project = base / "store", _project(base, monkeypatch)
     venv, tree = pypi.sync_group(store, "t", project, None)
     original = _six(venv).read_text()
     cached = [p for p in (store / "uv-cache").rglob("six.py") if p.is_file()]
@@ -72,7 +78,7 @@ def test_an_edited_cache_entry_does_not_reach_a_rebuild(base):
 
 
 def test_a_hardlinked_venv_from_an_older_fw_is_rebuilt_as_copies(base, monkeypatch):
-    store, project = base / "store", _project(base)
+    store, project = base / "store", _project(base, monkeypatch)
     real = pypi._uv_env
     monkeypatch.setattr(
         pypi, "_uv_env", lambda s=None: {**real(s), "UV_LINK_MODE": "hardlink"} if s else real(s)
