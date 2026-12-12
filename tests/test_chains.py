@@ -377,9 +377,12 @@ def test_shell_goes_to_a_browser_and_falls_back_to_partial():
     )
     assert res.status == "partial" and res.step == "http"
     assert res.warnings[-1].startswith("Incomplete page: empty app root")
-    # No engine plays a rendering step: still a shell, kept as partial, never ok.
+    assert res.warnings[-1].endswith("; browser did not render more")
+    # No engine plays a rendering step: still a shell, kept as partial, never ok (D2),
+    # and the warning names no step the chain does not have.
     res = asyncio.run(chains.Runner(full(http=["h"]), slots(http), Main(), env={}).run(URL))
     assert res.status == "partial" and res.warnings[-1].startswith("Incomplete page: empty app")
+    assert res.warnings[-1].endswith("; this chain has no step that renders pages")
 
 
 def test_rendered_shell_is_a_partial_result():
@@ -570,3 +573,143 @@ def test_text_typed_document_reaches_the_parser_as_bytes_n3(monkeypatch):
         "http: document (bytes for the docs step)",
         "docs: ok",
     ]
+
+
+# ---------------------------------------------------------------- escalation rules (F2)
+
+
+class TableMain:
+    """Main content with fixed markdown per HTML, else the real extractor."""
+
+    id, version = "table", "1"
+
+    def __init__(self, pages: dict[str, str]) -> None:
+        self.pages = pages
+
+    async def start(self) -> None: ...
+
+    async def stop(self) -> None: ...
+
+    async def health(self) -> Health:
+        return Health(True)
+
+    def to_markdown(self, html: str, url: str) -> tuple[str, str]:
+        if html in self.pages:
+            return "T", self.pages[html]
+        return MAIN.to_markdown(html, url)
+
+
+APP_ROOT = "<html><head><title>T</title></head><body><div id='app'></div></body></html>"
+BLOCKED = EngineReply("blocked", 403, URL, "text/html")
+SHORT = "<html><body><p>Hello there, a short page.</p></body></html>"
+
+
+def runner(c: chains.Chains, engines: dict, main, **kw) -> chains.ChainResult:
+    """run() with another main-content engine."""
+    return asyncio.run(chains.Runner(c, engines, main, env={}, **kw).run(URL, 5))
+
+
+def test_a_free_engine_on_the_paid_step_still_asks_the_guard_m2():
+    http, p = FakeFetcher("h", reply=BLOCKED), FakeFetcher("p", reply=ok())
+    c, engines = full(http=["h"], paid=["p"]), slots(http, p)  # p claims to be free
+    res = run(c, engines)
+    assert p.calls == [] and res.status == "blocked"
+    guard = AllowAll()
+    res = run(c, engines, guard=guard)
+    assert guard.asked == [("paid", "p", "free")] and res.step == "paid"
+
+
+def test_paid_runs_after_a_partial_http_page_m6():
+    main = TableMain({APP_ROOT: "From metadata only. " * 40})
+    http, p = FakeFetcher("h", reply=ok(APP_ROOT)), FakeFetcher("p", reply=ok())
+    guard = AllowAll()
+    res = runner(
+        full(http=["h"], paid=["p"]), {**slots(http), **slots(p, cost="paid")}, main, guard=guard
+    )
+    assert res.tiers_tried[0].startswith("http: shell (empty app root")
+    assert res.step == "paid" and res.status == "ok" and len(p.calls) == 1
+
+
+def test_paid_never_runs_after_a_free_browser_loaded_the_page_m7():
+    loading = ok("<html><body><p>Loading...</p><p>Please wait</p></body></html>")
+    http, br, p = (
+        FakeFetcher("h", reply=BLOCKED),
+        FakeBrowser("b", reply=loading),
+        FakeFetcher("p", reply=ok()),
+    )
+    guard = AllowAll()
+    res = run(
+        full(http=["h"], browser=["b"], paid=["p"]),
+        {**slots(http, br), **slots(p, cost="paid")},
+        guard=guard,
+    )
+    assert p.calls == [] and guard.asked == []
+    assert res.status == "partial" and res.step == "browser"
+    assert "paid: skipped (a free browser loaded the page)" in res.tiers_tried
+
+
+def test_a_declined_paid_step_alone_is_blocked_m51():
+    failed = EngineReply("failed", 500, URL, "text/html", html="<body>server error</body>")
+    http, p = FakeFetcher("h", reply=failed), FakeFetcher("p", reply=ok())
+    res = run(full(http=["h"], paid=["p"]), {**slots(http), **slots(p, cost="paid")})
+    assert p.calls == [] and res.status == "blocked"
+    assert res.tiers_tried[0] == "http: error (HTTP 500)"
+    assert res.tiers_tried[-1].startswith("paid: skipped (")
+
+
+def test_stealth_runs_after_a_block_even_with_a_short_page_m5():
+    http, br = FakeFetcher("h", reply=BLOCKED), FakeBrowser("b", reply=ok(SHORT))
+    st = FakeBrowser("s", reply=ok())
+    res = run(full(http=["h"], browser=["b"], stealth=["s"]), slots(http, br, st))
+    assert len(st.calls) == 1 and res.step == "stealth" and res.status == "ok"
+
+
+def test_an_engine_exception_counts_as_a_block_for_the_vpn_step_m8():
+    def through_vpn(url: str) -> EngineReply:
+        if http.opts[-1].proxy:
+            return ok()
+        raise RuntimeError("connection reset")
+
+    http = FakeFetcher("h", reply=through_vpn)
+    c = full(http=["h"], vpn={"engines": ["h"], "proxy": "env:VPN", "when": "blocked_seen"})
+    res = run(c, slots(http), env={"VPN": "http://127.0.0.1:1"})
+    assert res.tiers_tried[0] == "http: error (RuntimeError)"
+    assert res.step == "vpn" and res.status == "ok"
+
+
+def test_a_short_real_page_beats_a_loading_skeleton_m44():
+    skeleton = "Loading...\n\nPlease wait\n\nLoading...\n\n" + "Menu " * 30
+    main = TableMain({APP_ROOT: skeleton})
+    assert judge.loading_shell(skeleton) and len(skeleton) > len("Hello there, a short page.")
+    http, br = FakeFetcher("h", reply=ok(APP_ROOT)), FakeBrowser("b", reply=ok(SHORT))
+    res = runner(full(http=["h"], browser=["b"]), slots(http, br), main)
+    assert res.tiers_tried[0].startswith("http: shell (")
+    assert res.step == "browser" and res.status == "partial"
+    assert "short page" in res.warnings[-1]
+
+
+def test_two_shells_keep_the_longer_one_m45():
+    loading_html = "<html><body><p>Loading...</p><p>Please wait</p></body></html>"
+    long_loading = "Loading...\n\nPlease wait\n\n" + "Navigation link. " * 60
+    main = TableMain({APP_ROOT: "From metadata only. " * 25, loading_html: long_loading})
+    http, br = FakeFetcher("h", reply=ok(APP_ROOT)), FakeBrowser("b", reply=ok(loading_html))
+    res = runner(full(http=["h"], browser=["b"]), slots(http, br), main)
+    assert res.tiers_tried[0].startswith("http: shell (empty app root")
+    assert res.tiers_tried[1].startswith("browser: shell (loading placeholders")
+    assert res.step == "browser" and res.status == "partial"
+    assert "did not finish loading" in res.warnings[-1]
+    # The other way round, the longer http text wins.
+    main = TableMain({APP_ROOT: "From metadata only. " * 40, loading_html: "Loading...\n\nWait"})
+    res = runner(full(http=["h"], browser=["b"]), slots(http, br), main)
+    assert res.step == "http" and res.status == "partial"
+
+
+def test_a_short_document_from_the_paid_step_is_judged_as_a_document_m46():
+    pdf_url = "https://x.test/form.pdf"
+    p = FakeFetcher(
+        "p", reply=EngineReply("ok", 200, pdf_url, "application/pdf", html="<p>Form A.</p>")
+    )
+    guard = AllowAll()
+    res = run(full(paid=["p"]), slots(p, cost="paid"), url=pdf_url, guard=guard)
+    assert guard.asked == [("paid", "p", "paid")] and len(p.calls) == 1
+    assert res.step == "paid" and res.status == "ok" and "Form A." in res.markdown

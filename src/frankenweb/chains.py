@@ -840,7 +840,18 @@ class Runner:
         if best is not None:
             if partial is not None and best is partial[1]:
                 note = f"; paid step not allowed: {declined}" if declined else ""
-                warnings.append(f"Incomplete page: {partial[0]}; no other step rendered more{note}")
+                # Name only the rendering steps this chain has engines for (D2).
+                renderers = [
+                    s
+                    for s in chain.steps
+                    if s in RENDERED_STEPS and self._slots(self.chains.steps[s], site)[0]
+                ]
+                why = (
+                    f"{', '.join(renderers)} did not render more"
+                    if renderers
+                    else "this chain has no step that renders pages"
+                )
+                warnings.append(f"Incomplete page: {partial[0]}; {why}{note}")
                 return finish("partial", best)
             # A short page beats no page, but it is not known to be the whole page.
             warnings.append("short page: no step returned more than this")

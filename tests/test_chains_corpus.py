@@ -1,8 +1,10 @@
 """The chain and judge against the corpus: step names, and every offline fixture replayed.
 
 Each case with a fixture is replayed through the repo chains.toml, with the recorded
-answer as the http step and fakes for the other steps. The paid fake answers with a
-good page, so a single call to it would change the result: it must never run.
+answer as the http step and fakes for the other steps. The replay runs with the
+default deny-all guard, so the paid fake never runs there; that is the guard's
+work, not the chain's. test_paid_runs_only_when_no_free_step_returned_the_page
+replays every case once more with a guard that says yes.
 """
 
 import asyncio
@@ -77,7 +79,7 @@ class Replay(FakeFetcher):
         )
 
 
-def replay(case_id: str):
+def replay(case_id: str, guard: chains.Guard | None = None):
     http = Replay(case_id)
     browser = FakeBrowser("fake-browser")
     stealth = FakeBrowser("fake-stealth")
@@ -97,7 +99,7 @@ def replay(case_id: str):
     c = chains.parse(d)
     engines = {e.id: chains.Slot(e, "free") for e in (http, browser, stealth, docs)}
     engines["fake-paid"] = chains.Slot(paid, "paid")
-    res = asyncio.run(chains.Runner(c, engines, MAIN, env={}).run(CASES[case_id]["url"], 5))
+    res = asyncio.run(chains.Runner(c, engines, MAIN, guard, env={}).run(CASES[case_id]["url"], 5))
     return res, {"http": http, "browser": browser, "stealth": stealth, "docs": docs, "paid": paid}
 
 
@@ -209,3 +211,35 @@ def test_visible_text_matches_lxml_on_every_fixture():
         assert judge.visible_text(reply.html) == lxml_counts(reply.html), case_id
         checked += 1
     assert checked >= 15
+
+
+@pytest.mark.parametrize("case_id", REPLAYED)
+def test_paid_runs_only_when_no_free_step_returned_the_page(case_id):
+    """With a guard that says yes, the paid step runs last, after the guard is asked,
+    and only when no free step returned an ok page or a browser loaded one."""
+    guard = Recording()
+    res, fakes = replay(case_id, guard)
+    paid = [a for a in res.attempts if a.step == "paid" and a.outcome != "skipped"]
+    if not fakes["paid"].calls:
+        assert not paid and guard.asked == []
+        return
+    assert guard.asked == ["fake-paid"] and len(fakes["paid"].calls) == 1
+    assert res.attempts[-1].step == "paid", res.tiers_tried
+    before = res.attempts[:-1]
+    assert not [a for a in before if a.outcome == "ok"], res.tiers_tried
+    assert not [a for a in before if a.step in ("browser", "stealth") and a.outcome == "shell"]
+
+
+def test_a_shell_with_no_rendering_step_is_partial_and_says_so_d2():
+    """FETCH_TIERS=http: the http shell is kept as partial; the warning names no browser."""
+    case = CASES["amazon-variants-2d"]
+    d = copy.deepcopy(BASE)
+    d["steps"]["http"] = "http-replay"
+    c = chains.apply_env(chains.parse(d), {"FETCH_TIERS": "http"})
+    assert c.plan(case["url"])[0].steps == ("http",)
+    engines = {"http-replay": chains.Slot(Replay("amazon-variants-2d"), "free")}
+    res = asyncio.run(chains.Runner(c, engines, MAIN, env={}).run(case["url"], 5))
+    assert res.status == "partial" and res.step == "http"
+    assert res.warnings[-1].startswith("Incomplete page: ")
+    assert res.warnings[-1].endswith("; this chain has no step that renders pages")
+    assert "browser" not in res.warnings[-1]

@@ -1,5 +1,6 @@
 import asyncio
 import json
+from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
@@ -9,6 +10,7 @@ from frankenweb.engines.base import EngineContext, EngineReply, Fetcher, FetchOp
 from frankenweb.engines.trafilatura import MainContent
 from frankenweb.secrets import TokenHolder
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
 PAGE = (
     "<html><head><title>T &amp; Co</title></head><body><article>"
     + "".join(f"<h2>Part {i}</h2><p>{'word ' * 60}</p>" for i in range(8))
@@ -521,3 +523,32 @@ def test_a_fetcher_with_no_known_cost_counts_as_paid(paths):
     env = json.loads(r.json()["blocks"][0])
     assert ok.calls == 0 and env["status"] == "blocked"
     assert chains.Slot(ok).cost == "paid"
+
+
+def test_stats_row_carries_the_cost_of_a_paid_win(paths):
+    """M31: the row records the cost class and credits of the engine that won."""
+    import tomllib
+
+    base = tomllib.loads((REPO_ROOT / "chains.toml").read_text())
+    base["steps"].update(http=["h"], paid=["p"])
+    blocked = FakeFetcher("h", EngineReply("blocked", 403, "https://x.test/", "text/html"))
+    paid = FakeFetcher(
+        "p", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE, credits=2.5)
+    )
+    c, rec = _core(paths, blocked)
+    c.chains = chains.parse(base)
+    c.slots["p"] = chains.Slot(paid, "paid")
+
+    class Yes:
+        async def allow(self, url, step, engine_id, cost):
+            return chains.Decision(True)
+
+    c.guard = Yes()
+    r = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch", json={"url": "https://x.test/", "format": "json"}
+    )
+    env = json.loads(r.json()["blocks"][0])
+    rec.close()
+    (row,) = stats.recent(paths.stats_db, 10)
+    assert env["cost"]["class"] == "paid" and env["cost"]["credits"] == 2.5
+    assert row["cost_class"] == "paid" and row["credits"] == 2.5 and row["winner"] == "p"
