@@ -405,6 +405,19 @@ def session_line(state: str | None, why: str = "") -> str:
 # ---------------------------------------------------------------- description
 
 
+def _seller_asset(url: str) -> bool:
+    """Only HTTPS assets on the two AliExpress CDNs, with no userinfo or port."""
+    try:
+        parts = urlparse(url)
+    except ValueError:
+        return False
+    return parts.scheme == "https" and bool(
+        re.fullmatch(
+            r"(?:[a-z0-9-]+\.)+(?:alicdn|aliexpress-media)\.com", parts.netloc, re.I | re.ASCII
+        )
+    )
+
+
 def description_images(html: str | None) -> list[str]:
     """Image URLs of the description, in page order, without repeats."""
     return [u for u in image_sources(html) if u.startswith("http")]
@@ -830,13 +843,13 @@ class AliExpressRoute:
         return load
 
     async def _description(self, ctx: RouteContext, url: str) -> str | None:
-        if not url or ctx.fetcher is None:
+        if not _seller_asset(url) or ctx.fetcher is None:
             return None
         try:
-            reply = await ctx.get(url, raw=True, max_bytes=DESC_MAX_BYTES)
+            reply = await ctx.get(url, raw=True, max_bytes=DESC_MAX_BYTES, follow_redirects=False)
         except Exception:  # noqa: BLE001 - the rest of the page still stands
             return None
-        if reply.status != "ok":
+        if reply.status != "ok" or reply.http_status != 200:
             return None
         body = reply.raw if reply.raw is not None else reply.html.encode()
         return body.decode("utf-8", "replace") if body else None
@@ -847,8 +860,17 @@ class AliExpressRoute:
         limits = self.limits or ocr_mod.Limits.from_env()
 
         async def download(url: str) -> bytes | None:
-            reply = await ctx.get(url, raw=True, max_bytes=limits.max_bytes + 1)
-            if reply.status != "ok" or reply.raw is None or len(reply.raw) > limits.max_bytes:
+            if not _seller_asset(url):
+                return None
+            reply = await ctx.get(
+                url, raw=True, max_bytes=limits.max_bytes + 1, follow_redirects=False
+            )
+            if (
+                reply.status != "ok"
+                or reply.http_status != 200
+                or reply.raw is None
+                or len(reply.raw) > limits.max_bytes
+            ):
                 return None
             return reply.raw
 

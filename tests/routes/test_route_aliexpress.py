@@ -540,3 +540,21 @@ def test_bulk_prices_require_verified_login(single: bool) -> None:
     for state in (ae.NO_SESSION, ae.EXPIRED, ae.SESSION_ERROR):
         md = ae.item_markdown(item, url(A), session=state)
         assert "£0.50 each" not in md and "Bulk" not in md
+
+
+def test_seller_downloads_are_confined_to_the_cdn() -> None:
+    http = Desc(A)
+    ctx = context(url(A), fetcher=http, ocr=OcrParser("rapidocr"))
+    route = ae.AliExpressRoute()
+    bad = [
+        "https://localhost/image",
+        "https://evilalicdn.com/image",
+        "https://x.alicdn.com@other.test/image",
+        "http://x.alicdn.com/image",
+        "https://other.test\\@x.alicdn.com/image",
+    ]
+    for link in bad:
+        assert asyncio.run(route._description(ctx, link)) is None
+    good = ["https://x.alicdn.com/image", "https://pdp.aliexpress-media.com/image"]
+    asyncio.run(route._ocr(ctx, bad + good))
+    assert http.calls == good and all(not opt.follow_redirects for opt in http.opts)

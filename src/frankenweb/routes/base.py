@@ -106,6 +106,7 @@ class RouteContext:
         url: str,
         *,
         raw: bool = False,
+        follow_redirects: bool = True,
         cookies: Cookies | None = None,
         max_bytes: int = 20_000_000,
         timeout_s: float | None = None,
@@ -116,6 +117,7 @@ class RouteContext:
         opts = FetchOpts(
             timeout_s=timeout_s or self.timeout_s,
             max_bytes=max_bytes,
+            follow_redirects=follow_redirects,
             cookies=cookies,
             want=frozenset({"raw"}) if raw else frozenset({"html"}),
         )

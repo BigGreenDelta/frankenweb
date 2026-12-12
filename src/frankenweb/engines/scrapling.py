@@ -43,7 +43,7 @@ class HttpEngine:
                 url,
                 impersonate="chrome",
                 stealthy_headers=True,
-                follow_redirects=True,
+                follow_redirects=opts.follow_redirects,
                 timeout=opts.timeout_s,
                 retries=1,
                 **extra,

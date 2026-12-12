@@ -73,6 +73,7 @@ class FetchOpts:
     wait: PageWait | None = None
     cookies: Cookies | None = field(default=None, repr=False)
     want: frozenset[str] = frozenset({"html"})  # html, markdown, raw
+    follow_redirects: bool = True
 
 
 @dataclass(frozen=True)
