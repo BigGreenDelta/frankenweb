@@ -1,0 +1,266 @@
+"""The Amazon route on the recorded product pages: sessions, pacing, failures, enrich."""
+
+import asyncio
+import copy
+import gzip
+import tomllib
+
+import pytest
+from routefakes import CORPUS, REPO, Replay, Store, broken_store, context
+
+from frankenweb import chains, routes
+from frankenweb.engines.base import EngineContext, EngineReply
+from frankenweb.engines.fakes import FakeBrowser
+from frankenweb.engines.trafilatura import MainContent
+from frankenweb.envelope.types import ProductFacts, Variants
+from frankenweb.routes import amazon
+from frankenweb.routes.base import Session
+
+URL_1D = "https://www.amazon.co.uk/dp/B0GC4RH7HT"
+URL_2D = "https://www.amazon.co.uk/dp/B06XW46R2R"
+PAGE_1D = gzip.decompress((CORPUS / "amazon-variants-1d" / "00.html.gz").read_bytes()).decode()
+BASE = tomllib.loads((REPO / "chains.toml").read_text())
+MAIN = MainContent(EngineContext("trafilatura", "2.3.1"))
+COOKIES = [
+    {"name": "at-acbuk", "value": "fake-1", "domain": ".amazon.co.uk", "path": "/"},
+    {"name": "other", "value": "fake-2", "domain": ".example.com", "path": "/"},
+]
+
+
+@pytest.mark.parametrize(
+    ("url", "target"),
+    [
+        (URL_1D, URL_1D),
+        ("https://amazon.co.uk/Some-Name/dp/B0GC4RH7HT/ref=x?th=1", URL_1D),
+        ("https://www.amazon.co.uk/gp/product/B0GC4RH7HT", URL_1D),
+        ("https://www.amazon.com/dp/B0GC4RH7HT", None),
+        ("https://www.amazon.co.uk/s?k=duster", None),
+        ("https://notamazon.co.uk/dp/B0GC4RH7HT", None),
+    ],
+)
+def test_target(url, target):
+    assert amazon.AmazonRoute().target(url) == target
+
+
+def test_product_shell():
+    frame = '<div id="dp-container"></div>'
+    assert amazon.product_shell(URL_1D, frame)
+    assert not amazon.product_shell(URL_1D, frame + '<span id="productTitle">x</span>')
+    assert not amazon.product_shell("https://www.amazon.co.uk/s?k=x", frame)
+    assert not amazon.product_shell(URL_1D, PAGE_1D)
+
+
+def to_md(html: str, url: str) -> tuple[str, str]:
+    return chains.page_title(html), chains.to_markdown(MAIN, html, url)[1]
+
+
+def run(fetcher, url: str = URL_1D, sessions=None, session: str = ""):
+    ctx = context(
+        url,
+        fetcher=fetcher,
+        fetcher_id=fetcher.id,
+        sessions=sessions,
+        session=session,
+        convert=to_md,
+    )
+    return asyncio.run(amazon.AmazonRoute().run(ctx))
+
+
+class Page(Replay):
+    """The 1d recording, with the product page's HTML swapped for a test's own."""
+
+    def __init__(
+        self, html: str = PAGE_1D, status: int = 200, slot_error: Exception | None = None
+    ) -> None:
+        super().__init__("amazon-variants-1d")
+        self.html, self.status, self.slot_error = html, status, slot_error
+
+    async def fetch(self, url, opts):
+        if url == URL_1D:
+            self.calls.append(url)
+            self.opts.append(opts)
+            st = "ok" if self.status == 200 else "not_found" if self.status == 404 else "blocked"
+            return EngineReply(st, self.status, url, "text/html", html=self.html)
+        if self.slot_error is not None:
+            self.calls.append(url)
+            raise self.slot_error
+        return await super().fetch(url, opts)
+
+
+def test_logged_out_sheet_without_a_session():
+    http = Page()
+    res = run(http)
+    assert res.status == "ok" and http.unknown == []
+    assert "logged out (no Amazon session on this server)" in res.markdown
+    assert not res.no_cache and res.cache_variant == ""
+    assert all(o.cookies is None for o in http.opts)
+    # the page itself and the swatch call, nothing else
+    assert len(http.calls) == 2
+
+
+def test_session_cookies_go_out_on_the_login_domain_only():
+    store = Store({"amazon": Session("amazon", "logged_in", COOKIES)})
+    http = Page()
+    res = run(http, sessions=store, session="amazon")
+    assert [[c["name"] for c in o.cookies or []] for o in http.opts] == [["at-acbuk"]] * 2
+    # the page greeted a visitor: the cookies were not accepted
+    assert "logged out (the Amazon session was not accepted)" in res.markdown
+    assert res.no_cache and res.cache_variant == ""
+    assert "fake-1" not in repr(store.sessions) and "fake-1" not in res.markdown
+
+
+def test_logged_in_page_is_cached_under_the_session_variant():
+    store = Store({"amazon": Session("amazon", "logged_in", COOKIES)})
+    html = PAGE_1D.replace(">Hello, sign in<", ">Hello, Pat<")
+    res = run(Page(html), sessions=store, session="amazon")
+    assert "- **Prices and delivery:** your own, logged in with your Amazon session" in res.markdown
+    assert not res.no_cache and res.cache_variant == "session"
+
+
+@pytest.mark.parametrize(
+    ("store", "line"),
+    [
+        (
+            Store({"amazon": Session("amazon", "expired", COOKIES)}),
+            "logged out (the saved Amazon login has expired)",
+        ),
+        (
+            Store({"amazon": Session("amazon", "expired", COOKIES, why="cookie ran out")}),
+            "logged out (cookie ran out)",
+        ),
+        (
+            Store({"amazon": Session("amazon", "logged_in", COOKIES[1:])}),
+            "logged out (the saved session has no amazon.co.uk cookies)",
+        ),
+        (broken_store(), "logged out (session could not be read (store locked))"),
+        (Store({"amazon": None}), "logged out (session could not be read)"),  # type: ignore[dict-item]
+    ],
+)
+def test_session_problems_are_named(store, line):
+    res = run(Page(), sessions=store, session="amazon")
+    assert line in res.markdown and res.no_cache
+
+
+def test_price_calls_are_spaced_and_remembered(amazon_quiet, monkeypatch):
+    monkeypatch.setattr(amazon, "_clock", lambda: 100.0)
+    monkeypatch.setattr(amazon, "_uniform", lambda a, b: b)
+    http = Replay("amazon-variants-2d")
+    res = run(http, URL_2D)
+    slots = [u for u in http.calls if amazon.SLOT_PATH in u]
+    assert http.unknown == [] and len(slots) == 5
+    assert amazon_quiet == [amazon.GAP_MAX_S] * 4
+    (var,) = [b for b in res.blocks if isinstance(b, Variants)]
+    assert len(var.rows) == 36 and all(r.price for r in var.rows)
+    # a second sheet within the TTL asks for no price again
+    again = Replay("amazon-variants-2d")
+    run(again, URL_2D)
+    assert [u for u in again.calls if amazon.SLOT_PATH in u] == []
+    monkeypatch.setattr(amazon, "_clock", lambda: 100.0 + amazon.SLOT_TTL_S + 1)
+    late = Replay("amazon-variants-2d")
+    run(late, URL_2D)
+    assert len([u for u in late.calls if amazon.SLOT_PATH in u]) == 5
+
+
+@pytest.mark.parametrize(
+    ("error", "warning"),
+    [
+        (RuntimeError("x"), "variant prices: price call failed (RuntimeError)"),
+    ],
+)
+def test_failed_price_call_keeps_the_table(error, warning):
+    res = run(Page(slot_error=error))
+    assert res.status == "ok" and res.warnings == [warning]
+    assert "| not loaded |" in res.markdown and "2 variant(s) not priced." in res.markdown
+    (var,) = [b for b in res.blocks if isinstance(b, Variants)]
+    assert [r.price for r in var.rows] == [None, None]
+
+
+def test_price_call_status_is_reported():
+    class Slot503(Page):
+        async def fetch(self, url, opts):
+            if amazon.SLOT_PATH in url:
+                self.calls.append(url)
+                return EngineReply("blocked", 503, url, "text/html", html="busy")
+            return await super().fetch(url, opts)
+
+    res = run(Slot503())
+    assert res.warnings == ["variant prices: price call answered HTTP 503"]
+
+
+@pytest.mark.parametrize(
+    ("html", "status", "result", "reason"),
+    [
+        ("<html></html>", 404, "final", "HTTP 404"),
+        ("", 503, "blocked", "HTTP 503"),
+        ("", 200, "failed", "HTTP 200"),
+        (
+            '<div id="dp-container"></div>' + "x" * 3000,
+            200,
+            "blocked",
+            "a page frame without the product",
+        ),
+        (
+            "<html><title>Amazon.co.uk</title>Click the button below to continue shopping</html>",
+            200,
+            "blocked",
+            "a challenge page",
+        ),
+        ("<html><body><p>Some other page</p></body></html>", 200, "failed", "not a product page"),
+    ],
+)
+def test_page_failures(html, status, result, reason):
+    http = Page(html, status)
+    res = run(http)
+    assert (res.status, res.reason) == (result, reason)
+    assert res.tried == (frozenset() if result == "final" else frozenset({"http"}))
+    assert http.calls == [URL_1D]
+
+
+# ---------------------------------------------------------------- through the runner
+
+
+def runner(http, stealth):
+    d = copy.deepcopy(BASE)
+    d["steps"].update(http=[http.id], browser=[], stealth=[stealth.id], paid=[])
+    engines = {http.id: chains.Slot(http, "free"), stealth.id: chains.Slot(stealth, "free")}
+    return chains.Runner(chains.parse(d), engines, MAIN, env={}, routes=routes.load())
+
+
+def test_frame_from_http_skips_http_and_stealth_page_is_enriched():
+    http = Page('<div id="dp-container"></div>' + "<p>frame</p>" * 300)
+    stealth = FakeBrowser(
+        "patchright-stealth", reply=EngineReply("ok", 200, URL_1D, "text/html", html=PAGE_1D)
+    )
+    res = asyncio.run(runner(http, stealth).run(URL_1D, 5))
+    assert res.tiers_tried[:3] == [
+        "route:amazon-variants: blocked (a page frame without the product)",
+        "http: skipped (the site route asked already)",
+        "stealth: ok",
+    ]
+    assert res.status == "ok" and res.step == "stealth"
+    assert res.markdown.startswith("## Product facts (from page markup)")
+    assert "logged out (this step sends no session)" in res.markdown
+    assert [type(b) for b in res.blocks] == [ProductFacts, Variants]
+    assert http.calls[0] == URL_1D and http.unknown == []
+    assert stealth.opts[0].cookies is None
+
+
+def test_enrich_leaves_other_pages_alone():
+    route = amazon.AmazonRoute()
+    ctx = context(URL_1D, fetcher=Page(), fetcher_id="http-replay")
+    assert asyncio.run(route.enrich(ctx, "<html><p>other</p></html>", URL_1D)) is None
+    assert asyncio.run(route.enrich(ctx, PAGE_1D, "https://www.amazon.com/dp/B0GC4RH7HT")) is None
+
+
+def test_route_exception_hands_over_to_the_chain():
+    class Boom(Page):
+        async def fetch(self, url, opts):
+            raise ValueError("boom")
+
+    http = Boom()
+    stealth = FakeBrowser(
+        "patchright-stealth", reply=EngineReply("ok", 200, URL_1D, "text/html", html=PAGE_1D)
+    )
+    res = asyncio.run(runner(http, stealth).run(URL_1D, 5))
+    assert res.tiers_tried[0] == "route:amazon-variants: error (ValueError)"
+    assert res.status == "ok" and res.step == "stealth"
