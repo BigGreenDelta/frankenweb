@@ -4,8 +4,9 @@ Config. The repo file holds the defaults; chains.local.toml changes them in memo
 only. Merge rules:
 
 - [steps]: a step in the local file replaces the whole step (string, list or table).
-- [convert] and [cache]: key by key. Local [[cache.rule]] entries go before the repo's.
-- [chain.<name>]: key by key per chain; a new name adds a chain.
+- [convert], [cache], [pacing] and [guard]: key by key. Local [[cache.rule]] and
+  [[pacing.rule]] entries go before the repo's.
+- [chain.<name>] and [session.<name>]: key by key per name; a new name adds one.
 - [[site]]: local entries go before the repo's; the first match wins, so a local
   entry for the same pattern overrides the repo one.
 - schema in the local file is ignored. Any other top-level key is an error.
@@ -43,6 +44,7 @@ import copy
 import fnmatch
 import html as htmllib
 import json
+import math
 import os
 import re
 import time
@@ -57,15 +59,19 @@ from . import judge
 from .engines.base import (
     BrowserOpts,
     BrowserProvider,
+    Cookies,
     DocParser,
     EngineReply,
     Fetcher,
     FetchOpts,
     MainContent,
     PageWait,
+    ParseOpts,
 )
-from .envelope.types import CostClass, Status
+from .envelope.types import Block, CostClass, Cursor, Status
+from .hosts import canonical_host
 from .paths import Paths
+from .sessions.sites import SITES, live_cookies
 
 SCHEMA = 1
 STEP_NAMES = ("http", "browser", "stealth", "vpn", "docs", "paid")
@@ -81,14 +87,24 @@ RENDERED_STEPS = ("browser", "stealth")
 OLD_TIER_NAMES = {"local": "docs", "firecrawl": "paid"}
 WHEN = {"blocked_seen"}
 PAID_COSTS = {"paid", "metered"}
+# Engines whose requests leave from someone else's servers: never paced, never given
+# a session's cookies.
+REMOTE_COSTS = {"paid", "metered", "free-remote"}
 
-TOP_KEYS = {"schema", "steps", "convert", "chain", "site", "cache"}
+TOP_KEYS = {"schema", "steps", "convert", "chain", "site", "cache", "session", "guard", "pacing"}
 STEP_KEYS = {"engines", "proxy", "when"}
 CONVERT_KEYS = {"main_content", "converter"}
 CHAIN_KEYS = {"steps", "min_chars"}
 SITE_KEYS = {"match", "chain", "route", "browser", "session"}
-CACHE_KEYS = {"default_ttl_s", "rule"}
+# A session name: what a caller can give as RequestOpts.session (/v0/fetch checks it).
+SESSION_NAME_RE = re.compile(r"[a-z0-9_-]{1,40}")
+CACHE_KEYS = {"default_ttl_s", "max_bytes", "rule"}
 CACHE_RULE_KEYS = {"match", "content_types", "ttl_s"}
+DEFAULT_CACHE_MAX_BYTES = 512 * 1024 * 1024
+SESSION_KEYS = {"ref", "domains"}
+GUARD_KEYS = {"day_credits", "call_credits", "ask"}
+PACING_KEYS = {"gap_s", "rule"}
+PACING_RULE_KEYS = {"match", "gap_s"}
 
 
 class ChainError(ValueError):
@@ -124,7 +140,7 @@ class Site:
     def matches(self, url: str) -> bool:
         parts = urlsplit(url)
         return fnmatch.fnmatchcase(
-            f"{(parts.hostname or '').lower()}{parts.path or '/'}", self.match
+            f"{canonical_host(parts.hostname or '')}{parts.path or '/'}", self.match
         )
 
 
@@ -136,6 +152,27 @@ class CacheRule:
 
 
 @dataclass(frozen=True)
+class GuardBudget:
+    """[guard]: the spending guard's budget (guard.BudgetGuard)."""
+
+    day_credits: float
+    call_credits: float
+    ask: bool = True
+
+
+@dataclass(frozen=True)
+class PaceRule:
+    gap_s: tuple[float, float]  # the random gap between two fetches, low and high
+    match: tuple[str, ...] = ()  # host globs; one queue for all hosts of a rule
+
+
+@dataclass(frozen=True)
+class SessionConf:
+    ref: str  # an op:// reference: where the storage_state lives, not a secret
+    domains: tuple[str, ...] = ()  # needed when the name is not a built-in site
+
+
+@dataclass(frozen=True)
 class Chains:
     steps: dict[str, Step]
     chains: dict[str, Chain]
@@ -144,6 +181,11 @@ class Chains:
     converter: str = ""
     cache_default_ttl_s: int = 86400
     cache_rules: tuple[CacheRule, ...] = ()
+    cache_max_bytes: int = DEFAULT_CACHE_MAX_BYTES
+    sessions: dict[str, SessionConf] = field(default_factory=dict)
+    guard: GuardBudget | None = None  # None: no budget, nothing paid runs
+    pacing_gap_s: tuple[float, float] = (0.0, 0.0)
+    pacing_rules: tuple[PaceRule, ...] = ()
     has_local: bool = False
     order: tuple[str, ...] | None = None  # FETCH_TIERS
 
@@ -198,19 +240,19 @@ def merge(base: dict[str, Any], local: dict[str, Any]) -> dict[str, Any]:
         target = out.setdefault(top, {})
         if not isinstance(target, dict):
             raise ChainError(f"[{top}] must be a table")
-        if top == "chain":
+        if top in ("chain", "session"):
             for name, table in value.items():
                 if not isinstance(table, dict):
-                    raise ChainError(f"[chain.{name}] must be a table")
+                    raise ChainError(f"[{top}.{name}] must be a table")
                 target.setdefault(name, {}).update(copy.deepcopy(table))
-        elif top == "cache":
+        elif top in ("cache", "pacing"):
             rules = value.get("rule")
             target.update({k: copy.deepcopy(v) for k, v in value.items() if k != "rule"})
             if rules is not None:
                 if not isinstance(rules, list):
-                    raise ChainError("cache.rule must be an array of tables ([[cache.rule]])")
+                    raise ChainError(f"{top}.rule must be an array of tables ([[{top}.rule]])")
                 target["rule"] = [*copy.deepcopy(rules), *target.get("rule", [])]
-        else:  # steps, convert: a key replaces the key
+        else:  # steps, convert, guard: a key replaces the key
             target.update(copy.deepcopy(value))
     return out
 
@@ -224,6 +266,37 @@ def _str_list(value: Any, where: str) -> tuple[str, ...]:
 def _int(value: Any, where: str, minimum: int = 0) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
         raise ChainError(f"{where} must be an integer of at least {minimum}")
+    return value
+
+
+def _number(value: Any, where: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not value >= 0:
+        raise ChainError(f"{where} must be a number of at least 0")
+    if value == float("inf"):
+        raise ChainError(f"{where} must be finite")
+    return float(value)
+
+
+def _gap(value: Any, where: str) -> tuple[float, float]:
+    if not isinstance(value, list) or len(value) != 2:
+        raise ChainError(f"{where} must be [low, high] in seconds")
+    low, high = _number(value[0], where), _number(value[1], where)
+    if high < low:
+        raise ChainError(f"{where}: high must not be below low")
+    return low, high
+
+
+def _session_name(value: Any, where: str) -> str:
+    name = _str(value, where)
+    if name and not SESSION_NAME_RE.fullmatch(name):
+        raise ChainError(f"{where}: a session name is 1 to 40 of a-z 0-9 _ -, got {name!r}")
+    return name
+
+
+def _table(doc: dict[str, Any], key: str) -> dict[str, Any]:
+    value = doc.get(key, {})
+    if not isinstance(value, dict):
+        raise ChainError(f"[{key}] must be a table")
     return value
 
 
@@ -343,7 +416,7 @@ def parse(
                 chain,
                 _str(table.get("route", ""), f"{where}.route"),
                 _str(table.get("browser", ""), f"{where}.browser"),
-                _str(table.get("session", ""), f"{where}.session"),
+                _session_name(table.get("session", ""), f"{where}.session"),
             )
         )
 
@@ -372,6 +445,64 @@ def parse(
             )
         )
 
+    sessions: dict[str, SessionConf] = {}
+    for name, table in _table(doc, "session").items():
+        where = f"session.{name}"
+        if not isinstance(table, dict):
+            raise ChainError(f"[{where}] must be a table")
+        _unknown(table, SESSION_KEYS, where)
+        if not name or name != _session_name(name, f"[{where}]"):
+            raise ChainError(f"[{where}]: a session name is 1 to 40 of a-z 0-9 _ -")
+        ref = _str(table.get("ref", ""), f"{where}.ref")
+        if not ref.startswith("op://"):
+            raise ChainError(f"{where}.ref must be an op:// reference")
+        domains = _str_list(table["domains"], f"{where}.domains") if "domains" in table else ()
+        hosts = tuple(canonical_host(d) for d in domains)
+        for raw, host in zip(domains, hosts, strict=True):
+            if not host or any(c in host for c in "*?[]/@: "):
+                raise ChainError(f"{where}.domains: {raw!r} is not a plain domain name")
+        if not hosts and name not in SITES:
+            raise ChainError(
+                f"{where}.domains is required: {name} is not a built-in site "
+                f"({', '.join(sorted(SITES))})"
+            )
+        sessions[name] = SessionConf(ref, hosts)
+
+    raw_guard = _table(doc, "guard")
+    _unknown(raw_guard, GUARD_KEYS, "guard")
+    budget = None
+    if raw_guard:
+        if not {"day_credits", "call_credits"} <= set(raw_guard):
+            raise ChainError("[guard] needs day_credits and call_credits")
+        ask = raw_guard.get("ask", True)
+        if not isinstance(ask, bool):
+            raise ChainError("guard.ask must be true or false")
+        budget = GuardBudget(
+            _number(raw_guard["day_credits"], "guard.day_credits"),
+            _number(raw_guard["call_credits"], "guard.call_credits"),
+            ask,
+        )
+
+    pacing = _table(doc, "pacing")
+    _unknown(pacing, PACING_KEYS, "pacing")
+    pace_rules = []
+    raw_pace = pacing.get("rule", [])
+    if not isinstance(raw_pace, list):
+        raise ChainError("pacing.rule must be an array of tables ([[pacing.rule]])")
+    for i, table in enumerate(raw_pace):
+        where = f"pacing.rule[{i}]"
+        if not isinstance(table, dict):
+            raise ChainError(f"{where} must be a table")
+        _unknown(table, PACING_RULE_KEYS, where)
+        if "match" not in table or "gap_s" not in table:
+            raise ChainError(f"{where} needs match and gap_s")
+        pace_rules.append(
+            PaceRule(
+                _gap(table["gap_s"], f"{where}.gap_s"),
+                tuple(m.lower() for m in _str_list(table["match"], f"{where}.match")),
+            )
+        )
+
     out = Chains(
         steps=steps,
         chains=chains,
@@ -380,6 +511,13 @@ def parse(
         converter=converter,
         cache_default_ttl_s=_int(cache.get("default_ttl_s", 86400), "cache.default_ttl_s"),
         cache_rules=tuple(rules),
+        cache_max_bytes=_int(
+            cache.get("max_bytes", DEFAULT_CACHE_MAX_BYTES), "cache.max_bytes", minimum=1
+        ),
+        sessions=sessions,
+        guard=budget,
+        pacing_gap_s=_gap(pacing["gap_s"], "pacing.gap_s") if "gap_s" in pacing else (0.0, 0.0),
+        pacing_rules=tuple(pace_rules),
         has_local=has_local,
     )
     if engine_ids is not None:
@@ -550,6 +688,8 @@ class RequestOpts:
     fresh: bool = False
     # OCR scanned documents (S2.3: the docs step and the cache key).
     ocr: bool = False
+    # A decoded page request can only read the exact eligible cache entry.
+    cursor: Cursor | None = None
     # Who answers a spending question for this request (S2.3). None: nobody can be
     # asked, the guard decides alone. Not compared, not in repr.
     approver: Approver | None = field(default=None, repr=False, compare=False)
@@ -576,12 +716,13 @@ class Guard(Protocol):
     Every allow() that allows is followed by exactly one spent() for the same request
     object once the engine call is over, before the page is judged. credits is the
     reply's credits, or None when the call raised (its cost is unknown). A denied
-    request gets no spent().
+    request gets no spent(). The guard may return the amount actually charged,
+    including the reservation retained when the cost was unknown.
     """
 
     async def allow(self, req: GuardRequest) -> Decision: ...
 
-    async def spent(self, req: GuardRequest, credits: float | None) -> None: ...
+    async def spent(self, req: GuardRequest, credits: float | None) -> float | None: ...
 
 
 class DenyAll:
@@ -623,6 +764,9 @@ class Attempt:
     wall_s: float = 0.0
     reason: str = ""  # built here from counts, codes and type names only: never a URL
 
+    cost_class: CostClass = "free"
+    credits: float = 0.0
+
     def label(self) -> str:
         return f"{self.step}: {self.outcome}" + (f" ({self.reason})" if self.reason else "")
 
@@ -633,6 +777,13 @@ class Attempt:
             "outcome": self.outcome,
             "wall_s": round(self.wall_s, 3),
         }
+
+
+def total_cost(attempts: list[Attempt]) -> tuple[CostClass, float]:
+    """Include unsuccessful calls. The most expensive class describes the request."""
+    classes = {a.cost_class for a in attempts}
+    cost: CostClass = "paid" if "paid" in classes else "metered" if "metered" in classes else "free"
+    return cost, sum(a.credits for a in attempts)
 
 
 @dataclass
@@ -659,10 +810,23 @@ class ChainResult:
     warnings: list[str] = field(default_factory=list)
     credits: float = 0.0
     cost_class: CostClass = "free"
+    # Set by the core for an answer from the cache: no step ran for this call.
+    from_cache: bool = False
+    cache_age_s: float | None = None
+    cache_ref: str | None = None  # exact Hit.ref returned by the read or write
+    no_cache: bool = False  # a route can veto caching even on a successful handover
+    cache_variant: str = ""  # "session" for a route's signed-in sheet
+    blocks: list[Block] = field(default_factory=list)
 
     @property
     def tiers_tried(self) -> list[str]:
         return [a.label() for a in self.attempts]
+
+
+class Pacer(Protocol):
+    """pacing.Pacer: wait for a site's turn before a request leaves this machine."""
+
+    async def wait(self, url: str) -> float: ...
 
 
 class Runner:
@@ -675,9 +839,15 @@ class Runner:
         health: dict[str, dict] | None = None,
         thresholds: judge.Thresholds | None = None,
         env: Mapping[str, str] | None = None,
+        pacer: Pacer | None = None,
     ) -> None:
         self.chains = chains
+        self.pacer = pacer
         self.engines = engines
+        if main is not None and any(
+            slot.engine is main and slot.cost in PAID_COSTS for slot in engines.values()
+        ):
+            raise ChainError("convert.main_content: paid or metered engine")
         self.main = main
         self.guard = guard or DenyAll()
         self.health = health if health is not None else {}
@@ -704,6 +874,11 @@ class Runner:
             return self.env.get(step.proxy[4:], "").strip() or None
         return step.proxy
 
+    async def _pace(self, slot: Slot, url: str) -> None:
+        """Wait for this site's turn when the call leaves from this machine."""
+        if self.pacer is not None and slot.cost not in REMOTE_COSTS:
+            await self.pacer.wait(url)
+
     async def _call(
         self,
         step: Step,
@@ -713,19 +888,30 @@ class Runner:
         proxy: str | None,
         doc_bytes: EngineReply | None,
         opts: RequestOpts | None = None,
+        cookies: Cookies | None = None,
     ) -> EngineReply:
-        wait = (opts or RequestOpts()).wait
+        opts = opts or RequestOpts()
+        wait = opts.wait
         eng = slot.engine
+        # A session's cookies go to engines on this machine only, never to a paid,
+        # metered or remote engine (they would leave with the request).
         if step.name == "docs" and isinstance(eng, DocParser):
             if doc_bytes is None or doc_bytes.raw is None:  # run() checks before the call
                 raise RuntimeError("the docs step ran without document bytes")
-            return await eng.parse(doc_bytes.raw, doc_bytes.content_type, doc_bytes.final_url)
+            parse_opts = ParseOpts(timeout_s=timeout_s, ocr=opts.ocr)
+            return await eng.parse(
+                doc_bytes.raw, doc_bytes.content_type, doc_bytes.final_url, parse_opts
+            )
+        await self._pace(slot, url)
+        jar = live_cookies(cookies) or None if cookies and slot.cost not in REMOTE_COSTS else None
         if step.name in RENDERED_STEPS and isinstance(eng, BrowserProvider):
-            browser_opts = BrowserOpts(timeout_s=timeout_s, proxy=proxy, wait=wait)
+            browser_opts = BrowserOpts(timeout_s=timeout_s, proxy=proxy, wait=wait, cookies=jar)
             return await eng.run_page(url, browser_opts)
         if isinstance(eng, Fetcher):
             want = frozenset({"raw"}) if step.name == "docs" else frozenset({"html"})
-            fetch_opts = FetchOpts(timeout_s=timeout_s, proxy=proxy, wait=wait, want=want)
+            fetch_opts = FetchOpts(
+                timeout_s=timeout_s, proxy=proxy, wait=wait, want=want, cookies=jar
+            )
             return await eng.fetch(url, fetch_opts)
         raise TypeError(f"{type(eng).__name__} cannot play the {step.name} step")
 
@@ -736,6 +922,7 @@ class Runner:
         proxy: str | None,
         attempts: list[Attempt],
         opts: RequestOpts | None = None,
+        cookies: Cookies | None = None,
     ) -> EngineReply | None:
         """A document's bytes for a DocParser, through a free fetcher of the http step.
 
@@ -749,10 +936,17 @@ class Runner:
             if slot is None or slot.cost in PAID_COSTS or not isinstance(slot.engine, Fetcher):
                 continue
             started = time.monotonic()
-            fetch_opts = FetchOpts(
-                timeout_s=timeout_s, proxy=proxy, wait=wait, want=frozenset({"raw"})
-            )
             try:
+                await self._pace(slot, url)
+                fetch_opts = FetchOpts(
+                    timeout_s=timeout_s,
+                    proxy=proxy,
+                    wait=wait,
+                    want=frozenset({"raw"}),
+                    cookies=live_cookies(cookies) or None
+                    if cookies and slot.cost not in REMOTE_COSTS
+                    else None,
+                )
                 reply = await slot.engine.fetch(url, fetch_opts)
             except asyncio.CancelledError:
                 raise
@@ -782,10 +976,13 @@ class Runner:
         timeout_s: float = 15.0,
         attempts: list[Attempt] | None = None,
         opts: RequestOpts | None = None,
+        cookies: Cookies | None = None,
     ) -> ChainResult:
         """Run the chain for one URL. attempts, when given, is filled as steps run, so a
         caller still has them when the run raises. opts: what the caller asked of this
-        request; it reaches every engine call and the guard."""
+        request; it reaches every engine call and the guard. cookies: the session the
+        core resolved for this URL (sessions.SessionStore.cookies_for), in memory only;
+        they reach free engines on this machine, never a paid, metered or remote one."""
         opts = opts or RequestOpts()
         doc_kind = judge.document_url(url)
         chain, site = self.chains.plan(url, document=doc_kind is not None)
@@ -818,9 +1015,7 @@ class Runner:
                 res.final_url = got.reply.final_url or url
                 res.content_type = got.reply.content_type
                 res.title, res.markdown = got.title, got.markdown
-                res.credits = got.reply.credits
-                if slot.cost in PAID_COSTS:
-                    res.cost_class = "paid" if slot.cost == "paid" else "metered"
+            res.cost_class, res.credits = total_cost(attempts)
             return res
 
         while queue:
@@ -860,7 +1055,7 @@ class Runner:
                 # The bytes come first, so the guard is asked only about a call that
                 # will happen (and a 404 document never reaches the guard).
                 if name == "docs" and isinstance(slot.engine, DocParser) and doc_bytes is None:
-                    doc_bytes = await self._bytes(url, timeout_s, proxy, attempts, opts)
+                    doc_bytes = await self._bytes(url, timeout_s, proxy, attempts, opts, cookies)
                     if doc_bytes is not None and doc_bytes.status == "not_found":
                         # A 404 or 410 is an answer: no parser and no paid step (R1).
                         gone = attempts[-1].engine
@@ -889,24 +1084,35 @@ class Runner:
                         declined = decision.reason
                         continue
                 started = time.monotonic()
+                attempt = Attempt(name, eid, "error")
+                attempts.append(attempt)
+                if guarded is not None:
+                    attempt.cost_class = "metered" if slot.cost == "metered" else "paid"
                 credits: float | None = None
                 try:
-                    reply = await self._call(step, slot, url, timeout_s, proxy, doc_bytes, opts)
+                    reply = await self._call(
+                        step, slot, url, timeout_s, proxy, doc_bytes, opts, cookies
+                    )
                     credits = reply.credits
                 except asyncio.CancelledError:
+                    attempt.wall_s = time.monotonic() - started
+                    attempt.reason = "cancelled"
                     raise
                 except Exception as exc:  # noqa: BLE001 - one engine's bug is that engine's failure
-                    attempts.append(
-                        Attempt(name, eid, "error", time.monotonic() - started, type(exc).__name__)
-                    )
+                    attempt.wall_s = time.monotonic() - started
+                    attempt.reason = type(exc).__name__
                     warnings.append(f"{eid}: {type(exc).__name__}")
                     blocked_seen = True
                     continue
                 finally:
                     # Exactly one spent() per allowed call: None when the call raised.
                     if guarded is not None:
-                        await self.guard.spent(guarded, credits)
+                        charged = await self.guard.spent(guarded, credits)
+                        amount = charged if charged is not None else credits
+                        if type(amount) in (int, float) and math.isfinite(amount):
+                            attempt.credits = max(0.0, amount)
                 wall = reply.wall_s or (time.monotonic() - started)
+                attempt.wall_s = wall
                 if self.health.get(eid, {}).get("ok") is False and reply.status in (
                     "ok",
                     "not_found",
@@ -918,13 +1124,12 @@ class Runner:
                 except Exception as exc:
                     # A main-content bug is the core's failure, not this engine's: it
                     # still aborts the call, but the row keeps the step that fetched.
-                    reason = f"main content: {type(exc).__name__}"
-                    attempts.append(Attempt(name, eid, "error", wall, reason))
+                    attempt.reason = f"main content: {type(exc).__name__}"
                     raise
                 t = replace(self.thresholds, min_chars=min_chars)
                 verdict = judge.judge(reply, md, html, shape, t)
                 got = _Got(name, eid, reply, title, md, verdict)
-                attempts.append(Attempt(name, eid, verdict.outcome, wall, verdict.reason))
+                attempt.outcome, attempt.reason = verdict.outcome, verdict.reason
                 if verdict.kind == "ok":
                     return finish("ok", got)
                 if verdict.kind == "not_found":

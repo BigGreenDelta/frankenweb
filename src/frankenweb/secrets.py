@@ -50,6 +50,7 @@ import struct
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 TOKEN_ENV = "OP_SERVICE_ACCOUNT_TOKEN"  # noqa: S105 - the variable name, not a secret
@@ -322,12 +323,21 @@ class TokenHolder:
     def __init__(self) -> None:
         self._token: bytearray | None = None
         self._lock = threading.Lock()
+        self._on_change: list[Callable[[], None]] = []
+
+    def on_change(self, callback: Callable[[], None]) -> None:
+        """Invalidate data read with the previous token, including on replacement."""
+        with self._lock:
+            self._on_change.append(callback)
 
     def set(self, token: bytes | bytearray | None) -> None:
         new = bytearray(token) if token else None
         with self._lock:
             old, self._token = self._token, new
+            callbacks = tuple(self._on_change)
         wipe(old)
+        for callback in callbacks:
+            callback()
 
     @property
     def loaded(self) -> bool:
