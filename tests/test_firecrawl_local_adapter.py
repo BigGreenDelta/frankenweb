@@ -167,6 +167,21 @@ def test_not_running_is_remembered_for_a_while():
     assert e._state[2] == 30.0
 
 
+def test_the_answer_size_is_bounded_across_multiple_reads(fake, monkeypatch):
+    monkeypatch.setattr(fl, "CHUNK", 7)
+    monkeypatch.setattr(fl, "MAX_ANSWER", 100)
+    answer = engine(fake)._request("POST", "/v2/scrape", {}, 3)
+    assert answer.body == json.dumps(PDF).encode()[:100]
+
+
+def test_health_rechecks_even_a_recently_healthy_service(fake):
+    e = engine(fake)
+    assert run(e.health()).ok
+    fake.options = (403, {"code": "CROSS_SITE_REQUEST"})
+    assert not run(e.health()).ok
+    assert fake.paths().count("OPTIONS /v2/search") == 2
+
+
 def test_a_passed_check_is_trusted_for_a_minute(fake):
     now = [0.0]
     e = engine(fake, clock=lambda: now[0])

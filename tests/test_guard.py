@@ -103,13 +103,36 @@ def test_past_the_budget_asks_the_approver(tmp_path):
 
 @pytest.mark.parametrize(
     "answer",
-    [Decision(False, "no"), RuntimeError("boom"), "yes", True, None, "hang", Decision(1)],  # ty: ignore[invalid-argument-type]
+    [Decision(False, "no"), RuntimeError("boom"), "yes", True, None, Decision(1)],  # ty: ignore[invalid-argument-type]
 )
 def test_anything_but_a_clear_yes_is_no(tmp_path, answer):
     g = guard(tmp_path, day=1, call=4)
     d = run(g.allow(req(estimate=2, approver=Approver(answer))))
     assert not d.allowed and "day budget" in d.reason
     assert g.reserved() == 0
+
+
+def test_a_hanging_approver_times_out_and_denies(tmp_path):
+    g = guard(tmp_path, day=1, call=4)
+    ask = Approver("hang")
+
+    async def check():
+        return await asyncio.wait_for(g.allow(req(estimate=2, approver=ask)), timeout=2)
+
+    d = run(check())
+    assert ask.asked and not d.allowed and "TimeoutError" in d.reason
+    assert g.reserved() == 0
+
+
+def test_negative_credits_cannot_refund_a_previous_call(tmp_path):
+    g = guard(tmp_path)
+    first, second = req(), req()
+    assert run(g.allow(first)).allowed
+    run(g.spent(first, 3))
+    assert run(g.allow(second)).allowed
+    run(g.spent(second, -50))
+    assert g.ledger is not None
+    assert g._spent == g.ledger.total("2025-12-12") == 3
 
 
 def test_ask_false_never_asks(tmp_path):

@@ -211,6 +211,45 @@ def test_locked_sessions_fetch_logged_out_and_cache_apart(paths):
     assert stored is not None and "session locked" not in stored.envelope["warnings"]
 
 
+def test_a_logged_in_page_never_answers_a_locked_call(paths):
+    reader = Reader()
+
+    class Http(fakes.FakeFetcher):
+        async def fetch(self, url, opts):
+            self.calls.append(url)
+            return ok(url, PAGE.replace("Part 0", "Signed in 0") if opts.cookies else PAGE)
+
+    http = Http("http")
+    c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
+    client = TestClient(core.make_app(c, admin=False))
+    try:
+        first = post(client, url=ITEM)
+        assert "Signed in 0" in first["markdown"]
+        reader.loaded = False
+        locked = post(client, url=ITEM)
+        assert "Signed in 0" not in locked["markdown"]
+        assert locked["from_cache"] is False and len(http.calls) == 2
+    finally:
+        rec.close()
+        logs.REDACTOR.clear()
+
+
+def test_a_loaded_session_outside_its_domains_stores_a_public_page(paths):
+    url = "https://other.example/"
+    http = fakes.FakeFetcher("http", reply=ok(url))
+    c, rec = make_core(paths, http)
+    try:
+        asyncio.run(c.fetch(url, opts=chains.RequestOpts(session="aliexpress")))
+        assert http.opts[0].cookies is None
+        assert c.cache is not None
+        assert c.cache.get(cache_mod.make_key(url, "aliexpress")) is None
+        public, _ = asyncio.run(c.fetch(url))
+        assert public["from_cache"] and http.calls == [url]
+    finally:
+        rec.close()
+        logs.REDACTOR.clear()
+
+
 def test_an_unknown_session_is_a_warning_not_an_error(paths):
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http)
@@ -483,11 +522,33 @@ def test_pacing_covers_local_calls_and_skips_remote_ones():
         None,
         pacer=P(),
     )
-    res = asyncio.run(runner.run("https://x.test/a.pdf", 5, opts=chains.RequestOpts(ocr=True)))
+    cookies = [{"name": "s", "value": "local-only", "domain": "x.test"}]
+    res = asyncio.run(
+        runner.run("https://x.test/a.pdf", 5, opts=chains.RequestOpts(ocr=True), cookies=cookies)
+    )
     assert res.status == "ok"
+    assert remote.opts[0].cookies is None and http.opts[0].cookies == cookies
     # One wait for the bytes fetch; none for the remote engine or the parse.
     assert waited == ["https://x.test/a.pdf"] and remote.calls == ["https://x.test/a.pdf"]
     assert parser.opts[0] is not None and parser.opts[0].ocr is True
+
+
+def test_the_browser_waits_for_pacing_before_running():
+    browser = fakes.FakeBrowser("b", reply=ok())
+    waited: list[str] = []
+
+    class P:
+        async def wait(self, url: str) -> float:
+            assert not browser.calls
+            waited.append(url)
+            return 0.0
+
+    plan = chains.http_only([])
+    plan.steps["browser"] = chains.Step("browser", ("b",))
+    plan.chains["default"] = chains.Chain("default", ("browser",), 0)
+    runner = chains.Runner(plan, {"b": chains.Slot(browser, "free")}, None, pacer=P())
+    asyncio.run(runner.run(ITEM))
+    assert waited == browser.calls == [ITEM]
 
 
 def test_ocr_off_reaches_the_parser_too():
