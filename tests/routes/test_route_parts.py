@@ -386,3 +386,43 @@ def test_deep_nesting_does_not_multiply_output_size() -> None:
         f'<img src="{image}">' * 1000, {image: ["banner text"]}, {}
     )
     assert md.count("banner text") == 1
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_real_scrapling_never_logs_seller_queries(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, fail: bool
+) -> None:
+    import logging
+    import secrets
+
+    from curl_cffi.requests import AsyncSession, Response
+    from curl_cffi.requests.exceptions import RequestException
+    from scrapling.core.utils import log
+
+    from frankenweb.engines.base import FetchOpts
+
+    marker = secrets.token_hex(16)
+    url = "https://cdn.alicdn.com/desc.htm?token=" + marker
+    before = log.name
+
+    async def transport(self: object, method: str, **kwargs: object) -> Response:
+        if fail:
+            raise RequestException(url)
+        response = Response()
+        response.status_code = 200
+        response.url = url
+        response.content = b"<p>item</p>"
+        return response
+
+    monkeypatch.setattr(AsyncSession, "request", transport)
+    http = scrapling.HttpEngine(EngineContext("http", "0.5.1"))
+
+    async def fetch() -> EngineReply:
+        reply = await http.fetch(url, FetchOpts(follow_redirects=False))
+        assert log.name == before
+        return reply
+
+    with caplog.at_level(logging.DEBUG, logger="scrapling"):
+        reply = asyncio.run(fetch())
+    assert reply.status == ("failed" if fail else "ok")
+    assert marker not in caplog.text and marker not in reply.error

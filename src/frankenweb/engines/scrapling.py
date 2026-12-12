@@ -1,9 +1,15 @@
 """Scrapling's AsyncFetcher as the plain HTTP engine (curl_cffi with TLS impersonation)."""
 
+import logging
 import time
 from typing import Any
 
 from .base import EngineContext, EngineReply, FetchOpts, Health, ReplyStatus, request_cookies
+
+# Scrapling logs complete URLs, including signed seller queries. Override its
+# context-local logger for this call without changing other tasks' log levels.
+_QUIET = logging.Logger("frankenweb.scrapling")
+_QUIET.disabled = True
 
 
 class HttpEngine:
@@ -30,6 +36,7 @@ class HttpEngine:
         return Health(ok, f"HTTP {reply.http_status}" if not ok else "")
 
     async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+        from scrapling.core.utils import reset_logger, set_logger
         from scrapling.fetchers import AsyncFetcher
 
         start = time.monotonic()
@@ -37,6 +44,7 @@ class HttpEngine:
         jar = cookies_for(url, opts.cookies)
         if jar:
             extra["cookies"] = jar  # in memory only; never logged or returned
+        token = set_logger(_QUIET)
         try:
             resp = await AsyncFetcher.get(
                 url,
@@ -52,9 +60,11 @@ class HttpEngine:
                 "failed",
                 None,
                 url,
-                error=f"{type(exc).__name__}: {exc}"[:300],
+                error=type(exc).__name__,
                 wall_s=time.monotonic() - start,
             )
+        finally:
+            reset_logger(token)
         status = int(getattr(resp, "status", 0) or 0)
         headers = getattr(resp, "headers", None) or {}
         ctype = str(headers.get("content-type", "") if hasattr(headers, "get") else "")
