@@ -841,7 +841,7 @@ class Runner:
             attempts.append(
                 Attempt(f"route:{route.name}", "", "skipped", reason="no free engine for the route")
             )
-        if done is not None and done.status == "ok":
+        if done is not None and done.status in ("ok", "partial"):
             return self._route_result(route, done, url, attempts)
         if done is not None and done.status == "final":
             return self._route_result(route, done, url, attempts)
@@ -957,6 +957,7 @@ class Runner:
             return None
         outcome: judge.Outcome = {
             "ok": "ok",
+            "partial": "partial",
             "failed": "error",
             "blocked": "blocked",
             "final": "blocked" if done.block else "error",
@@ -988,12 +989,16 @@ class Runner:
         self, route: Route, done: RouteResult, url: str, attempts: list[Attempt]
     ) -> ChainResult:
         slot = self.engines.get(done.engine_id)
-        ok = done.status == "ok"
+        ok = done.status in ("ok", "partial")
         warnings = list(done.warnings)
         if not ok and done.reason:
             warnings.append(f"{route.name}: {done.reason}")
         return ChainResult(
-            "ok" if ok else "blocked" if done.block else "error",
+            done.status
+            if done.status in ("ok", "partial")
+            else "blocked"
+            if done.block
+            else "error",
             step=f"route:{route.name}",
             engine_id=done.engine_id,
             engine_version=getattr(slot.engine, "version", "") if slot else "",

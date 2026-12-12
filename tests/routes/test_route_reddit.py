@@ -222,7 +222,8 @@ def test_query_timeouts_are_retried_then_given_up():
         (answer(500, {}), "Arctic Shift HTTP 500"),
         (answer(200, {"error": "bad id"}), "answered an error"),
         (answer(200, {"data": []}), "not in the Arctic Shift archive"),
-        (answer(200, b"not json"), "not in the Arctic Shift archive"),
+        (answer(200, b"not json"), "invalid data"),
+        (answer(200, {}), "invalid data"),
     ],
 )
 def test_arctic_failures_name_codes_only(reply, message):
@@ -317,3 +318,36 @@ def test_route_reads_a_listing_and_fails_softly():
         route.run(context("https://www.reddit.com/user/x/", fetcher=bad, fetcher_id="h"))
     )
     assert res.status == "failed" and res.reason == "not a thread or a subreddit"
+
+
+@pytest.mark.parametrize("removed", [True, False])
+def test_incomplete_threads_are_partial(removed: bool) -> None:
+    post = {
+        **POST,
+        "selftext": "[removed]" if removed else "body",
+        "num_comments": 0 if removed else 42,
+    }
+
+    class Fetch:
+        async def fetch(self, url: str, opts: object) -> EngineReply:
+            return answer(200, {"data": [post] if "posts/ids" in url else []})
+
+    res = asyncio.run(
+        reddit.RedditRoute().run(
+            context("https://www.reddit.com/comments/abc123/", fetcher=Fetch())
+        )
+    )
+    assert res.status == "partial"
+    assert ("post removed" if removed else "no comments") in res.warnings[0]
+
+
+def test_html_archive_responses_are_errors() -> None:
+    get = Script(
+        (r"\.rss", answer(429, {})),
+        (r"posts/ids", answer(200, {"data": [POST]})),
+        (r"api/", answer(200, b"<html/>")),
+    )
+    with pytest.raises(reddit.RedditError, match="invalid data"):
+        run_thread(get)
+    with pytest.raises(reddit.RedditError, match="invalid data"):
+        asyncio.run(reddit.posts(get, "test", base=ARCTIC))

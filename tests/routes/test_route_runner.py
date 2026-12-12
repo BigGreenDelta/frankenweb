@@ -218,3 +218,12 @@ def test_enricher_adds_to_a_page_the_chain_found():
     res = go(r)
     assert res.markdown.startswith("## Extra\n") and res.warnings[-1] == "enriched"
     assert res.blocks == [Links([LinkItem("x", "https://x.test")])]
+
+
+def test_partial_route_keeps_content_and_warnings() -> None:
+    r, http, *_ = runner(
+        Scripted(RouteResult("partial", "h", markdown="body", warnings=["missing"]))
+    )
+    res = go(r)
+    assert (res.status, res.markdown, res.warnings) == ("partial", "body", ["missing"])
+    assert not http.calls and res.attempts[0].outcome == "partial"

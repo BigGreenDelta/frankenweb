@@ -30,10 +30,10 @@ if TYPE_CHECKING:
 # "ocr" cap). A route whose needs are not met is skipped and the chain runs.
 type Need = Literal["fetcher", "browser"]
 
-# ok: the route's page is the answer. failed: the chain runs as usual.
+# ok or partial: the route's page is the answer. failed: the chain runs as usual.
 # blocked: the site turned the route away; the chain runs, and the vpn step may.
 # final: stop here; the result is blocked (block=True) or an error.
-type RouteStatus = Literal["ok", "failed", "blocked", "final"]
+type RouteStatus = Literal["ok", "partial", "failed", "blocked", "final"]
 
 
 # ---------------------------------------------------------------- sessions (S2.3)

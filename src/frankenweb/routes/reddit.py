@@ -121,7 +121,10 @@ async def _get_json(get: Get, base: str, path: str, params: dict, sleep: Sleep) 
             raise RedditError(f"Arctic Shift HTTP {code}")
         if error:
             raise RedditError("Arctic Shift answered an error")
-        return body.get("data")
+        data = body.get("data")
+        if not isinstance(data, list) or not all(isinstance(row, dict) and row for row in data):
+            raise RedditError("Arctic Shift returned invalid data")
+        return data
     raise RedditError("Arctic Shift: query timed out")
 
 
@@ -239,6 +242,7 @@ class Thread:
     title: str
     markdown: str
     links: list[LinkItem] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 async def thread(
@@ -270,6 +274,10 @@ async def thread(
             "start_breadth": max(1, comment_limit),
         },
         sleep,
+    )
+    removed = _title_hidden(post) or any(
+        str(post.get(field, "")).strip().lower() in ("[removed]", "[deleted]")
+        for field in ("title", "selftext")
     )
     if _title_hidden(post):
         live = await _rss_title(get, pid)
@@ -308,7 +316,12 @@ async def thread(
     out += format_comments(comments, max_comment_chars) or ["_No comments archived._"]
     if top_more:
         out.append(f"- _[{top_more} more comments not loaded; raise comment_limit]_")
-    return Thread(title, "\n".join(out), links)
+    warnings = []
+    if removed:
+        warnings.append("post removed or deleted")
+    if not comments and post.get("num_comments") not in (0, None, "0"):
+        warnings.append("the archive returned no comments despite a positive comment count")
+    return Thread(title, "\n".join(out), links, warnings)
 
 
 # ---------------------------------------------------------------- listings
@@ -323,6 +336,8 @@ async def rss_entries(get: Get, subreddit: str, sort: str, time: str, limit: int
         root = ET.fromstring(_body(reply).encode())  # noqa: S314
     except ET.ParseError as exc:
         raise RedditError("Reddit RSS was not a feed") from exc
+    if root.tag != f"{_ATOM}feed":
+        raise RedditError("Reddit RSS was not a feed")
     entries = []
     for e in root.findall(f"{_ATOM}entry"):
         link = e.find(f"{_ATOM}link")
@@ -494,7 +509,7 @@ class RedditRoute:
         try:
             if kind == "thread":
                 t = await thread(get, ref, base=base, sleep=self.sleep)
-                title, md, links, warnings = t.title, t.markdown, t.links, []
+                title, md, links, warnings = t.title, t.markdown, t.links, t.warnings
             else:
                 sub, sort = ref.split("/")
                 lst = await posts(get, sub, sort=sort, base=base, sleep=self.sleep)
@@ -502,7 +517,7 @@ class RedditRoute:
         except RedditError as exc:
             return RouteResult("failed", ctx.fetcher_id, reason=str(exc))
         return RouteResult(
-            "ok",
+            "partial" if kind == "thread" and warnings else "ok",
             ctx.fetcher_id,
             title=title,
             markdown=md,
