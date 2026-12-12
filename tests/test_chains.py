@@ -1159,3 +1159,15 @@ def test_an_error_after_the_short_page_does_not_make_it_partial() -> None:
     res = run(full(http=["h"], browser=["b"]), slots(http, br))
     assert res.tiers_tried[1] == "browser: error (RuntimeError)"
     assert res.status == "ok" and res.step == "http"
+
+
+def test_a_short_render_on_a_hash_route_without_an_http_step_stays_partial_r5() -> None:
+    d = doc(steps={**BASE["steps"], "browser": ["b"]})
+    d["chain"] = {**d["chain"], "default": {"steps": ["browser", "paid"], "min_chars": 400}}
+    br = FakeBrowser("b", reply=ok(SHORT))
+    res = run(chains.parse(d), slots(br), url="https://x.test/#/app")
+    assert res.tiers_tried[0] == "browser: thin (thin page (26 chars))"
+    assert res.status == "partial" and res.step == "browser"
+    # The same chain on a plain URL: the short render is the page.
+    res = run(chains.parse(d), slots(br), url="https://x.test/app")
+    assert res.status == "ok" and res.step == "browser"

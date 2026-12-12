@@ -795,7 +795,9 @@ class Runner:
         best: _Got | None = None
         partial: tuple[str, _Got] | None = None  # http text that looked incomplete
         shell: tuple[str, _Got] | None = None  # a browser rendered, content never came
-        spa_route = False  # a hash route: a script app by definition, like an http shell
+        # A hash route is a script app by definition, like an http shell, whether or not
+        # the chain has an http step to skip.
+        spa_route = judge.hash_route(url)
         after_block = False  # the short page came after a step was blocked or failed
         doc_bytes: EngineReply | None = None  # a document's bytes, for a DocParser
         blocked_seen = False
@@ -824,9 +826,8 @@ class Runner:
             ran.add(name)
             step = self.chains.steps[name]
             shape = "document" if name == "paid" and doc_kind else SHAPES[name]
-            if name == "http" and judge.hash_route(url):
+            if name == "http" and spa_route:
                 attempts.append(Attempt(name, "", "skipped", reason="a hash route needs a browser"))
-                spa_route = True
                 continue
             if name == "stealth" and best and not blocked_seen and not partial and not shell:
                 attempts.append(
