@@ -856,3 +856,18 @@ def test_raw_bytes_replies_map_the_status_like_text_replies_r1(monkeypatch, code
     http = HttpEngine(EngineContext("h", "0.5.1", {}))
     reply = asyncio.run(http.fetch(URL, FetchOpts(want=frozenset({"raw"}))))
     assert reply.status == want and reply.raw == b"%PDF"
+
+
+def test_the_document_switch_keeps_paid_last_v12():
+    """Reviewer V12: a documents chain that names paid first, a document found by http."""
+    d = doc()
+    d["steps"] = {**BASE["steps"], "http": "h", "docs": "d", "paid": "p"}
+    d["chain"] = {**BASE["chain"], "documents": {"steps": ["paid", "docs"], "min_chars": 0}}
+    c = chains.parse(d)
+    url = "https://x.test/download?id=1"
+    http = FakeFetcher("h", reply=EngineReply("ok", 200, url, "application/pdf", raw=b"%PDF-1.7 x"))
+    p = FakeFetcher("p", reply=ok(url=url))
+    guard = AllowAll()
+    res = run(c, {**slots(http, FakeDocParser("d")), **slots(p, cost="paid")}, url=url, guard=guard)
+    assert res.step == "docs" and res.status == "ok"
+    assert p.calls == [] and guard.asked == []
