@@ -16,7 +16,7 @@ from pathlib import Path
 from ..config import Config, EngineSpec
 from ..util import run, sha256_bytes, sha256_file, tree_sha256
 
-PYTHON = "3.14"
+PYTHON = "3.14.10"  # the interpreter every generation venv uses; also in deploy/Containerfile
 EXCLUDE_NEWER = "2026-12-12T00:00:00Z"
 
 

@@ -1,0 +1,45 @@
+# frankenweb stack. Run from this directory:
+#   podman compose up -d        (or docker compose)
+# ./local holds one user's engines.local.toml and engines.local.lock (gitignored).
+# Optional ./local/compose.override.yaml adds his settings (SITE_SESSIONS, port).
+#
+# The service account token is never in this file. A loader pipes it into
+#   podman exec -i frankenweb_web_1 fw secrets load
+# and the launcher keeps it in memory only.
+
+name: frankenweb
+
+x-image: &image ${FW_IMAGE:-localhost/frankenweb:dev}
+
+services:
+  engines-sync:
+    # one-shot: fill the store for the lock in use; never overwrites a live generation
+    image: *image
+    command: ["fw", "engines", "sync", "--locked"]
+    volumes:
+      - store:/var/lib/frankenweb
+      - ./local:/etc/frankenweb/local:ro
+
+  web:
+    image: *image
+    command: ["fw-launcher", "--port", "9555"]
+    init: true            # reaps orphaned browser children
+    restart: unless-stopped
+    depends_on:
+      engines-sync:
+        condition: service_completed_successfully
+    ports:
+      - "${FW_PORT:-9555}:9555"
+    volumes:
+      - store:/var/lib/frankenweb
+      - cache:/var/cache/frankenweb
+      - data:/var/lib/frankenweb-data
+      - run:/run/frankenweb
+      - ./local:/etc/frankenweb/local:ro
+    shm_size: "1gb"
+
+volumes:
+  store: {}
+  cache: {}
+  data: {}
+  run: {}

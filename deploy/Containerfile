@@ -1,0 +1,57 @@
+# frankenweb image: runtimes and the launcher only. The core and its engines
+# live in per-generation venvs in the store volume, filled by fw engines sync.
+# Every base image and download is pinned by digest or sha256.
+
+FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS base
+
+COPY --from=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f /uv /uvx /usr/local/bin/
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl unzip \
+ && rm -rf /var/lib/apt/lists/*
+
+# 1Password CLI, pinned with its checksum.
+ARG OP_VERSION=2.43.0
+ARG OP_SHA256=bf8618bc435d44f024459f31c7e6c55f7497dcc4f05caf0168c59edd1facc751
+RUN curl -fsSLo /tmp/op.zip "https://cache.agilebits.com/dist/1P/op2/pkg/v${OP_VERSION}/op_linux_amd64_v${OP_VERSION}.zip" \
+ && echo "${OP_SHA256}  /tmp/op.zip" | sha256sum -c - \
+ && unzip -j /tmp/op.zip op -d /usr/local/bin \
+ && rm /tmp/op.zip \
+ && op --version
+
+# mise for release binaries (and Node later), pinned with its checksum.
+ARG MISE_VERSION=2026.12.6
+ARG MISE_SHA256=78c52668fc94bc7e4b82a902f9a192f80296edd7a04990c4ff4da47d174ccdef
+RUN curl -fsSLo /usr/local/bin/mise "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-x64" \
+ && echo "${MISE_SHA256}  /usr/local/bin/mise" | sha256sum -c - \
+ && chmod 0755 /usr/local/bin/mise \
+ && mise --version
+
+# Python for the launcher and the fw CLI (standard library only).
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_NO_PROGRESS=1 UV_PYTHON_DOWNLOADS=manual
+RUN uv python install 3.14.10 && uv venv --python 3.14.10 /opt/fw
+
+FROM base AS build
+COPY . /src
+ENV SOURCE_DATE_EPOCH=1765497600
+RUN uv build --wheel --out-dir /dist /src
+
+FROM base
+COPY --from=build /dist/ /usr/share/frankenweb/dist/
+COPY pyproject.toml uv.lock engines.toml engines.lock README.md LICENSE /usr/share/frankenweb/
+COPY engines/ /usr/share/frankenweb/engines/
+RUN uv pip install --python /opt/fw/bin/python --no-deps /usr/share/frankenweb/dist/*.whl \
+ && ln -s /opt/fw/bin/fw /usr/local/bin/fw \
+ && ln -s /opt/fw/bin/fw-launcher /usr/local/bin/fw-launcher
+
+ENV FW_DEFAULTS=/usr/share/frankenweb \
+    FW_STORE=/var/lib/frankenweb \
+    FW_CACHE=/var/cache/frankenweb \
+    FW_DATA=/var/lib/frankenweb-data \
+    FW_RUN=/run/frankenweb \
+    FW_LOCAL=/etc/frankenweb/local \
+    UV_PYTHON_DOWNLOADS=automatic \
+    PYTHONDONTWRITEBYTECODE=1
+
+EXPOSE 9555
+CMD ["fw-launcher", "--port", "9555"]
