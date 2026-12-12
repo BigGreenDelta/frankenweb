@@ -119,6 +119,13 @@ APP_MOUNT_TAGS = frozenset({"div", "main", "section", "article", "body"})
 # (<my-app>). They count only as direct children of <body>, and only in a body under
 # EMPTY_BODY_CHARS: inside the content they are icons, players and widgets.
 APP_MOUNT_ID_PATTERN = r"(?:^|[-_])(?:root|app)(?:[-_]|$)"
+# Only fixed names may reach attempts and warnings. An arbitrary id can be a URL
+# or many times longer than the caller's entire text budget.
+_MOUNT_LABELS = {
+    spelling: f"#{spelling}"
+    for name in APP_MOUNT_IDS | {"q-app", "react-root"}
+    for spelling in (name, name.upper())
+}
 # Ids of portals a complete page keeps empty until a dialog opens: never mounts.
 PORTAL_WORDS = ("modal", "portal", "toast", "tooltip", "popover", "dialog", "overlay")
 # Elements with no end tag: they do not open a level of nesting.
@@ -277,17 +284,19 @@ class _Visible(HTMLParser):
 def _mount_label(
     tag: str, attrs: list[tuple[str, str | None]], body_child: bool
 ) -> tuple[str, bool] | None:
-    """(#id or <tag>, strong) when this element is a mount point a single-page app fills."""
+    """(safe label, strong) for a mount point a single-page app fills."""
+    if tag == "app-root":
+        return "<app-root>", True
     ident = (dict(attrs).get("id") or "").strip()
     low = ident.lower()
-    if tag == "app-root" or (tag in APP_MOUNT_TAGS and low in APP_MOUNT_IDS):
-        return (f"#{ident}" if ident else f"<{tag}>"), True
+    if tag in APP_MOUNT_TAGS and low in APP_MOUNT_IDS:
+        return _MOUNT_LABELS.get(ident, _MOUNT_LABELS[low]), True
     if not body_child or any(w in low for w in PORTAL_WORDS):
         return None
     if "-" in tag:
-        return f"<{tag}>", False
+        return "<my-app>" if tag == "my-app" else "custom element", False
     if tag in APP_MOUNT_TAGS and _MOUNT_TOKEN.search(ident) is not None:
-        return f"#{ident}", False
+        return _MOUNT_LABELS.get(ident, "app container"), False
     return None
 
 
