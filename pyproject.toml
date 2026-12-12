@@ -30,6 +30,8 @@ fw = "frankenweb.cli:main"
 frankenweb = "frankenweb.cli:main"
 fw-launcher = "frankenweb.launcher:main"
 fw-settings = "frankenweb.settings.server:main"
+site-login = "frankenweb.capture:login"
+crawl-capture = "frankenweb.capture:capture"
 
 [project.entry-points."frankenweb.engines"]
 scrapling-http = "frankenweb.engines.scrapling:HttpEngine"
