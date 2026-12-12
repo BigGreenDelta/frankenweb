@@ -13,6 +13,7 @@ from score import (
     links_kept,
     list_items,
     main_region,
+    norm_url,
     plain,
     score_page,
     summarise,
@@ -111,6 +112,9 @@ def test_fragment_links_keep_path() -> None:
     assert not ok and "bare" in detail
     ok, _ = fragment_links_keep_path(URL, ["https://elsewhere.example/"])
     assert not ok
+    # A fragment link to another page does not show this page's links keep their path.
+    ok, detail = fragment_links_keep_path(URL, ["https://elsewhere.example/other.html#a"])
+    assert not ok and detail.startswith("0 ")
 
 
 # ---------------------------------------------------------------- HTML side
@@ -141,12 +145,22 @@ def test_main_region_index_and_missing() -> None:
     assert not main_region(html, {"tag": "main"}).found
 
 
+def test_norm_url_drops_script_and_data_links() -> None:
+    assert norm_url(URL, "javascript:void(0)") is None
+    assert norm_url(URL, "data:text/plain,x") is None
+    assert norm_url(URL, " ") is None
+    assert norm_url(URL, "a%20b.html") == "https://docs.example.org/3/library/a b.html"
+
+
 def test_links_kept_resolves_relative_and_fragments() -> None:
     html = "<main><a href='a.html'>A</a> <a href='#sec'>S</a> <a href='/b'>B</a></main>"
     p = page(bench={"main": {"tag": "main"}}, html=html)
     md = f"[A](https://docs.example.org/3/library/a.html) [S]({URL}#sec)"
     assert links_kept(p, md) == (2, 3)
     assert links_kept(page(html=html), md) == (0, 0)
+    # Links that are not in the main element (chrome) never count as kept.
+    chrome = md + " [Home](https://docs.example.org/) [Privacy](https://docs.example.org/privacy)"
+    assert links_kept(p, chrome) == (2, 3)
 
 
 # ---------------------------------------------------------------- assertions
@@ -179,6 +193,25 @@ def test_corpus_checks() -> None:
     assert not any(c.passed for c in failing if c.name != "must_contain 'Page Title'")
 
 
+def test_corpus_check_boundaries() -> None:
+    exp = {"min_chars": 10, "blocks": [{"type": "links", "min_items": 2}]}
+    exact = "[a](u) [b](v)"  # 13 chars, 2 links
+    exp["min_chars"] = len(exact)
+    assert all(c.passed for c in corpus_checks(page(exp), exact))
+    exp["min_chars"] = len(exact) + 1
+    exp["blocks"] = [{"type": "links", "min_items": 3}]
+    assert not any(c.passed for c in corpus_checks(page(exp), exact))
+
+
+def test_story_count_reads_links_not_text() -> None:
+    exp = {"checks": [{"name": "story-count", "min": 1}]}
+    as_text = "item?id=5 and `item?id=6`"
+    (check,) = corpus_checks(page(exp), as_text)
+    assert not check.passed and check.detail == "0"
+    (check,) = corpus_checks(page(exp), "[5 comments](https://news.example/item?id=5)")
+    assert check.passed
+
+
 def test_score_page_and_summary() -> None:
     bench = {
         "main": {"tag": "main"},
@@ -193,20 +226,34 @@ def test_score_page_and_summary() -> None:
     pages = [
         page({"min_chars": 10}, bench, html, id="a"),
         page({"min_chars": 10}, bench, html, id="b"),
-        page({"must_contain": ["Echo"]}, id="s", stress=True, title="Echo Dot"),
+        page({"must_contain": ["Echo"]}, bench, html, id="s", stress=True, title="Echo Dot"),
     ]
     scores = [score_page(pages[0], good), score_page(pages[1], bad), score_page(pages[2], "")]
     assert scores[0].corpus_ok and scores[1].corpus_ok and scores[2].corpus_ok
-    assert scores[2].checks and not scores[2].group("tables")  # stress pages: corpus only
+    # Stress pages: corpus assertions only, even with bench expectations.
+    assert scores[2].checks and all(c.group == "corpus" for c in scores[2].checks)
+    assert scores[2].links_main == 0
     s = summarise("x", scores, {"a": 0.002, "b": 0.004, "s": 0.1})
     assert (s.corpus_passed, s.corpus_total, s.pages_ok, s.pages) == (2, 2, 2, 2)
     assert s.corpus_strict == 2
     assert s.groups["tables"] == (1, 2)
+    assert s.groups["lists"] == (1, 2)
+    assert s.groups["code"] == (1, 2)
     assert s.groups["boilerplate"] == (1, 2)
+    # Direction per page: the clean page passes every bench check, the flat page none.
+    assert all(c.passed for c in scores[0].checks if c.group != "corpus")
+    assert not any(c.passed for c in scores[1].checks if c.group != "corpus")
     assert s.links_kept == pytest.approx(0.5)
     assert s.ms_page == pytest.approx(3.0)
     assert s.ms_stress == pytest.approx(100.0)
     assert (s.stress_ok, s.stress_pages) == (1, 1)
+
+
+def test_timings_take_the_median() -> None:
+    pages = [page(id=i) for i in "abc"]
+    scores = [score_page(p, "x") for p in pages]
+    s = summarise("x", scores, {"a": 0.001, "b": 0.002, "c": 0.009})
+    assert s.ms_page == pytest.approx(2.0)  # the mean would be 4.0
 
 
 def test_error_page_is_not_green() -> None:
