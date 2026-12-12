@@ -319,6 +319,40 @@ def test_malformed_summary(changes: dict) -> None:
         runner.checked(fetch, CANDIDATE, "digest", "empty")
 
 
+@pytest.mark.parametrize(
+    ("shared", "extra", "ok", "complete"),
+    [
+        (["blocks"], [], True, True),
+        (["max_wall_s"], [], False, True),
+        (["must_contain[0]"], ["must_contain[1]"], False, True),
+        (["cost"], [], False, False),
+    ],
+)
+def test_update_and_parity(
+    launcher: Launcher, shared: list[str], extra: list[str], ok: bool, complete: bool
+) -> None:
+    corpus = load(launcher.paths.defaults)
+    report: dict = {"live": LIVE, "candidate": CANDIDATE, "cases": []}
+    seen = []
+
+    def fetch(body: dict) -> tuple[int, dict]:
+        seen.append(body["generation"])
+        failed = shared + (extra if body["generation"] == CANDIDATE else [])
+        return 200, {
+            "generation": body["generation"],
+            "id": "empty",
+            "status": "error",
+            "wall_s": 1,
+            "failed": failed,
+            "stop": None,
+        }
+
+    runner.compare(corpus, report, fetch, fetch, threading.Event())
+    assert report["ok"] is ok and report["complete"] is complete and not report["parity_ok"]
+    assert seen == ([CANDIDATE, LIVE] if complete else [CANDIDATE])
+    assert report["cases"][0]["candidate"]["failed"] == shared + extra
+
+
 def test_status_and_time_regressions(launcher: Launcher) -> None:
     corpus = load(launcher.paths.defaults)
     corpus.cases["empty"]["expect"].update(status=["ok", "partial"], max_wall_s=2)

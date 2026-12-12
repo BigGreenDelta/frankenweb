@@ -244,14 +244,16 @@ def cmd_corpus(paths: Paths, args: argparse.Namespace) -> int:
     try:
         report: dict = control.call(paths.control_sock, {"cmd": "corpus"}, timeout=RUN_TIMEOUT)
     except control.Unreachable, OSError, ValueError:
-        report = {"ok": False, "error": "launcher"}
+        report = {"ok": False, "parity_ok": False, "complete": False, "error": "launcher"}
     ok = report.get("ok") is True
     if args.commit:
         report["commit"] = args.commit
         report["commit_status"] = {
             "context": "frankenweb/corpus",
             "state": "success" if ok else "failure",
-            "description": "Corpus passed" if ok else "Corpus did not pass",
+            "description": "No corpus regressions within budget"
+            if ok
+            else "Corpus update check failed",
         }
     if args.report:
         try:

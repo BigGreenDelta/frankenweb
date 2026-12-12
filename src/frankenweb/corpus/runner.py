@@ -73,7 +73,11 @@ def checked(fetch: Fetch, generation: str, digest: str, case_id: str) -> dict:
         or not math.isfinite(out["wall_s"])
         or not 0 <= out["wall_s"] <= TIMEOUT
         or not isinstance(out["failed"], list)
-        or set(out["failed"]) - (ASSERTIONS | CHECKS)
+        or any(
+            name not in ASSERTIONS | CHECKS
+            and not re.fullmatch(r"(?:blocks|must_contain|must_not_contain)\[[0-9]{1,3}\]", name)
+            for name in out["failed"]
+        )
         or (out["stop"] is not None and out["stop"] not in STOPS)
     ):
         raise ValueError("invalid corpus reply")
@@ -85,7 +89,9 @@ def compare(
 ) -> None:
     """Space both generations together, including repeated signed-in and guest cases."""
     due: dict[str, float] = {}
-    green = True
+    report.update(ok=False, parity_ok=False, complete=False)
+    green = bool(corpus.cases)
+    clean = True
     for key, case in corpus.cases.items():
         host = urlsplit(case["url"]).hostname or ""
         domain = max(
@@ -119,10 +125,11 @@ def compare(
         if rank[new["status"]] < rank[old["status"]] and "status" not in regression:
             regression.append("status")
         row["regressions"] = regression
-        green &= not (regression or new["failed"])
+        green &= not regression and "max_wall_s" not in new["failed"]
+        clean &= not new["failed"] and not old["failed"]
     if stop.is_set():
         raise InterruptedError
-    report["ok"] = green
+    report.update(ok=green, parity_ok=green and clean, complete=bool(corpus.cases))
 
 
 class Runner:
@@ -214,8 +221,8 @@ class Runner:
 
     def run(self) -> dict:
         if not self.busy.acquire(blocking=False):
-            return {"ok": False, "error": "busy"}
-        report: dict = {"ok": False, "cases": []}
+            return {"ok": False, "complete": False, "parity_ok": False, "error": "busy"}
+        report: dict = {"ok": False, "parity_ok": False, "complete": False, "cases": []}
         phase = "policy"
         try:
             with self.lock:
@@ -248,6 +255,8 @@ class Runner:
             return {
                 **report,
                 "ok": False,
+                "parity_ok": False,
+                "complete": False,
                 "error": "interrupted" if self.cancel.is_set() else phase,
             }
         finally:

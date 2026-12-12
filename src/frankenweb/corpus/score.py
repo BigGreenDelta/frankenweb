@@ -124,12 +124,10 @@ def failures(case: Case, env: Envelope, attempts: list[Attempt], entry: str | No
     exp = case["expect"]
     ran = {a.step for a in attempts if a.outcome != "skipped"}
     winner = env.engine.step if env.engine else ""
-    text = f"{env.title}\n{env.markdown}"
+    text = env.markdown
     tests = {
         "status": env.status in exp["status"],
         "min_chars": len(env.markdown) >= exp.get("min_chars", 0),
-        "must_contain": all(s in text for s in exp.get("must_contain", [])),
-        "must_not_contain": all(s not in text for s in exp.get("must_not_contain", [])),
         "content_type": env.content_type.startswith(exp.get("content_type", "")),
         "final_url_contains": exp.get("final_url_contains", "") in env.final_url,
         "winners": winner in exp.get("winners", [winner]),
@@ -140,10 +138,16 @@ def failures(case: Case, env: Envelope, attempts: list[Attempt], entry: str | No
         and winner != "paid"
         and all(a.cost_class == "free" and a.credits == 0 for a in attempts),
         "max_wall_s": 0 <= env.cost.wall_s <= exp.get("max_wall_s", DEFAULT_BUDGET),
-        "blocks": all(
-            sum(matches(b, s) for b in env.blocks) >= s.get("min_count", 1)
-            for s in exp.get("blocks", [])
-        ),
     }
+    # Preserve each failed requirement. Losing a second price or phrase is
+    # a regression even when the first one was already missing on live.
+    for name in ("must_contain", "must_not_contain", "blocks"):
+        items = exp.get(name, [])
+        for index, item in enumerate(items):
+            label = name if len(items) == 1 else f"{name}[{index}]"
+            if name == "blocks":
+                tests[label] = sum(matches(b, item) for b in env.blocks) >= item.get("min_count", 1)
+            else:
+                tests[label] = (item in text) == (name == "must_contain")
     bad = [name for name, ok in tests.items() if not ok]
     return bad + [s["name"] for s in exp.get("checks", []) if not check(env, s, entry)]

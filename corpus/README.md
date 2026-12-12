@@ -76,9 +76,17 @@ public case. No probe writes to the live page cache.
 The report identifies cases by their IDs in this file's sibling
 `corpus.toml`. It records both generation IDs, the corpus digest, statuses,
 wall times, failed assertions and regressions. It excludes response bodies,
-warnings and exception text. Green requires every candidate assertion to
-pass and no status downgrade. The default per-case budget is 120 seconds,
-with `max_wall_s` for tighter limits. A stopped or incomplete run is red.
+warnings and exception text. Repeated text and block requirements use
+zero-based indices in failure codes. A complete run sets `complete` to true.
+
+The update verdict `ok` drives the CLI exit code and proposed commit status.
+It requires a complete comparison, no new failed requirements, no status
+downgrade and a candidate within the time budget. The default is 120 seconds
+per case, with `max_wall_s` for tighter limits. Shared failures stay visible.
+The stricter `parity_ok` also requires every assertion to pass on both sides.
+For example, a missing document parser on both sides prevents parity even
+when the update introduces no regressions. A stopped, unsafe, failed or
+incomplete run leaves both verdicts false.
 
 ## A case
 

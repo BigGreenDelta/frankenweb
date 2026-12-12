@@ -82,7 +82,8 @@ def test_fixture(paths: Paths, key: str) -> None:
     http = Replay(key)
     core = reader(paths, http)
     result = asyncio.run(probe(core, CASES[key], stats.Call("crawl"), []))
-    assert result["failed"] == []
+    # The recorded example page has the phrase only in its HTML title.
+    assert result["failed"] == (["must_contain"] if key == "example-domain" else [])
     assert len(http.calls) == (2 if key == "reddit-thread-old" else 1)
     assert not paths.cache.exists()
 
@@ -331,6 +332,20 @@ def test_probe_cancels_on_token_change(
         assert len(core.tokens._on_change) == 1
 
     asyncio.run(run())
+
+
+def test_required_text_is_in_body_only() -> None:
+    case = CASES["example-domain"]
+    env = Envelope(
+        "", "", title="Example Domain", status="ok", engine=EngineRef("e", "v", "gen", "http")
+    )
+    assert failures(case, env, [], None) == ["must_contain"]
+    env.markdown = "Example Domain"
+    env.title = "excluded"
+    exp = {**case["expect"], "must_not_contain": ["excluded", "other"]}
+    assert failures({**case, "expect": exp}, env, [], None) == []
+    env.markdown += " other"
+    assert failures({**case, "expect": exp}, env, [], None) == ["must_not_contain[1]"]
 
 
 def test_red_checks() -> None:
