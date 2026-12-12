@@ -48,7 +48,7 @@ class Stack:
     def __init__(self) -> None:
         self.tag = f"fwtest-{secrets.token_hex(4)}"
         self.volumes = {k: f"{self.tag}-{k}" for k in MOUNTS}
-        self.port = 0
+        self.url = ""
 
     def vol_args(self) -> list[str]:
         return [a for k, dest in MOUNTS.items() for a in ("-v", f"{self.volumes[k]}:{dest}")]
@@ -66,22 +66,32 @@ class Stack:
             *self.vol_args(),
             IMAGE,
         )
-        out = rt_run("port", self.tag, "9555").stdout.decode().split()[0]
-        self.port = int(out.rsplit(":", 1)[1])
+        # The bridge IP first: some hosts (WSL in mirrored mode) cannot reach their
+        # own published ports. Rootless podman needs the published port instead.
+        ips = (
+            rt_run(
+                "inspect",
+                "-f",
+                "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
+                self.tag,
+            )
+            .stdout.decode()
+            .split()
+        )
+        published = rt_run("port", self.tag, "9555").stdout.decode().split()[0]
+        candidates = [f"http://{ip}:9555" for ip in ips] + [f"http://{published}"]
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
-            try:
-                with urllib.request.urlopen(f"{self.url}/health", timeout=3) as r:  # noqa: S310
-                    if r.status == 200:
-                        return
-            except OSError:
-                pass
+            for url in candidates:
+                try:
+                    with urllib.request.urlopen(f"{url}/health", timeout=2) as r:  # noqa: S310
+                        if r.status == 200:
+                            self.url = url
+                            return
+                except OSError:
+                    pass
             time.sleep(1)
         raise AssertionError(f"core never became healthy:\n{self.logs()}")
-
-    @property
-    def url(self) -> str:
-        return f"http://127.0.0.1:{self.port}"
 
     def exec(
         self, *cmd: str, stdin: bytes | None = None, check: bool = True
