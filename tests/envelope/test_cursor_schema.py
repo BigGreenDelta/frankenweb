@@ -13,7 +13,8 @@ from frankenweb.envelope import schema
 from frankenweb.envelope import types as t
 from frankenweb.envelope.render import to_json
 
-CUR = t.Cursor("k:abc_1.2-3", "2026-12-12T09:00:00Z", 42, "s1")
+REF = "f" * 64 + "." + "1" * 16
+CUR = t.Cursor(REF, "2026-12-12T09:00:00Z", 42, "s1")
 
 
 def _forge(payload: object) -> str:
@@ -27,12 +28,24 @@ def _forge(payload: object) -> str:
 def test_round_trip_and_opaque_shape():
     text = c.encode(CUR)
     assert c.decode(text) == CUR
-    assert text.startswith("fw1.") and text.count(".") == 2 and "k:abc" not in text
-    assert c.decode(c.encode(t.Cursor("e", "", 0))) == t.Cursor("e", "", 0, "")
+    assert text.startswith("fw1.") and text.count(".") == 2 and REF not in text
+    assert c.decode(c.encode(t.Cursor(REF, "", 0))) == t.Cursor(REF, "", 0, "")
 
 
 @pytest.mark.parametrize(
-    "entry", ["", "https://x.test/p", "session alice", "a/b", "c=1", "x" * 129, "é"]
+    "entry",
+    [
+        "",
+        "a" * 64,
+        REF[:-1],
+        REF + "0",
+        "https://x.test/p",
+        "session alice",
+        "a/b",
+        "c=1",
+        "x" * 129,
+        "é",
+    ],
 )
 def test_entry_must_be_an_opaque_key(entry):
     with pytest.raises(ValueError, match="opaque cache key"):
@@ -41,7 +54,7 @@ def test_entry_must_be_an_opaque_key(entry):
 
 def test_negative_offset_is_refused():
     with pytest.raises(ValueError, match="negative"):
-        c.encode(t.Cursor("e", "t", -1))
+        c.encode(t.Cursor(REF, "t", -1))
 
 
 def test_damaged_cursors_are_bad():
@@ -56,14 +69,14 @@ def test_damaged_cursors_are_bad():
         f"{head}.{flipped}.{check}",
         f"{head}.{payload}.{'0' * 12}",
         "x" * (c.MAX_LEN + 1),
-        _forge(["e", "t", 1]),  # three parts
-        _forge(["e", "t", "1", ""]),  # offset not an int
-        _forge(["e", "t", True, ""]),  # bool is not an offset
-        _forge(["e", "t", -1, ""]),
+        _forge([REF, "t", 1]),  # three parts
+        _forge([REF, "t", "1", ""]),  # offset not an int
+        _forge([REF, "t", True, ""]),  # bool is not an offset
+        _forge([REF, "t", -1, ""]),
         _forge(["e/x", "t", 1, ""]),  # entry outside the charset
         _forge([1, "t", 1, ""]),
-        _forge(["e", 1, 1, ""]),
-        _forge(["e", "t", 1, None]),
+        _forge([REF, 1, 1, ""]),
+        _forge([REF, "t", 1, None]),
         _forge({"entry": "e"}),  # not a list
     ]:
         with pytest.raises(c.BadCursor, match="not a next_cursor"):

@@ -4,8 +4,9 @@
 
 The checksum (12 hex digits of SHA-256 over the payload) catches a cursor that was
 cut or mistyped; it is not a signature. No key: a per-process key would void every
-cursor on a core restart, and a stored one would be a secret on disk. Call
-authorize before cache access, using a key derived from the request.
+cursor on a core restart, and a stored one would be a secret on disk. Before
+cache access compare the key part of Hit.ref with the request-derived key.
+Only Cache.entry can check the version. Pass its returned Hit.ref to render.
 
 Two kinds of failure, both explicit, never a silent refetch:
 
@@ -24,9 +25,8 @@ from .types import Cursor
 
 PREFIX = "fw1"
 MAX_LEN = 1024
-# The cache key S2.3 passes as entry: a digest or a similar token. The charset keeps
-# URLs, session names and cookie text out of a cursor the caller gets to see.
-ENTRY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+# Cache.Hit.ref carries the key and the version allocated at write time.
+ENTRY = re.compile(r"[0-9a-f]{64}\.[0-9a-f]{16}")
 
 
 class CursorError(ValueError):
@@ -57,7 +57,7 @@ def sections_key(sections: tuple[str, ...] | None) -> str:
 
 def encode(c: Cursor) -> str:
     if not ENTRY.fullmatch(c.entry):
-        raise ValueError("cursor entry must be an opaque cache key ([A-Za-z0-9_.:-], 1-128)")
+        raise ValueError("cursor entry must be an opaque cache key and version (Hit.ref)")
     if c.offset < 0:
         raise ValueError("cursor offset must not be negative")
     raw = json.dumps([c.entry, c.cached_at, c.offset, c.sections], separators=(",", ":"))
@@ -96,17 +96,6 @@ def decode(text: str) -> Cursor:
     ):
         raise bad
     return Cursor(entry, cached_at, offset, sections)
-
-
-def authorize(c: Cursor, request_key: str) -> None:
-    """Before Cache.entry(c.entry, c.cached_at), check the independently derived key.
-
-    Include the eligible session, route variant, OCR and wait options in request_key.
-    Only the cache can validate the version. Pass the returned Hit.ref to render.
-    """
-    key, _, version = c.entry.partition(".")
-    if key != request_key or not re.fullmatch(r"[0-9a-f]{16}", version):
-        raise CursorExpired("the cached result it pages through is gone")
 
 
 def check(c: Cursor, entry: str | None, cached_at: str | None, sections: str) -> None:

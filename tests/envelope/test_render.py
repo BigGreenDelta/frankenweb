@@ -460,9 +460,7 @@ def test_versioned_cursor_rejects_replacement_in_same_second():
     cur = r.render(envelope(), opts(max_chars=2), ENTRY).next_cursor
     assert cur
     decoded = cursor_mod.decode(cur)
-    cursor_mod.authorize(decoded, "a" * 64)
-    with pytest.raises(cursor_mod.CursorExpired):
-        cursor_mod.authorize(decoded, "d" * 64)
+    assert decoded.entry == ENTRY
     with pytest.raises(cursor_mod.CursorExpired):
         r.render(envelope(markdown="replacement"), opts(cursor=cur), "a" * 64 + "." + "c" * 16)
 

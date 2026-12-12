@@ -719,6 +719,7 @@ def test_render_options_reach_the_answer(paths):
         {"fields": ["nope"]},
         {"sections": []},
         {"max_chars": 0},
+        {"cursor": "fw1.x.y", "fresh": True},
         {"cursor": "fw1.x.y"},
         {"cursor": "fw1.\ud800.x"},
         {"sections": ["\ud800"]},
@@ -737,15 +738,17 @@ def test_bad_render_options_are_input_errors_with_a_row(paths, extra):
     assert row["status"] == "bad_request"
 
 
-def test_a_cursor_expired_without_the_cache_and_nothing_is_fetched(paths):
+@pytest.mark.parametrize("fresh", [False, True])
+def test_a_cursor_expired_without_the_cache_and_nothing_is_fetched(paths, fresh):
     from frankenweb.envelope import cursor
     from frankenweb.envelope.types import Cursor
 
     ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/p", "text/html", html=PAGE))
     c, rec = _core(paths, ok)
-    cur = cursor.encode(Cursor("k:1", "2026-12-12T09:00:00Z", 10))
+    cur = cursor.encode(Cursor("1" * 64 + "." + "2" * 16, "2026-12-12T09:00:00Z", 10))
     r = TestClient(core.make_app(c, admin=False)).post(
-        "/v0/fetch", json={"url": "https://x.test/p", "format": "markdown", "cursor": cur}
+        "/v0/fetch",
+        json={"url": "https://x.test/p", "format": "markdown", "cursor": cur, "fresh": fresh},
     )
     rec.close()
     assert r.status_code == 410 and r.json()["error"].startswith("cursor expired: ")
