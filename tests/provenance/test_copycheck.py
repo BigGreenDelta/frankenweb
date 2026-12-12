@@ -424,3 +424,18 @@ def test_python_units_drop_docstrings_comments_and_trailing_commas(copycheck: Mo
         "Sxy",
         ")",
     ]
+
+
+def test_quote_style_inside_strings_is_unified(copycheck: ModuleType) -> None:
+    a = copycheck.python_units("x = f'{row[\"key\"]} it\\'s'\n")
+    b = copycheck.python_units("x = f\"{row['key']} it's\"\n")
+    assert a == b
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be"])
+def test_utf16_text_is_read(copycheck: ModuleType, encoding: str) -> None:
+    assert copycheck.decode("x = 1\n".encode(encoding)) == "x = 1\n"
+
+
+def test_binary_is_not_read(copycheck: ModuleType) -> None:
+    assert copycheck.decode(bytes(range(256)) * 4) is None

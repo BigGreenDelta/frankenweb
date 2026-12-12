@@ -88,15 +88,11 @@ DEFAULT_MIN_TOKENS = 50
 
 def decode(raw: bytes) -> str | None:
     """Text of a file, or None for a binary file."""
-    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        try:
-            return raw.decode("utf-16")
-        except UnicodeDecodeError:
-            return None
     if b"\0" in raw[:8192]:
+        # UTF-16 (with or without a BOM) has NULs too; anything else is binary.
         for enc in ("utf-16-le", "utf-16-be"):
             try:
-                text = raw.decode(enc)
+                text = raw.decode(enc).removeprefix("\ufeff")
             except UnicodeDecodeError:
                 continue
             sample = text[:4096]
