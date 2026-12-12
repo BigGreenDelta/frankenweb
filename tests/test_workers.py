@@ -288,6 +288,20 @@ def test_stop_kills_the_whole_group(tmp_path):
     assert w.state == "stopped"
 
 
+def test_a_crashed_worker_takes_its_children_with_it(tmp_path):
+    """The worker exits on its own: the supervisor still kills its whole group, so a
+    Chromium it started is not left behind."""
+    w = _started(_spec(tmp_path))
+    try:
+        grandchild = int(_run(w.call("engine_fetch", {"url": "fake://grandchild"}))["html"])
+        assert _alive(grandchild)
+        with pytest.raises(WorkerGone):
+            _run(w.call("engine_fetch", {"url": "fake://crash"}))
+        assert _wait_for(lambda: not _alive(grandchild), 10)
+    finally:
+        w.stop()
+
+
 # --- crash, restart, limits ----------------------------------------------------------------
 
 
