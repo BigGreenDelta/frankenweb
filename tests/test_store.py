@@ -630,3 +630,50 @@ def test_purge_never_follows_a_symlinked_directory(tmp_path):
     pypi.purge_bytecode(py)
     assert (outside / "__pycache__" / "keep.pyc").exists()
     assert not (py / "lib" / "__pycache__").exists()
+
+
+def _outside_dir(tmp_path: Path) -> Path:
+    outside = tmp_path / "outside"
+    (outside / "keep").mkdir(parents=True)
+    (outside / "keep" / "file").write_text("theirs")
+    outside.chmod(0o755)
+    return outside
+
+
+def test_a_symlinked_store_tmp_is_replaced_not_followed(tmp_path):
+    """PR 11 review: a link at <store>/tmp must not get our chmod or uv's files."""
+    st = tmp_path / "store"
+    st.mkdir()
+    outside = _outside_dir(tmp_path)
+    (st / "tmp").symlink_to(outside, target_is_directory=True)
+    env = pypi._uv_env(st)
+    tmp = st / "tmp"
+    assert not tmp.is_symlink() and tmp.is_dir() and env["TMPDIR"] == str(tmp)
+    assert stat.S_IMODE(tmp.stat().st_mode) == 0o700
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o755
+    assert (outside / "keep" / "file").read_text() == "theirs"
+
+
+def test_a_store_tmp_that_is_a_file_is_replaced(tmp_path):
+    st = tmp_path / "store"
+    st.mkdir()
+    (st / "tmp").write_text("not a dir")
+    pypi._uv_env(st)
+    assert (st / "tmp").is_dir() and stat.S_IMODE((st / "tmp").stat().st_mode) == 0o700
+
+
+def test_clean_never_empties_the_target_of_a_symlinked_tmp(paths, tmp_path):
+    """PR 11 review: sync and gc must not empty a directory outside the store."""
+    outside = _outside_dir(tmp_path)
+    paths.store.mkdir(parents=True, exist_ok=True)
+    (paths.store / "tmp").symlink_to(outside, target_is_directory=True)
+    store.gc(paths)
+    assert (outside / "keep" / "file").read_text() == "theirs"
+    assert not (paths.store / "tmp").is_symlink()
+
+
+def test_clean_removes_a_tmp_that_is_a_file(paths):
+    paths.store.mkdir(parents=True, exist_ok=True)
+    (paths.store / "tmp").write_text("not a dir")
+    store.gc(paths)
+    assert not (paths.store / "tmp").exists()

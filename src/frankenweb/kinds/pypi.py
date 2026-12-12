@@ -52,11 +52,21 @@ def _uv_env(store: Path | None = None) -> dict[str, str]:
         env["UV_PYTHON_PREFERENCE"] = "only-managed"
         # --no-cache unpacks every wheel into a temporary cache: keep it on the store
         # volume, not in the container's /tmp.
-        tmp = store / "tmp"
-        tmp.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tmp.chmod(0o700)  # also an existing one: uv's temp tree is ours alone
-        env["TMPDIR"] = str(tmp)
+        env["TMPDIR"] = str(store_tmp(store))
     return env
+
+
+def store_tmp(store: Path) -> Path:
+    """<store>/tmp as a plain 0700 directory. A symlink or a file there is removed,
+    never followed: a link would send uv's files (and our chmod) outside the store."""
+    tmp = store / "tmp"
+    if tmp.is_symlink() or (tmp.exists() and not tmp.is_dir()):
+        tmp.unlink()
+    tmp.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if tmp.is_symlink() or not tmp.is_dir():
+        raise ToolError(f"{tmp} is not a plain directory")
+    tmp.chmod(0o700)  # also an existing one: uv's temp tree is ours alone
+    return tmp
 
 
 def _install_python(store: Path, reinstall: bool) -> None:
