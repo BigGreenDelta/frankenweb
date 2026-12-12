@@ -123,20 +123,37 @@ port it picks. Two ways to get there:
 
 ## Measured
 
-| What | Value | How |
-|---|---|---|
-| Native build, `cargo install --locked` from the verified crate | 205 s wall (3 min 24 s compile), 32 threads | Linux x86_64 host, Rust 1.100.0, warm registry cache |
-| Binary size | 23,986,608 bytes (stripped, fat LTO) | same build |
-| Container build time | not measured yet | see below |
-| Runtime image size | not measured yet | see below |
+Container numbers come from the `containers` workflow (`.github/workflows/containers.yml`)
+on a GitHub-hosted `ubuntu-24.04` runner with podman, cold cache. Reference run:
+https://github.com/BigGreenDelta/frankenweb/actions/runs/48968507624
 
-The container numbers need a container runtime on the build machine, which was
-not available for this change. Still unchecked until the first image build: the
-builder image's CA bundle path, the C toolchain for `aws-lc-sys`, `zstd-sys` and
-mimalloc, and an HTTPS scrape from the runtime image (the tests serve over http). Run `bash engines/firecrawl-local/build.sh`; it
-prints all four values, and the binary sha256 for the lock. A binary built on
-another host differs from the container build, so only the container's hash goes
-into the lock.
+| What | Value |
+|---|---|
+| Container build time (`build.sh`, both stages) | 331 s in the reference run; 406 s and 428 s in two earlier runs |
+| of which `cargo install` | 5 min 08 s (5 min 24 s, 6 min 36 s) |
+| Runtime image size | 105,504,161 bytes (105 MB) |
+| Binary size | 23,950,472 bytes (stripped, fat LTO) |
+| Binary sha256 (reference run) | `9c2b8fb015043d960b485ceec496c1683506f7c92af8e546a440ae30c1471e78` |
+| Native build for comparison | 205 s on a 32-thread Linux host, binary 23,986,608 bytes |
+
+**The build is not bit-reproducible.** Three runs of the same recipe gave three
+binary hashes (`ec52b602...`, `ca726744...`, `9c2b8fb0...`) at the same size.
+So `binary_sha256` in the lock is the hash of the binary that went into the store,
+checked on reuse, as the plan says. It cannot be checked by rebuilding.
+
+Lock fields for `[engines.firecrawl-local-docs]`, from the reference run:
+
+```toml
+resolved = "firecrawl-local 0.1.1"
+crate_sha256 = "5a0f837d8b3687aab45c6d4ad5c2dddf21849c883501e24145df4c32787be964"
+cargo_lock_sha256 = "85fad694d1bbdf08fa2ebe1371a9b8072c017243da4eaeef688aa6e509168162"
+binary_sha256 = "9c2b8fb015043d960b485ceec496c1683506f7c92af8e546a440ae30c1471e78"
+licence_boundary = "process"
+```
+
+Checked by the first image builds: the builder image's CA bundle path, the C
+toolchain for `aws-lc-sys`, `zstd-sys` and mimalloc (gcc only, no cmake), and
+an HTTPS scrape from the runtime image (status 200 through the CA bundle).
 
 ## Tests
 
@@ -146,8 +163,8 @@ FIRECRAWL_LOCAL_TEST_BIN=<binary> uv run pytest tests/engines   # + the real bin
 uv run pytest -m container tests/engines        # + the image (FW_ENGINE, FW_IMAGE)
 ```
 
-Status: the CI tests and the real-binary tests pass. The 6 container tests
-have not run yet, because the image has not been built (see Measured).
+Status: all pass. The CI tests run in `ci.yml`; the 6 container tests run in the
+`containers` workflow, which is not a required check.
 
 The real-binary and container tests start the server through the entrypoint
 with a hostile environment (`FIRECRAWL_CLOUD=auto`), check the health check,
