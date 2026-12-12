@@ -796,6 +796,95 @@ def test_login_expiry_denies_a_private_cache_hit(paths, monkeypatch: pytest.Monk
         reader.set(None)
 
 
+@pytest.mark.parametrize("over", [0, 1], ids=["exact", "past"])
+@pytest.mark.parametrize("encoded", [False, True], ids=["literal", "entities"])
+def test_session_echo_is_masked_before_clipping(
+    paths, monkeypatch: pytest.MonkeyPatch, over: int, encoded: bool
+) -> None:
+    import html
+    import sqlite3
+    import zlib
+
+    from frankenweb.envelope.blocks import TEXT_MAX
+    from frankenweb.envelope.convert import TITLE_MAX
+
+    marker = CANARY.replace("-", "&#x2d;") if encoded else CANARY
+    title = "T" * (TITLE_MAX + over - len(CANARY))
+    label = "L" * (TEXT_MAX + over - len(CANARY))
+    control = "Unrelated label " + "x" * (TEXT_MAX - len("Unrelated label "))
+    echo = label + marker
+    article = (
+        f'<p><a href="/item?echo={marker}">{echo}</a>'
+        f'<a href="/control">{control}</a></p>'
+        f'<img src="/photo" alt="{echo}">'
+        f"<table><caption>{echo}</caption><tr><th>{echo}</th></tr>"
+        f"<tr><td>{echo}</td></tr></table>"
+    )
+    body = PAGE.replace("Item", title + marker).replace("</article>", article + "</article>")
+    http = fakes.FakeFetcher("http", reply=ok(ITEM + "?echo=" + marker, body))
+    c, rec = make_core(paths, http, site_session="aliexpress")
+    # Keep every tag, including the caption and image, for the real converter.
+    c.main_content = None
+    client = TestClient(core.make_app(c, admin=False))
+    seen = []
+    run = chains.budget.run
+
+    def inspect_job(job, seconds):
+        page = job.args[0]
+        seen.append(html.unescape(page.html + page.final_url))
+        return run(job, seconds)
+
+    monkeypatch.setattr(chains.budget, "run", inspect_job)
+    outputs = []
+
+    def read(**options):
+        response = client.post(
+            "/v0/fetch",
+            json={
+                "url": ITEM,
+                "format": ["markdown", "json"],
+                "fields": ["meta", "body", "blocks"],
+                "max_chars": 100,
+                **options,
+            },
+        )
+        assert response.status_code == 200
+        md, js = response.json()["blocks"]
+        outputs.extend([md, js])
+        return json.loads(js)
+
+    try:
+        first = read()
+        hit = read()
+        more = read(cursor=first["next_cursor"], fresh=True)
+        with sqlite3.connect(c.cache.path) as db:
+            [(blob,)] = db.execute("SELECT body FROM entries")
+        stored = zlib.decompress(blob).decode()
+        recorded = rows(paths, rec)
+        assert http.calls == [ITEM] and len(seen) == 1
+        assert [r["cache_hit"] for r in recorded] == [0, 1, 1]
+        for text in [*outputs, stored, json.dumps(recorded), *seen]:
+            for fragment in (CANARY, CANARY[:-1], CANARY[:-2], CANARY[:12]):
+                assert fragment not in html.unescape(text)
+        for env in (first, hit, more, json.loads(stored)):
+            assert env["title"] == title + "<secret>" and len(env["title"]) <= TITLE_MAX
+            blocks = {block["type"]: block for block in env["blocks"]}
+            links = blocks["links"]["items"]
+            table = blocks["table"]
+            assert links[1]["text"] == control
+            for text in (
+                links[0]["text"],
+                blocks["images"]["items"][0]["alt"],
+                table["caption"],
+                table["columns"][0],
+                table["rows"][0][0],
+            ):
+                assert text == label + "<secret>" and len(text) <= TEXT_MAX
+    finally:
+        rec.close()
+        c.sessions.forget()
+
+
 @pytest.mark.parametrize("clear", [True, False])
 def test_reflections_scrubbed_before_render_and_compression(paths, clear: bool) -> None:
     import sqlite3

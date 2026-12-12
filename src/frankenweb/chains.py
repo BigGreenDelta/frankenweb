@@ -57,7 +57,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
-from . import judge
+from . import judge, logs
 from .engines.base import (
     BrowserOpts,
     BrowserProvider,
@@ -646,6 +646,26 @@ def _oversized(reply: EngineReply) -> bool:
     )
 
 
+def _mask_page(page: EngineReply, mask: logs.CookieMask) -> EngineReply:
+    """Only the sanitized reply goes to the conversion subprocess."""
+    # Check the original bytes too. A replacement can shrink the page.
+    budget.check_size(page.html or page.markdown)
+    clean = mask.for_conversion
+    raw = page.raw
+    if raw is not None:
+        raw = clean(raw.decode("utf-8", errors="replace")).encode()
+        if len(raw) > budget.MAX_BYTES:
+            raise budget.LimitExceeded
+    return replace(
+        page,
+        html=clean(page.html),
+        markdown=clean(page.markdown),
+        raw=raw,
+        final_url=clean(page.final_url),
+        content_type=clean(page.content_type),
+    )
+
+
 def _read_page(
     reply: EngineReply,
     main: MainContent | None,
@@ -860,9 +880,11 @@ class Runner:
         env: Mapping[str, str] | None = None,
         converter: Converter | None = None,
         pacer: Pacer | None = None,
+        mask: logs.CookieMask | None = None,
     ) -> None:
         self.chains = chains
         self.pacer = pacer
+        self.mask = mask
         self.engines = engines
         for role, engine in (("main_content", main), ("converter", converter)):
             if engine is not None and any(
@@ -882,6 +904,10 @@ class Runner:
         """
         if len(html) > budget.MAX_BYTES:
             raise budget.LimitExceeded
+        if self.mask:
+            budget.check_size(html)
+            html = await asyncio.to_thread(self.mask.for_conversion, html)
+            url = self.mask.for_conversion(url)
         job = bind(convert_mod.html_to_markdown, html, url, self.main, self.converter)
         return await asyncio.to_thread(budget.run, job, timeout_s)
 
@@ -1180,6 +1206,10 @@ class Runner:
                             markdown="" if reply.html else reply.markdown,
                             raw=None if text else reply.raw,
                         )
+                        if cookies:
+                            mask = self.mask or logs.CookieMask(cookies)
+                            page = await asyncio.to_thread(_mask_page, page, mask)
+                            reply = page
                         job = bind(_read_page, page, self.main, self.converter, shape, t)
                         title, md, blocks, notes, verdict = await asyncio.to_thread(
                             budget.run, job, timeout_s

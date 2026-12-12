@@ -21,6 +21,7 @@ import html
 import json
 import logging
 import re
+import secrets
 import sys
 import threading
 from collections.abc import Generator, Iterable
@@ -85,6 +86,10 @@ _RECORD_TOKEN = re.compile(
 )
 
 
+# Literal HTML delimiters stay in place when masking entity-encoded reflections.
+_HTML_RUN = re.compile(r"""[^<>"']+""")
+
+
 def _forms(value: str) -> set[str]:
     encoded = {quote(value, safe=""), quote_plus(value)}
     lower = {re.sub(r"%[0-9A-F]{2}", lambda m: m[0].lower(), v) for v in encoded}
@@ -95,6 +100,9 @@ class CookieMask:
     """Match short preferences only as fields, never as substrings of prose or IDs."""
 
     def __init__(self, cookies: Cookies) -> None:
+        # An alphanumeric stand-in survives HTML and Markdown conversion. Keep
+        # the width of <secret> so restoring it never expands a clipped field.
+        self._marker = secrets.token_hex(4) if cookies else ""
         self.fields: dict[str, set[str]] = {}
         self.patterns: list[re.Pattern[str]] = []
         short: dict[str, set[str]] = {}
@@ -124,7 +132,7 @@ class CookieMask:
             isinstance(name, str) and isinstance(value, str) and value in self.fields.get(name, ())
         )
 
-    def _records(self, text: str) -> str:
+    def _records(self, text: str, replacement: str) -> str:
         """Match sibling fields in either order, never across objects."""
         stack: list[dict[str, tuple[str, int, int]]] = []
         spans: list[tuple[int, int]] = []
@@ -152,18 +160,40 @@ class CookieMask:
         parts: list[str] = []
         pos = 0
         for start, end in sorted(spans):
-            parts.extend((text[pos:start], "<secret>"))
+            parts.extend((text[pos:start], replacement))
             pos = end
         return "".join(parts) + text[pos:]
 
-    def __call__(self, text: str) -> str:
+    def _mask(self, text: str, replacement: str) -> str:
         if self.fields and "name" in text and "value" in text and "{" in text:
-            text = self._records(text)
+            text = self._records(text, replacement)
         for value in self.values:
-            text = text.replace(value, "<secret>")
+            text = text.replace(value, replacement)
         for pattern in self.patterns:
-            text = pattern.sub(r"\g<1><secret>", text)
+            text = pattern.sub(r"\g<1>" + replacement, text)
         return text
+
+    def for_conversion(self, text: str) -> str:
+        """Remove echoes before a parser can clip, reformat or escape them."""
+        masked = self._mask(text, self._marker)
+        if "&" not in masked or not self.fields:
+            return masked
+
+        def scrub(match: re.Match[str]) -> str:
+            raw = match[0]
+            if "&" not in raw:
+                return raw
+            decoded = html.unescape(raw)
+            clean = self._mask(decoded, self._marker)
+            # Decoding must never turn quoted user text into tags or attributes.
+            return html.escape(clean) if clean != decoded else raw
+
+        return _HTML_RUN.sub(scrub, masked)
+
+    def __call__(self, text: str) -> str:
+        if self._marker:
+            text = text.replace(self._marker, "<secret>")
+        return self._mask(text, "<secret>")
 
 
 class Redactor(logging.Filter):

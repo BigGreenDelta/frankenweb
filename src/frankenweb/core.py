@@ -220,7 +220,7 @@ class Core:
                 self.sessions.sweep()
             await asyncio.sleep(every_s)
 
-    def runner(self) -> chains_mod.Runner:
+    def runner(self, mask: logs.CookieMask | None = None) -> chains_mod.Runner:
         slots = dict(self.slots)
         for f in self.fetchers:
             # Core.load registers every fetcher with its configured cost; one that
@@ -236,6 +236,7 @@ class Core:
             self.thresholds,
             converter=self.converter,
             pacer=self.pacer,
+            mask=mask,
         )
 
     async def fetch(
@@ -317,7 +318,9 @@ class Core:
                 if eligible():
                     return result
         with logs.REDACTOR.protect(cookies or []) as clean:
-            res = await self.runner().run(url, timeout_s, attempts, opts, cookies)
+            res = await self.runner(clean if cookies else None).run(
+                url, timeout_s, attempts, opts, cookies
+            )
             # Sanitize engine-controlled fields before both serialization paths.
             url = clean(url)
             res.final_url = clean(res.final_url)
