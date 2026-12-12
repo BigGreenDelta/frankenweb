@@ -146,17 +146,20 @@ port it picks. Two ways to get there:
 ## Measured
 
 Container numbers come from the `containers` workflow (`.github/workflows/containers.yml`)
-on a GitHub-hosted `ubuntu-24.04` runner with podman, cold cache. Reference run:
-https://github.com/BigGreenDelta/frankenweb/actions/runs/48968507624
+on GitHub-hosted `ubuntu-24.04` runners with podman, cold cache.
 
-| What | Value |
-|---|---|
-| Container build time (`build.sh`, both stages) | 331 s in the reference run; 406 s and 428 s in two earlier runs |
-| of which `cargo install` | 5 min 08 s (5 min 24 s, 6 min 36 s) |
-| Runtime image size | 105,504,161 bytes (105 MB) |
-| Binary size | 23,950,472 bytes (stripped, fat LTO) |
-| Binary sha256 (reference run) | `9c2b8fb015043d960b485ceec496c1683506f7c92af8e546a440ae30c1471e78` |
-| Native build for comparison | 205 s on a 32-thread Linux host, binary 23,986,608 bytes |
+| Run | `build.sh` total | of which `cargo install` | Image bytes | Binary sha256 (that run only) |
+|---|---|---|---|---|
+| [48966421248](https://github.com/BigGreenDelta/frankenweb/actions/runs/48966421248) | failed after the build (no total printed) | 5 min 24 s | - | - |
+| [48967069992](https://github.com/BigGreenDelta/frankenweb/actions/runs/48967069992) | 406 s | 6 min 19 s | 105,504,166 | `ec52b602...` |
+| [48967779414](https://github.com/BigGreenDelta/frankenweb/actions/runs/48967779414) | 428 s | 6 min 36 s | 105,504,165 | `ca726744...` |
+| [48968507624](https://github.com/BigGreenDelta/frankenweb/actions/runs/48968507624) | 331 s | 5 min 08 s | 105,504,161 | `9c2b8fb0...` |
+| [48969109943](https://github.com/BigGreenDelta/frankenweb/actions/runs/48969109943) | 442 s | 6 min 54 s | - | `d5037212...` |
+
+- Runtime image: about 105 MB (105.5 million bytes).
+- Binary: 23,950,472 bytes in every run (stripped, fat LTO).
+- Native build for comparison: 205 s on a 32-thread Linux host, binary
+  23,986,608 bytes.
 
 **The build is not bit-reproducible.** Four runs of the same builder stage gave
 four binary hashes at the same size: `ec52b602...`, `ca726744...`, `9c2b8fb0...`,
@@ -230,12 +233,35 @@ FIRECRAWL_LOCAL_TEST_BIN=<binary> uv run pytest tests/engines   # + the real bin
 uv run pytest -m container tests/engines        # + the image (FW_ENGINE, FW_IMAGE)
 ```
 
-Status: all pass. The CI tests run in `ci.yml`; the 6 container tests run in the
-`containers` workflow, which is not a required check.
+- `ci.yml` (required) runs the recipe, entrypoint and health-check tests, the
+  entrypoint under both dash and bash.
+- The `containers` workflow (not required) builds the image, runs the
+  real-binary tests with the binary from that image, then the container tests,
+  then one HTTPS scrape.
 
 The real-binary and container tests start the server through the entrypoint
-with a hostile environment (`FIRECRAWL_CLOUD=auto`), check the health check,
-scrape a generated docx and PDF from a loopback server, and check that no
-`install-id` was written (Firecrawl Local writes one on its first cloud call).
-A second run without the entrypoint, cloud mode `auto`, must fail the health
-check with 403.
+with a hostile caller environment: cloud `auto`, a stub "cloud" URL, browser
+`always`, a foreign `HOME`, a token and a proxy. Then they check:
+
+- the health check passes;
+- the binary's `/proc/<pid>/environ` is exactly the fixed set, and its
+  `/proc/<pid>/cmdline` is exactly the expected argv;
+- a generated docx and PDF scrape from a loopback server;
+- a blocked page (403 plus a bot-check heading) stays local: zero hits on the
+  stub cloud;
+- a key (even empty) and any argument but `--port` and `--allow-private` are
+  refused with exit 64.
+
+A control run starts the binary without the entrypoint, cloud `auto`. Its
+health check must fail with 403 and the blocked page must reach the stub cloud.
+That proves the probes above can fail.
+
+## Upstream notes
+
+- The Cargo.lock inside the crate holds 4 crates that are yanked on crates.io,
+  with no yank message: `pin-project-lite` 0.2.17, `serde` 1.0.229, `serde_core`
+  1.0.229 and `serde_derive` 1.0.229. `--locked` builds them anyway (cargo warns).
+  RustSec has no advisory for them. Check this again on the next version bump.
+- If the image or the binary is ever shared outside this machine, AGPL-3.0
+  section 6 needs a source offer. The source is the unmodified crate on crates.io
+  (pinned above).
