@@ -7,6 +7,7 @@ bake-off's trafilatura+h2m row in results.json: the pipeline it chose.
 """
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import fixtures
@@ -24,16 +25,14 @@ MAIN = MainContent(EngineContext("trafilatura", "2.4.0"))
 CONV = Converter(EngineContext("html-to-markdown", "4.0.3"))
 
 
-def core_markdown(page: fixtures.Page) -> str:
-    """What the Markdown format carries for this page: the converted body, and the
-    title in the front matter (score.corpus_checks counts the title as found)."""
-    return convert.html_to_markdown(page.html, page.url, MAIN, CONV).markdown
-
-
 @pytest.fixture(scope="module")
 def scored() -> tuple[list[score.PageScore], score.Summary]:
     pages = fixtures.load_pages()
-    scores = [score.score_page(p, core_markdown(p)) for p in pages]
+    scores = []
+    for p in pages:
+        # Score the title the core would actually send in its front matter.
+        result = convert.html_to_markdown(p.html, p.url, MAIN, CONV)
+        scores.append(score.score_page(replace(p, title=result.title), result.markdown))
     return scores, score.summarise("core", scores, {})
 
 
@@ -58,7 +57,9 @@ def test_core_is_at_least_as_good_as_the_bake_off_choice(scored) -> None:
 
 def test_core_numbers(scored) -> None:
     """The numbers the PR reports. The link-loss fallback lifts the listing page."""
-    _, got = scored
+    pages, got = scored
+    assert sum(s.links_kept for s in pages) >= 1059
+    assert sum(s.links_main for s in pages) == 1332
     assert (got.corpus_passed, got.corpus_total) == (27, 27)
     assert got.corpus_strict == 26 and round(got.links_kept, 2) == 0.65
     assert (got.pages_ok, got.stress_ok) == (10, 3)

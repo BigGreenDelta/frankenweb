@@ -92,19 +92,19 @@ and fails if any column falls below the `trafilatura+h2m` row:
 
 | Pipeline | Corpus assertions | Body only | Pages green | Tables | Lists | Code | Links kept | No boilerplate | B2 | Amazon ok | ms/page |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| core (S2.4) | 27/27 | 26/27 | 10/10 | 3/5 | 4/4 | 3/3 | 65% | 21/23 | pass | 3/3 | 8.7 |
+| core (S2.4) | 27/27 | 26/27 | 10/10 | 3/5 | 4/4 | 3/3 | 65% | 21/23 | pass | 3/3 | 17.5 |
 | trafilatura+h2m | 25/27 | 24/27 | 9/10 | 3/5 | 4/4 | 3/3 | 52% | 21/23 | pass | 3/3 | 7.7 |
 
-The two times come from one process on the same pages: the fastest of 15 runs
-after a warm-up, selection and conversion only. The machine was busy with other
-jobs, so compare the two with each other, not with the table above. On the
-Amazon pages the plain pair took 60 to 159 ms and the core 70 to 167 ms. The
-core does two extra steps. The link-loss check is one regular-expression pass
-over the page's anchors, capped at 5000 anchors. The block extraction is one
-HTML parser pass over the selected HTML that collects links, tables and images,
-each list capped. On the median page they add about one millisecond (13%).
-On the large pages they add more: 6 ms on wikipedia-article, 37 ms on
-python-docs-stdtypes and 8 to 10 ms on the Amazon pages.
+The timings are medians over ten pages. Both paths ran in one process,
+taking the fastest of 15 runs after warm-up. The measurement excludes HTTP,
+worker startup, IPC and judging. The plain pair took 61 to 158 ms on the
+three Amazon stress pages. The full path took 97 to 218 ms.
+
+The core scans real HTML tags for the title, base and up to 5,000 anchors.
+A second scan extracts bounded links, tables and images from the selected
+HTML. With these checks the median grew from 8.7 to 17.5 ms. The mean
+per-page link retention on the eight pages with links was 64.85%. Pooled
+across them, the core kept 1,059 of 1,332 distinct targets.
 
 ## Method
 
@@ -128,11 +128,11 @@ python-docs-stdtypes and 8 to 10 ms on the Amazon pages.
   Tests check every string against the fixture. Content strings lie inside a
   `<table>`, `<li>` or `<pre>` of the page's main element. Chrome strings lie
   outside that element.
-- **Stale results:** `results.json` stores a digest of the scorer, the
-  expectations and `corpus.toml`, and a test compares it. So a change to the
-  scorer or the expectations without a re-run fails CI. The digest does not
-  cover `pipelines.py`, the fixture bodies or the package versions: a
-  converter setting change or a fixture refresh needs a re-run by hand.
+- **Stale results:** `results.json` stores a digest of `score.py`,
+  `fixtures.py`, `expect.toml` and `corpus.toml`. A test compares it.
+  Changing the scorer or expectations without a re-run fails CI.
+  The digest does not cover `pipelines.py`, fixture bodies or package
+  versions. Rerun by hand after changing a converter or refreshing fixtures.
 - **Markdown structure** comes from a CommonMark parse with GFM tables
   (markdown-it-py). Tables, list items, code blocks and links inside a code
   block do not count. Lists and tables inside a block quote do. A table row
@@ -253,7 +253,7 @@ Looked at and left out:
 ## Run it
 
 ```sh
-uv sync --project bench/convert                    # the candidates, pinned in bench/convert/uv.lock
+uv sync --project bench/convert  # candidates pinned in bench/convert/uv.lock
 (cd bench/convert/js && npm ci --ignore-scripts)    # Mozilla Readability, Defuddle, jsdom
 uv run --project bench/convert bench/convert/bench.py           # print the tables
 uv run --project bench/convert bench/convert/bench.py --write   # update this file and results.json
