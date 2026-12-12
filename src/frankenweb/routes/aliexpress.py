@@ -101,7 +101,7 @@ def parse_mtop(text: str) -> dict | None:
         text = found.group(1)
     try:
         value = json.loads(text)
-    except ValueError:
+    except ValueError, RecursionError:
         return None
     return value if isinstance(value, dict) else None
 
@@ -714,18 +714,45 @@ def item_blocks(item: dict, logged_in: bool, images: list[dict], texts: dict) ->
 # ---------------------------------------------------------------- loading
 
 
-def request_region(url: str) -> dict:
-    """country / _currency / _lang the page sent with its pdp request. The page builds
-    them from the region cookie, so they show whether the UK / GBP setting took."""
-    raw = (parse_qs(urlparse(url).query).get("data") or [""])[0]
+def _product_request(url: str, pid: str) -> dict | None:
+    """Region and identity from one request to the product API."""
+    parts = urlparse(url)
+    if (
+        parts.scheme != "https"
+        or parts.netloc.lower() != "acs.aliexpress.com"
+        or parts.path.rstrip("/") != f"/h5/{PDP_API}/1.0"
+        or parts.params
+    ):
+        return None
+    values = parse_qs(parts.query, keep_blank_values=True).get("data", [])
+    if len(values) != 1:
+        return None
     try:
-        data = json.loads(raw)
-    except ValueError:
-        return {}
-    if not isinstance(data, dict):
-        return {}
+        data = json.loads(values[0])
+    except ValueError, RecursionError:
+        return None
+    if not isinstance(data, dict) or str(data.get("productId")) != pid:
+        return None
+    if "itemId" in data and str(data["itemId"]) != pid:
+        return None
     keys = (("country", "country"), ("_currency", "currency"), ("_lang", "lang"))
     return {name: str(data[key]) for key, name in keys if data.get(key)}
+
+
+def _product_matches(result: dict, pid: str) -> bool:
+    price = _module(result, "PRICE")
+    if str(price.get("productId")) != pid:
+        return False
+    glob = _module(_module(result, "GLOBAL_DATA"), "globalData")
+    for source in (result, glob, price, _module(result, "SKU")):
+        for key in ("productId", "itemId", "productIdStr", "itemIdStr"):
+            if key in source and str(source[key]) != pid:
+                return False
+    title = _module(result, "PRODUCT_TITLE").get("text") or glob.get("subject")
+    if not isinstance(title, str) or not title.strip():
+        return False
+    skus = _module(result, "SKU").get("skuPaths")
+    return bool(_module(price, "targetSkuPriceInfo") or (isinstance(skus, list) and skus))
 
 
 def page_blocked(final_url: str, html: str) -> str | None:
@@ -743,46 +770,44 @@ class Load:
     status: int | None
     region: dict = field(default_factory=dict)
     still_logged_in: bool = False
+    product_url: str = ""
 
 
-def outcome(reply: EngineReply) -> Load:
-    """The pdp answer the page got, or why there is none, from the browser's reply."""
-    got: dict[str, Any] = {}
+def outcome(reply: EngineReply, pid: str) -> Load:
+    """Keep the first valid product response and its own request evidence."""
+    status = reply.http_status
+    blocked = page_blocked(reply.final_url, reply.html)
+    if blocked:
+        return Load(None, blocked, status)
+    if reply.status != "ok" or status != 200:
+        return Load(None, None, status)
+    final = urlparse(reply.final_url)
+    if (
+        final.scheme != "https"
+        or final.netloc.lower() != "www.aliexpress.com"
+        or item_id(reply.final_url) != pid
+    ):
+        return Load(None, "unexpected item destination", status)
+    problem = None
     for c in reply.captured:
         if PUNISH in c.url:
-            got.setdefault(
-                "blocked",
-                f"{BLOCKED} (slider CAPTCHA on the item data request)"
-                if PDP_API in c.url
-                else f"{BLOCKED} (slider CAPTCHA page)",
-            )
+            blocked = f"{BLOCKED} (slider CAPTCHA page)"
             continue
-        if PDP_API not in c.url:
+        if c.status != 200:
             continue
-        got.setdefault("region", request_region(c.url))
+        region = _product_request(c.url, pid)
+        if region is None:
+            continue
         answer = parse_mtop(c.body.decode("utf-8", "replace"))
-        reason = blocked_reason(answer)
-        if reason:
-            got.setdefault("blocked", reason)
-        elif pdp_result(answer):
-            got["pdp"] = answer
-        elif answer is not None:
-            got.setdefault("other", answer)
-    region = got.get("region") or {}
-    status = reply.http_status
-    if "pdp" in got:
-        return Load(got["pdp"], None, status, region)
-    if "blocked" in got:
-        return Load(None, got["blocked"], status, region)
-    reason = page_blocked(reply.final_url, reply.html)
-    if reason:
-        return Load(None, reason, status, region)
-    other = got.get("other")
-    why = None
-    if isinstance(other, dict):
-        codes = [str(r).split("::")[0] for r in other.get("ret") or []]
-        why = "the item data request failed: " + "; ".join(codes)
-    return Load(None, why, status, region)
+        if reason := blocked_reason(answer):
+            blocked = reason
+            continue
+        result = pdp_result(answer)
+        if result and _product_matches(result, pid):
+            return Load(answer, None, status, region, product_url=c.url.partition("?")[0])
+        if answer is not None:
+            problem = "the item data request failed or returned unrelated data"
+    return Load(None, blocked or problem, status)
 
 
 def _site_cookies(cookies: Cookies) -> Cookies:
@@ -855,7 +880,7 @@ class AliExpressRoute:
             skip_resources=SKIP_RESOURCES,
         )
         reply = await ctx.browser.run_page(ctx.url, opts, keep_cookies)
-        load = outcome(reply)
+        load = outcome(reply, item_id(ctx.url) or "")
         if cookies is not None and ctx.sessions is not None:
             remaining = _site_cookies(after[0]) if after else []
             load.still_logged_in = bool(remaining) and ctx.sessions.logged_in(

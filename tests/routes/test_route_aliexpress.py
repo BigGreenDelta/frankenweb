@@ -8,6 +8,7 @@ The fixtures hold the pdp API answer and the description HTML of three items. It
 import asyncio
 import json
 import time
+from dataclasses import replace
 from urllib.parse import quote
 
 import pytest
@@ -290,7 +291,7 @@ def test_logged_in_load_keeps_the_users_region_cookie():
 def test_session_scope_before_and_after_loading_the_item() -> None:
     other = [dict(COOKIES[0], domain=d) for d in ("notaliexpress.com", ".aliexpress.us")]
     store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES + other)})
-    br = Browser(page(pdp_capture(WELCOME)), after=other)
+    br = Browser(page(pdp_capture(WELCOME), final=url(WELCOME)), after=other)
     res = run(br, pid=WELCOME, store=store)
     assert {c["domain"] for c in br.opts[0].cookies or []} == {".aliexpress.com"}
     assert not store.checked and res.no_cache and res.cache_variant == ""
@@ -305,7 +306,7 @@ def test_session_store_can_withhold_cookies_for_this_url() -> None:
             assert url == expected
 
     store = Denied({"aliexpress": Session("aliexpress", "logged_in", COOKIES)})
-    br = Browser(page(pdp_capture(WELCOME)))
+    br = Browser(page(pdp_capture(WELCOME), final=url(WELCOME)))
     res = run(br, pid=WELCOME, store=store)
     assert [c["name"] for c in br.opts[0].cookies or []] == ["aep_usuc_f", "intl_locale"]
     assert res.no_cache and "4.89" not in res.markdown
@@ -313,7 +314,7 @@ def test_session_store_can_withhold_cookies_for_this_url() -> None:
 
 def test_session_the_site_no_longer_accepts_is_labelled_expired():
     store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)}, login=False)
-    res = run(Browser(page(pdp_capture(WELCOME))), pid=WELCOME, store=store)
+    res = run(Browser(page(pdp_capture(WELCOME), final=url(WELCOME))), pid=WELCOME, store=store)
     assert "has expired or was not accepted" in res.markdown
     for block in res.blocks:
         if isinstance(block, (ProductFacts, Variants)):
@@ -333,7 +334,9 @@ def test_expired_session_is_not_sent():
 
 def test_cookie_expiry_during_load_suppresses_welcome_deal() -> None:
     store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)})
-    br = Browser(page(pdp_capture(WELCOME)), after=[dict(COOKIES[0], expires=1)])
+    br = Browser(
+        page(pdp_capture(WELCOME), final=url(WELCOME)), after=[dict(COOKIES[0], expires=1)]
+    )
     res = run(br, pid=WELCOME, store=store)
     assert res.no_cache and not res.cache_variant and "expired" in res.markdown
     assert "4.89" not in res.markdown and 4.89 not in all_prices(res.blocks)
@@ -403,7 +406,12 @@ def test_description_failure_is_a_warning():
 
 def test_ocr_reads_description_images():
     parser = OcrParser("rapidocr", markdown="Size chart 40 cm\n+\nMade of steel")
-    res = run(Browser(page(pdp_capture(WELCOME))), pid=WELCOME, ocr_on=True, parser=parser)
+    res = run(
+        Browser(page(pdp_capture(WELCOME), final=url(WELCOME))),
+        pid=WELCOME,
+        ocr_on=True,
+        parser=parser,
+    )
     images = ae.description_images(recorded(WELCOME)["desc"])
     assert images and len(parser.calls) == len(images)
     assert all(mime == "image/png" for _, mime in parser.seen)
@@ -420,7 +428,7 @@ def test_fetch_ocr_requires_explicit_boolean_and_keeps_price_context(paths) -> N
     from frankenweb import core
     from frankenweb.secrets import TokenHolder
 
-    browser = Browser(page(pdp_capture(WELCOME)))
+    browser = Browser(page(pdp_capture(WELCOME), final=url(WELCOME)))
     runner, _ = shipped_runner(browser)
     parser = OcrParser("rapidocr", markdown="Size chart")
     app = core.Core(
@@ -452,9 +460,13 @@ def test_fetch_ocr_requires_explicit_boolean_and_keeps_price_context(paths) -> N
 
 
 def test_ocr_without_an_engine_or_switched_off():
-    res = run(Browser(page(pdp_capture(WELCOME))), pid=WELCOME, ocr_on=True)
+    res = run(Browser(page(pdp_capture(WELCOME), final=url(WELCOME))), pid=WELCOME, ocr_on=True)
     assert "OCR skipped: OCR engine not installed" in res.markdown
-    res = run(Browser(page(pdp_capture(WELCOME))), pid=WELCOME, parser=OcrParser("rapidocr"))
+    res = run(
+        Browser(page(pdp_capture(WELCOME), final=url(WELCOME))),
+        pid=WELCOME,
+        parser=OcrParser("rapidocr"),
+    )
     assert "OCR off for this crawl" in res.markdown
 
 
@@ -469,7 +481,7 @@ def test_too_large_images_are_skipped():
 
     parser = OcrParser("rapidocr")
     res = run(
-        Browser(page(pdp_capture(WELCOME))),
+        Browser(page(pdp_capture(WELCOME), final=url(WELCOME))),
         pid=WELCOME,
         ocr_on=True,
         parser=parser,
@@ -683,3 +695,40 @@ def test_ocr_recogniser_inherits_the_remaining_route_time() -> None:
     deadline = time.monotonic() + 2
     asyncio.run(route._ocr(ctx, ["https://x.alicdn.com/image"], deadline))
     assert len(deadlines) == 1 and deadlines[0] <= deadline + 0.01
+
+
+@pytest.mark.parametrize(
+    "capture",
+    [
+        pdp_capture(B),
+        pdp_capture(A, body=json.dumps(recorded(B)["pdp"]).encode()),
+        pdp_capture(B, body=json.dumps(recorded(A)["pdp"]).encode()),
+        replace(pdp_capture(A), status=503),
+        replace(pdp_capture(A), url=pdp_capture(A).url.replace("acs.aliexpress.com", "x.test")),
+        replace(pdp_capture(A), url=pdp_capture(A).url.replace("/h5/", "/other/")),
+        replace(pdp_capture(A), url=pdp_capture(A).url.partition("?")[0]),
+        pdp_capture(A, body=b'{"ret":["SUCCESS"],"data":{"result":{"junk":true}}}'),
+    ],
+)
+def test_unrelated_captures_never_produce_a_sheet(capture: Captured) -> None:
+    res = run(Browser(page(capture)))
+    assert res.status == "final" and res.no_cache and not res.markdown and not res.blocks
+
+
+def test_region_and_product_come_from_the_same_capture() -> None:
+    res = run(Browser(page(pdp_capture(B, "USD"), pdp_capture(A), pdp_capture(B))))
+    assert res.status == "ok" and not res.warnings
+    assert res.title == recorded(A)["pdp"]["data"]["result"]["PRODUCT_TITLE"]["text"]
+
+
+@pytest.mark.parametrize(
+    "final", [url(B), "https://other.test/", url(A).replace("https:", "http:")]
+)
+def test_changed_item_destination_is_rejected(final: str) -> None:
+    res = run(Browser(page(pdp_capture(A), final=final)))
+    assert res.status == "final" and res.no_cache and not res.blocks
+
+
+def test_failed_page_cannot_supply_product_data() -> None:
+    res = run(Browser(page(pdp_capture(A), status=503)))
+    assert res.status == "final" and res.no_cache and not res.blocks
