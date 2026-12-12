@@ -27,8 +27,10 @@ router's (his fork, crawler/fetch_chain.py):
 
 - a short but real page does not earn a stealth browser or paid credits;
 - the vpn step runs only after a step was blocked;
-- the paid step runs only when no free step returned the page, never after a free
-  browser loaded it, and only when the guard allows it (cost paid or metered);
+- the paid step runs last whatever order a chain, site rule or FETCH_TIERS gives,
+  only when no free step returned the page, never after a free browser loaded it,
+  and only when the guard allows it (any engine of cost paid or metered, and any
+  engine on the paid step);
 - a document (PDF, Office) switches to the documents chain (B1);
 - a 404 or 410 stops the chain at once.
 
@@ -501,6 +503,15 @@ class DenyAll:
 # ---------------------------------------------------------------- the runner
 
 
+def paid_last(steps: tuple[str, ...] | list[str]) -> list[str]:
+    """The steps in their configured order, except that paid always runs last.
+
+    A chain, a site rule or FETCH_TIERS may name paid anywhere; it still runs only
+    after every free step, so only when no free step returned the page. A chain of
+    paid alone stays valid."""
+    return [s for s in steps if s != "paid"] + [s for s in steps if s == "paid"]
+
+
 @dataclass
 class Slot:
     """An engine as the chain sees it. Fails closed: with no cost given it counts as
@@ -654,7 +665,7 @@ class Runner:
     async def run(self, url: str, timeout_s: float = 15.0) -> ChainResult:
         doc_kind = judge.document_url(url)
         chain, site = self.chains.plan(url, document=doc_kind is not None)
-        queue = list(chain.steps)
+        queue = paid_last(chain.steps)
         min_chars = chain.min_chars
         attempts: list[Attempt] = []
         warnings: list[str] = []
@@ -776,9 +787,8 @@ class Runner:
                     doc_kind = verdict.document
                     doc_bytes = reply if reply.raw is not None else None
                     min_chars = self.chains.chains["documents"].min_chars
-                    queue = [
-                        s for s in self.chains.plan(url, document=True)[0].steps if s not in ran
-                    ]
+                    docs_chain = self.chains.plan(url, document=True)[0].steps
+                    queue = paid_last([s for s in docs_chain if s not in ran])
                     break
                 if verdict.kind == "shell":
                     if shape == "http":

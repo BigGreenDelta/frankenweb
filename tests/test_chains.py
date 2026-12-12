@@ -465,3 +465,28 @@ def test_not_found_names_the_engine_version():
     gone = EngineReply("not_found", 404, URL, "text/html")
     res = run(full(http=["h"]), slots(FakeFetcher("h", version="9.9", reply=gone)))
     assert (res.engine_id, res.engine_version, res.step) == ("h", "9.9", "http")
+
+
+def test_paid_runs_last_whatever_the_configured_order():
+    """D1 (reviewer P6): paid first in a local chain or FETCH_TIERS still runs last."""
+    local = tomllib.loads('[chain.default]\nsteps = ["paid", "http"]\n')
+    d = doc()
+    d["steps"].update(http="http", paid="cloud")
+    c = chains.parse(chains.merge(d, local))
+    assert c.plan(URL)[0].steps == ("paid", "http")  # the configured order is kept
+    http, cloud = FakeFetcher("http", reply=ok()), FakeFetcher("cloud", reply=ok())
+    guard = AllowAll()
+    res = run(c, {**slots(http), **slots(cloud, cost="paid")}, guard=guard)
+    assert res.step == "http" and cloud.calls == [] and guard.asked == []
+    assert res.tiers_tried == ["http: ok"]
+    env_order = chains.apply_env(chains.parse(d), {"FETCH_TIERS": "firecrawl,http"})
+    assert env_order.plan(URL)[0].steps == ("paid", "http")
+    res = run(env_order, {**slots(http), **slots(cloud, cost="paid")}, guard=guard)
+    assert res.step == "http" and cloud.calls == []
+    # A paid-only chain stays legitimate: paid runs, through the guard.
+    only = chains.apply_env(chains.parse(d), {"FETCH_TIERS": "firecrawl"})
+    res = run(only, {**slots(http), **slots(cloud, cost="paid")}, guard=guard)
+    assert (
+        res.step == "paid" and cloud.calls == [URL] and guard.asked == [("paid", "cloud", "paid")]
+    )
+    assert chains.paid_last(("paid", "docs")) == ["docs", "paid"]
