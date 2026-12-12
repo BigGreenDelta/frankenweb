@@ -51,6 +51,7 @@ def _spec(tmp_path: Path, mode: str = "", **kw) -> WorkerSpec:
 @pytest.fixture(autouse=True)
 def _fake_mode_env(monkeypatch):
     monkeypatch.setenv("FAKE_MODE", "")
+    monkeypatch.setenv("FW_UNSAFE_SAME_UID_OP", "1")  # no root here: workers run same-uid
 
 
 def _wait_for(pred, timeout=20.0) -> bool:
@@ -1008,3 +1009,93 @@ def test_the_supervisor_loads_fork_hooks_before_it_forks():
         [sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=30
     )
     assert out.stdout.strip() == "True"
+
+
+# --- the drop: no engine code runs privileged ----------------------------------------------
+
+
+def test_a_worker_runs_with_no_new_privs_and_its_parent_death_signal(tmp_path):
+    w = _started(_spec(tmp_path))
+    try:
+        info = _run(w.call("engine_info", {}))
+    finally:
+        w.stop()
+    assert info["status"]["NoNewPrivs"] == "1"
+    assert int(info["status"]["CapInh"], 16) == 0 and int(info["status"]["CapEff"], 16) == 0
+    assert info["pdeathsig"] == 9  # set again by the host after setpriv
+
+
+def test_drop_argv_by_privilege(monkeypatch):
+    from frankenweb import secrets
+
+    monkeypatch.setattr(client.os, "geteuid", lambda: 0)
+    assert client.drop_argv() == (secrets.engine_drop_argv(), "dropped")
+    monkeypatch.setattr(client.os, "geteuid", lambda: 1000)
+    assert client.drop_argv() == (client.SAME_UID_DROP, "same-uid")
+    monkeypatch.delenv("FW_UNSAFE_SAME_UID_OP")
+    with pytest.raises(OSError, match="FW_UNSAFE_SAME_UID_OP=1"):
+        client.drop_argv()
+
+
+def test_a_non_root_core_needs_the_owners_opt_in(tmp_path, monkeypatch):
+    monkeypatch.delenv("FW_UNSAFE_SAME_UID_OP")
+    w = _started(_spec(tmp_path, max_starts=1))
+    try:
+        assert w.state == "down" and "FW_UNSAFE_SAME_UID_OP" in w.managed.last_error
+    finally:
+        w.stop()
+
+
+def test_a_root_core_drops_the_worker_and_hands_it_its_dirs(tmp_path, monkeypatch):
+    from frankenweb import secrets
+
+    owned: list[tuple[str, int, int]] = []
+    monkeypatch.setattr(client.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(
+        client.pwd, "getpwnam", lambda name: type("U", (), {"pw_uid": 990, "pw_gid": 991})()
+    )
+    monkeypatch.setattr(client.os, "chown", lambda p, u, g: owned.append((str(p), u, g)))
+    argv = Worker(_spec(tmp_path))._argv()
+    drop = secrets.engine_drop_argv()
+    assert argv[: len(drop)] == drop and argv[-1] == "dropped"
+    w = tmp_path / "w"
+    want = [str(w), str(w / "home"), str(w / "cwd"), str(w / "cwd" / ".env")]
+    assert owned == [(p, 990, 991) for p in want]
+
+
+HOST_CHECK = (
+    "import sys; from frankenweb.workers import host; host.check_privileges('m', sys.argv[1])"
+)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "mode", "code"),
+    [
+        ((), "dropped", 126),  # this test process keeps CAP_SETUID in its bounding set
+        ((), "same-uid", 126),  # no no_new_privs
+        (tuple(client.SAME_UID_DROP), "same-uid", 0),
+        (tuple(client.SAME_UID_DROP), "bogus", 126),
+    ],
+)
+def test_the_host_checks_its_privileges_before_engine_code(prefix, mode, code):
+    if os.geteuid() == 0:
+        pytest.skip("runs as root")
+    out = subprocess.run(
+        [*prefix, sys.executable, "-I", "-c", HOST_CHECK, mode],
+        env={"PATH": os.environ["PATH"]},  # -I: frankenweb comes from the venv
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert out.returncode == code, out.stderr
+    if code:
+        assert "refusing to run engine code" in out.stderr or "unknown privilege" in out.stderr
+
+
+def test_a_worker_started_without_the_drop_refuses_to_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(client, "SAME_UID_DROP", [])  # no setpriv: no no_new_privs
+    w = _started(_spec(tmp_path, max_starts=1))
+    try:
+        assert w.state == "down" and "exited with 126" in w.managed.last_error
+    finally:
+        w.stop()

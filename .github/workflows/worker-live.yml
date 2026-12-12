@@ -48,6 +48,10 @@ jobs:
           py="$(uv run python scripts/worker_live.py python)"
           "$py" -I -B -m playwright install --with-deps chromium  # -B: no .pyc into the store
       - name: fetch through the worker
+        # The runner is not root, so the worker cannot be dropped to another uid; it
+        # runs under the runner's uid with no_new_privs (the owner's opt-in).
+        env:
+          FW_UNSAFE_SAME_UID_OP: "1"
         run: uv run python scripts/worker_live.py fetch https://example.com/
       - name: the store still verifies
         run: uv run fw engines verify

@@ -5,7 +5,15 @@ under the supervisor's rules (own process group, PDEATHSIG, restart with backoff
 down after `max_starts` failed starts, up only after a health call answers ok).
 It speaks MCP over stdio (see host.py).
 
-    <group venv>/bin/python -I -B -X pycache_prefix=<empty dir> -c BOOT <code path> <module>
+    <drop> <group venv>/bin/python -I -B -X pycache_prefix=<empty dir> -c BOOT \
+        <code path> <module> <mode>
+
+- <drop> (drop_argv): as root (the container) secrets.engine_drop_argv(), so the
+  worker runs as another uid with no capabilities and no_new_privs, and mode is
+  "dropped": the host calls secrets.assert_unprivileged() before any engine code.
+  A non-root core cannot change uid: it starts a worker only when the owner set
+  FW_UNSAFE_SAME_UID_OP=1 (as for browsers), then with no_new_privs and no
+  inheritable capabilities, in mode "same-uid".
 
 - -I: no PYTHON* variables, no user site, no script or current directory on
   sys.path. -B and an empty pycache prefix: no bytecode is written into or read
@@ -34,6 +42,7 @@ import hashlib
 import itertools
 import json
 import os
+import pwd
 import select
 import shutil
 import subprocess
@@ -44,18 +53,33 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .. import supervisor
+from .. import secrets, supervisor
 from .host import MAX_FRAME, PROTOCOL_VERSIONS
 
 BOOT = (
     "import sys\n"
     "sys.path[:0] = sys.argv[1].split(':')\n"
     "from frankenweb.workers.host import main\n"
-    "main(sys.argv[2])\n"
+    "main(sys.argv[2], sys.argv[3])\n"
 )
 FORCED_ENV = {"PLAYWRIGHT_AUTO_INSTALL": "false", "PYTHON_DOTENV_DISABLED": "1"}
 MAX_QUEUE = MAX_FRAME  # bytes queued for a worker that is not reading
 NOTIFY_S = 10.0  # a notification must be in the pipe within this
+
+
+SAME_UID_DROP = ["setpriv", "--no-new-privs", "--inh-caps=-all", "--"]
+
+
+def drop_argv() -> tuple[list[str], str]:
+    """The prefix that starts a worker unprivileged, and the host's privilege mode."""
+    if os.geteuid() == 0:
+        return secrets.engine_drop_argv(), "dropped"
+    if os.environ.get(secrets.UNSAFE_SAME_UID_OP) == "1":
+        return list(SAME_UID_DROP), "same-uid"
+    raise OSError(
+        "a worker runs only as another uid (a root core drops it, as in the container);"
+        f" set {secrets.UNSAFE_SAME_UID_OP}=1 to run it under this uid"
+    )
 
 
 class WorkerError(RuntimeError):
@@ -426,13 +450,19 @@ class Worker:
             d.chmod(0o700)
         stop = s.state_dir / "cwd" / ".env"  # ends a dotenv walk here: empty, read-only
         stop.touch(mode=0o400)
+        if os.geteuid() == 0:  # the worker runs as the drop user: its dirs are its own
+            user = pwd.getpwnam(secrets.BROWSER_USER)
+            for d in (s.state_dir, s.state_dir / "home", s.state_dir / "cwd", stop):
+                os.chown(d, user.pw_uid, user.pw_gid)
         no_pyc = s.state_dir / "no-pycache"
         shutil.rmtree(no_pyc, ignore_errors=True)
         if any(":" in p or not Path(p).is_absolute() for p in s.code_path):
             raise OSError("code path entries must be absolute and hold no ':'")
         if not Path(s.python).is_absolute():
             raise OSError("the worker's python must be an absolute path")
+        drop, mode = drop_argv()
         return [
+            *drop,
             str(s.python),
             "-I",
             "-B",
@@ -442,6 +472,7 @@ class Worker:
             BOOT,
             ":".join(s.code_path),
             s.module,
+            mode,
         ]
 
     def _env(self) -> dict[str, str]:

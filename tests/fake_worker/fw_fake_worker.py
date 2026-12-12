@@ -87,7 +87,21 @@ def info() -> dict[str, Any]:
         "pycache_prefix": sys.pycache_prefix,
         "cancelled": STATE["cancelled"],
         "dotenv_found": DOTENV_FOUND,
+        "status": {
+            k: v.strip()
+            for k, v in (ln.split(":", 1) for ln in open("/proc/self/status") if ":" in ln)  # noqa: SIM115
+            if k in ("NoNewPrivs", "CapInh", "CapEff")
+        },
+        "pdeathsig": _pdeathsig(),
     }
+
+
+def _pdeathsig() -> int:
+    import ctypes
+
+    sig = ctypes.c_int(0)
+    ctypes.CDLL(None).prctl(2, ctypes.byref(sig), 0, 0, 0)  # PR_GET_PDEATHSIG
+    return sig.value
 
 
 def health() -> dict[str, Any]:

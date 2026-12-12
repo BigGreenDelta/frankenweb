@@ -22,6 +22,12 @@ Rules:
   a private descriptor and fd 1 becomes stderr, so a library that prints (crawl4ai
   does) cannot corrupt the stream. stdin likewise moves away from fd 0, and the
   private descriptors are not inherited by the engine's own children (Chromium).
+- No engine code runs privileged. The core starts a worker through
+  secrets.engine_drop_argv() (another uid, no capabilities, no_new_privs), and the
+  host's first act is secrets.assert_unprivileged(): it exits 126 otherwise. In
+  "same-uid" mode (a non-root core whose owner set FW_UNSAFE_SAME_UID_OP=1) the
+  host requires only a non-root uid and no_new_privs. The uid change clears the
+  parent-death signal, so the host sets it again.
 - Call arguments are never logged: they can hold cookies. An engine error becomes
   its type name only, unless the engine raised EngineError, whose message the
   engine wrote for the caller.
@@ -193,7 +199,47 @@ class Host:
             task.cancel()
 
 
-def main(module_name: str) -> None:
+PR_SET_PDEATHSIG = 1
+MODES = ("dropped", "same-uid")
+
+
+def no_new_privs() -> bool:
+    for line in open("/proc/self/status").read().splitlines():  # noqa: SIM115, PTH123
+        if line.startswith("NoNewPrivs:"):
+            return line.split(":", 1)[1].strip() == "1"
+    return False
+
+
+def check_privileges(module_name: str, mode: str) -> None:
+    """Before any engine code: exit 126 when this process could regain privileges."""
+    if mode == "same-uid":
+        if os.geteuid() == 0 or not no_new_privs():
+            print(
+                f"worker {module_name}: refusing to run engine code: same-uid mode needs"
+                " a non-root uid and no_new_privs",
+                file=sys.stderr,
+            )
+            raise SystemExit(126)
+        return
+    if mode != "dropped":
+        print(f"worker {module_name}: unknown privilege mode", file=sys.stderr)
+        raise SystemExit(126)
+    from frankenweb import secrets
+
+    secrets.assert_unprivileged(f"worker {module_name}")
+
+
+def _pdeathsig() -> None:
+    import ctypes
+    import signal
+
+    with contextlib.suppress(OSError, AttributeError):
+        ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+
+
+def main(module_name: str, mode: str = "dropped") -> None:
+    check_privileges(module_name, mode)
+    _pdeathsig()
     read_fd, write_fd = take_stdio()
     module = importlib.import_module(module_name)
     host = Host(module, write_fd)
@@ -202,4 +248,4 @@ def main(module_name: str) -> None:
 
 
 if __name__ == "__main__":  # pragma: no cover - the core starts it through client.BOOT
-    main(sys.argv[1])
+    main(sys.argv[1], *sys.argv[2:3])

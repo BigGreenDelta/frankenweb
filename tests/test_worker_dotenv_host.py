@@ -64,6 +64,7 @@ def _detail(python: Path, state: Path) -> str:
 def test_a_dotenv_above_the_real_worker_is_ignored(group_python, tmp_path, monkeypatch):
     for k in ("SEARXNG_URL", "YDC_API_KEY", "PYTHON_DOTENV_DISABLED"):
         monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("FW_UNSAFE_SAME_UID_OP", "1")  # not root here: no uid drop
     control = _detail(group_python, tmp_path / "control" / "w")
     state = tmp_path / "planted" / "run" / "workers" / "searxncrawl"
     d = state.parent
