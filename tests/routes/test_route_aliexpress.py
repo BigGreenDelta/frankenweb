@@ -1,0 +1,412 @@
+"""The AliExpress route on recorded item data answers (fork fixtures, commit c6a21f4).
+
+The fixtures hold the pdp API answer and the description HTML of three items. Item
+1005012556272268 was recorded logged out: its sale price is a new-shopper welcome deal
+(GBP 4.89 against a regular GBP 12.04), which a logged-out sheet must never show.
+"""
+
+import asyncio
+import json
+from urllib.parse import quote
+
+import pytest
+from routefakes import HERE, Store, broken_store, context
+
+from frankenweb import chains, routes
+from frankenweb.engines.base import Captured, EngineReply
+from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
+from frankenweb.envelope.types import Images, ProductFacts, Table, Variants
+from frankenweb.routes import aliexpress as ae
+from frankenweb.routes import ocr
+from frankenweb.routes.base import Session
+
+FIX = HERE / "aliexpress"
+A, B, WELCOME = "1005003561184819", "1005013417484054", "1005012556272268"
+COOKIES = [
+    {"name": "xman_t", "value": "fake-login", "domain": ".aliexpress.com", "path": "/"},
+    {
+        "name": "aep_usuc_f",
+        "value": "site=glo&c_tp=EUR&region=DE",
+        "domain": ".aliexpress.com",
+        "path": "/",
+    },
+]
+
+
+def recorded(pid: str) -> dict:
+    return json.loads((FIX / f"ae-{pid}.json").read_text())
+
+
+def url(pid: str) -> str:
+    return f"https://www.aliexpress.com/item/{pid}.html"
+
+
+def pdp_capture(pid: str, currency: str = "GBP", body: bytes | None = None) -> Captured:
+    data = quote(
+        json.dumps({"productId": pid, "country": "UK", "_currency": currency, "_lang": "en_US"})
+    )
+    api = f"https://acs.aliexpress.com/h5/{ae.PDP_API}/1.0/?jsv=2.5.1&data={data}"
+    if body is None:
+        body = ("mtopjsonp1(" + json.dumps(recorded(pid)["pdp"]) + ")").encode()
+    return Captured(api, 200, "application/javascript", body)
+
+
+@pytest.mark.parametrize(
+    ("link", "pid"),
+    [
+        (f"https://www.aliexpress.com/item/{A}.html?spm=a2g0o&gatewayAdapt=glo2usa", A),
+        (f"https://de.aliexpress.com/item/{A}.html", A),
+        (f"https://m.aliexpress.us/item/{A}.html", A),
+        ("https://www.aliexpress.com/item/123.html", None),
+        (f"https://evil-aliexpress.com/item/{A}.html", None),
+        (f"https://www.aliexpress.com/store/{A}.html", None),
+    ],
+)
+def test_item_id(link, pid):
+    assert ae.item_id(link) == pid
+    assert ae.AliExpressRoute().target(link) == (url(pid) if pid else None)
+
+
+def test_mtop_answers():
+    punish = ae.parse_mtop((FIX / "punish.jsonp").read_text())
+    assert ae.blocked_reason(punish) == (
+        f"{ae.BLOCKED} (slider CAPTCHA on the item data request, FAIL_SYS_USER_VALIDATE)"
+    )
+    assert ae.pdp_result(punish) is None
+    good = ae.parse_mtop("mtopjsonp3(" + json.dumps(recorded(A)["pdp"]) + ");")
+    assert ae.blocked_reason(good) is None and "SKU" in (ae.pdp_result(good) or {})
+    assert ae.parse_mtop("not json") is None and ae.parse_mtop("[1]") is None
+
+
+def test_item_data():
+    item = ae.item_data(ae.pdp_result(recorded(A)["pdp"]) or {}, A)
+    assert item["id"] == A and item["title"]
+    assert len(item["variants"]) == 7
+    assert {v["currency"] for v in item["variants"]} == {"GBP"}
+    first = item["variants"][0]
+    assert first["price"] == 160.49 and first["sale_price"] == 128.39 and first["sku_id"]
+    assert item["specs"] and item["shipping"][0]["method"]
+    assert item["desc_url"].startswith("https://") and "token=REDACTED" in item["desc_url"]
+
+
+def test_shown_price_never_gives_logged_out_visitors_the_sale_price():
+    p = {"price": 12.04, "sale_price": 4.89, "currency": "GBP"}
+    assert ae.shown_price(p, logged_in=False) == (12.04, None)
+    assert ae.shown_price(p, logged_in=True) == (4.89, 12.04)
+    assert ae.shown_price({"price": 5.0, "sale_price": 5.0}, True) == (5.0, None)
+    assert ae.shown_price({"price": None, "sale_price": 3.0}, True) == (3.0, None)
+    assert ae.shown_price({"price": None, "sale_price": 3.0}, False) == (None, None)
+
+
+def sheet(pid: str, state: str, why: str = "") -> tuple[str, list]:
+    item = ae.item_data(ae.pdp_result(recorded(pid)["pdp"]) or {}, pid)
+    md = ae.item_markdown(item, url(pid), "", "", state, why)
+    return md, ae.item_blocks(item, state == ae.LOGGED_IN, [], {})
+
+
+def all_prices(blocks: list) -> list[float]:
+    out = []
+    for b in blocks:
+        if isinstance(b, ProductFacts) and b.price:
+            out.append(b.price.amount)
+        if isinstance(b, Variants):
+            out += [p.amount for r in b.rows for p in (r.price, r.was) if p]
+    return out
+
+
+@pytest.mark.parametrize("state", [ae.NO_SESSION, ae.EXPIRED, ae.SESSION_ERROR])
+def test_logged_out_sheets_carry_regular_prices_only(state):
+    md, blocks = sheet(WELCOME, state)
+    assert "£12.04" in md and "4.89" not in md
+    assert 4.89 not in all_prices(blocks) and 12.04 in all_prices(blocks)
+    assert "regular prices only" in md and "new-shopper" in md
+    assert "Your price" not in md
+
+
+def test_logged_in_sheet_shows_the_owners_price():
+    md, blocks = sheet(A, ae.LOGGED_IN)
+    assert md.splitlines()[2].startswith("- **Prices:** your own, logged in")
+    assert "| Your price (logged in) | Was |" in md and "£128.39" in md
+    (var,) = [b for b in blocks if isinstance(b, Variants)]
+    assert var.rows[0].price.amount == 128.39 and var.rows[0].was.amount == 160.49
+    (skus,) = [b for b in blocks if isinstance(b, Table) and b.caption == "SKU ids"]
+    assert len(skus.rows) == 7 and all(r[0] for r in skus.rows)
+    assert any(isinstance(b, Table) and b.caption == "Specifications" for b in blocks)
+
+
+def test_logged_out_variants_table():
+    md, blocks = sheet(A, ae.NO_SESSION)
+    assert "Price (regular)" in md and "| Was |" not in md and "128.39" not in md
+    (var,) = [b for b in blocks if isinstance(b, Variants)]
+    assert len(var.rows) == 7 and {r.price.amount for r in var.rows if r.price} >= {160.49}
+    assert all(r.was is None for r in var.rows)
+
+
+@pytest.mark.parametrize(
+    ("state", "why", "text"),
+    [
+        (
+            ae.EXPIRED,
+            "cookie ran out",
+            "your AliExpress session has expired or was not accepted (cookie ran out)",
+        ),
+        (
+            ae.SESSION_ERROR,
+            "store locked",
+            "the AliExpress session could not be read (store locked)",
+        ),
+        (ae.NO_SESSION, "", "logged out (no AliExpress session on this server)"),
+    ],
+)
+def test_session_lines(state, why, text):
+    assert text in ae.session_line(state, why)
+    assert ae.session_line(None) == ""
+
+
+# ---------------------------------------------------------------- the route
+
+
+class Page:
+    """The Playwright Page bits the route's action touches."""
+
+    def __init__(self, after: list[dict]) -> None:
+        self.context = self
+        self.after = after
+
+    async def cookies(self) -> list[dict]:
+        return self.after
+
+
+class Browser(FakeBrowser):
+    def __init__(self, *replies: EngineReply | Exception, after: list[dict] | None = None) -> None:
+        super().__init__("patchright-stealth", page=Page(after or COOKIES))
+        self.replies = list(replies)
+
+    async def run_page(self, url, opts, action=None):
+        self.calls.append(url)
+        self.opts.append(opts)
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if isinstance(reply, Exception):
+            raise reply
+        if action is not None:
+            await action(self.page)
+        return reply
+
+
+def page(
+    *captured: Captured, html: str = "<html></html>", final: str = "", status: int = 200
+) -> EngineReply:
+    return EngineReply(
+        "ok", status, final or url(A), "text/html", html=html, captured=list(captured)
+    )
+
+
+PNG = b"\x89PNG\r\n\x1a\nfake"
+
+
+class Desc(FakeFetcher):
+    """Answers the description URL from the fixture and image URLs with PNG bytes."""
+
+    def __init__(self, pid: str, fail: bool = False) -> None:
+        super().__init__("http")
+        self.pid, self.fail = pid, fail
+
+    async def fetch(self, link, opts):
+        self.calls.append(link)
+        self.opts.append(opts)
+        if self.fail:
+            return EngineReply("failed", 500, link)
+        if "desc.htm" in link:
+            return EngineReply(
+                "ok", 200, link, "text/html", raw=recorded(self.pid)["desc"].encode()
+            )
+        return EngineReply("ok", 200, link, "image/png", raw=PNG)
+
+
+class OcrParser(FakeDocParser):
+    caps = frozenset({"ocr"})
+
+
+def run(browser, pid: str = A, store=None, ocr_on: bool = False, parser=None, fetcher=None):
+    ctx = context(
+        url(pid),
+        browser=browser,
+        browser_id=browser.id,
+        fetcher=fetcher or Desc(pid),
+        fetcher_id="http",
+        ocr=parser,
+        ocr_id="rapidocr" if parser else "",
+        sessions=store,
+        session="aliexpress" if store else "",
+        opts=chains.RequestOpts(ocr=ocr_on),
+    )
+    route = ae.AliExpressRoute(
+        limits=ocr.Limits(max_images=60, max_bytes=1000, budget_s=30, downloads=4)
+    )
+    return asyncio.run(route.run(ctx))
+
+
+def test_logged_out_load():
+    br = Browser(page(pdp_capture(A)))
+    res = run(br)
+    assert res.status == "ok" and res.engine_id == "patchright-stealth"
+    assert "logged out (no AliExpress session on this server)" in res.markdown
+    assert not res.no_cache and res.cache_variant == "" and res.warnings == []
+    opts = br.opts[0]
+    assert [c["name"] for c in opts.cookies] == ["aep_usuc_f", "intl_locale"]
+    assert opts.capture_any and opts.capture_ms == ae.PDP_WAIT_MS
+    assert opts.skip_resources == ae.SKIP_RESOURCES
+    assert [m.url_contains for m in opts.capture] == [ae.PDP_API, ae.PUNISH]
+    assert "## Description" in res.markdown and "OCR: off for this crawl" in res.markdown
+
+
+def test_logged_in_load_keeps_the_users_region_cookie():
+    store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)})
+    br = Browser(page(pdp_capture(A)))
+    res = run(br, store=store)
+    assert res.status == "ok" and res.cache_variant == "session" and not res.no_cache
+    assert "your own, logged in" in res.markdown and "£128.39" in res.markdown
+    sent = {c["name"]: c["value"] for c in br.opts[0].cookies}
+    assert sent["aep_usuc_f"] == COOKIES[1]["value"] and sent["intl_locale"] == "en_US"
+    assert store.checked == [COOKIES] and len(br.calls) == 1
+    assert "fake-login" not in res.markdown and "fake-login" not in " ".join(res.warnings)
+
+
+def test_session_the_site_no_longer_accepts_is_labelled_expired():
+    store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)}, login=False)
+    res = run(Browser(page(pdp_capture(WELCOME))), pid=WELCOME, store=store)
+    assert "has expired or was not accepted" in res.markdown
+    assert "4.89" not in res.markdown and res.no_cache and res.cache_variant == ""
+
+
+def test_expired_session_is_not_sent():
+    store = Store(
+        {"aliexpress": Session("aliexpress", "expired", COOKIES, why="login cookie gone")}
+    )
+    br = Browser(page(pdp_capture(A)))
+    res = run(br, store=store)
+    assert [c["name"] for c in br.opts[0].cookies] == ["aep_usuc_f", "intl_locale"]
+    assert "(login cookie gone)" in res.markdown and res.no_cache and store.checked == []
+
+
+def test_unreadable_session_loads_logged_out():
+    br = Browser(page(pdp_capture(A)))
+    res = run(br, store=broken_store())
+    assert "could not be read (store locked)" in res.markdown and res.no_cache
+
+
+def test_browser_error_on_the_session_load_falls_back_to_a_logged_out_load():
+    store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)})
+    br = Browser(RuntimeError("boom with fake-login"), page(pdp_capture(A)))
+    res = run(br, store=store)
+    assert len(br.calls) == 2 and res.status == "ok"
+    assert "could not be read (RuntimeError)" in res.markdown and "fake-login" not in res.markdown
+    assert [c["name"] for c in br.opts[1].cookies] == ["aep_usuc_f", "intl_locale"]
+
+
+def test_slider_captcha_stops_the_chain():
+    body = (FIX / "punish.jsonp").read_bytes()
+    br = Browser(page(pdp_capture(A, body=body)))
+    res = run(br)
+    assert (res.status, res.block, res.reason) == ("final", True, "slider CAPTCHA")
+    assert res.no_cache and res.warnings[0].startswith(ae.BLOCKED)
+    punish_page = Captured(
+        "https://www.aliexpress.com/_____tmd_____/punish?x5secdata=REDACTED", 200, "text/html"
+    )
+    res = run(Browser(page(punish_page)))
+    assert res.status == "final" and res.block
+
+
+@pytest.mark.parametrize(
+    ("reply", "reason"),
+    [
+        (page(), "the page sent no item data"),
+        (page(status=404), "HTTP 404"),
+        (
+            page(pdp_capture(A, body=b'{"ret":["FAIL_BIZ_X::nope"],"data":{}}')),
+            "item data request failed",
+        ),
+        (page(html="<p>_____tmd_____ slide to verify</p>"), "slider CAPTCHA"),
+    ],
+)
+def test_no_item_data(reply, reason):
+    res = run(Browser(reply))
+    assert res.reason == reason
+    assert res.status == ("final" if reason == "slider CAPTCHA" else "failed")
+    store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)})
+    res = run(Browser(reply), store=store)
+    # a failed logged-in load is reported as it is, never replaced by a logged-out sheet
+    assert res.status == "final" and res.reason == reason
+
+
+def test_region_not_applied_is_a_warning():
+    res = run(Browser(page(pdp_capture(A, currency="USD"))))
+    assert res.warnings == ["region not applied: the page asked in USD"]
+
+
+def test_description_failure_is_a_warning():
+    res = run(Browser(page(pdp_capture(A))), fetcher=Desc(A, fail=True))
+    assert res.status == "ok" and res.warnings == ["the seller's description could not be loaded"]
+    assert "(the seller's description could not be loaded)" in res.markdown
+
+
+def test_ocr_reads_description_images():
+    parser = OcrParser("rapidocr", markdown="Size chart 40 cm\n+\nMade of steel")
+    res = run(Browser(page(pdp_capture(WELCOME))), pid=WELCOME, ocr_on=True, parser=parser)
+    images = ae.description_images(recorded(WELCOME)["desc"])
+    assert images and len(parser.calls) == len(images)
+    assert all(mime == "image/png" for _, mime in parser.seen)
+    assert f"OCR: {len(images)} of {len(images)} description images read" in res.markdown
+    assert "> Size chart 40 cm\n> Made of steel" in res.markdown and "> +" not in res.markdown
+    (imgs,) = [b for b in res.blocks if isinstance(b, Images)]
+    assert [i.src for i in imgs.items] == images
+    assert imgs.items[0].ocr == "Size chart 40 cm\nMade of steel"
+
+
+def test_ocr_without_an_engine_or_switched_off():
+    res = run(Browser(page(pdp_capture(WELCOME))), pid=WELCOME, ocr_on=True)
+    assert "OCR skipped: OCR engine not installed" in res.markdown
+    res = run(Browser(page(pdp_capture(WELCOME))), pid=WELCOME, parser=OcrParser("rapidocr"))
+    assert "OCR off for this crawl" in res.markdown
+
+
+def test_too_large_images_are_skipped():
+    class Big(Desc):
+        async def fetch(self, link, opts):
+            reply = await super().fetch(link, opts)
+            if "desc.htm" not in link:
+                return EngineReply("ok", 200, link, "image/png", raw=PNG * 1000)
+            return reply
+
+    parser = OcrParser("rapidocr")
+    res = run(
+        Browser(page(pdp_capture(WELCOME))),
+        pid=WELCOME,
+        ocr_on=True,
+        parser=parser,
+        fetcher=Big(WELCOME),
+    )
+    assert parser.calls == [] and "download failed or image too large" in res.markdown
+
+
+# ---------------------------------------------------------------- through the runner
+
+
+def test_runner_hands_the_route_its_browser_and_stops_on_a_captcha():
+    import copy
+    import tomllib
+
+    from routefakes import REPO
+
+    base = tomllib.loads((REPO / "chains.toml").read_text())
+    d = copy.deepcopy(base)
+    d["steps"].update(http=["http"], browser=[], stealth=["patchright-stealth"], paid=[])
+    body = (FIX / "punish.jsonp").read_bytes()
+    br = Browser(page(pdp_capture(A, body=body)))
+    http = Desc(A)
+    engines = {"http": chains.Slot(http, "free"), "patchright-stealth": chains.Slot(br, "free")}
+    runner = chains.Runner(chains.parse(d), engines, None, env={}, routes=routes.load())
+    res = asyncio.run(runner.run(f"https://de.aliexpress.com/item/{A}.html?spm=x", 5))
+    assert res.status == "blocked" and res.step == "route:aliexpress-item"
+    assert res.tiers_tried == ["route:aliexpress-item: blocked (slider CAPTCHA)"]
+    assert br.calls == [url(A)] and http.calls == [] and res.no_cache

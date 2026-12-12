@@ -149,7 +149,7 @@ def to_markdown(html: str | None, base: str = "", images: bool = False) -> str:
     w.close()
     lines = [line.rstrip() for line in "".join(w.out).splitlines()]
     text = "\n".join(lines)
-    text = re.sub(r"\[\s*\]\([^)]*\)", "", text)  # links with no text
+    text = re.sub(r"(?<!!)\[\s*\]\([^)]*\)", "", text)  # links with no text, not images
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
