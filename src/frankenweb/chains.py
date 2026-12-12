@@ -863,7 +863,12 @@ class Runner:
         from .routes.base import Enricher
 
         if ctx is not None and isinstance(route, Enricher) and res.html and res.status != "error":
-            extra = await route.enrich(ctx, res.html, res.final_url)
+            try:
+                async with asyncio.timeout(ctx.timeout_s):
+                    extra = await route.enrich(ctx, res.html, res.final_url)
+            except TimeoutError:
+                res.warnings.append(f"{route.name}: timed out adding page details")
+                return res
             if extra is not None:
                 res.markdown = extra.markdown + ("\n" + res.markdown if res.markdown else "")
                 res.blocks.extend(extra.blocks)
@@ -941,7 +946,8 @@ class Runner:
             return None
         started = time.monotonic()
         try:
-            done = await route.run(ctx)
+            async with asyncio.timeout(ctx.timeout_s):
+                done = await route.run(ctx)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - a route's bug: the chain still runs

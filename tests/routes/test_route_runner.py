@@ -227,3 +227,14 @@ def test_partial_route_keeps_content_and_warnings() -> None:
     res = go(r)
     assert (res.status, res.markdown, res.warnings) == ("partial", "body", ["missing"])
     assert not http.calls and res.attempts[0].outcome == "partial"
+
+
+def test_route_timeout_records_attempt_and_hands_over() -> None:
+    class Slow(Scripted):
+        async def run(self, ctx: object) -> RouteResult:
+            await asyncio.sleep(1)
+            return RouteResult("ok")
+
+    r, *_ = runner(Slow(RouteResult("failed")))
+    res = asyncio.run(r.run(URL, 0.01))
+    assert res.tiers_tried[:2] == ["route:scripted: error (TimeoutError)", "http: ok"]
