@@ -21,6 +21,7 @@ import re
 import secrets as secrets_mod
 import sys
 import time
+import traceback
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -270,8 +271,11 @@ def make_app(core: Core, admin: bool):
         call.domain = domain_of(url)
         try:
             return await _fetch_and_render(url, float(timeout), max_chars, formats, call)
-        except Exception:
-            LOG.exception("fetch failed inside the core")
+        except Exception as exc:
+            # No exception message: it may carry the full URL with its query. The frames
+            # and the type are enough to debug; the domain is in the stats row.
+            frames = "".join(traceback.format_tb(exc.__traceback__))
+            LOG.error("fetch failed inside the core: %s\n%s", type(exc).__name__, frames)
             call.status = "error"
             return JSONResponse({"error": "internal error"}, status_code=500)
         finally:

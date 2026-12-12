@@ -149,7 +149,7 @@ class Exploding:
         return Health(True)
 
     def to_markdown(self, html: str, url: str) -> tuple[str, str]:
-        raise RuntimeError("parser bug")
+        raise RuntimeError(f"parser bug on {url}")
 
 
 def test_bad_bodies_are_input_errors_not_500(paths):
@@ -252,3 +252,17 @@ def test_client_and_session_headers_are_bounded(paths):
     assert "alice" not in dump and "CANARY" not in dump
     assert {r["client"] for r in rows} == {"other", "claude-code"}
     assert len({r["session"] for r in rows}) == 1 and len(rows[0]["session"]) == 12
+
+
+def test_core_error_log_carries_no_url(paths, caplog):
+    """Nit: the 500 log line names the error type and frames, never the full URL."""
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
+    c, rec = _core(paths, ok)
+    c.main_content = Exploding()
+    client = TestClient(core.make_app(c, admin=False), raise_server_exceptions=False)
+    with caplog.at_level("ERROR"):
+        r = client.post("/v0/fetch", json={"url": "https://x.test/p?q=secret1", "format": "json"})
+    rec.close()
+    assert r.status_code == 500
+    assert "RuntimeError" in caplog.text and "to_markdown" in caplog.text
+    assert "secret1" not in caplog.text

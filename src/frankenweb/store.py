@@ -66,7 +66,7 @@ def _pid_alive(pid: int) -> bool:
 
 
 def clean_stale_tmp(paths: Paths) -> list[str]:
-    """Remove .<name>.tmp-<pid> directories left by a sync that died."""
+    """Remove .<name>.tmp-<pid> and .<name>.old-<pid> directories left by a sync that died."""
     removed = []
     roots = [paths.gen_dir]
     if paths.engines_dir.is_dir():
@@ -74,7 +74,7 @@ def clean_stale_tmp(paths: Paths) -> list[str]:
     for root in roots:
         if not root.is_dir():
             continue
-        for d in root.glob(".*.tmp-*"):
+        for d in [*root.glob(".*.tmp-*"), *root.glob(".*.old-*")]:
             pid = d.name.rsplit("-", 1)[-1]
             if pid.isdigit() and not _pid_alive(int(pid)):
                 shutil.rmtree(d, ignore_errors=True)
@@ -239,9 +239,13 @@ def _sync(paths: Paths, activate: str) -> SyncResult:
             tmp.mkdir(parents=True)
             shutil.copyfile(lk.path, tmp / lk.path.name)
             (tmp / "resolved.json").write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
+            # A changed generation is moved aside and replaced by two renames, so a core
+            # start never finds the directory gone for longer than that.
+            old = paths.gen_dir / f".{genid}.old-{os.getpid()}"
             if gdir.exists():
-                shutil.rmtree(gdir)
+                os.rename(gdir, old)
             os.rename(tmp, gdir)
+            shutil.rmtree(old, ignore_errors=True)
         finally:
             if tmp.exists():
                 shutil.rmtree(tmp, ignore_errors=True)
@@ -319,8 +323,6 @@ def _build(paths: Paths, cfg: Config, lk: lock_mod.Lock, wheel: Path, genid: str
         if s.kind == "pypi":
             entry["group"] = s.group
         elif s.kind == "github-release":
-            if sha256_file(mise_dir / "mise.lock") != lk.data["groups"]["mise"]["mise_lock_sha256"]:
-                raise StoreError("mise.lock does not match the lock's hash; relock")
             install, tree = github_release.sync(s, mise_dir, paths.store)
             entry.update(path=str(install), tree_sha256=tree, asset_sha256=locked["asset_sha256"])
         elif s.kind == "remote":

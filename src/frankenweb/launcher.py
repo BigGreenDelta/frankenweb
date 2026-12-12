@@ -42,6 +42,7 @@ def secure_run_dir(run: Path) -> None:
     Without XDG_RUNTIME_DIR the parent is /tmp/frankenweb-<uid>, which another user
     could create first and then swap our directory for theirs."""
     uid = os.getuid()
+    run.parent.parent.mkdir(parents=True, exist_ok=True)
     for d in (run.parent, run):
         try:
             d.mkdir(mode=0o700)
@@ -250,6 +251,8 @@ class Launcher:
         dies (an op daemon holding the token, a browser) is re-parented here."""
         with self.core._lock:
             proc = self.core.proc
+            # S2: engine servers the launcher starts itself must join `known`, or this
+            # kills them every 2 s.
             known = {proc.pid} if proc is not None and proc.returncode is None else set()
             killed = []
             for pid in opreap.children(os.getpid()):

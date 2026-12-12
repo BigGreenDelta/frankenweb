@@ -241,10 +241,16 @@ def spdx_terms(expr: str) -> tuple[str, list[str]]:
     """Split an SPDX expression: ("or", terms) when it is a plain OR list, else ("and", terms).
 
     Anything with AND, WITH or parentheses is read conservatively as "and": every
-    term must pass."""
+    term must pass. The exception after WITH is not a term: an exception only grants
+    extra permissions, so the licence before it decides."""
     tokens = re.findall(r"\(|\)|[^\s()]+", expr)
     ops = {t.upper() for t in tokens if t.upper() in {"AND", "OR", "WITH"}}
-    terms = [t for t in tokens if t.upper() not in {"AND", "OR", "WITH", "(", ")"}]
+    after_with = {i + 1 for i, t in enumerate(tokens) if t.upper() == "WITH"}
+    terms = [
+        t
+        for i, t in enumerate(tokens)
+        if t.upper() not in {"AND", "OR", "WITH", "(", ")"} and i not in after_with
+    ]
     if ops == {"OR"} and "(" not in tokens:
         return "or", terms
     return "and", terms
@@ -388,7 +394,7 @@ def validate(cfg: Config) -> None:
         if (
             kind == "github-release"
             and tag
-            and (tag.lower() in MOVING_TAGS or not re.search(r"\d", tag))
+            and (MOVING_TAGS & set(re.split(r"[-_./+]", tag.lower())) or not re.search(r"\d", tag))
         ):
             problems.append(f"{s.id}: tag {tag!r} can move; pin a release tag")
         if kind == "github-release" and not (

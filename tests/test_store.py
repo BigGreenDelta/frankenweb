@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -412,3 +413,54 @@ def test_interpreter_without_a_marker_is_reinstalled(tmp_path, monkeypatch):
     INSTALLS.clear()
     pypi.python_dir(st)
     assert INSTALLS == [False]
+
+
+def test_store_lock_serialises_gc_behind_a_sync(paths):
+    """N12: a gc waits while another sync, gc or use holds the store lock."""
+    import threading
+    import time
+
+    done = threading.Event()
+    with store.locked(paths):
+        t = threading.Thread(target=lambda: (store.gc(paths), done.set()))
+        t.start()
+        time.sleep(0.3)
+        assert not done.is_set()
+    t.join(5)
+    assert done.is_set()
+
+
+def test_two_quarantines_in_one_second_do_not_collide(tmp_path):
+    """Nit: quarantine names are unique, not only per second."""
+    root = tmp_path / "group-core"
+    for _ in range(2):
+        (root / "key").mkdir(parents=True)
+        pypi.quarantine(root / "key")
+    assert len(list(root.glob(".bad-key-*"))) == 2
+
+
+def test_stale_old_generation_dirs_are_removed(paths, make_gen):
+    """The in-place rebuild moves the changed generation to .<id>.old-<pid> first."""
+    dead = paths.gen_dir / ".abc.old-99999999"
+    dead.mkdir(parents=True)
+    store.gc(paths)
+    assert not dead.exists()
+
+
+def test_in_place_rebuild_swaps_by_rename(paths, fake_engines, monkeypatch):
+    """Nit: a changed live generation is moved aside, not deleted before the new one
+    is in place."""
+    lock.make(paths, local=False)
+    res = store.sync(paths)
+    (_venv(paths) / "bin" / "extra").write_text("tampered")
+    removed: list[str] = []
+    real = shutil.rmtree
+
+    def rmtree(path, ignore_errors=False):
+        removed.append(Path(path).name)
+        return real(path, ignore_errors=ignore_errors)
+
+    monkeypatch.setattr(store.shutil, "rmtree", rmtree)
+    store.sync(paths)
+    assert res.genid not in removed and f".{res.genid}.old-{os.getpid()}" in removed
+    assert (paths.gen_dir / res.genid / "resolved.json").is_file()

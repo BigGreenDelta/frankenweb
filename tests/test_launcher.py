@@ -190,3 +190,12 @@ def test_core_reads_no_bytecode_it_did_not_compile(paths):
     assert env["PYTHONPYCACHEPREFIX"] == str(paths.run / "pycache")
     assert env["PYTHONDONTWRITEBYTECODE"] == "1"
     assert not planted.exists()
+
+
+def test_run_dir_with_a_missing_grandparent_is_created(tmp_path):
+    """Nit: FW_RUN may sit below directories that do not exist yet."""
+    from frankenweb.launcher import secure_run_dir
+
+    run = tmp_path / "a" / "b" / "run"
+    secure_run_dir(run)
+    assert run.is_dir() and (run.stat().st_mode & 0o777) == 0o700

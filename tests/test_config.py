@@ -196,3 +196,22 @@ def test_copyleft_server_alone_or_with_servers_is_fine(paths):
         + _pypi("w", "plain", "MIT"),
     )
     config.load(paths)
+
+
+def test_lgpl_with_an_exception_may_run_in_process(paths):
+    """Nit: an exception after WITH only adds permissions."""
+    _local(paths, '[engines.http]\nlicence = "LGPL-2.1-only WITH Classpath-exception-2.0"\n')
+    config.load(paths)
+
+
+@pytest.mark.parametrize("tag", ["v0.2.9-latest", "nightly-2026-12-01", "stable_1"])
+def test_release_tag_with_a_moving_part_is_refused(paths, tag):
+    _local(paths, f'[engines.bin]\ntag = "{tag}"\n')
+    with pytest.raises(config.ConfigError, match="can move"):
+        config.load(paths)
+
+
+@pytest.mark.parametrize("tag", ["v1.2.3", "release-2", "2026.12.01"])
+def test_fixed_release_tags_are_accepted(paths, tag):
+    _local(paths, f'[engines.bin]\ntag = "{tag}"\n')
+    config.load(paths)

@@ -81,3 +81,35 @@ def test_run_dir_symlink_is_refused(tmp_path):
     (parent / "frankenweb").symlink_to(target)
     with pytest.raises(OSError, match="not a plain directory"):
         launcher.secure_run_dir(parent / "frankenweb")
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root is always an accepted peer")
+def test_call_refuses_a_socket_served_by_another_uid(paths, monkeypatch):
+    """N7: control.call itself checks the peer before it sends anything."""
+    import threading
+
+    paths.run.mkdir(parents=True, exist_ok=True)
+    sock_path = paths.run / "t.sock"
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(str(sock_path))
+    srv.listen(1)
+    got: list[bytes] = []
+
+    def serve() -> None:
+        conn, _ = srv.accept()
+        conn.settimeout(2)
+        try:
+            got.append(conn.recv(100))
+        except TimeoutError:
+            pass
+        conn.close()
+
+    t = threading.Thread(target=serve)
+    t.start()
+    real = os.getuid()
+    monkeypatch.setattr(control.os, "getuid", lambda: real + 1)
+    with pytest.raises(control.Unreachable, match="not by us"):
+        control.call(sock_path, {"cmd": "load"}, payload=b"canary-token")
+    t.join(5)
+    srv.close()
+    assert got in ([], [b""])  # nothing was sent

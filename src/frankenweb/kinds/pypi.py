@@ -123,7 +123,8 @@ def check_link(venv: Path, py: Path) -> None:
 
 def quarantine(path: Path) -> None:
     """Move a tree that changed after sync out of the way (kept for inspection)."""
-    path.rename(path.with_name(f".bad-{path.name}-{int(time.time())}"))
+    stamp = f"{int(time.time())}-{os.getpid()}-{time.monotonic_ns()}"
+    path.rename(path.with_name(f".bad-{path.name}-{stamp}"))
 
 
 def lock_project(project: Path) -> None:
