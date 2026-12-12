@@ -103,13 +103,22 @@ def test_encoded_dots_reach_one_listener_and_use_one_queue(monkeypatch: pytest.M
     seen: list[str] = []
     listener = server(seen)
     try:
-        urls = [f"http://{host}:{listener.server_port}/" for host in ("127.0.0.1", "127%2e0.0.1")]
+        spellings = ("127.0.0.1", "127%2e0.0.1", "127.1", "0177.0.0.1", "0x7f000001", "2130706433")
+        urls = [f"http://{host}:{listener.server_port}/" for host in spellings]
         engine = HttpEngine(EngineContext("http", "0.5.1"))
         for url in urls:
             assert asyncio.run(engine.fetch(url, FetchOpts(timeout_s=5))).status == "ok"
-        assert len(seen) == 2
+        assert len(seen) == len(urls)
         p = pacer(Clock(), rules=())
-        assert p.queue(urls[0]) == p.queue(urls[1])
+        assert len({p.queue(url) for url in urls}) == 1
+        assert len({make_key(url) for url in urls}) == 1
     finally:
         listener.shutdown()
         listener.server_close()
+
+
+def test_ipv6_aliases_share_one_host_queue_and_cache_key() -> None:
+    urls = ["http://[::1]/", "http://[0000:0000:0:0:0:0:0:1]/", "http://[::0:1]:80/"]
+    p = pacer(Clock(), rules=())
+    assert {p.queue(url)[0] for url in urls} == {"host:::1"}
+    assert len({make_key(url) for url in urls}) == 1
