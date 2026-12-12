@@ -390,6 +390,8 @@ def apply_env(chains: Chains, env: Mapping[str, str] | None = None) -> Chains:
     if tiers:
         names = [OLD_TIER_NAMES.get(t.strip().lower(), t.strip().lower()) for t in tiers.split(",")]
         names = [n for n in names if n]
+        if not names:
+            raise ChainError(f"FETCH_TIERS names no step: {tiers!r}")
         bad = [n for n in names if n not in STEP_NAMES]
         if bad:
             raise ChainError(

@@ -181,6 +181,8 @@ def test_env_knobs():
     assert chains.apply_env(c, {}) == c
     for env, err in (
         ({"FETCH_TIERS": "http,turbo"}, "FETCH_TIERS"),
+        ({"FETCH_TIERS": ","}, "FETCH_TIERS names no step"),
+        ({"FETCH_TIERS": " , ,"}, "FETCH_TIERS names no step"),
         ({"FETCH_MIN_CHARS": "-5"}, "FETCH_MIN_CHARS"),
         ({"FETCH_MIN_CHARS": "4k"}, "FETCH_MIN_CHARS"),
     ):
@@ -752,3 +754,11 @@ def test_main_content_selects_html_q1():
             return "", ""
 
     assert not isinstance(OnlyMarkdown(), MainContentRole)
+
+
+def test_proxy_values_stay_out_of_repr_q7():
+    from frankenweb.engines.base import BrowserOpts, FetchOpts
+
+    secret = "socks5://user:hunter2@proxy.invalid:1080"
+    assert "hunter2" not in repr(FetchOpts(proxy=secret))
+    assert "hunter2" not in repr(BrowserOpts(proxy=secret))

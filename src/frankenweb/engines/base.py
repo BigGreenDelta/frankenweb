@@ -68,7 +68,7 @@ class Captured:
 @dataclass(frozen=True)
 class FetchOpts:
     timeout_s: float = 15.0
-    proxy: str | None = None
+    proxy: str | None = field(default=None, repr=False)  # may carry user:pass
     max_bytes: int = 20_000_000
     wait: PageWait | None = None
     cookies: Cookies | None = field(default=None, repr=False)
@@ -78,7 +78,7 @@ class FetchOpts:
 @dataclass(frozen=True)
 class BrowserOpts:
     timeout_s: float = 30.0
-    proxy: str | None = None
+    proxy: str | None = field(default=None, repr=False)  # may carry user:pass
     max_bytes: int = 20_000_000
     wait: PageWait | None = None
     cookies: Cookies | None = field(default=None, repr=False)

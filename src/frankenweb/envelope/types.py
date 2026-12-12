@@ -1,9 +1,10 @@
 """Result envelope types (plan 8.2). Data only: rendering, cutting, cursors and the
 JSON Schema resource belong to S2.4.
 
-dataclasses.asdict(envelope) gives the JSON shape of plan 8.2, with one rename:
-Cost.cost_class is "class" in JSON ("class" is a Python keyword). Every block carries
-its "type" as a field, so a block list serialises with its kind.
+dataclasses.asdict(envelope) gives the JSON shape of plan 8.2 but for one rename,
+which the caller does (core.Core.fetch today): Cost.cost_class is "class" in JSON
+("class" is a Python keyword). Every block carries its "type" as a field, so a
+block list serialises with its kind.
 """
 
 from dataclasses import dataclass, field
