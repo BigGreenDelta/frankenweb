@@ -242,6 +242,7 @@ def sync_group(store: Path, group: str, project: Path, wheel: Path | None) -> tu
         fresh = True
     if fresh:
         run(["uv", "cache", "clean"], env=_uv_env(store), what="uv cache clean")
+    ensure_clean_cache(store)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{key}.tmp-{os.getpid()}")
     if tmp.exists():
@@ -256,6 +257,21 @@ def sync_group(store: Path, group: str, project: Path, wheel: Path | None) -> tu
         if tmp.exists():
             shutil.rmtree(tmp, ignore_errors=True)
     return dest, tree
+
+
+CACHE_COPIES_MARKER = ".fw-uv-cache-copies"
+
+
+def ensure_clean_cache(store: Path) -> None:
+    """A store from before copy mode may have a uv cache that an in-place edit of an old
+    hardlinked venv already changed; a first build would copy that edit. Clear it once,
+    before the first build with this fw (the marker sits outside uv-cache)."""
+    marker = store / CACHE_COPIES_MARKER
+    if marker.is_file():
+        return
+    if (store / "uv-cache").exists():
+        run(["uv", "cache", "clean"], env=_uv_env(store), what="uv cache clean")
+    marker.write_text("uv cache holds no files shared with venvs\n")
 
 
 def shares_inodes(tree: Path) -> bool:

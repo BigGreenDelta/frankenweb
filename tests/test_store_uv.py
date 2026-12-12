@@ -88,3 +88,21 @@ def test_a_hardlinked_venv_from_an_older_fw_is_rebuilt_as_copies(base, monkeypat
     monkeypatch.setattr(pypi, "_uv_env", real)
     pypi.sync_group(store, "t", project, None)
     assert not pypi.shares_inodes(venv)
+
+
+def test_an_old_hardlinked_venv_edit_does_not_reach_a_new_build(base, monkeypatch):
+    """G1 migration: an older fw built group a with hardlinks, and an in-place edit of
+    it changed the shared cache. A first build of another venv must not copy it."""
+    store, project = base / "store", _project(base, monkeypatch)
+    real = pypi._uv_env
+    monkeypatch.setattr(
+        pypi, "_uv_env", lambda s=None: {**real(s), "UV_LINK_MODE": "hardlink"} if s else real(s)
+    )
+    a, _ = pypi.sync_group(store, "a", project, None)
+    original = _six(a).read_text()
+    (store / pypi.CACHE_COPIES_MARKER).unlink()  # the store predates copy mode
+    with _six(a).open("a") as f:
+        f.write('print("TAMPERED")\n')
+    monkeypatch.setattr(pypi, "_uv_env", real)
+    b, _ = pypi.sync_group(store, "b", project, None)
+    assert _six(b).read_text() == original

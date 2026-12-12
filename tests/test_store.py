@@ -554,3 +554,24 @@ def test_a_symlinked_interpreter_pycache_is_removed_and_hashed(tmp_path, monkeyp
     assert not link.exists() and not link.is_symlink()
     assert (outside / "platform.cpython-314.pyc").exists()  # the target is left alone
     assert pypi.python_tree(py) == clean
+
+
+def test_a_cache_from_before_copy_mode_is_cleared_once(tmp_path, monkeypatch):
+    """G1 migration: an older hardlinked venv may already have edited the uv cache."""
+    calls: list[list[str]] = []
+    monkeypatch.setattr(pypi, "run", lambda argv, **_kw: calls.append(list(argv)) or "")
+    st = tmp_path / "store"
+    (st / "uv-cache").mkdir(parents=True)
+    pypi.ensure_clean_cache(st)
+    assert calls == [["uv", "cache", "clean"]] and (st / pypi.CACHE_COPIES_MARKER).is_file()
+    pypi.ensure_clean_cache(st)
+    assert calls == [["uv", "cache", "clean"]]  # once
+
+
+def test_a_new_store_needs_no_cache_clean(tmp_path, monkeypatch):
+    calls: list[list[str]] = []
+    monkeypatch.setattr(pypi, "run", lambda argv, **_kw: calls.append(list(argv)) or "")
+    st = tmp_path / "store"
+    st.mkdir()
+    pypi.ensure_clean_cache(st)
+    assert calls == [] and (st / pypi.CACHE_COPIES_MARKER).is_file()
