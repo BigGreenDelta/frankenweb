@@ -49,7 +49,7 @@ class Reader:
 
 
 def store(reader: Reader, clock=time.monotonic) -> OpSessionStore:
-    refs = refs_from({"aliexpress": ("op://web-sessions/aliexpress/state", ())})
+    refs = refs_from({"aliexpress": ("op://example-vault/aliexpress/state", ())})
     return OpSessionStore(refs, reader, keep_s=300, clock=clock)
 
 
@@ -181,7 +181,7 @@ def test_cookies_go_only_to_the_sites_own_hosts(url, sent):
 
 def test_refs_from_config_then_s1_env():
     refs = refs_from(
-        {"shop": ("op://web-sessions/shop/state", ("shop.example",))},
+        {"shop": ("op://example-vault/shop/state", ("shop.example",))},
         "aliexpress=op://v/a/f; amazon=https://not-op ; nosuch=op://v/n/f",
     )
     assert set(refs) == {"shop", "aliexpress"}

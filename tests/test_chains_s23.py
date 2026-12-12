@@ -37,14 +37,14 @@ def test_guard_session_and_pacing_tables_parse():
     c = parse(
         doc(
             guard={"day_credits": 20, "call_credits": 2.5, "ask": False},
-            session={"shop": {"ref": "op://web-sessions/shop/state", "domains": ["Shop.Example"]}},
+            session={"shop": {"ref": "op://example-vault/shop/state", "domains": ["Shop.Example"]}},
             pacing={"gap_s": [0.1, 0.2], "rule": [{"match": ["A.example"], "gap_s": [1, 2]}]},
             cache={"default_ttl_s": 60, "max_bytes": 1000},
         )
     )
     assert c.guard == chains.GuardBudget(20.0, 2.5, False)
     assert c.sessions == {
-        "shop": chains.SessionConf("op://web-sessions/shop/state", ("shop.example",))
+        "shop": chains.SessionConf("op://example-vault/shop/state", ("shop.example",))
     }
     assert c.pacing_gap_s == (0.1, 0.2)
     assert c.pacing_rules == (chains.PaceRule((1.0, 2.0), ("a.example",)),)

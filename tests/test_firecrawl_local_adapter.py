@@ -104,7 +104,7 @@ def run(coro):
         ({"base_url": "http://[::1]:3002/"}, ("::1", 3002)),
         ({"run": {"port": 4000}}, ("127.0.0.1", 4000)),
         ({"base_url": "http://localhost:3002"}, None),  # a name may resolve elsewhere
-        ({"base_url": "http://10.0.0.5:3002"}, None),
+        ({"base_url": "http://192.0.2.5:3002"}, None),
         ({"base_url": "https://127.0.0.1:3002"}, None),
         ({"base_url": "http://127.0.0.1"}, None),
         ({"base_url": "http://u:p@127.0.0.1:3002"}, None),
@@ -119,8 +119,8 @@ def test_only_a_literal_loopback_base(spec, ok):
 
 
 def test_a_document_is_read_after_the_cloud_check(fake, monkeypatch):
-    monkeypatch.setenv("HTTP_PROXY", "http://10.255.255.1:9")  # never used
-    monkeypatch.setenv("http_proxy", "http://10.255.255.1:9")
+    monkeypatch.setenv("HTTP_PROXY", "http://192.0.2.1:9")  # never used
+    monkeypatch.setenv("http_proxy", "http://192.0.2.1:9")
     e = engine(fake)
     reply = run(e.fetch("https://papers.example/a.pdf", DOCS))
     assert reply.status == "ok" and reply.markdown.startswith("# Paper")

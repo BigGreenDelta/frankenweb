@@ -80,7 +80,7 @@ def make_core(paths, *engines, reader: Reader | None = None, site_session: str =
     )
     c.cache = cache_mod.Cache(paths.cache, plan)
     c.sessions = OpSessionStore(
-        refs_from({"aliexpress": ("op://web-sessions/aliexpress/state", ())}),
+        refs_from({"aliexpress": ("op://example-vault/aliexpress/state", ())}),
         reader,
         watch=logs.REDACTOR,
     )
