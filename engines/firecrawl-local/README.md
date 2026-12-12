@@ -154,7 +154,7 @@ on GitHub-hosted `ubuntu-24.04` runners with podman, cold cache.
 | [48967069992](https://github.com/BigGreenDelta/frankenweb/actions/runs/48967069992) | 406 s | 6 min 19 s | 105,504,166 | `ec52b602...` |
 | [48967779414](https://github.com/BigGreenDelta/frankenweb/actions/runs/48967779414) | 428 s | 6 min 36 s | 105,504,165 | `ca726744...` |
 | [48968507624](https://github.com/BigGreenDelta/frankenweb/actions/runs/48968507624) | 331 s | 5 min 08 s | 105,504,161 | `9c2b8fb0...` |
-| [48969109943](https://github.com/BigGreenDelta/frankenweb/actions/runs/48969109943) | 442 s | 6 min 54 s | - | `d5037212...` |
+| [48969109943](https://github.com/BigGreenDelta/frankenweb/actions/runs/48969109943) | 442 s | 6 min 54 s | 105,504,165 | `d5037212...` |
 
 - Runtime image: about 105 MB (105.5 million bytes).
 - Binary: 23,950,472 bytes in every run (stripped, fat LTO).
