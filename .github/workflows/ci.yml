@@ -1,0 +1,68 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: lint, types, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - name: uv sync --locked
+        run: uv sync --locked
+      - name: ruff
+        run: |
+          uv run ruff check
+          uv run ruff format --check
+      - name: ty
+        run: uv run ty check
+      - name: pytest
+        # Hosted runners skip the container and host markers; scripts/host-check.sh runs those.
+        run: uv run pytest -n auto -q
+
+  private-names:
+    name: private-name check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: tracked files
+        run: uv run --no-project python scripts/check_private_names.py
+      - name: every commit since main (messages and diffs)
+        run: |
+          base=origin/main
+          if [ "${{ github.event_name }}" = pull_request ]; then base="origin/${{ github.base_ref }}"; fi
+          if [ "${{ github.ref }}" = refs/heads/main ]; then base="${{ github.event.before }}"; fi
+          if git rev-parse -q --verify "$base^{commit}" >/dev/null; then
+            git log -p "$base..HEAD" | uv run --no-project python scripts/check_private_names.py -
+          else
+            echo "no base to diff against ($base); tracked files were checked"
+          fi
+
+  copycheck:
+    name: copy detector
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: tools/provenance/copycheck
+        run: |
+          if [ -x tools/provenance/copycheck ]; then
+            tools/provenance/copycheck
+          else
+            echo "::notice::tools/provenance/copycheck is not in the repo yet; skipped"
+          fi

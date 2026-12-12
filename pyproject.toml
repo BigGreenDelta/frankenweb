@@ -1,0 +1,58 @@
+[project]
+name = "frankenweb"
+version = "0.1.0"
+description = "Own web reading router for agents: a small core that borrows pinned engines."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4",
+    "pytest-xdist>=3.8",
+    "ruff>=0.14",
+    "ty>=0.0.1a20",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/frankenweb"]
+
+[tool.uv]
+# Same resolution on any day: a re-lock does not pick up releases newer than this.
+exclude-newer = "2026-12-12T00:00:00Z"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S"]
+ignore = ["S603", "S607", "S404", "S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]
+
+[tool.ty.environment]
+python-version = "3.12"
+
+[tool.ty.src]
+include = ["src", "tests", "scripts"]
+
+[tool.ty.terminal]
+error-on-warning = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Checks that need the container or the real host carry a marker and run in the
+# host check script (scripts/host-check.sh), not on hosted runners.
+markers = [
+    "container: needs a container runtime and the frankenweb image",
+    "host: needs the real deploy host",
+]
+addopts = "-m 'not container and not host'"
