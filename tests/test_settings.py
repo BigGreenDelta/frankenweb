@@ -214,6 +214,8 @@ def test_a_bad_origin_fails_startup_before_binding(monkeypatch):
         "http://a\\b:9561",
         "http://a%2e:9561",
         "http://\u00e4:9561",
+        "http://\u212a.example:9561",  # Kelvin sign: lower() folds it to ASCII "k"
+        "http://x.example:9561\u212a",
         "http://a\nb:9561",
         "http://a\tb:9561",
         "http://a\x00:9561",
