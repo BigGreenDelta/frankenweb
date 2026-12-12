@@ -1,14 +1,14 @@
 {
  "python": "3.14.10",
  "repeat": 5,
- "scorer_sha256": "631f65d13c51bb96766244973b86ed5d2dcd476258cc63d8964417dde7a7a80e",
+ "scorer_sha256": "bc5774407baed176d284892049a6e8b98b3111a185ef910633dbab13953bd5ec",
  "pipelines": {
   "trafilatura": {
    "summary": {
     "pipeline": "trafilatura",
     "corpus_passed": 25,
     "corpus_total": 27,
-    "corpus_strict": 24,
+    "corpus_strict": 25,
     "pages_ok": 9,
     "pages": 10,
     "groups": {
@@ -36,8 +36,8 @@
     "links_kept": 0.509690895241871,
     "stress_ok": 3,
     "stress_pages": 3,
-    "ms_page": 7.823983964044601,
-    "ms_stress": 112.28271096479148,
+    "ms_page": 7.811204995959997,
+    "ms_stress": 119.99541008844972,
     "errors": []
    },
    "versions": "trafilatura 2.4.0",
@@ -48,16 +48,16 @@
      "chars": 156,
      "checks": [
       {
-       "name": "must_contain 'Example Domain'",
+       "name": "must_contain 'This domain is for use in documentation examples'",
        "group": "corpus",
        "passed": true,
-       "detail": "title only"
+       "detail": ""
       }
      ],
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.0005203400505706668
+     "seconds": 0.0005638269940391183
     },
     {
      "id": "wikipedia-article",
@@ -122,7 +122,7 @@
      "links_main": 341,
      "links_kept": 300,
      "error": "",
-     "seconds": 0.026006891042925417
+     "seconds": 0.026375488028861582
     },
     {
      "id": "govuk-guidance",
@@ -169,7 +169,7 @@
      "links_main": 18,
      "links_kept": 12,
      "error": "",
-     "seconds": 0.005355105036869645
+     "seconds": 0.005510848946869373
     },
     {
      "id": "arxiv-abstract",
@@ -222,7 +222,7 @@
      "links_main": 14,
      "links_kept": 3,
      "error": "",
-     "seconds": 0.0062884800136089325
+     "seconds": 0.006187838036566973
     },
     {
      "id": "mdn-reference",
@@ -281,7 +281,7 @@
      "links_main": 18,
      "links_kept": 11,
      "error": "",
-     "seconds": 0.009359487914480269
+     "seconds": 0.009434571955353022
     },
     {
      "id": "quotes-static",
@@ -322,7 +322,7 @@
      "links_main": 35,
      "links_kept": 8,
      "error": "",
-     "seconds": 0.0031628409633412957
+     "seconds": 0.003426410024985671
     },
     {
      "id": "books-product",
@@ -351,7 +351,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.0018635150045156479
+     "seconds": 0.0019308410119265318
     },
     {
      "id": "python-docs-asyncio-task",
@@ -422,7 +422,7 @@
      "links_main": 129,
      "links_kept": 109,
      "error": "",
-     "seconds": 0.05302492098417133
+     "seconds": 0.05620878399349749
     },
     {
      "id": "hn-front",
@@ -469,7 +469,7 @@
      "links_main": 149,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.012781891040503979
+     "seconds": 0.014172154013067484
     },
     {
      "id": "python-docs-stdtypes",
@@ -528,7 +528,7 @@
      "links_main": 628,
      "links_kept": 397,
      "error": "",
-     "seconds": 0.28406737197656184
+     "seconds": 0.29171696002595127
     },
     {
      "id": "amazon-variants-1d",
@@ -551,7 +551,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.06383103097323328
+     "seconds": 0.06586698908358812
     },
     {
      "id": "amazon-variants-2d",
@@ -574,7 +574,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.18550059502013028
+     "seconds": 0.20460167690180242
     },
     {
      "id": "amazon-frame-only",
@@ -597,7 +597,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.11228271096479148
+     "seconds": 0.11999541008844972
     }
    ]
   },
@@ -606,7 +606,7 @@
     "pipeline": "trafilatura+h2m",
     "corpus_passed": 25,
     "corpus_total": 27,
-    "corpus_strict": 24,
+    "corpus_strict": 25,
     "pages_ok": 9,
     "pages": 10,
     "groups": {
@@ -634,8 +634,8 @@
     "links_kept": 0.5234564919320105,
     "stress_ok": 3,
     "stress_pages": 3,
-    "ms_page": 8.390389499254525,
-    "ms_stress": 108.52702404372394,
+    "ms_page": 8.489011030178517,
+    "ms_stress": 111.26484593842179,
     "errors": []
    },
    "versions": "trafilatura 2.4.0, html-to-markdown 4.0.3",
@@ -646,16 +646,16 @@
      "chars": 157,
      "checks": [
       {
-       "name": "must_contain 'Example Domain'",
+       "name": "must_contain 'This domain is for use in documentation examples'",
        "group": "corpus",
        "passed": true,
-       "detail": "title only"
+       "detail": ""
       }
      ],
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.0005953350337222219
+     "seconds": 0.0006565699586644769
     },
     {
      "id": "wikipedia-article",
@@ -720,7 +720,7 @@
      "links_main": 341,
      "links_kept": 299,
      "error": "",
-     "seconds": 0.026036191964522004
+     "seconds": 0.029254410066641867
     },
     {
      "id": "govuk-guidance",
@@ -767,7 +767,7 @@
      "links_main": 18,
      "links_kept": 12,
      "error": "",
-     "seconds": 0.005682575050741434
+     "seconds": 0.005787344998680055
     },
     {
      "id": "arxiv-abstract",
@@ -820,7 +820,7 @@
      "links_main": 14,
      "links_kept": 3,
      "error": "",
-     "seconds": 0.006695669027976692
+     "seconds": 0.00667928799521178
     },
     {
      "id": "mdn-reference",
@@ -879,7 +879,7 @@
      "links_main": 18,
      "links_kept": 11,
      "error": "",
-     "seconds": 0.010085109970532358
+     "seconds": 0.010298734065145254
     },
     {
      "id": "quotes-static",
@@ -920,7 +920,7 @@
      "links_main": 35,
      "links_kept": 8,
      "error": "",
-     "seconds": 0.0034238509833812714
+     "seconds": 0.0033817359944805503
     },
     {
      "id": "books-product",
@@ -949,7 +949,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.002030740026384592
+     "seconds": 0.0020488069858402014
     },
     {
      "id": "python-docs-asyncio-task",
@@ -1020,7 +1020,7 @@
      "links_main": 129,
      "links_kept": 109,
      "error": "",
-     "seconds": 0.053321636049076915
+     "seconds": 0.05335206806194037
     },
     {
      "id": "hn-front",
@@ -1067,7 +1067,7 @@
      "links_main": 149,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.013891558977775276
+     "seconds": 0.014478454017080367
     },
     {
      "id": "python-docs-stdtypes",
@@ -1126,7 +1126,7 @@
      "links_main": 628,
      "links_kept": 468,
      "error": "",
-     "seconds": 0.2654521439690143
+     "seconds": 0.2694881409406662
     },
     {
      "id": "amazon-variants-1d",
@@ -1149,7 +1149,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.06676550104748458
+     "seconds": 0.06465662294067442
     },
     {
      "id": "amazon-variants-2d",
@@ -1172,7 +1172,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.18096552591305226
+     "seconds": 0.1990513060009107
     },
     {
      "id": "amazon-frame-only",
@@ -1195,7 +1195,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.10852702404372394
+     "seconds": 0.11126484593842179
     }
    ]
   },
@@ -1204,7 +1204,7 @@
     "pipeline": "trafilatura+markdownify",
     "corpus_passed": 25,
     "corpus_total": 27,
-    "corpus_strict": 24,
+    "corpus_strict": 25,
     "pages_ok": 9,
     "pages": 10,
     "groups": {
@@ -1232,8 +1232,8 @@
     "links_kept": 0.2694431976052441,
     "stress_ok": 3,
     "stress_pages": 3,
-    "ms_page": 8.739295531995595,
-    "ms_stress": 111.824726103805,
+    "ms_page": 9.68564348295331,
+    "ms_stress": 121.55586294829845,
     "errors": []
    },
    "versions": "trafilatura 2.4.0, markdownify 1.2.4",
@@ -1244,16 +1244,16 @@
      "chars": 156,
      "checks": [
       {
-       "name": "must_contain 'Example Domain'",
+       "name": "must_contain 'This domain is for use in documentation examples'",
        "group": "corpus",
        "passed": true,
-       "detail": "title only"
+       "detail": ""
       }
      ],
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.0007507168920710683
+     "seconds": 0.0007318429416045547
     },
     {
      "id": "wikipedia-article",
@@ -1318,7 +1318,7 @@
      "links_main": 341,
      "links_kept": 299,
      "error": "",
-     "seconds": 0.03397850098554045
+     "seconds": 0.03753424598835409
     },
     {
      "id": "govuk-guidance",
@@ -1365,7 +1365,7 @@
      "links_main": 18,
      "links_kept": 12,
      "error": "",
-     "seconds": 0.006752123939804733
+     "seconds": 0.008211654960177839
     },
     {
      "id": "arxiv-abstract",
@@ -1418,7 +1418,7 @@
      "links_main": 14,
      "links_kept": 3,
      "error": "",
-     "seconds": 0.007151521043851972
+     "seconds": 0.007959046051837504
     },
     {
      "id": "mdn-reference",
@@ -1477,7 +1477,7 @@
      "links_main": 18,
      "links_kept": 2,
      "error": "",
-     "seconds": 0.010327070020139217
+     "seconds": 0.011159632005728781
     },
     {
      "id": "quotes-static",
@@ -1518,7 +1518,7 @@
      "links_main": 35,
      "links_kept": 8,
      "error": "",
-     "seconds": 0.003763941000215709
+     "seconds": 0.003850346081890166
     },
     {
      "id": "books-product",
@@ -1547,7 +1547,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.0026766129303723574
+     "seconds": 0.0027903129812330008
     },
     {
      "id": "python-docs-asyncio-task",
@@ -1618,7 +1618,7 @@
      "links_main": 129,
      "links_kept": 4,
      "error": "",
-     "seconds": 0.06435718294233084
+     "seconds": 0.07073216792196035
     },
     {
      "id": "hn-front",
@@ -1665,7 +1665,7 @@
      "links_main": 149,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.014089021016843617
+     "seconds": 0.01480631297454238
     },
     {
      "id": "python-docs-stdtypes",
@@ -1724,7 +1724,7 @@
      "links_main": 628,
      "links_kept": 17,
      "error": "",
-     "seconds": 0.3512899409979582
+     "seconds": 0.36288778099697083
     },
     {
      "id": "amazon-variants-1d",
@@ -1747,7 +1747,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.07006823096890002
+     "seconds": 0.07102119503542781
     },
     {
      "id": "amazon-variants-2d",
@@ -1770,7 +1770,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.18893657892476767
+     "seconds": 0.20205095002893358
     },
     {
      "id": "amazon-frame-only",
@@ -1793,7 +1793,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.111824726103805
+     "seconds": 0.12155586294829845
     }
    ]
   },
@@ -1802,7 +1802,7 @@
     "pipeline": "readability-lxml+markdownify",
     "corpus_passed": 19,
     "corpus_total": 27,
-    "corpus_strict": 15,
+    "corpus_strict": 16,
     "pages_ok": 6,
     "pages": 10,
     "groups": {
@@ -1830,8 +1830,8 @@
     "links_kept": 0.26194328834400676,
     "stress_ok": 0,
     "stress_pages": 3,
-    "ms_page": 12.326479540206492,
-    "ms_stress": 112.66809492371976,
+    "ms_page": 13.034815492574126,
+    "ms_stress": 122.0373579999432,
     "errors": []
    },
    "versions": "readability-lxml 0.9, markdownify 1.2.4",
@@ -1842,16 +1842,16 @@
      "chars": 156,
      "checks": [
       {
-       "name": "must_contain 'Example Domain'",
+       "name": "must_contain 'This domain is for use in documentation examples'",
        "group": "corpus",
        "passed": true,
-       "detail": "title only"
+       "detail": ""
       }
      ],
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.0005395080661401153
+     "seconds": 0.0005538160912692547
     },
     {
      "id": "wikipedia-article",
@@ -1916,7 +1916,7 @@
      "links_main": 341,
      "links_kept": 62,
      "error": "",
-     "seconds": 0.038792800973169506
+     "seconds": 0.04056428698822856
     },
     {
      "id": "govuk-guidance",
@@ -1963,7 +1963,7 @@
      "links_main": 18,
      "links_kept": 5,
      "error": "",
-     "seconds": 0.0064637960167601705
+     "seconds": 0.006257883971557021
     },
     {
      "id": "arxiv-abstract",
@@ -2016,7 +2016,7 @@
      "links_main": 14,
      "links_kept": 11,
      "error": "",
-     "seconds": 0.008198873023502529
+     "seconds": 0.008786102989688516
     },
     {
      "id": "mdn-reference",
@@ -2075,7 +2075,7 @@
      "links_main": 18,
      "links_kept": 1,
      "error": "",
-     "seconds": 0.016454086056910455
+     "seconds": 0.017475628992542624
     },
     {
      "id": "quotes-static",
@@ -2116,7 +2116,7 @@
      "links_main": 35,
      "links_kept": 9,
      "error": "",
-     "seconds": 0.004292132914997637
+     "seconds": 0.004744573961943388
     },
     {
      "id": "books-product",
@@ -2145,7 +2145,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.0028413638938218355
+     "seconds": 0.002942966064438224
     },
     {
      "id": "python-docs-asyncio-task",
@@ -2216,7 +2216,7 @@
      "links_main": 129,
      "links_kept": 26,
      "error": "",
-     "seconds": 0.1105713089928031
+     "seconds": 0.11325227399356663
     },
     {
      "id": "hn-front",
@@ -2263,7 +2263,7 @@
      "links_main": 149,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.016616203007288277
+     "seconds": 0.017283527995459735
     },
     {
      "id": "python-docs-stdtypes",
@@ -2322,7 +2322,7 @@
      "links_main": 628,
      "links_kept": 211,
      "error": "",
-     "seconds": 0.5784752609906718
+     "seconds": 0.5940150970127434
     },
     {
      "id": "amazon-variants-1d",
@@ -2345,7 +2345,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.11266809492371976
+     "seconds": 0.1220373579999432
     },
     {
      "id": "amazon-variants-2d",
@@ -2368,7 +2368,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.15486427303403616
+     "seconds": 0.16478312097024173
     },
     {
      "id": "amazon-frame-only",
@@ -2391,7 +2391,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.05116607795935124
+     "seconds": 0.05555469903629273
     }
    ]
   },
@@ -2400,7 +2400,7 @@
     "pipeline": "readability-lxml+h2m",
     "corpus_passed": 19,
     "corpus_total": 27,
-    "corpus_strict": 15,
+    "corpus_strict": 16,
     "pages_ok": 6,
     "pages": 10,
     "groups": {
@@ -2428,8 +2428,8 @@
     "links_kept": 0.3225191906794632,
     "stress_ok": 0,
     "stress_pages": 3,
-    "ms_page": 11.7720085545443,
-    "ms_stress": 109.02134911157191,
+    "ms_page": 12.068527576047927,
+    "ms_stress": 114.4437959883362,
     "errors": []
    },
    "versions": "readability-lxml 0.9, html-to-markdown 4.0.3",
@@ -2440,16 +2440,16 @@
      "chars": 157,
      "checks": [
       {
-       "name": "must_contain 'Example Domain'",
+       "name": "must_contain 'This domain is for use in documentation examples'",
        "group": "corpus",
        "passed": true,
-       "detail": "title only"
+       "detail": ""
       }
      ],
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.0004554759943857789
+     "seconds": 0.00045222905464470387
     },
     {
      "id": "wikipedia-article",
@@ -2514,7 +2514,7 @@
      "links_main": 341,
      "links_kept": 62,
      "error": "",
-     "seconds": 0.035627131001092494
+     "seconds": 0.036463052965700626
     },
     {
      "id": "govuk-guidance",
@@ -2561,7 +2561,7 @@
      "links_main": 18,
      "links_kept": 5,
      "error": "",
-     "seconds": 0.00551220600027591
+     "seconds": 0.005749878007918596
     },
     {
      "id": "arxiv-abstract",
@@ -2614,7 +2614,7 @@
      "links_main": 14,
      "links_kept": 11,
      "error": "",
-     "seconds": 0.007627387065440416
+     "seconds": 0.007818908081389964
     },
     {
      "id": "mdn-reference",
@@ -2673,7 +2673,7 @@
      "links_main": 18,
      "links_kept": 1,
      "error": "",
-     "seconds": 0.015916630043648183
+     "seconds": 0.01631814707070589
     },
     {
      "id": "quotes-static",
@@ -2714,7 +2714,7 @@
      "links_main": 35,
      "links_kept": 9,
      "error": "",
-     "seconds": 0.0035353730199858546
+     "seconds": 0.003687199088744819
     },
     {
      "id": "books-product",
@@ -2743,7 +2743,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.0019563150126487017
+     "seconds": 0.0020957200322300196
     },
     {
      "id": "python-docs-asyncio-task",
@@ -2814,7 +2814,7 @@
      "links_main": 129,
      "links_kept": 69,
      "error": "",
-     "seconds": 0.05434781196527183
+     "seconds": 0.0572049249894917
     },
     {
      "id": "hn-front",
@@ -2861,7 +2861,7 @@
      "links_main": 149,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.01695986499544233
+     "seconds": 0.01685736794024706
     },
     {
      "id": "python-docs-stdtypes",
@@ -2920,7 +2920,7 @@
      "links_main": 628,
      "links_kept": 306,
      "error": "",
-     "seconds": 0.2780217609833926
+     "seconds": 0.306114963022992
     },
     {
      "id": "amazon-variants-1d",
@@ -2943,7 +2943,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.10902134911157191
+     "seconds": 0.1144437959883362
     },
     {
      "id": "amazon-variants-2d",
@@ -2966,7 +2966,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.15627998602576554
+     "seconds": 0.1559359320672229
     },
     {
      "id": "amazon-frame-only",
@@ -2989,7 +2989,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.049172530067153275
+     "seconds": 0.05371252598706633
     }
    ]
   },
@@ -2998,7 +2998,7 @@
     "pipeline": "readability-lxml+html2text",
     "corpus_passed": 19,
     "corpus_total": 27,
-    "corpus_strict": 15,
+    "corpus_strict": 16,
     "pages_ok": 6,
     "pages": 10,
     "groups": {
@@ -3026,8 +3026,8 @@
     "links_kept": 0.3225191906794632,
     "stress_ok": 0,
     "stress_pages": 3,
-    "ms_page": 11.916039045900106,
-    "ms_stress": 111.2552679842338,
+    "ms_page": 12.216864968650043,
+    "ms_stress": 119.87540894187987,
     "errors": []
    },
    "versions": "readability-lxml 0.9, html2text 2025.4.15",
@@ -3038,16 +3038,16 @@
      "chars": 157,
      "checks": [
       {
-       "name": "must_contain 'Example Domain'",
+       "name": "must_contain 'This domain is for use in documentation examples'",
        "group": "corpus",
        "passed": true,
-       "detail": "title only"
+       "detail": ""
       }
      ],
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.0004013569559901953
+     "seconds": 0.0004325710469856858
     },
     {
      "id": "wikipedia-article",
@@ -3112,7 +3112,7 @@
      "links_main": 341,
      "links_kept": 62,
      "error": "",
-     "seconds": 0.03673461196012795
+     "seconds": 0.03706528397742659
     },
     {
      "id": "govuk-guidance",
@@ -3159,7 +3159,7 @@
      "links_main": 18,
      "links_kept": 5,
      "error": "",
-     "seconds": 0.005804719985462725
+     "seconds": 0.006052637007087469
     },
     {
      "id": "arxiv-abstract",
@@ -3212,7 +3212,7 @@
      "links_main": 14,
      "links_kept": 11,
      "error": "",
-     "seconds": 0.00789900403469801
+     "seconds": 0.008030330995097756
     },
     {
      "id": "mdn-reference",
@@ -3271,7 +3271,7 @@
      "links_main": 18,
      "links_kept": 1,
      "error": "",
-     "seconds": 0.015933074057102203
+     "seconds": 0.01640339894220233
     },
     {
      "id": "quotes-static",
@@ -3312,7 +3312,7 @@
      "links_main": 35,
      "links_kept": 9,
      "error": "",
-     "seconds": 0.003944626078009605
+     "seconds": 0.004414713010191917
     },
     {
      "id": "books-product",
@@ -3341,7 +3341,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.002245945972390473
+     "seconds": 0.002287543029524386
     },
     {
      "id": "python-docs-asyncio-task",
@@ -3412,7 +3412,7 @@
      "links_main": 129,
      "links_kept": 69,
      "error": "",
-     "seconds": 0.07861971494276077
+     "seconds": 0.0820543629815802
     },
     {
      "id": "hn-front",
@@ -3459,7 +3459,7 @@
      "links_main": 149,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.01650394592434168
+     "seconds": 0.017729738960042596
     },
     {
      "id": "python-docs-stdtypes",
@@ -3518,7 +3518,7 @@
      "links_main": 628,
      "links_kept": 306,
      "error": "",
-     "seconds": 0.3819812060100958
+     "seconds": 0.3949805781012401
     },
     {
      "id": "amazon-variants-1d",
@@ -3541,7 +3541,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.1112552679842338
+     "seconds": 0.11987540894187987
     },
     {
      "id": "amazon-variants-2d",
@@ -3564,7 +3564,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.15401969908270985
+     "seconds": 0.1641260168980807
     },
     {
      "id": "amazon-frame-only",
@@ -3587,7 +3587,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.04955730203073472
+     "seconds": 0.09835095598828048
     }
    ]
   },
@@ -3596,7 +3596,7 @@
     "pipeline": "mozilla-readability+h2m",
     "corpus_passed": 26,
     "corpus_total": 27,
-    "corpus_strict": 21,
+    "corpus_strict": 22,
     "pages_ok": 9,
     "pages": 10,
     "groups": {
@@ -3624,8 +3624,8 @@
     "links_kept": 0.7288836328264868,
     "stress_ok": 2,
     "stress_pages": 3,
-    "ms_page": 24.27804054806274,
-    "ms_stress": 588.8460400523351,
+    "ms_page": 25.134260995819,
+    "ms_stress": 628.0338189183112,
     "errors": []
    },
    "versions": "@mozilla/readability 0.6.0, jsdom 31.0.1, html-to-markdown 4.0.3",
@@ -3636,16 +3636,16 @@
      "chars": 157,
      "checks": [
       {
-       "name": "must_contain 'Example Domain'",
+       "name": "must_contain 'This domain is for use in documentation examples'",
        "group": "corpus",
        "passed": true,
-       "detail": "title only"
+       "detail": ""
       }
      ],
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.007092065999962031
+     "seconds": 0.009372686083740115
     },
     {
      "id": "wikipedia-article",
@@ -3710,7 +3710,7 @@
      "links_main": 341,
      "links_kept": 307,
      "error": "",
-     "seconds": 0.06946202703450328
+     "seconds": 0.08091045902684695
     },
     {
      "id": "govuk-guidance",
@@ -3757,7 +3757,7 @@
      "links_main": 18,
      "links_kept": 11,
      "error": "",
-     "seconds": 0.015315619954466939
+     "seconds": 0.01697478608266115
     },
     {
      "id": "arxiv-abstract",
@@ -3810,7 +3810,7 @@
      "links_main": 14,
      "links_kept": 6,
      "error": "",
-     "seconds": 0.025884747076078178
+     "seconds": 0.027448311923265516
     },
     {
      "id": "mdn-reference",
@@ -3869,7 +3869,7 @@
      "links_main": 18,
      "links_kept": 14,
      "error": "",
-     "seconds": 0.05506988094579214
+     "seconds": 0.057737854070395174
     },
     {
      "id": "quotes-static",
@@ -3910,7 +3910,7 @@
      "links_main": 35,
      "links_kept": 8,
      "error": "",
-     "seconds": 0.01000796195022887
+     "seconds": 0.009166611939502776
     },
     {
      "id": "books-product",
@@ -3939,7 +3939,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.006895348974615217
+     "seconds": 0.009135571946357132
     },
     {
      "id": "python-docs-asyncio-task",
@@ -4010,7 +4010,7 @@
      "links_main": 129,
      "links_kept": 127,
      "error": "",
-     "seconds": 0.12884134598211616
+     "seconds": 0.13188005499415106
     },
     {
      "id": "hn-front",
@@ -4057,7 +4057,7 @@
      "links_main": 149,
      "links_kept": 146,
      "error": "",
-     "seconds": 0.022671334020047305
+     "seconds": 0.02282021006837249
     },
     {
      "id": "python-docs-stdtypes",
@@ -4116,7 +4116,7 @@
      "links_main": 628,
      "links_kept": 578,
      "error": "",
-     "seconds": 0.6388822510014085
+     "seconds": 0.7300391300805325
     },
     {
      "id": "amazon-variants-1d",
@@ -4139,7 +4139,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.5888460400523351
+     "seconds": 0.6280338189183112
     },
     {
      "id": "amazon-variants-2d",
@@ -4162,7 +4162,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 1.0213353229710573
+     "seconds": 1.0311886969269557
     },
     {
      "id": "amazon-frame-only",
@@ -4185,7 +4185,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.09369603590920979
+     "seconds": 0.09737945999590862
     }
    ]
   },
@@ -4194,7 +4194,7 @@
     "pipeline": "defuddle",
     "corpus_passed": 25,
     "corpus_total": 27,
-    "corpus_strict": 21,
+    "corpus_strict": 22,
     "pages_ok": 9,
     "pages": 10,
     "groups": {
@@ -4222,8 +4222,8 @@
     "links_kept": 0.5022996790091929,
     "stress_ok": 3,
     "stress_pages": 3,
-    "ms_page": 61.04141799999999,
-    "ms_stress": 685.304353,
+    "ms_page": 63.960397500000006,
+    "ms_stress": 709.869687,
     "errors": []
    },
    "versions": "defuddle 0.19.13, jsdom 31.0.1",
@@ -4234,16 +4234,16 @@
      "chars": 156,
      "checks": [
       {
-       "name": "must_contain 'Example Domain'",
+       "name": "must_contain 'This domain is for use in documentation examples'",
        "group": "corpus",
        "passed": true,
-       "detail": "title only"
+       "detail": ""
       }
      ],
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.030102259
+     "seconds": 0.030413893
     },
     {
      "id": "wikipedia-article",
@@ -4308,7 +4308,7 @@
      "links_main": 341,
      "links_kept": 198,
      "error": "",
-     "seconds": 0.223356889
+     "seconds": 0.224222835
     },
     {
      "id": "govuk-guidance",
@@ -4355,7 +4355,7 @@
      "links_main": 18,
      "links_kept": 12,
      "error": "",
-     "seconds": 0.058626964
+     "seconds": 0.062976089
     },
     {
      "id": "arxiv-abstract",
@@ -4408,7 +4408,7 @@
      "links_main": 14,
      "links_kept": 6,
      "error": "",
-     "seconds": 0.063455872
+     "seconds": 0.064944706
     },
     {
      "id": "mdn-reference",
@@ -4467,7 +4467,7 @@
      "links_main": 18,
      "links_kept": 6,
      "error": "",
-     "seconds": 0.142670324
+     "seconds": 0.14775507
     },
     {
      "id": "quotes-static",
@@ -4508,7 +4508,7 @@
      "links_main": 35,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.042907359
+     "seconds": 0.044494212
     },
     {
      "id": "books-product",
@@ -4537,7 +4537,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.023425607
+     "seconds": 0.027487619
     },
     {
      "id": "python-docs-asyncio-task",
@@ -4608,7 +4608,7 @@
      "links_main": 129,
      "links_kept": 99,
      "error": "",
-     "seconds": 0.583738298
+     "seconds": 0.5993741
     },
     {
      "id": "hn-front",
@@ -4655,7 +4655,7 @@
      "links_main": 149,
      "links_kept": 55,
      "error": "",
-     "seconds": 0.017777979
+     "seconds": 0.017953204
     },
     {
      "id": "python-docs-stdtypes",
@@ -4714,7 +4714,7 @@
      "links_main": 628,
      "links_kept": 548,
      "error": "",
-     "seconds": 3.69048392
+     "seconds": 4.560171378
     },
     {
      "id": "amazon-variants-1d",
@@ -4737,7 +4737,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.685304353
+     "seconds": 0.709869687
     },
     {
      "id": "amazon-variants-2d",
@@ -4760,7 +4760,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 1.582803407
+     "seconds": 1.669526497
     },
     {
      "id": "amazon-frame-only",
@@ -4783,7 +4783,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.625976721
+     "seconds": 0.655861965
     }
    ]
   },
@@ -4792,7 +4792,7 @@
     "pipeline": "resiliparse+h2m",
     "corpus_passed": 26,
     "corpus_total": 27,
-    "corpus_strict": 25,
+    "corpus_strict": 26,
     "pages_ok": 9,
     "pages": 10,
     "groups": {
@@ -4820,8 +4820,8 @@
     "links_kept": 0.6537161680285768,
     "stress_ok": 3,
     "stress_pages": 3,
-    "ms_page": 1.2402774882502854,
-    "ms_stress": 23.277733009308577,
+    "ms_page": 1.2718300567939878,
+    "ms_stress": 23.9675419870764,
     "errors": []
    },
    "versions": "resiliparse 2.1.0, html-to-markdown 4.0.3",
@@ -4832,16 +4832,16 @@
      "chars": 157,
      "checks": [
       {
-       "name": "must_contain 'Example Domain'",
+       "name": "must_contain 'This domain is for use in documentation examples'",
        "group": "corpus",
        "passed": true,
-       "detail": "title only"
+       "detail": ""
       }
      ],
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 6.33919844403863e-05
+     "seconds": 6.131001282483339e-05
     },
     {
      "id": "wikipedia-article",
@@ -4906,7 +4906,7 @@
      "links_main": 341,
      "links_kept": 262,
      "error": "",
-     "seconds": 0.004836578038521111
+     "seconds": 0.004557271022349596
     },
     {
      "id": "govuk-guidance",
@@ -4953,7 +4953,7 @@
      "links_main": 18,
      "links_kept": 11,
      "error": "",
-     "seconds": 0.0007959080394357443
+     "seconds": 0.0008791879517957568
     },
     {
      "id": "arxiv-abstract",
@@ -5006,7 +5006,7 @@
      "links_main": 14,
      "links_kept": 6,
      "error": "",
-     "seconds": 0.0013286740286275744
+     "seconds": 0.0013541530352085829
     },
     {
      "id": "mdn-reference",
@@ -5065,7 +5065,7 @@
      "links_main": 18,
      "links_kept": 16,
      "error": "",
-     "seconds": 0.0011518809478729963
+     "seconds": 0.0011895070783793926
     },
     {
      "id": "quotes-static",
@@ -5106,7 +5106,7 @@
      "links_main": 35,
      "links_kept": 10,
      "error": "",
-     "seconds": 0.0002773749874904752
+     "seconds": 0.00028372404631227255
     },
     {
      "id": "books-product",
@@ -5135,7 +5135,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.00024845602456480265
+     "seconds": 0.0002482819836586714
     },
     {
      "id": "python-docs-asyncio-task",
@@ -5206,7 +5206,7 @@
      "links_main": 129,
      "links_kept": 88,
      "error": "",
-     "seconds": 0.00817710196133703
+     "seconds": 0.008422284969128668
     },
     {
      "id": "hn-front",
@@ -5253,7 +5253,7 @@
      "links_main": 149,
      "links_kept": 148,
      "error": "",
-     "seconds": 0.0017759220208972692
+     "seconds": 0.0018190459813922644
     },
     {
      "id": "python-docs-stdtypes",
@@ -5312,7 +5312,7 @@
      "links_main": 628,
      "links_kept": 359,
      "error": "",
-     "seconds": 0.03720407804939896
+     "seconds": 0.037260303972288966
     },
     {
      "id": "amazon-variants-1d",
@@ -5335,7 +5335,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.023277733009308577
+     "seconds": 0.0239675419870764
     },
     {
      "id": "amazon-variants-2d",
@@ -5358,7 +5358,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.03947792307008058
+     "seconds": 0.0394203900359571
     },
     {
      "id": "amazon-frame-only",
@@ -5381,7 +5381,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.013542797998525202
+     "seconds": 0.013907550019212067
     }
    ]
   },
@@ -5390,7 +5390,7 @@
     "pipeline": "h2m-aggressive",
     "corpus_passed": 27,
     "corpus_total": 27,
-    "corpus_strict": 26,
+    "corpus_strict": 27,
     "pages_ok": 10,
     "pages": 10,
     "groups": {
@@ -5418,8 +5418,8 @@
     "links_kept": 0.9589827655165646,
     "stress_ok": 3,
     "stress_pages": 3,
-    "ms_page": 1.286746992263943,
-    "ms_stress": 29.169178917072713,
+    "ms_page": 1.32870051311329,
+    "ms_stress": 29.951766948215663,
     "errors": []
    },
    "versions": "html-to-markdown 4.0.3",
@@ -5430,16 +5430,16 @@
      "chars": 157,
      "checks": [
       {
-       "name": "must_contain 'Example Domain'",
+       "name": "must_contain 'This domain is for use in documentation examples'",
        "group": "corpus",
        "passed": true,
-       "detail": "title only"
+       "detail": ""
       }
      ],
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 4.710291977971792e-05
+     "seconds": 3.804301377385855e-05
     },
     {
      "id": "wikipedia-article",
@@ -5504,7 +5504,7 @@
      "links_main": 341,
      "links_kept": 339,
      "error": "",
-     "seconds": 0.006045165937393904
+     "seconds": 0.006134019000455737
     },
     {
      "id": "govuk-guidance",
@@ -5551,7 +5551,7 @@
      "links_main": 18,
      "links_kept": 13,
      "error": "",
-     "seconds": 0.0008992530638352036
+     "seconds": 0.0009508620714768767
     },
     {
      "id": "arxiv-abstract",
@@ -5604,7 +5604,7 @@
      "links_main": 14,
      "links_kept": 14,
      "error": "",
-     "seconds": 0.0012632249854505062
+     "seconds": 0.0012936079874634743
     },
     {
      "id": "mdn-reference",
@@ -5663,7 +5663,7 @@
      "links_main": 18,
      "links_kept": 18,
      "error": "",
-     "seconds": 0.004550819983705878
+     "seconds": 0.004816315951757133
     },
     {
      "id": "quotes-static",
@@ -5704,7 +5704,7 @@
      "links_main": 35,
      "links_kept": 34,
      "error": "",
-     "seconds": 0.0003606539685279131
+     "seconds": 0.0003648049896582961
     },
     {
      "id": "books-product",
@@ -5733,7 +5733,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.00024249101988971233
+     "seconds": 0.00024138495791703463
     },
     {
      "id": "python-docs-asyncio-task",
@@ -5804,7 +5804,7 @@
      "links_main": 129,
      "links_kept": 129,
      "error": "",
-     "seconds": 0.011086688027717173
+     "seconds": 0.01179919799324125
     },
     {
      "id": "hn-front",
@@ -5851,7 +5851,7 @@
      "links_main": 149,
      "links_kept": 149,
      "error": "",
-     "seconds": 0.0013102689990773797
+     "seconds": 0.0013637930387631059
     },
     {
      "id": "python-docs-stdtypes",
@@ -5910,7 +5910,7 @@
      "links_main": 628,
      "links_kept": 618,
      "error": "",
-     "seconds": 0.05336047091986984
+     "seconds": 0.05450369499158114
     },
     {
      "id": "amazon-variants-1d",
@@ -5933,7 +5933,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.029169178917072713
+     "seconds": 0.029951766948215663
     },
     {
      "id": "amazon-variants-2d",
@@ -5956,7 +5956,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.04880785511340946
+     "seconds": 0.05018647201359272
     },
     {
      "id": "amazon-frame-only",
@@ -5979,7 +5979,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.02903047204017639
+     "seconds": 0.02989677293226123
     }
    ]
   },
@@ -5988,7 +5988,7 @@
     "pipeline": "htomd",
     "corpus_passed": 24,
     "corpus_total": 27,
-    "corpus_strict": 22,
+    "corpus_strict": 23,
     "pages_ok": 8,
     "pages": 10,
     "groups": {
@@ -6016,8 +6016,8 @@
     "links_kept": 0.6936277515235976,
     "stress_ok": 3,
     "stress_pages": 3,
-    "ms_page": 5.750677490141243,
-    "ms_stress": 51.579188904725015,
+    "ms_page": 5.949883488938212,
+    "ms_stress": 54.413551930338144,
     "errors": []
    },
    "versions": "htomd 0.1.1",
@@ -6028,16 +6028,16 @@
      "chars": 157,
      "checks": [
       {
-       "name": "must_contain 'Example Domain'",
+       "name": "must_contain 'This domain is for use in documentation examples'",
        "group": "corpus",
        "passed": true,
-       "detail": "title only"
+       "detail": ""
       }
      ],
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 9.939505252987146e-05
+     "seconds": 0.00010831200052052736
     },
     {
      "id": "wikipedia-article",
@@ -6102,7 +6102,7 @@
      "links_main": 341,
      "links_kept": 336,
      "error": "",
-     "seconds": 0.02156453998759389
+     "seconds": 0.02291787404101342
     },
     {
      "id": "govuk-guidance",
@@ -6149,7 +6149,7 @@
      "links_main": 18,
      "links_kept": 13,
      "error": "",
-     "seconds": 0.0034228889271616936
+     "seconds": 0.0034653570037335157
     },
     {
      "id": "arxiv-abstract",
@@ -6202,7 +6202,7 @@
      "links_main": 14,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.0029434540774673223
+     "seconds": 0.0029444099636748433
     },
     {
      "id": "mdn-reference",
@@ -6261,7 +6261,7 @@
      "links_main": 18,
      "links_kept": 14,
      "error": "",
-     "seconds": 0.011703778058290482
+     "seconds": 0.010683126049116254
     },
     {
      "id": "quotes-static",
@@ -6302,7 +6302,7 @@
      "links_main": 35,
      "links_kept": 34,
      "error": "",
-     "seconds": 0.0016360600711777806
+     "seconds": 0.0017223310424014926
     },
     {
      "id": "books-product",
@@ -6331,7 +6331,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.0008701770566403866
+     "seconds": 0.0008812220767140388
     },
     {
      "id": "python-docs-asyncio-task",
@@ -6402,7 +6402,7 @@
      "links_main": 129,
      "links_kept": 73,
      "error": "",
-     "seconds": 0.03585193702019751
+     "seconds": 0.0393471639836207
     },
     {
      "id": "hn-front",
@@ -6449,7 +6449,7 @@
      "links_main": 149,
      "links_kept": 119,
      "error": "",
-     "seconds": 0.008078466053120792
+     "seconds": 0.008434409974142909
     },
     {
      "id": "python-docs-stdtypes",
@@ -6508,7 +6508,7 @@
      "links_main": 628,
      "links_kept": 457,
      "error": "",
-     "seconds": 0.1877137329429388
+     "seconds": 0.18765826302114874
     },
     {
      "id": "amazon-variants-1d",
@@ -6531,7 +6531,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.051579188904725015
+     "seconds": 0.054413551930338144
     },
     {
      "id": "amazon-variants-2d",
@@ -6554,7 +6554,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.09723143896553665
+     "seconds": 0.10637681500520557
     },
     {
      "id": "amazon-frame-only",
@@ -6577,7 +6577,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.036003772052936256
+     "seconds": 0.03847330994904041
     }
    ]
   },
@@ -6586,7 +6586,7 @@
     "pipeline": "crawl4ai",
     "corpus_passed": 27,
     "corpus_total": 27,
-    "corpus_strict": 26,
+    "corpus_strict": 27,
     "pages_ok": 10,
     "pages": 10,
     "groups": {
@@ -6614,8 +6614,8 @@
     "links_kept": 0.5954594213308841,
     "stress_ok": 3,
     "stress_pages": 3,
-    "ms_page": 36.525023519061506,
-    "ms_stress": 469.1533399745822,
+    "ms_page": 40.921260544564575,
+    "ms_stress": 460.9471670119092,
     "errors": []
    },
    "versions": "crawl4ai 0.9.6",
@@ -6626,16 +6626,16 @@
      "chars": 157,
      "checks": [
       {
-       "name": "must_contain 'Example Domain'",
+       "name": "must_contain 'This domain is for use in documentation examples'",
        "group": "corpus",
        "passed": true,
-       "detail": "title only"
+       "detail": ""
       }
      ],
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.000667648040689528
+     "seconds": 0.0006624549860134721
     },
     {
      "id": "wikipedia-article",
@@ -6700,7 +6700,7 @@
      "links_main": 341,
      "links_kept": 221,
      "error": "",
-     "seconds": 0.1715933009982109
+     "seconds": 0.17634622799232602
     },
     {
      "id": "govuk-guidance",
@@ -6747,7 +6747,7 @@
      "links_main": 18,
      "links_kept": 13,
      "error": "",
-     "seconds": 0.010842727031558752
+     "seconds": 0.012042887974530458
     },
     {
      "id": "arxiv-abstract",
@@ -6800,7 +6800,7 @@
      "links_main": 14,
      "links_kept": 14,
      "error": "",
-     "seconds": 0.08008403005078435
+     "seconds": 0.0847015690524131
     },
     {
      "id": "mdn-reference",
@@ -6859,7 +6859,7 @@
      "links_main": 18,
      "links_kept": 9,
      "error": "",
-     "seconds": 0.01712994498666376
+     "seconds": 0.019752281019464135
     },
     {
      "id": "quotes-static",
@@ -6900,7 +6900,7 @@
      "links_main": 35,
      "links_kept": 21,
      "error": "",
-     "seconds": 0.010819144081324339
+     "seconds": 0.011687453952617943
     },
     {
      "id": "books-product",
@@ -6929,7 +6929,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.008418365032412112
+     "seconds": 0.008776771021075547
     },
     {
      "id": "python-docs-asyncio-task",
@@ -7000,7 +7000,7 @@
      "links_main": 129,
      "links_kept": 50,
      "error": "",
-     "seconds": 0.2880520230391994
+     "seconds": 0.29777317692060024
     },
     {
      "id": "hn-front",
@@ -7047,7 +7047,7 @@
      "links_main": 149,
      "links_kept": 69,
      "error": "",
-     "seconds": 0.05592010205145925
+     "seconds": 0.062090240069665015
     },
     {
      "id": "python-docs-stdtypes",
@@ -7106,7 +7106,7 @@
      "links_main": 628,
      "links_kept": 278,
      "error": "",
-     "seconds": 1.521256944979541
+     "seconds": 1.5070558959851041
     },
     {
      "id": "amazon-variants-1d",
@@ -7129,7 +7129,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.4691533399745822
+     "seconds": 0.4609471670119092
     },
     {
      "id": "amazon-variants-2d",
@@ -7152,7 +7152,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 1.2744481839472428
+     "seconds": 1.3133998829871416
     },
     {
      "id": "amazon-frame-only",
@@ -7175,7 +7175,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.4085448910482228
+     "seconds": 0.4252584360074252
     }
    ]
   },
@@ -7184,7 +7184,7 @@
     "pipeline": "h2m (whole page)",
     "corpus_passed": 27,
     "corpus_total": 27,
-    "corpus_strict": 26,
+    "corpus_strict": 27,
     "pages_ok": 10,
     "pages": 10,
     "groups": {
@@ -7212,8 +7212,8 @@
     "links_kept": 0.9617063492063492,
     "stress_ok": 3,
     "stress_pages": 3,
-    "ms_page": 1.3528985437005758,
-    "ms_stress": 31.774832983501256,
+    "ms_page": 1.3427790254354477,
+    "ms_stress": 29.992738040164113,
     "errors": []
    },
    "versions": "html-to-markdown 4.0.3",
@@ -7224,16 +7224,16 @@
      "chars": 157,
      "checks": [
       {
-       "name": "must_contain 'Example Domain'",
+       "name": "must_contain 'This domain is for use in documentation examples'",
        "group": "corpus",
        "passed": true,
-       "detail": "title only"
+       "detail": ""
       }
      ],
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 3.611703868955374e-05
+     "seconds": 3.3932970836758614e-05
     },
     {
      "id": "wikipedia-article",
@@ -7298,7 +7298,7 @@
      "links_main": 341,
      "links_kept": 341,
      "error": "",
-     "seconds": 0.005909938015975058
+     "seconds": 0.005932194064371288
     },
     {
      "id": "govuk-guidance",
@@ -7345,7 +7345,7 @@
      "links_main": 18,
      "links_kept": 13,
      "error": "",
-     "seconds": 0.001035463996231556
+     "seconds": 0.001006044913083315
     },
     {
      "id": "arxiv-abstract",
@@ -7398,7 +7398,7 @@
      "links_main": 14,
      "links_kept": 14,
      "error": "",
-     "seconds": 0.0014055100036785007
+     "seconds": 0.0014021890237927437
     },
     {
      "id": "mdn-reference",
@@ -7457,7 +7457,7 @@
      "links_main": 18,
      "links_kept": 18,
      "error": "",
-     "seconds": 0.004669446963816881
+     "seconds": 0.004653988988138735
     },
     {
      "id": "quotes-static",
@@ -7498,7 +7498,7 @@
      "links_main": 35,
      "links_kept": 34,
      "error": "",
-     "seconds": 0.0003831869689747691
+     "seconds": 0.0003663899842649698
     },
     {
      "id": "books-product",
@@ -7527,7 +7527,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.0002546430332586169
+     "seconds": 0.00024940306320786476
     },
     {
      "id": "python-docs-asyncio-task",
@@ -7598,7 +7598,7 @@
      "links_main": 129,
      "links_kept": 129,
      "error": "",
-     "seconds": 0.010976438061334193
+     "seconds": 0.010842829011380672
     },
     {
      "id": "hn-front",
@@ -7645,7 +7645,7 @@
      "links_main": 149,
      "links_kept": 149,
      "error": "",
-     "seconds": 0.001300287083722651
+     "seconds": 0.0012833690270781517
     },
     {
      "id": "python-docs-stdtypes",
@@ -7704,7 +7704,7 @@
      "links_main": 628,
      "links_kept": 628,
      "error": "",
-     "seconds": 0.052462596097029746
+     "seconds": 0.05384211509954184
     },
     {
      "id": "amazon-variants-1d",
@@ -7727,7 +7727,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.028481745976023376
+     "seconds": 0.02966975700110197
     },
     {
      "id": "amazon-variants-2d",
@@ -7750,7 +7750,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.049738983041606843
+     "seconds": 0.048013238003477454
     },
     {
      "id": "amazon-frame-only",
@@ -7773,7 +7773,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.031774832983501256
+     "seconds": 0.029992738040164113
     }
    ]
   },
@@ -7810,8 +7810,8 @@
     "links_kept": 0.7962865653080902,
     "stress_ok": 3,
     "stress_pages": 3,
-    "ms_page": 14.372579520568252,
-    "ms_stress": 109.33987109456211,
+    "ms_page": 14.382213004864752,
+    "ms_stress": 116.4062989410013,
     "errors": []
    },
    "versions": "markdownify 1.2.4",
@@ -7822,7 +7822,7 @@
      "chars": 172,
      "checks": [
       {
-       "name": "must_contain 'Example Domain'",
+       "name": "must_contain 'This domain is for use in documentation examples'",
        "group": "corpus",
        "passed": true,
        "detail": ""
@@ -7831,7 +7831,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.0004880189662799239
+     "seconds": 0.0002507729222998023
     },
     {
      "id": "wikipedia-article",
@@ -7896,7 +7896,7 @@
      "links_main": 341,
      "links_kept": 329,
      "error": "",
-     "seconds": 0.045743106049485505
+     "seconds": 0.04563177400268614
     },
     {
      "id": "govuk-guidance",
@@ -7943,7 +7943,7 @@
      "links_main": 18,
      "links_kept": 18,
      "error": "",
-     "seconds": 0.010431817034259439
+     "seconds": 0.010969956056214869
     },
     {
      "id": "arxiv-abstract",
@@ -7996,7 +7996,7 @@
      "links_main": 14,
      "links_kept": 14,
      "error": "",
-     "seconds": 0.013877597055397928
+     "seconds": 0.011636281968094409
     },
     {
      "id": "mdn-reference",
@@ -8055,7 +8055,7 @@
      "links_main": 18,
      "links_kept": 18,
      "error": "",
-     "seconds": 0.0459713670425117
+     "seconds": 0.04149963997770101
     },
     {
      "id": "quotes-static",
@@ -8096,7 +8096,7 @@
      "links_main": 35,
      "links_kept": 35,
      "error": "",
-     "seconds": 0.0037701900582760572
+     "seconds": 0.0039228450041264296
     },
     {
      "id": "books-product",
@@ -8125,7 +8125,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.003513924079015851
+     "seconds": 0.002425028011202812
     },
     {
      "id": "python-docs-asyncio-task",
@@ -8196,7 +8196,7 @@
      "links_main": 129,
      "links_kept": 71,
      "error": "",
-     "seconds": 0.08124772598966956
+     "seconds": 0.07734916196204722
     },
     {
      "id": "hn-front",
@@ -8243,7 +8243,7 @@
      "links_main": 149,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.014867561985738575
+     "seconds": 0.017128144041635096
     },
     {
      "id": "python-docs-stdtypes",
@@ -8302,7 +8302,7 @@
      "links_main": 628,
      "links_kept": 537,
      "error": "",
-     "seconds": 0.4353609289973974
+     "seconds": 0.4483103009406477
     },
     {
      "id": "amazon-variants-1d",
@@ -8325,7 +8325,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.10933987109456211
+     "seconds": 0.1164062989410013
     },
     {
      "id": "amazon-variants-2d",
@@ -8348,7 +8348,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.20799004298169166
+     "seconds": 0.21865509706549346
     },
     {
      "id": "amazon-frame-only",
@@ -8371,7 +8371,7 @@
      "links_main": 0,
      "links_kept": 0,
      "error": "",
-     "seconds": 0.07768944301642478
+     "seconds": 0.08859751897398382
     }
    ]
   }
