@@ -27,7 +27,7 @@ podman exec frankenweb_web_1 fw secrets status --check
 | Command | What it does |
 |---|---|
 | `fw engines lock [--local]` | Resolve `engines.toml` (plus `engines.local.toml`) into the aggregate lock and the native locks. |
-| `fw engines sync --locked [--activate\|--no-activate]` | Build a generation in the store beside the live one. The first one goes live. |
+| `fw engines sync --locked [--activate\|--no-activate]` | Build a generation in the store beside the live one. The first one goes live. Every venv build downloads its wheels fresh (no uv cache), so a sync that builds needs the network: a few hundred MB for the core group. |
 | `fw engines use <generation\|previous>` | Flip the live generation. Only the core child restarts; the token stays. |
 | `fw engines status`, `verify`, `gc` | Show, check and prune generations. |
 | `fw secrets load\|status\|lock` | Token into memory, session state, forget the token. |
