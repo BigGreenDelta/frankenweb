@@ -48,11 +48,20 @@ extra-paths = ["bench/convert"]
 [tool.ty.src]
 include = ["src", "tests", "scripts", "tools", "corpus", "bench"]
 
+[tool.ty.analysis]
 # The bake-off candidates live in bench/convert's own uv project, not in this
-# environment; their imports resolve only there.
-[[tool.ty.overrides]]
-include = ["bench/convert/pipelines.py"]
-rules = { import-not-found = "ignore" }
+# environment; only these exact modules may stay unresolved here.
+allowed-unresolved-imports = [
+    "crawl4ai.**",
+    "html2text",
+    "html_to_markdown",
+    "htomd",
+    "lxml.**",
+    "markdownify",
+    "readability",
+    "resiliparse.**",
+    "trafilatura",
+]
 
 [tool.ty.terminal]
 error-on-warning = true
