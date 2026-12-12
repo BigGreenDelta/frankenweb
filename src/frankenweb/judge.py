@@ -112,7 +112,8 @@ APP_CODE_RATIO = 10
 # Mount points that single-page apps fill: <div id="root"></div>, <app-root></app-root>.
 APP_MOUNT_PATTERN = (
     r"<(div|main|section|body)\b[^>]*\bid\s*=\s*[\"']?(?:root|app|__next|__nuxt|___gatsby|svelte)"
-    r"(?=[\"'\s>])[^>]*>(?:\s|<!--.*?-->)*</\1\s*>|<app-root\b[^>]*>(?:\s|<!--.*?-->)*</app-root\s*>"
+    r"(?=[\"'\s>])[^>]*>(?:\s|<!--(?:(?!-->).)*-->)*</\1\s*>"
+    r"|<app-root\b[^>]*>(?:\s|<!--(?:(?!-->).)*-->)*</app-root\s*>"
 )
 # Script types a browser does not run: data blocks, templates, import maps.
 DATA_SCRIPT_TYPES = ("json", "template", "importmap", "speculationrules", "text/plain")

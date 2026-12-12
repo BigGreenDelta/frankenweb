@@ -267,3 +267,19 @@ def test_script_app_rules(html, shell):
     assert (judge.script_app(html) is not None) is shell, html[:120]
     v = judge.judge(page(html), "short text", html, "http", T)
     assert v.kind == ("shell" if shell else "thin")
+
+
+SCRIPT_APP_PAGES = REPO / "tests" / "fixtures" / "script-app"
+
+
+def script_app_page(key: str) -> str:
+    return (SCRIPT_APP_PAGES / f"{key}.html").read_text()
+
+
+@pytest.mark.parametrize("key", ["j5", "j6", "j7", "j11", "j12"])
+def test_ssr_roots_that_hold_content_are_not_shells(key):
+    """Next, Nuxt 3, React 18, Gatsby and Vue 2 SSR: the root holds the page. Nuxt 3 and
+    React 18 wrap it in comment markers, which must not read as one empty comment."""
+    html = script_app_page(key)
+    assert judge.script_app(html) is None
+    assert judge.judge(page(html), "short text", html, "http", T).kind == "thin"
