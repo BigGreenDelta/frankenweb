@@ -46,6 +46,25 @@ update = "strict"
 run = { mode = "server", protocol = "cdp" }
 enabled = false
 
+# ---- crate built from engines/firecrawl-local, AGPL, server mode ----
+# Started only through its entrypoint (cloud hand-off off, no API key, 127.0.0.1);
+# the core's adapter talks to it over loopback HTTP. Off until the cargo kind lands.
+
+[engines.firecrawl-local]
+kind = "cargo"
+package = "firecrawl-local"
+version = "0.1.1"
+path = "engines/firecrawl-local"
+entry = "frankenweb.engines.firecrawl_local:FirecrawlLocal"
+licence = "AGPL-3.0-only"
+caps = ["pdf", "office_docs"]
+cost = "free"
+update = "strict"
+run = { mode = "server", protocol = "firecrawl-v2", args = ["{bin}/firecrawl-local-entrypoint", "--port", "{port}"] }
+health = { kind = "cmd", args = ["{bin}/firecrawl-local-healthcheck", "{port}"] }
+env_allow = []
+enabled = false
+
 # ---- browsers: revisions fixed by the follows package in the core uv.lock ----
 # Installed into the store by fw engines sync, checked against the tree hashes in
 # engines.lock. They wait for the owner's click (update = "strict").

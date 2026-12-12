@@ -58,12 +58,14 @@ from . import judge
 from .engines.base import (
     BrowserOpts,
     BrowserProvider,
+    Cookies,
     DocParser,
     EngineReply,
     Fetcher,
     FetchOpts,
     MainContent,
     PageWait,
+    ParseOpts,
 )
 from .envelope.types import CostClass, Status
 from .paths import Paths
@@ -82,6 +84,9 @@ RENDERED_STEPS = ("browser", "stealth")
 OLD_TIER_NAMES = {"local": "docs", "firecrawl": "paid"}
 WHEN = {"blocked_seen"}
 PAID_COSTS = {"paid", "metered"}
+# Engines whose requests leave from someone else's servers: never paced, never given
+# a session's cookies.
+REMOTE_COSTS = {"paid", "metered", "free-remote"}
 
 TOP_KEYS = {"schema", "steps", "convert", "chain", "site", "cache", "session", "guard", "pacing"}
 STEP_KEYS = {"engines", "proxy", "when"}
@@ -774,6 +779,12 @@ class ChainResult:
         return [a.label() for a in self.attempts]
 
 
+class Pacer(Protocol):
+    """pacing.Pacer: wait for a site's turn before a request leaves this machine."""
+
+    async def wait(self, url: str) -> float: ...
+
+
 class Runner:
     def __init__(
         self,
@@ -784,8 +795,10 @@ class Runner:
         health: dict[str, dict] | None = None,
         thresholds: judge.Thresholds | None = None,
         env: Mapping[str, str] | None = None,
+        pacer: Pacer | None = None,
     ) -> None:
         self.chains = chains
+        self.pacer = pacer
         self.engines = engines
         self.main = main
         self.guard = guard or DenyAll()
@@ -813,6 +826,11 @@ class Runner:
             return self.env.get(step.proxy[4:], "").strip() or None
         return step.proxy
 
+    async def _pace(self, slot: Slot, url: str) -> None:
+        """Wait for this site's turn when the call leaves from this machine."""
+        if self.pacer is not None and slot.cost not in REMOTE_COSTS:
+            await self.pacer.wait(url)
+
     async def _call(
         self,
         step: Step,
@@ -822,19 +840,31 @@ class Runner:
         proxy: str | None,
         doc_bytes: EngineReply | None,
         opts: RequestOpts | None = None,
+        cookies: Cookies | None = None,
     ) -> EngineReply:
-        wait = (opts or RequestOpts()).wait
+        opts = opts or RequestOpts()
+        wait = opts.wait
         eng = slot.engine
+        # A session's cookies go to engines on this machine only, never to a paid,
+        # metered or remote engine (they would leave with the request).
+        jar = cookies if cookies and slot.cost not in REMOTE_COSTS else None
         if step.name == "docs" and isinstance(eng, DocParser):
             if doc_bytes is None or doc_bytes.raw is None:  # run() checks before the call
                 raise RuntimeError("the docs step ran without document bytes")
-            return await eng.parse(doc_bytes.raw, doc_bytes.content_type, doc_bytes.final_url)
+            parse_opts = ParseOpts(timeout_s=timeout_s, ocr=opts.ocr)
+            return await eng.parse(
+                doc_bytes.raw, doc_bytes.content_type, doc_bytes.final_url, parse_opts
+            )
         if step.name in RENDERED_STEPS and isinstance(eng, BrowserProvider):
-            browser_opts = BrowserOpts(timeout_s=timeout_s, proxy=proxy, wait=wait)
+            browser_opts = BrowserOpts(timeout_s=timeout_s, proxy=proxy, wait=wait, cookies=jar)
+            await self._pace(slot, url)
             return await eng.run_page(url, browser_opts)
         if isinstance(eng, Fetcher):
             want = frozenset({"raw"}) if step.name == "docs" else frozenset({"html"})
-            fetch_opts = FetchOpts(timeout_s=timeout_s, proxy=proxy, wait=wait, want=want)
+            fetch_opts = FetchOpts(
+                timeout_s=timeout_s, proxy=proxy, wait=wait, want=want, cookies=jar
+            )
+            await self._pace(slot, url)
             return await eng.fetch(url, fetch_opts)
         raise TypeError(f"{type(eng).__name__} cannot play the {step.name} step")
 
@@ -845,6 +875,7 @@ class Runner:
         proxy: str | None,
         attempts: list[Attempt],
         opts: RequestOpts | None = None,
+        cookies: Cookies | None = None,
     ) -> EngineReply | None:
         """A document's bytes for a DocParser, through a free fetcher of the http step.
 
@@ -859,9 +890,14 @@ class Runner:
                 continue
             started = time.monotonic()
             fetch_opts = FetchOpts(
-                timeout_s=timeout_s, proxy=proxy, wait=wait, want=frozenset({"raw"})
+                timeout_s=timeout_s,
+                proxy=proxy,
+                wait=wait,
+                want=frozenset({"raw"}),
+                cookies=cookies if cookies and slot.cost not in REMOTE_COSTS else None,
             )
             try:
+                await self._pace(slot, url)
                 reply = await slot.engine.fetch(url, fetch_opts)
             except asyncio.CancelledError:
                 raise
@@ -891,10 +927,13 @@ class Runner:
         timeout_s: float = 15.0,
         attempts: list[Attempt] | None = None,
         opts: RequestOpts | None = None,
+        cookies: Cookies | None = None,
     ) -> ChainResult:
         """Run the chain for one URL. attempts, when given, is filled as steps run, so a
         caller still has them when the run raises. opts: what the caller asked of this
-        request; it reaches every engine call and the guard."""
+        request; it reaches every engine call and the guard. cookies: the session the
+        core resolved for this URL (sessions.SessionStore.cookies_for), in memory only;
+        they reach free engines on this machine, never a paid, metered or remote one."""
         opts = opts or RequestOpts()
         doc_kind = judge.document_url(url)
         chain, site = self.chains.plan(url, document=doc_kind is not None)
@@ -964,7 +1003,7 @@ class Runner:
                 # The bytes come first, so the guard is asked only about a call that
                 # will happen (and a 404 document never reaches the guard).
                 if name == "docs" and isinstance(slot.engine, DocParser) and doc_bytes is None:
-                    doc_bytes = await self._bytes(url, timeout_s, proxy, attempts, opts)
+                    doc_bytes = await self._bytes(url, timeout_s, proxy, attempts, opts, cookies)
                     if doc_bytes is not None and doc_bytes.status == "not_found":
                         # A 404 or 410 is an answer: no parser and no paid step (R1).
                         gone = attempts[-1].engine
@@ -990,7 +1029,9 @@ class Runner:
                 started = time.monotonic()
                 credits: float | None = None
                 try:
-                    reply = await self._call(step, slot, url, timeout_s, proxy, doc_bytes, opts)
+                    reply = await self._call(
+                        step, slot, url, timeout_s, proxy, doc_bytes, opts, cookies
+                    )
                     credits = reply.credits
                 except asyncio.CancelledError:
                     raise

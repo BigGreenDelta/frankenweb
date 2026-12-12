@@ -3,7 +3,7 @@
 import time
 from typing import Any
 
-from .base import EngineContext, EngineReply, FetchOpts, Health, ReplyStatus
+from .base import Cookies, EngineContext, EngineReply, FetchOpts, Health, ReplyStatus
 
 
 class HttpEngine:
@@ -34,6 +34,8 @@ class HttpEngine:
 
         start = time.monotonic()
         extra: dict[str, Any] = {"proxy": opts.proxy} if opts.proxy else {}
+        if opts.cookies:
+            extra["cookies"] = cookie_jar(opts.cookies)
         try:
             resp = await AsyncFetcher.get(
                 url,
@@ -79,6 +81,25 @@ class HttpEngine:
         return EngineReply(
             reply_status(status), status, final, ctype or "text/html", html=html, wall_s=wall
         )
+
+
+def cookie_jar(cookies: Cookies) -> Any:
+    """A session's cookies as a curl_cffi jar, each bound to its own domain and path, so
+    curl sends a cookie only to the hosts it belongs to (redirects included)."""
+    from curl_cffi.requests import Cookies as Jar
+
+    jar = Jar()
+    for c in cookies:
+        name, value = c.get("name"), c.get("value")
+        if isinstance(name, str) and isinstance(value, str) and name:
+            jar.set(
+                name,
+                value,
+                domain=str(c.get("domain", "")),
+                path=str(c.get("path", "/") or "/"),
+                secure=bool(c.get("secure", False)),
+            )
+    return jar
 
 
 def reply_status(status: int) -> ReplyStatus:
