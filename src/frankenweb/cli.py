@@ -21,7 +21,7 @@ import urllib.error
 import urllib.request
 
 from . import config as config_mod
-from . import control, lock, stats, store
+from . import control, hardening, lock, stats, store
 from .paths import Paths, resolve
 from .util import ToolError
 
@@ -137,6 +137,9 @@ def cmd_gc(paths: Paths, args) -> int:
 
 
 def cmd_secrets_load(paths: Paths, args) -> int:
+    # The token passes through this process: keep it from other processes of our uid
+    # (and from core dumps) before it is read.
+    hardening.no_dumps()
     data = sys.stdin.buffer.read()
     reply = control.call(paths.control_sock, {"cmd": "token"}, payload=data)
     del data

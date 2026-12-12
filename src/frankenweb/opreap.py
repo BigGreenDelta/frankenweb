@@ -10,7 +10,18 @@ parent dies (PDEATHSIG), it kills every process still under it and exits.
 The caller starts it in a new session, so a signal to the caller's process
 group does not reach it before it can reap.
 
-    python -I -m frankenweb.opreap <parent-pid> <timeout-seconds> op <args...>
+The token arrives as one frame on stdin (see secrets.frame), read only after
+this process is non-dumpable, and goes only into the command's environment.
+It is never in this process's own environment: exec resets the dumpable flag,
+so a token passed in the environment would be readable by any process of the
+same uid (a browser, in the container) until the interpreter had started.
+
+In the container, op is setuid to its own user (deploy/Containerfile): an exec
+that changes the effective uid leaves the process non-dumpable, and its real
+uid differs from its effective one, so no process of the core's uid can read
+op's environment during a call.
+
+    python -I -m frankenweb.opreap <parent-pid> <timeout-seconds> op <args...>  < frame
 """
 
 import os
@@ -20,6 +31,7 @@ import sys
 from pathlib import Path
 
 from . import hardening
+from .secrets import TOKEN_ENV, read_frame, wipe
 
 PR_SET_CHILD_SUBREAPER = 36
 PR_SET_PDEATHSIG = 1
@@ -85,10 +97,23 @@ def main(argv: list[str]) -> int:
     libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0)
     if os.getppid() != parent:  # the caller died before PDEATHSIG was armed
         return 125
+    try:
+        got = read_frame(sys.stdin.fileno())
+    except OSError, ValueError:
+        got = None
+    if not got:
+        print("opreap: no token frame on stdin", file=sys.stderr)
+        return 125
+    token = bytearray(got)
+    del got
     code = 125
     try:
         if not stopped:
-            proc = subprocess.Popen(cmd)
+            env = dict(os.environ)
+            env[TOKEN_ENV] = token.decode()
+            wipe(token)
+            proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL)
+            del env
             if stopped:  # a signal landed between the check and the assignment
                 proc.kill()
             try:

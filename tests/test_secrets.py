@@ -28,17 +28,125 @@ def test_clean_token_strips_bom_and_newline():
     assert secrets.clean_token(b"\xef\xbb\xbfops_abc\r\n") == b"ops_abc"
 
 
-def test_holder_puts_token_only_into_op_env(monkeypatch):
+def test_op_env_never_holds_the_token(monkeypatch):
     monkeypatch.delenv(secrets.TOKEN_ENV, raising=False)
     h = secrets.TokenHolder()
     with pytest.raises(secrets.SessionLocked):
         h.op_env()
     h.set(b"ops_canary")
     env = h.op_env()
-    assert env[secrets.TOKEN_ENV] == "ops_canary"
+    assert secrets.TOKEN_ENV not in env
+    assert "ops_canary" not in "".join(env.values())
     assert os.environ.get(secrets.TOKEN_ENV) is None  # never put into our own environment
     h.set(None)
     assert not h.loaded
+
+
+def test_the_token_reaches_op_but_never_opreaps_environment(tmp_path, monkeypatch):
+    """opreap gets the token on stdin: exec makes it dumpable until the interpreter
+    runs, so a token in its environment would be readable by the core's uid."""
+    import subprocess
+
+    canary = f"ops_{stdlib_secrets.token_hex(16)}"
+    seen = tmp_path / "seen"
+    fake = tmp_path / "op"
+    fake.write_text(
+        f"#!{sys.executable}\nimport os\n"
+        f"open({str(seen)!r}, 'w').write(os.environ.get('OP_SERVICE_ACCOUNT_TOKEN', '-'))\n"
+        "print('ok')\n"
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    spawned: list[dict] = []
+    real = subprocess.Popen
+
+    def popen(argv, **kw):
+        spawned.append({"argv": list(argv), "env": dict(kw["env"]), "stdin": kw["stdin"]})
+        return real(argv, **kw)
+
+    monkeypatch.setattr(secrets.subprocess, "Popen", popen)
+    h = secrets.TokenHolder()
+    h.set(canary.encode())
+    assert h.run_op(["whoami"]) == b"ok\n"
+    assert seen.read_text() == canary  # op had it
+    (call,) = spawned
+    assert call["stdin"] == subprocess.PIPE
+    assert canary not in " ".join(call["argv"])
+    assert canary not in " ".join(call["env"].values())
+
+
+def test_opreap_refuses_to_run_without_a_token_frame(tmp_path):
+    import subprocess
+
+    marker = tmp_path / "ran"
+    done = subprocess.run(
+        [*secrets.opreap_python(), "-m", "frankenweb.opreap", str(os.getpid()), "5"]
+        + ["touch", str(marker)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=30,
+    )
+    assert done.returncode == 125
+    assert b"no token frame" in done.stderr
+    assert not marker.exists()
+
+
+def _op_file(tmp_path: Path, mode: int) -> Path:
+    op = tmp_path / "op"
+    op.write_text("#!/bin/sh\n")
+    op.chmod(mode)
+    return op
+
+
+def test_op_separation_needs_setuid_to_another_user(tmp_path, monkeypatch):
+    plain = _op_file(tmp_path, 0o755)
+    assert "not setuid" in (secrets.op_separation(plain) or "")
+    own = _op_file(tmp_path, 0o4755)  # setuid to ourselves: no separation
+    assert "not to a user of its own" in (secrets.op_separation(own) or "")
+    monkeypatch.setattr(secrets.os, "getuid", lambda: own.stat().st_uid + 1)
+    assert secrets.op_separation(own) is None  # owned by another uid, setuid
+    monkeypatch.setattr(secrets.os, "getuid", lambda: 4242)
+    root_owned = tmp_path / "rootop"
+    root_owned.write_text("")
+    monkeypatch.setattr(
+        Path, "stat", lambda self, **_kw: os.stat_result((0o104755, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+    )
+    assert "uid 0" in (secrets.op_separation(root_owned) or "")
+
+
+def test_a_missing_op_is_separated(monkeypatch):
+    monkeypatch.setattr(secrets.shutil, "which", lambda _name: None)
+    assert secrets.op_separation() is None
+    assert secrets.browser_gate({}) is None
+
+
+def test_browser_gate_refuses_a_same_uid_op_unless_accepted(tmp_path, monkeypatch):
+    op = _op_file(tmp_path, 0o755)
+    monkeypatch.setattr(secrets.shutil, "which", lambda _name: str(op))
+    assert "browsers stay off" in (secrets.browser_gate({}) or "")
+    assert secrets.browser_gate({secrets.UNSAFE_SAME_UID_OP: "1"}) is None
+    assert secrets.browser_gate({secrets.UNSAFE_SAME_UID_OP: "yes"}) is not None
+    op.chmod(0o4755)
+    monkeypatch.setattr(secrets.os, "getuid", lambda: op.stat().st_uid + 1)
+    assert secrets.browser_gate({}) is None
+
+
+def test_op_gets_the_op_users_home_when_separated(tmp_path, monkeypatch):
+    import pwd
+
+    op = _op_file(tmp_path, 0o4755)
+    monkeypatch.setattr(secrets.shutil, "which", lambda _name: str(op))
+    h = secrets.TokenHolder()
+    h.set(b"ops_x")
+    monkeypatch.setenv("HOME", "/home/someone")
+    assert h.op_env()["HOME"] == "/home/someone"  # not separated: the caller's home
+    monkeypatch.setattr(secrets.os, "getuid", lambda: op.stat().st_uid + 1)
+    monkeypatch.setattr(
+        secrets.pwd,
+        "getpwuid",
+        lambda uid: pwd.struct_passwd(("fwop", "x", uid, uid, "", "/home/fwop", "/bin/false")),
+    )
+    assert h.op_env()["HOME"] == "/home/fwop"
 
 
 def test_op_daemon_does_not_outlive_the_call(tmp_path, monkeypatch):

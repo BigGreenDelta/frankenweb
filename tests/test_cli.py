@@ -149,3 +149,23 @@ def test_engines_status_shows_a_healthy_live_generation(paths, make_gen, monkeyp
     store.set_current(paths, "g1")
     assert cli.main(["engines", "status"]) == 0
     assert json.loads(capsys.readouterr().out)["live_verify"] == {"ok": True, "problems": []}
+
+
+def test_secrets_load_is_non_dumpable_before_it_reads_the_token(paths, monkeypatch):
+    """The token passes through `fw secrets load`: no other process of its uid may read
+    its memory, so it is non-dumpable before stdin is read."""
+    import io
+
+    order: list[str] = []
+    monkeypatch.setattr(cli.hardening, "no_dumps", lambda: order.append("no_dumps") or True)
+
+    class Stdin:
+        @property
+        def buffer(self):
+            order.append("read")
+            return io.BytesIO(b"ops_x")
+
+    monkeypatch.setattr(cli.sys, "stdin", Stdin())
+    monkeypatch.setattr(cli.control, "call", lambda *_a, **_k: {"ok": True})
+    assert cli.main(["secrets", "load"]) == 0
+    assert order == ["no_dumps", "read"]
