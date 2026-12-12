@@ -10,7 +10,8 @@ podman compose up -d        # or docker compose
 ```
 
 `engines-sync` fills the store for the lock in use, then `web` starts the launcher on
-port 9555. Put one user's overrides in `deploy/local/` (`engines.local.toml`,
+port 9555, published on 127.0.0.1 only (`FW_BIND` widens it; do that only behind
+something that authenticates callers, since `/v0/fetch` fetches any URL). Put one user's overrides in `deploy/local/` (`engines.local.toml`,
 `engines.local.lock`, `compose.override.yaml`); that folder is gitignored.
 
 Logged-in sessions need a 1Password service account token. Pipe it in; it stays in
