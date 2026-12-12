@@ -109,17 +109,26 @@ def _status(stack: Stack, pid: int | str) -> dict[str, list[str]]:
 
 
 def test_the_core_has_no_ptrace_capability(stack):
-    pids = stack.exec(
-        "sh",
-        "-c",
-        "for p in /proc/[0-9]*; do"
-        " if tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -qE 'fw-launcher|frankenweb.core';"
-        " then echo ${p#/proc/}; fi; done",
-    ).stdout.split()
-    assert len(pids) >= 2, "launcher and core not found"
-    for pid in pids:
-        st = _status(stack, pid.decode())
-        assert not int(st["CapEff"][0], 16) & (1 << 19), (pid, st["CapEff"])  # CAP_SYS_PTRACE
+    code = (
+        "import json, os\n"
+        "out = {}\n"
+        "for d in os.listdir('/proc'):\n"
+        "    if not d.isdigit() or int(d) == os.getpid():\n"
+        "        continue\n"
+        "    try:\n"
+        "        argv = open(f'/proc/{d}/cmdline', 'rb').read().split(b'\\0')\n"
+        "        st = open(f'/proc/{d}/status').read().splitlines()\n"
+        "        caps = [l.split()[1] for l in st if l.startswith('CapEff:')]\n"
+        "    except OSError:\n"
+        "        continue\n"
+        "    if any(a.endswith(b'fw-launcher') or a == b'frankenweb.core' for a in argv):\n"
+        "        out[d] = caps[0]\n"
+        "print(json.dumps(out))\n"
+    )
+    found = json.loads(stack.exec("/opt/fw/bin/python", "-I", "-c", code).stdout)
+    assert len(found) >= 2, f"launcher and core not found: {found}"
+    for pid, caps in found.items():
+        assert not int(caps, 16) & (1 << 19), (pid, caps)  # CAP_SYS_PTRACE
 
 
 def test_core_and_browser_uids_cannot_read_ops_environment_during_a_call(stack):
