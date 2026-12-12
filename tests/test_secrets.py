@@ -567,7 +567,8 @@ def op_is_fwop(monkeypatch):
         (10001, {"inh": DAC_OVERRIDE}, "CAP_DAC_OVERRIDE (CapInh)"),
         (10001, {"amb": PTRACE}, "CAP_SYS_PTRACE (CapAmb)"),
         (10001, {"bnd": SYS_ADMIN}, "CAP_SYS_ADMIN (CapBnd)"),
-        (10001, {"eff": "1000000000"}, "bits 0x1000000000 (CapEff)"),  # CAP_SYSLOG, unnamed
+        # CAP_BLOCK_SUSPEND (bit 36): not in CAP_NAMES, so it shows as raw bits.
+        (10001, {"eff": "1000000000"}, "bits 0x1000000000 (CapEff)"),
         # Review H2: the op user's uid, as euid or as any of the other uids.
         (10002, {}, "runs as the op user"),
         (10001, {"uid": 10002}, "may become the op user"),
@@ -586,6 +587,35 @@ def test_privilege_problem(op_is_fwop, euid, fields, why):
 def test_privilege_problem_refuses_a_status_without_a_capability_line(op_is_fwop, key):
     status = "".join(line + "\n" for line in _status().splitlines() if not line.startswith(key))
     assert secrets.privilege_problem(status, euid=10001) == f"has no {key} line in its status"
+
+
+@pytest.mark.parametrize(
+    ("line", "replacement", "why"),
+    [
+        # Review L1: a short, empty or non-numeric line is as untrusted as a missing one.
+        ("Uid", "Uid:\t\n", "has a malformed Uid line"),
+        ("Uid", "Uid:\t10001\n", "has a malformed Uid line"),
+        ("Uid", "Uid:\t10001\t10001\t10001\n", "has a malformed Uid line"),
+        ("Uid", "Uid:\t10001\t10001\t10001\t10001\t10001\n", "has a malformed Uid line"),
+        ("Uid", "Uid:\t10001\t10001\tx\t10001\n", "has a malformed Uid line"),
+        ("Uid", "Uid:\t10001\t10001\t-1\t10001\n", "has a malformed Uid line"),
+        ("CapEff", "CapEff:\t\n", "has a malformed CapEff line"),
+        ("CapBnd", "CapBnd:\t \n", "has a malformed CapBnd line"),
+        ("CapAmb", "CapAmb:\tzz\n", "has a malformed CapAmb line"),
+        ("CapPrm", "CapPrm:\t0x0\n", "has a malformed CapPrm line"),
+        ("CapInh", "CapInh:\t-0\n", "has a malformed CapInh line"),
+        # Review L2: no_new_privs must be exactly 1; missing or any other value is off.
+        ("NoNewPrivs", "", "no_new_privs is off"),
+        ("NoNewPrivs", "NoNewPrivs:\t2\n", "no_new_privs is off"),
+        ("NoNewPrivs", "NoNewPrivs:\t\n", "no_new_privs is off"),
+    ],
+)
+def test_privilege_problem_refuses_a_malformed_status(op_is_fwop, line, replacement, why):
+    lines = _status().splitlines(keepends=True)
+    status = "".join(replacement if ln.startswith(f"{line}:") else ln for ln in lines)
+    assert status != _status()
+    got = secrets.privilege_problem(status, euid=10001)
+    assert why in (got or ""), got
 
 
 def test_privilege_problem_names_the_configured_op_user(monkeypatch):
