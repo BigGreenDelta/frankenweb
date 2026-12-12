@@ -116,7 +116,7 @@ class TokenHolder:
             raise OpError("the 1Password CLI (op) is not installed here")
         try:
             # opreap kills the daemon op leaves behind, which holds the token.
-            done = subprocess.run(  # noqa: S603 - fixed argv, args are op subcommands
+            done = subprocess.run(
                 [sys.executable, "-I", "-m", "frankenweb.opreap", str(OP_TIMEOUT_S)]
                 + ["op", "--cache=false", *args],
                 capture_output=True,

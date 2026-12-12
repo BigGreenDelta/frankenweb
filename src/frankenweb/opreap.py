@@ -63,7 +63,7 @@ def main(argv: list[str]) -> int:
         print("opreap: cannot become a child subreaper", file=sys.stderr)
         return 125
     try:
-        code = subprocess.run(argv[1:], timeout=float(argv[0])).returncode  # noqa: S603
+        code = subprocess.run(argv[1:], timeout=float(argv[0])).returncode
     except subprocess.TimeoutExpired:
         print(f"opreap: {argv[1]} timed out", file=sys.stderr)
         code = 124
