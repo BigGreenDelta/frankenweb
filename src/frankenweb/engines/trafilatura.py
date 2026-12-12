@@ -1,0 +1,52 @@
+"""trafilatura as the main-content step and HTML to Markdown converter.
+
+S2 runs a bake-off for the converter; this is the starting default.
+"""
+
+import re
+
+from .base import EngineContext, Health
+
+_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+
+
+class MainContent:
+    caps = frozenset({"main_content"})
+
+    def __init__(self, ctx: EngineContext) -> None:
+        self.id = ctx.engine_id
+        self.version = ctx.version
+
+    async def start(self) -> None:
+        import trafilatura  # noqa: F401
+
+    async def stop(self) -> None:
+        return None
+
+    async def health(self) -> Health:
+        title, md = self.to_markdown(
+            "<html><title>t</title><body><p>hello world</p></body></html>",
+            "https://example.invalid/",
+        )
+        return Health("hello world" in md)
+
+    def to_markdown(self, html: str, url: str) -> tuple[str, str]:
+        import html as htmllib
+
+        import trafilatura
+
+        md = (
+            trafilatura.extract(
+                html,
+                url=url,
+                output_format="markdown",
+                include_links=True,
+                include_tables=True,
+                include_comments=False,
+                favor_recall=True,
+            )
+            or ""
+        )
+        m = _TITLE.search(html)
+        title = htmllib.unescape(m.group(1)).strip() if m else ""
+        return title, md
