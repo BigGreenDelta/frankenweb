@@ -795,6 +795,7 @@ class Runner:
         best: _Got | None = None
         partial: tuple[str, _Got] | None = None  # http text that looked incomplete
         shell: tuple[str, _Got] | None = None  # a browser rendered, content never came
+        redirect: tuple[str, _Got] | None = None  # only useful if no destination answered
         # A hash route is a script app by definition, like an http shell, whether or not
         # the chain has an http step to skip.
         spa_route = judge.hash_route(url)
@@ -949,7 +950,9 @@ class Runner:
                     queue = paid_last([s for s in docs_chain if s not in ran])
                     break
                 if verdict.kind == "shell":
-                    if shape == "http":
+                    if verdict.redirect:
+                        redirect = (verdict.reason, got)
+                    elif shape == "http":
                         if partial is None or len(md) > len(partial[1].markdown):
                             partial = (verdict.reason, got)
                         if best is None or len(md) > len(best.markdown):
@@ -979,6 +982,8 @@ class Runner:
                     best = got
                     after_block = blocked_seen
 
+        if best is None and shell is None and redirect is not None:
+            partial, best = redirect, redirect[1]
         if best is not None and partial is not None and best is partial[1] and shell is not None:
             if len(shell[1].markdown) > len(best.markdown):
                 best, partial = None, None
@@ -1008,7 +1013,13 @@ class Runner:
             # render that came too early; after a block it may be a block page the
             # challenge markers miss. Those stay partial.
             warnings.append("short page: no step returned more than this")
-            whole = partial is None and shell is None and not spa_route and not after_block
+            whole = (
+                partial is None
+                and shell is None
+                and not spa_route
+                and not judge.hash_route(best.reply.final_url)
+                and not after_block
+            )
             return finish("ok" if whole else "partial", best)
         if declined:
             warnings.append(f"paid step not allowed: {declined}")

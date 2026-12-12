@@ -357,6 +357,16 @@ def test_a_meta_refresh_stub_with_no_script_is_not_a_script_app():
     assert judge.script_app(script_app_page("n6")) is None
 
 
+@pytest.mark.parametrize("shape", ["http", "rendered", "final"])
+@pytest.mark.parametrize("text", [TEXT, ARTICLE])
+def test_immediate_refresh_ignores_text_length(shape: judge.StepShape, text: str) -> None:
+    meta = '<meta http-equiv="REFRESH" content="0; URL=/new">'
+    html = app(text, head=meta)
+    assert judge.judge(page(html), text, html, shape, T).kind == "shell"
+    inert = app(f"<template>{meta}</template>{text}")
+    assert judge.judge(page(inert), text, inert, shape, T).kind != "shell"
+
+
 @pytest.mark.parametrize("content", ["0", "60;url=/new", "0;url=", "0;bogus"])
 def test_only_immediate_redirects_are_shells(content: str) -> None:
     html = script_app_page("n6").replace("0;url=/new", content)

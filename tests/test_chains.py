@@ -1103,6 +1103,47 @@ def test_a_short_page_after_a_browser_shell_stays_partial():
     assert res.warnings[-1] == "short page: no step returned more than this"
 
 
+def test_clean_short_http_then_browser_shell_stays_partial_c7() -> None:
+    http = FakeFetcher("h", reply=ok(SHORT))
+    br = FakeBrowser("b", reply=ok("<body><p>Loading...</p><p>Please wait</p></body>"))
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert [a.outcome for a in res.attempts[:2]] == ["thin", "shell"]
+    assert res.step == "http" and res.status == "partial"
+
+
+@pytest.mark.parametrize("step", ["http", "browser"])
+def test_winning_short_final_hash_route_stays_partial(step: str) -> None:
+    final = URL + "#/app"
+    reply = ok(SHORT.replace("Hello", "Hello again"), final)
+    http = FakeFetcher("h", reply=reply if step == "http" else ok(SHORT))
+    br = FakeBrowser("b", reply=reply if step == "browser" else ok(SHORT))
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.final_url == final and res.step == step
+    assert res.status == "partial"
+
+
+REDIRECT = (
+    '<html><head><meta http-equiv="ReFrEsH" content="0; URL=/new"></head><body>'
+    '<p>If you are not redirected automatically, please follow <a href="/new">this link</a>.</p>'
+    "</body></html>"
+)
+
+
+def test_immediate_redirect_is_only_a_fallback() -> None:
+    http = FakeFetcher("h", reply=ok(REDIRECT))
+    stub = run(full(http=["h"]), slots(http))
+    assert stub.status == "partial" and stub.tiers_tried[0] == "http: shell (meta refresh redirect)"
+    destination = (
+        "<html><body><p>Welcome to our office. Our new opening hours are Monday to Friday "
+        "from 9 am to 6 pm.</p></body></html>"
+    )
+    br = FakeBrowser("b", reply=ok(destination, URL + "/new"))
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert len(res.markdown) < len(stub.markdown)
+    assert res.step == "browser" and res.final_url == URL + "/new"
+    assert "Welcome to our office" in res.markdown and "redirected" not in res.markdown
+
+
 def test_a_short_render_on_a_hash_route_stays_partial_h1():
     """A hash route is a script app by definition: a short render may have come too early."""
     http, br = FakeFetcher("h", reply=ok(SHORT)), FakeBrowser("b", reply=ok(SHORT))

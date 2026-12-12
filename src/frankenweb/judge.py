@@ -222,6 +222,7 @@ class Verdict:
     kind: Kind
     reason: str = ""
     document: DocKind | None = None
+    redirect: bool = False
 
     @property
     def accepted(self) -> bool:
@@ -308,6 +309,16 @@ class _AppPage(HTMLParser):
         self.strong_filled = False
         self.weak_filled = False
         self.redirect = False
+
+    @classmethod
+    def parse(cls, html: str) -> _AppPage:
+        page = cls()
+        try:
+            page.feed(html)
+            page.close()
+        except Exception:  # noqa: BLE001 - broken markup gives no script evidence
+            return cls()
+        return page
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "script":
@@ -473,23 +484,19 @@ def script_app(html: str, *, include_redirects: bool = False) -> str | None:
     A short page is often the whole page (example.com). It is a script app when a
     script a browser runs carries it: a body that shows next to nothing, a mount
     element that shows no text, or a body under EMPTY_BODY_CHARS with much more inline
-    code than text. The HTTP judge also checks for immediate meta redirects in
-    the same pass. A browser gets a go and without one the page is partial.
+    code than text. A browser gets a go and without one the page is partial.
     """
-    if not html:
+    scripts = _AppPage.parse(html)
+    if include_redirects and scripts.redirect:
+        return "meta refresh redirect"
+    return _script_reason(scripts, html)
+
+
+def _script_reason(scripts: _AppPage, html: str) -> str | None:
+    if not scripts.count:
         return None
     visible, body = visible_text(html)
     shown = visible if body is None else body
-    scripts = _AppPage()
-    try:
-        scripts.feed(html)
-        scripts.close()
-    except Exception:  # noqa: BLE001 - broken markup: no verdict from scripts
-        return None
-    if include_redirects and scripts.redirect and shown < APP_BARE_BODY_CHARS:
-        return "meta refresh redirect"
-    if not scripts.count:
-        return None
     if shown < APP_BARE_BODY_CHARS:
         return f"script app ({shown} chars shown in <body>, {scripts.count} scripts)"
     # A strong mount counts before the body cap: a server-rendered header and footer
@@ -621,12 +628,19 @@ def judge(reply: EngineReply, markdown: str, html: str, shape: StepShape, t: Thr
     text = len(markdown.strip())
     if shape == "document":
         return Verdict("ok") if text else Verdict("thin", "no text in the document")
+    # A redirect is still a stub at any length, even in a browser snapshot.
+    # Parse short HTTP replies once for both redirects and script evidence.
+    scripts = None
+    if (shape == "http" and text < t.min_chars) or "http-equiv" in html.lower():
+        scripts = _AppPage.parse(html)
+        if scripts.redirect:
+            return Verdict("shell", "meta refresh redirect", redirect=True)
     if text < t.min_chars:
         # A short loading skeleton is a shell, not a short page.
         if reason := loading_shell(markdown):
             return Verdict("shell", reason)
         # A short script app is a shell too: only a browser shows its content.
-        if shape == "http" and (reason := script_app(html, include_redirects=True)):
+        if shape == "http" and scripts and (reason := _script_reason(scripts, html)):
             return Verdict("shell", reason)
         return Verdict("thin", f"thin page ({text} chars)")
     if shape == "http":
