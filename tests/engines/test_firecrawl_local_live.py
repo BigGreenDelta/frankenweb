@@ -103,12 +103,19 @@ def home(tmp_path: Path) -> Path:
 
 
 def start_entrypoint(port: int, home: Path, env: dict[str, str]) -> subprocess.Popen[str]:
+    """The entrypoint runs the firecrawl-local next to it: lay that out in a temp folder."""
+    bindir = home.parent / "bin"
+    bindir.mkdir(exist_ok=True)
+    entry = bindir / "firecrawl-local-entrypoint"
+    shutil.copyfile(ENTRYPOINT, entry)
+    entry.chmod(0o755)
+    if not (bindir / "firecrawl-local").exists():
+        (bindir / "firecrawl-local").symlink_to(TEST_BIN)
     return subprocess.Popen(
-        ["sh", str(ENTRYPOINT), "--allow-private"],
+        ["sh", str(entry), "--allow-private"],
         env={
             "PATH": "/usr/bin:/bin",
             "HOME": str(home),
-            "FIRECRAWL_LOCAL_ENTRYPOINT_BIN": TEST_BIN,
             "FIRECRAWL_LOCAL_PORT": str(port),
             **env,
         },
