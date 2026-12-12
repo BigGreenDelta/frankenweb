@@ -317,6 +317,7 @@ def test_document_from_http_goes_to_the_doc_parser_b1():
     res = run(full(http=["h"], browser=["b"], docs=["d"]), slots(http, br, docs))
     assert res.status == "ok" and res.step == "docs" and res.markdown.startswith("# Document")
     assert docs.seen == [(len(raw), docx.content_type)] and br.calls == []
+    assert len(http.calls) == 1  # the bytes the http step got are reused, not fetched again
     assert res.tiers_tried[0].startswith("http: document (document (office)")
     assert "PK" not in res.markdown
 
@@ -458,7 +459,7 @@ def test_document_bytes_never_come_from_a_paid_fetcher():
     c = full(http=["m"], docs=["d"])
     res = run(c, {**slots(docs), **slots(metered, cost="metered")}, url="https://x.test/a.pdf")
     assert metered.calls == [] and docs.calls == [] and res.status == "error"
-    assert "docs: error (failed)" in res.tiers_tried
+    assert "docs: error (no document bytes)" in res.tiers_tried
 
 
 def test_not_found_names_the_engine_version():
@@ -538,3 +539,34 @@ def test_misdecoded_page_from_the_real_http_engine_is_not_a_binary_stop_n1(monke
     # Judged as text again (the fork rule): the chain does not stop on it. The long
     # mis-decoded text passes as the page; charset detection is the engine's job.
     assert res.status == "ok" and res.tiers_tried == ["http: ok"]
+
+
+def test_text_typed_document_reaches_the_parser_as_bytes_n3(monkeypatch):
+    """Reviewer P4: text/rtf is a document; the engine honours want={"raw"} for its bytes."""
+    from types import SimpleNamespace
+
+    import scrapling.fetchers as sf
+
+    from frankenweb.engines.scrapling import HttpEngine
+
+    body = b"{\\rtf1\\ansi hello}" * 50
+    resp = SimpleNamespace(
+        status=200, headers={"content-type": "text/rtf"}, body=body, url=URL, encoding="utf-8"
+    )
+    gets: list[str] = []
+
+    async def get(url, **kw):
+        gets.append(url)
+        return resp
+
+    monkeypatch.setattr(sf.AsyncFetcher, "get", staticmethod(get))
+    http = HttpEngine(EngineContext("h", "0.5.1", {}))
+    parser = FakeDocParser("d")
+    res = run(full(http=["h"], docs=["d"]), slots(http, parser))
+    assert parser.seen == [(len(body), "text/rtf")] and res.step == "docs" and res.status == "ok"
+    assert len(gets) == 2  # the page as text, then its bytes for the parser
+    assert res.tiers_tried[:3] == [
+        "http: document (document (office): needs a document reader)",
+        "http: document (bytes for the docs step)",
+        "docs: ok",
+    ]

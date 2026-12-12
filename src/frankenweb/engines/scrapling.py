@@ -58,7 +58,11 @@ class HttpEngine:
         body = getattr(resp, "body", b"") or b""
         final = str(getattr(resp, "url", url) or url)
         wall = time.monotonic() - start
-        if ctype and not ctype.startswith(("text/", "application/xhtml", "application/xml")):
+        # Raw bytes when asked for (a document reader needs them whatever the type),
+        # or when the type is not text.
+        if "raw" in opts.want or (
+            ctype and not ctype.startswith(("text/", "application/xhtml", "application/xml"))
+        ):
             return EngineReply(
                 "ok" if status < 400 else "failed",
                 status,

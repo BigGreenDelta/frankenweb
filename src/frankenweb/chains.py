@@ -620,8 +620,8 @@ class Runner:
     ) -> EngineReply:
         eng = slot.engine
         if step.name == "docs" and isinstance(eng, DocParser):
-            if doc_bytes is None or doc_bytes.raw is None:
-                return EngineReply("failed", None, url, error="no document bytes")
+            if doc_bytes is None or doc_bytes.raw is None:  # run() checks before the call
+                raise RuntimeError("the docs step ran without document bytes")
             return await eng.parse(doc_bytes.raw, doc_bytes.content_type, doc_bytes.final_url)
         if step.name in RENDERED_STEPS and isinstance(eng, BrowserProvider):
             return await eng.run_page(url, BrowserOpts(timeout_s=timeout_s, proxy=proxy))
@@ -736,6 +736,9 @@ class Runner:
                         continue
                 if name == "docs" and isinstance(slot.engine, DocParser) and doc_bytes is None:
                     doc_bytes = await self._bytes(url, timeout_s, proxy, attempts)
+                    if doc_bytes is None:
+                        attempts.append(Attempt(name, eid, "error", reason="no document bytes"))
+                        continue
                 started = time.monotonic()
                 try:
                     reply = await self._call(step, slot, url, timeout_s, proxy, doc_bytes)
