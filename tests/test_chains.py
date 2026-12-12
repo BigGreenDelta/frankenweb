@@ -237,13 +237,14 @@ def test_http_ok_stops_the_chain():
     assert res.tiers_tried == ["http: ok"]
 
 
-def test_short_page_skips_stealth_and_paid_and_is_returned_with_a_warning():
+def test_short_page_skips_stealth_and_paid_and_is_ok_with_a_warning():
     short = ok("<html><body><p>Hello there, a short page.</p></body></html>")
     http, br, st = FakeFetcher("h", reply=short), FakeBrowser("b", reply=short), FakeBrowser("s")
     paid = FakeFetcher("p", reply=ok())
     c = full(http=["h"], browser=["b"], stealth=["s"], paid=["p"])
     res = run(c, {**slots(http, br, st), **slots(paid, cost="paid")}, guard=AllowAll())
-    assert res.status == "partial" and "short page" in res.warnings[-1]
+    # A short page that is no shell is the whole page: ok, with a warning.
+    assert res.status == "ok" and res.warnings == ["short page: no step returned more than this"]
     assert st.calls == [] and paid.calls == []
     assert "stealth: skipped (page is short but not blocked)" in res.tiers_tried
     assert "paid: skipped (a free step returned the page)" in res.tiers_tried
@@ -695,7 +696,8 @@ def test_a_short_real_page_beats_a_loading_skeleton_m44():
     http, br = FakeFetcher("h", reply=ok(APP_ROOT)), FakeBrowser("b", reply=ok(SHORT))
     res = runner(full(http=["h"], browser=["b"]), slots(http, br), main)
     assert res.tiers_tried[0].startswith("http: shell (")
-    assert res.step == "browser" and res.status == "partial"
+    # The browser rendered a short real page: ok, not the skeleton's partial.
+    assert res.step == "browser" and res.status == "ok"
     assert "short page" in res.warnings[-1]
 
 

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from frankenweb import judge
@@ -197,3 +199,63 @@ def test_error_replies_are_errors_whatever_the_body_n2():
     assert judge.judge(png, "", "", "http", T) == judge.Verdict("failed", "HTTP 500")
     pdf = EngineReply("failed", 503, "https://x.test/", "application/pdf", raw=b"%PDF-1.7")
     assert judge.judge(pdf, "", "", "http", T).kind == "failed"
+
+
+# ---------------------------------------------------------------- short script apps
+
+REPO = Path(__file__).resolve().parents[1]
+EXAMPLE_HTML = (REPO / "corpus" / "fixtures" / "example-domain" / "00.html").read_text()
+APP_SHELL_HTML = (REPO / "tests" / "fixtures" / "app-shell.html").read_text()
+
+
+def test_example_com_is_a_short_page_not_a_shell():
+    """example.com: 156 chars in <body> and one external script, no inline code."""
+    md = "# Example Domain\n\nThis domain is for use in documentation examples."
+    assert judge.visible_text(EXAMPLE_HTML)[1] == 156 and "<script src" in EXAMPLE_HTML
+    assert judge.script_app(EXAMPLE_HTML) is None
+    v = judge.judge(page(EXAMPLE_HTML), md, EXAMPLE_HTML, "http", T)
+    assert v.kind == "thin" and v.reason.startswith("thin page")
+
+
+def test_short_app_shell_is_a_shell_on_the_http_step():
+    """An empty #root, an empty body and a state script: a browser gets a go."""
+    md = "# Shop\n\nA small shop built as a single-page app."
+    v = judge.judge(page(APP_SHELL_HTML), md, APP_SHELL_HTML, "http", T)
+    assert v.kind == "shell" and v.reason.startswith("script app (empty mount element")
+    # A browser already ran its scripts: there the short page is only thin.
+    assert judge.judge(page(APP_SHELL_HTML), md, APP_SHELL_HTML, "rendered", T).kind == "thin"
+    # Long enough markdown is judged by the long-page rules, not this one.
+    assert judge.judge(page(APP_SHELL_HTML), ARTICLE, APP_SHELL_HTML, "http", T).kind == "shell"
+
+
+def app(body: str = "", head: str = "") -> str:
+    return f"<html><head><title>T</title>{head}</head><body>{body}</body></html>"
+
+
+CODE = "<script>" + "x" * judge.APP_MIN_INLINE_CODE + "</script>"
+SHORT_CODE = "<script>" + "x" * (judge.APP_MIN_INLINE_CODE - 1) + "</script>"
+JS = '<script src="/app.js"></script>'
+
+
+@pytest.mark.parametrize(
+    ("html", "shell"),
+    [
+        (app('<div id="root"></div>' + JS), True),
+        (app("<div id=app>\n<!-- filled by JS --> </div>" + JS), True),
+        (app("<app-root></app-root>", head='<script type="module" src="/m.js"></script>'), True),
+        (app('<div id="root"></div>'), False),  # no script can fill it
+        (app('<div id="root"><p>Hello</p></div>' + JS), False),  # not empty
+        (app('<div id="rooted"></div>' + JS), False),  # not a mount id
+        (app('<div id="root"></div>' + "<p>" + "w" * 200 + "</p>" + JS), False),  # body text
+        (app('<div id="root"></div><script type="application/ld+json">{}</script>'), False),
+        (app("<p>" + "w" * 100 + "</p>" + CODE), True),  # code = 10 times the text
+        (app("<p>" + "w" * 101 + "</p>" + CODE), False),  # under 10 times
+        (app("<p>hi</p>" + SHORT_CODE), False),  # under the inline code floor
+        (app("<p>hi</p>" + CODE.replace("<script>", '<script type="application/json">')), False),
+        (app("<p>hi</p>" + CODE.replace("<script>", '<script type="text/x-template">')), False),
+    ],
+)
+def test_script_app_rules(html, shell):
+    assert (judge.script_app(html) is not None) is shell, html[:120]
+    v = judge.judge(page(html), "short text", html, "http", T)
+    assert v.kind == ("shell" if shell else "thin")

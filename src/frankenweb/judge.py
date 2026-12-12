@@ -101,6 +101,19 @@ RENDERED_SHELL_RATIO = 0.005
 RENDERED_SHELL_MIN_HTML = 150_000
 # A <body> that shows less text than this has not rendered its content.
 EMPTY_BODY_CHARS = 200
+# A short http page is a script app (a browser gets a go) when its body is near empty
+# and scripts carry it: an empty mount element, or this much inline code and this many
+# times the body text. quotes.toscrape.com/js has 4452 chars of inline code against 74
+# of text; example.com has one external script and no inline code.
+APP_MIN_INLINE_CODE = 1000
+APP_CODE_RATIO = 10
+# Mount points that single-page apps fill: <div id="root"></div>, <app-root></app-root>.
+APP_MOUNT_PATTERN = (
+    r"<(div|main|section|body)\b[^>]*\bid\s*=\s*[\"']?(?:root|app|__next|__nuxt|___gatsby|svelte)"
+    r"(?=[\"'\s>])[^>]*>(?:\s|<!--.*?-->)*</\1\s*>|<app-root\b[^>]*>(?:\s|<!--.*?-->)*</app-root\s*>"
+)
+# Script types a browser does not run: data blocks, templates, import maps.
+DATA_SCRIPT_TYPES = ("json", "template", "importmap", "speculationrules", "text/plain")
 
 # Loading placeholders: "Loading...", "Checking the tracking number ...", rows of dots.
 PLACEHOLDER_PATTERNS = (
@@ -117,6 +130,7 @@ _TEMPLATE = re.compile(TEMPLATE_PATTERN)
 _CODE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
 _MD_PREFIX = re.compile(r"^[\s>#*+\-|]*")
 _HASH_ROUTE = re.compile(r"#!?/")
+_APP_MOUNT = re.compile(APP_MOUNT_PATTERN, re.IGNORECASE | re.DOTALL)
 
 # B1: what a body is, by content type, then magic bytes, then URL extension.
 OFFICE_TYPES = (
@@ -240,6 +254,32 @@ class _Visible(HTMLParser):
             self.body.append(data)
 
 
+class _Scripts(HTMLParser):
+    """Counts the scripts a browser would run and the chars of their inline code."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.count = 0
+        self.code = 0
+        self.inside = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "script":
+            return
+        kind = (dict(attrs).get("type") or "").lower()
+        if not any(t in kind for t in DATA_SCRIPT_TYPES):
+            self.count += 1
+            self.inside = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "script":
+            self.inside = False
+
+    def handle_data(self, data: str) -> None:
+        if self.inside:
+            self.code += len(data.strip())
+
+
 def _squash(parts: list[str]) -> int:
     return len(" ".join("".join(parts).split()))
 
@@ -336,6 +376,34 @@ def empty_app_root(body_chars: int | None) -> str | None:
     if body_chars is None or body_chars >= EMPTY_BODY_CHARS:
         return None
     return f"empty app root ({body_chars} chars shown in <body>, text only from page metadata)"
+
+
+def script_app(html: str) -> str | None:
+    """Why a short http page looks like a script app that has not run, or None.
+
+    A short page is often the whole page (example.com). It is a script app when its
+    body shows next to no text and scripts carry it: an empty mount element, or much
+    more inline code than text. A browser gets a go; without one the page is partial.
+    """
+    if not html:
+        return None
+    visible, body = visible_text(html)
+    shown = visible if body is None else body
+    if shown >= EMPTY_BODY_CHARS:
+        return None
+    scripts = _Scripts()
+    try:
+        scripts.feed(html)
+        scripts.close()
+    except Exception:  # noqa: BLE001 - broken markup: no verdict from scripts
+        return None
+    if not scripts.count:
+        return None
+    if _APP_MOUNT.search(html):
+        return f"script app (empty mount element, {shown} chars shown in <body>)"
+    if scripts.code >= APP_MIN_INLINE_CODE and scripts.code >= APP_CODE_RATIO * shown:
+        return f"script app ({scripts.code} chars of inline script, {shown} chars shown in <body>)"
+    return None
 
 
 def needs_browser(markdown: str, html: str, t: Thresholds) -> str | None:
@@ -456,6 +524,9 @@ def judge(reply: EngineReply, markdown: str, html: str, shape: StepShape, t: Thr
     if text < t.min_chars:
         # A short loading skeleton is a shell, not a short page.
         if reason := loading_shell(markdown):
+            return Verdict("shell", reason)
+        # A short script app is a shell too: only a browser shows its content.
+        if shape == "http" and (reason := script_app(html)):
             return Verdict("shell", reason)
         return Verdict("thin", f"thin page ({text} chars)")
     if shape == "http":

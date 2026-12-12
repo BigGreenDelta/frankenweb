@@ -993,9 +993,10 @@ class Runner:
                 )
                 warnings.append(f"Incomplete page: {partial[0]}; {why}{note}")
                 return finish("partial", best)
-            # A short page beats no page, but it is not known to be the whole page.
+            # A short page that is not a shell is the page (example.com): ok, with a
+            # warning that no step returned more. Shells and low coverage are partial.
             warnings.append("short page: no step returned more than this")
-            return finish("partial", best)
+            return finish("ok", best)
         if declined:
             warnings.append(f"paid step not allowed: {declined}")
         if doc_kind:

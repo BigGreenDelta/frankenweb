@@ -246,3 +246,56 @@ def test_a_shell_with_no_rendering_step_is_partial_and_says_so_d2():
     assert res.warnings[-1].startswith("Incomplete page: ")
     assert res.warnings[-1].endswith("; this chain has no step that renders pages")
     assert "browser" not in res.warnings[-1]
+
+
+APP_SHELL = (REPO / "tests" / "fixtures" / "app-shell.html").read_text()
+SHOP_URL = "https://shop.test/"
+
+
+def shipped(http: FakeFetcher) -> chains.Runner:
+    """The repo chains.toml as it deploys: only the http step has an engine."""
+    d = copy.deepcopy(BASE)
+    d["steps"]["http"] = http.id
+    return chains.Runner(chains.parse(d), {http.id: chains.Slot(http, "free")}, MAIN, env={})
+
+
+def test_example_com_is_ok_on_the_shipped_chains():
+    """Item 459: a short, complete static page is ok, with a short-page warning."""
+    res = asyncio.run(shipped(Replay("example-domain")).run("https://example.com/", 5))
+    assert res.status == "ok" and res.step == "http", res.tiers_tried
+    assert res.tiers_tried[0] == "http: thin (thin page (156 chars))"
+    assert res.warnings == ["short page: no step returned more than this"]
+    assert "Example Domain" in f"{res.title}\n{res.markdown}"
+    # With browser, stealth and paid fakes in the chain it is still the http page, ok.
+    res, fakes = replay("example-domain", Recording())
+    assert res.status == "ok" and res.step == "http", res.tiers_tried
+    assert fakes["paid"].calls == []  # the browser fakes fail, so stealth does run
+
+
+def test_a_short_app_shell_stays_partial_without_a_browser():
+    http = FakeFetcher(
+        "shell-http", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=APP_SHELL)
+    )
+    res = asyncio.run(shipped(http).run(SHOP_URL, 5))
+    assert res.status == "partial" and res.step == "http", res.tiers_tried
+    assert res.tiers_tried[0].startswith("http: shell (script app (empty mount element")
+    assert res.warnings[-1].startswith("Incomplete page: script app")
+    assert res.warnings[-1].endswith("; this chain has no step that renders pages")
+
+
+def test_a_short_app_shell_gets_a_browser():
+    d = copy.deepcopy(BASE)
+    d["steps"].update(http=["shell-http"], browser=["fake-browser"])
+    http = FakeFetcher(
+        "shell-http", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=APP_SHELL)
+    )
+    article = (
+        "<html><body><article>" + "<p>Rendered item text.</p>" * 40 + "</article></body></html>"
+    )
+    browser = FakeBrowser(
+        "fake-browser", reply=lambda u: EngineReply("ok", 200, u, "text/html", html=article)
+    )
+    engines = {e.id: chains.Slot(e, "free") for e in (http, browser)}
+    res = asyncio.run(chains.Runner(chains.parse(d), engines, MAIN, env={}).run(SHOP_URL, 5))
+    assert browser.calls == [SHOP_URL]
+    assert res.status == "ok" and res.step == "browser", res.tiers_tried
