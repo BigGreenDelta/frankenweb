@@ -1,0 +1,22 @@
+[
+ {
+  "engine": "obscura-stealth",
+  "id": "thingiverse-benchy",
+  "status": 200,
+  "load_s": 0.47,
+  "wait_text_found": false,
+  "total_s": 22.57,
+  "final_host": "www.thingiverse.com",
+  "html_chars": 41034,
+  "text_chars": 0,
+  "missing": [
+   "3DBenchy"
+  ],
+  "min_chars": 500,
+  "title_chars": 97,
+  "block": null,
+  "xhr_hosts": {},
+  "pageerrors": 0,
+  "rss_mb": 78.1
+ }
+]
