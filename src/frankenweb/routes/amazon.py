@@ -598,6 +598,16 @@ async def sheet(
     return Sheet(md, blocks, warnings, login)
 
 
+def _challenge(reply: EngineReply) -> bool:
+    body = reply.raw[: judge.CHALLENGE_SCAN].decode("utf-8", "replace") if reply.raw else reply.html
+    return (
+        reply.status == "blocked"
+        or reply.http_status in (403, 429, 503)
+        or "validatecaptcha" in reply.final_url.lower()
+        or judge.looks_blocked(body[: judge.CHALLENGE_SCAN], body)
+    )
+
+
 class AmazonRoute:
     name = NAME
     needs: frozenset[Need] = frozenset({"fetcher"})
@@ -621,14 +631,8 @@ class AmazonRoute:
                 timeout_s=SLOT_TIMEOUT_S,
                 follow_redirects=False,
             )
-            if ctx.opts.stop_on_block:
-                body = reply.raw.decode("utf-8", "replace") if reply.raw else reply.html
-                if (
-                    reply.status == "blocked"
-                    or reply.http_status in (403, 429, 503)
-                    or judge.looks_blocked(body[: judge.CHALLENGE_SCAN], body)
-                ):
-                    raise PriceBlocked
+            if ctx.opts.stop_on_block and _challenge(reply):
+                raise PriceBlocked
             return reply
 
         return fetch
@@ -637,9 +641,7 @@ class AmazonRoute:
         info = await session_for(ctx)
         tried = frozenset({"http"})
         reply = await ctx.get(ctx.url, cookies=info.cookies)
-        if ctx.opts.stop_on_block and (
-            reply.status == "blocked" or reply.http_status in (403, 429, 503)
-        ):
+        if ctx.opts.stop_on_block and _challenge(reply):
             return RouteResult("blocked", ctx.fetcher_id, reason="product blocked", tried=tried)
         if not _same_product(ctx.url, reply.final_url):
             return RouteResult(

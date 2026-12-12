@@ -130,6 +130,23 @@ def test_amazon_never_falls_back(paths: Paths) -> None:
     assert result["stop"] == "amazon-soft-block" and not stealth.calls
 
 
+@pytest.mark.parametrize("redirect", ["/errors/validateCaptcha", "/interstitial"])
+def test_amazon_challenge_redirect(paths: Paths, redirect: str) -> None:
+    case = CASES["amazon-frame-only"]
+    reply = EngineReply(
+        "ok",
+        200,
+        "https://www.amazon.co.uk" + redirect,
+        html="Click the button below to continue shopping",
+    )
+    http = FakeFetcher("http", reply=reply)
+    core = reader(paths, http)
+    fallback = FakeBrowser("patchright-stealth")
+    core.slots[fallback.id] = chains.Slot(fallback, "free")
+    result = asyncio.run(probe(core, case, stats.Call("crawl"), []))
+    assert result["stop"] == "amazon-soft-block" and len(http.calls) == 1 and not fallback.calls
+
+
 def test_amazon_price_block(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
     key = "amazon-variants-2d"
 
