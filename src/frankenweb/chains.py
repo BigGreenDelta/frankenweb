@@ -70,6 +70,7 @@ from .engines.base import (
 from .envelope.types import CostClass, Status
 from .hosts import canonical_host
 from .paths import Paths
+from .sessions.sites import SITES
 
 SCHEMA = 1
 STEP_NAMES = ("http", "browser", "stealth", "vpn", "docs", "paid")
@@ -94,6 +95,8 @@ STEP_KEYS = {"engines", "proxy", "when"}
 CONVERT_KEYS = {"main_content", "converter"}
 CHAIN_KEYS = {"steps", "min_chars"}
 SITE_KEYS = {"match", "chain", "route", "browser", "session"}
+# A session name: what a caller can give as RequestOpts.session (/v0/fetch checks it).
+SESSION_NAME_RE = re.compile(r"[a-z0-9_-]{1,40}")
 CACHE_KEYS = {"default_ttl_s", "max_bytes", "rule"}
 CACHE_RULE_KEYS = {"match", "content_types", "ttl_s"}
 DEFAULT_CACHE_MAX_BYTES = 512 * 1024 * 1024
@@ -282,6 +285,13 @@ def _gap(value: Any, where: str) -> tuple[float, float]:
     return low, high
 
 
+def _session_name(value: Any, where: str) -> str:
+    name = _str(value, where)
+    if name and not SESSION_NAME_RE.fullmatch(name):
+        raise ChainError(f"{where}: a session name is 1 to 40 of a-z 0-9 _ -, got {name!r}")
+    return name
+
+
 def _table(doc: dict[str, Any], key: str) -> dict[str, Any]:
     value = doc.get(key, {})
     if not isinstance(value, dict):
@@ -405,7 +415,7 @@ def parse(
                 chain,
                 _str(table.get("route", ""), f"{where}.route"),
                 _str(table.get("browser", ""), f"{where}.browser"),
-                _str(table.get("session", ""), f"{where}.session"),
+                _session_name(table.get("session", ""), f"{where}.session"),
             )
         )
 
@@ -440,11 +450,22 @@ def parse(
         if not isinstance(table, dict):
             raise ChainError(f"[{where}] must be a table")
         _unknown(table, SESSION_KEYS, where)
+        if not name or name != _session_name(name, f"[{where}]"):
+            raise ChainError(f"[{where}]: a session name is 1 to 40 of a-z 0-9 _ -")
         ref = _str(table.get("ref", ""), f"{where}.ref")
         if not ref.startswith("op://"):
             raise ChainError(f"{where}.ref must be an op:// reference")
         domains = _str_list(table["domains"], f"{where}.domains") if "domains" in table else ()
-        sessions[name] = SessionConf(ref, tuple(d.lower() for d in domains))
+        hosts = tuple(canonical_host(d) for d in domains)
+        for raw, host in zip(domains, hosts, strict=True):
+            if not host or any(c in host for c in "*?[]/@: "):
+                raise ChainError(f"{where}.domains: {raw!r} is not a plain domain name")
+        if not hosts and name not in SITES:
+            raise ChainError(
+                f"{where}.domains is required: {name} is not a built-in site "
+                f"({', '.join(sorted(SITES))})"
+            )
+        sessions[name] = SessionConf(ref, hosts)
 
     raw_guard = _table(doc, "guard")
     _unknown(raw_guard, GUARD_KEYS, "guard")

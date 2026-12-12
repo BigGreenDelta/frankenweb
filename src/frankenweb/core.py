@@ -54,7 +54,7 @@ HEALTH_EVERY_S = 60.0
 SWEEP_EVERY_S = 5.0  # how soon a cleared token empties the session memory
 TIMEOUT_RANGE_S = (1.0, 120.0)
 CLIENT_RE = re.compile(r"[a-z0-9._-]{1,40}")
-SESSION_NAME_RE = re.compile(r"[a-z0-9_-]{1,40}")
+SESSION_NAME_RE = chains_mod.SESSION_NAME_RE
 # Per-process key: session ids are stored as a keyed hash, never as sent.
 SESSION_KEY = secrets_mod.token_bytes(32)
 

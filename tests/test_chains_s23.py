@@ -67,6 +67,15 @@ def test_guard_session_and_pacing_tables_parse():
         ({"session": {"x": {"ref": "op://v/i/f", "cookies": "a=b"}}}, "unknown key 'cookies'"),
         ({"session": {"x": {"ref": "op://v/i/f", "domains": "a.example"}}}, "list of non-empty"),
         ({"session": {"x": "op://v/i/f"}}, "must be a table"),
+        # review R6: refused here, not later in Core.load
+        ({"session": {"foo": {"ref": "op://v/i/f"}}}, "session.foo.domains is required"),
+        ({"session": {"foo": {"ref": "op://v/i/f", "domains": []}}}, "domains is required"),
+        ({"session": {"Shop": {"ref": "op://v/i/f", "domains": ["a.example"]}}}, "session name"),
+        ({"session": {"a b": {"ref": "op://v/i/f", "domains": ["a.example"]}}}, "session name"),
+        ({"session": {"x": {"ref": "op://v/i/f", "domains": ["*.a.example"]}}}, "plain domain"),
+        ({"session": {"x": {"ref": "op://v/i/f", "domains": ["a.example/p"]}}}, "plain domain"),
+        ({"session": {"x": {"ref": "op://v/i/f", "domains": ["."]}}}, "plain domain"),
+        ({"site": [{"match": "a.example/*", "session": "Shop"}]}, "session name"),
         ({"pacing": {"gap_s": [1]}}, "[low, high]"),
         ({"pacing": {"gap_s": [2, 1]}}, "high must not be below low"),
         ({"pacing": {"gap_s": [0, -1]}}, "at least 0"),
@@ -118,3 +127,20 @@ def test_core_load_builds_the_guard_cache_sessions_and_pacer(paths, make_gen, mo
     assert isinstance(c2.guard, BudgetGuard)
     assert c2.guard.ledger is not None and c2.guard.ledger.path == paths.data / "spend.sqlite"
     assert c2.sessions is not None and set(c2.sessions.refs) == {"aliexpress", "amazon"}
+
+
+def test_a_session_that_parses_loads(monkeypatch):
+    """Every [session.*] parse accepts, refs_from (Core.load) accepts too."""
+    from frankenweb.sessions import refs_from
+
+    c = parse(
+        doc(
+            session={
+                "aliexpress": {"ref": "op://v/a/f"},  # built-in: domains optional
+                "shop": {"ref": "op://v/s/f", "domains": ["Shop.Example.", "m\u00fcnchen.example"]},
+            }
+        )
+    )
+    refs = refs_from({n: (s.ref, s.domains) for n, s in c.sessions.items()})
+    assert refs["shop"].spec.domains == ("shop.example", "xn--mnchen-3ya.example")
+    assert refs["shop"].spec.covers("www.shop.example")
