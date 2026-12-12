@@ -6,6 +6,7 @@ Browsers are launched only here, headless, inside the test container.
 
 import json
 import time
+from pathlib import Path
 
 import pytest
 from test_container import IMAGE, MOUNTS, Stack, rt_run
@@ -192,3 +193,13 @@ def test_a_killed_core_leaves_no_browser_processes(stack):
         assert any(p["argv0"] == py for p in scan())
     finally:
         rt_run("rm", "-f", tag, check=False)
+
+
+def test_dropped_worker_home_and_chromium_fetch(stack):
+    py = _resolved(stack)["groups"]["core"]["venv"] + "/bin/python"
+    probe = Path(__file__).with_name("worker_container.py").read_bytes()
+    done = stack.exec(py, "-I", "-B", "-", stdin=probe)
+    assert b"FW_UNSAFE_SAME_UID_OP" not in done.stderr
+    assert b"worker-page" not in done.stderr
+    assert b"dropped worker fetch passed" in done.stdout
+    assert stack.exec("fw", "engines", "verify", check=False).returncode == 0

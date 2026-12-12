@@ -22,7 +22,7 @@ It speaks MCP over stdio (see host.py).
   every start); the group venv does not hold our package.
 - The environment is an allowlist (supervisor.engine_env): never a secret, never
   an FW_ or OP_ variable. HOME and the working directory sit in a dedicated
-  directory under the run dir that is emptied before every start, so a library
+  directory beside the private run dir, emptied before every start, so a library
   that reads or writes ~ sees only its own files. PLAYWRIGHT_AUTO_INSTALL is off:
   browsers come from the store, never from a download at first use.
 - No .env file reaches the worker. crawl4ai calls a bare load_dotenv() at import,
@@ -48,7 +48,7 @@ import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -413,6 +413,75 @@ def sha256_of(path: Path) -> str:
     return h.hexdigest()
 
 
+@contextlib.contextmanager
+def _directory(name: str, parent: int | None = None) -> Generator[int]:
+    fd = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY, dir_fd=parent)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _check_parent(fd: int) -> None:
+    st = os.fstat(fd)
+    if st.st_uid != 0 or st.st_mode & 0o022 or not st.st_mode & 0o001:
+        raise OSError("worker parent must be root-owned, searchable and writable only by root")
+
+
+@contextlib.contextmanager
+def _state_parent(path: Path, dropped: bool) -> Generator[int]:
+    if not dropped:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with _directory(str(path)) as fd:
+            yield fd
+        return
+
+    # The launcher keeps its sockets under a private 0700 directory. Walk the
+    # separate worker path from / without following links or trusting a writable
+    # ancestor. Only the final directory may need creating.
+    with contextlib.ExitStack() as stack:
+        fd = stack.enter_context(_directory("/"))
+        _check_parent(fd)
+        for part in path.parts[1:-1]:
+            fd = stack.enter_context(_directory(part, fd))
+            _check_parent(fd)
+        try:
+            os.mkdir(path.name, 0o711, dir_fd=fd)
+        except FileExistsError:
+            parent = stack.enter_context(_directory(path.name, fd))
+        else:
+            parent = stack.enter_context(_directory(path.name, fd))
+            os.fchmod(parent, 0o711)  # even under a private umask
+        _check_parent(parent)
+        yield parent
+
+
+def _prepare_state(path: Path, dropped: bool) -> None:
+    """Build a fresh private tree. Hand it over only after all setup succeeds."""
+    if not path.is_absolute() or ".." in path.parts or not path.name:
+        raise OSError("invalid worker state path")
+    user = pwd.getpwnam(secrets.BROWSER_USER) if dropped else None
+    with _state_parent(path.parent, dropped) as parent:
+        # Linux rmtree uses directory descriptors and refuses a symlink root.
+        # A failed or incomplete removal must never lead to reusing old files.
+        with contextlib.suppress(FileNotFoundError):
+            shutil.rmtree(path.name, dir_fd=parent)
+        os.mkdir(path.name, 0o700, dir_fd=parent)
+        with _directory(path.name, parent) as state:
+            os.mkdir("home", 0o700, dir_fd=state)
+            os.mkdir("cwd", 0o700, dir_fd=state)
+            with _directory("home", state) as home, _directory("cwd", state) as cwd:
+                flags = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY
+                stop = os.open(".env", flags, 0o400, dir_fd=cwd)
+                try:
+                    os.fchmod(stop, 0o400)
+                    if user is not None:
+                        for fd in (stop, home, cwd, state):
+                            os.fchown(fd, user.pw_uid, user.pw_gid)
+                finally:
+                    os.close(stop)
+
+
 class Worker:
     """One supervised worker process and its RPC channel."""
 
@@ -442,25 +511,13 @@ class Worker:
             raise OSError(f"{s.code_path[0]} has no recorded sha256")
         if s.wheel_sha256 and sha256_of(Path(s.code_path[0])) != s.wheel_sha256:
             raise OSError(f"{s.code_path[0]} does not match its recorded sha256")
-        if s.state_dir.is_symlink():
-            raise OSError(f"{s.state_dir} is a symlink")
-        shutil.rmtree(s.state_dir, ignore_errors=True)  # empty before every start
-        for d in (s.state_dir, s.state_dir / "home", s.state_dir / "cwd"):
-            d.mkdir(mode=0o700, parents=True, exist_ok=True)
-            d.chmod(0o700)
-        stop = s.state_dir / "cwd" / ".env"  # ends a dotenv walk here: empty, read-only
-        stop.touch(mode=0o400)
-        if os.geteuid() == 0:  # the worker runs as the drop user: its dirs are its own
-            user = pwd.getpwnam(secrets.BROWSER_USER)
-            for d in (s.state_dir, s.state_dir / "home", s.state_dir / "cwd", stop):
-                os.chown(d, user.pw_uid, user.pw_gid)
-        no_pyc = s.state_dir / "no-pycache"
-        shutil.rmtree(no_pyc, ignore_errors=True)
         if any(":" in p or not Path(p).is_absolute() for p in s.code_path):
             raise OSError("code path entries must be absolute and hold no ':'")
         if not Path(s.python).is_absolute():
             raise OSError("the worker's python must be an absolute path")
         drop, mode = drop_argv()
+        _prepare_state(s.state_dir, mode == "dropped")
+        no_pyc = s.state_dir / "no-pycache"
         return [
             *drop,
             str(s.python),
@@ -562,6 +619,8 @@ def spec_for(
     Worker engines stay disabled by default until workers run under a uid of their
     own: with the core's uid a worker could signal the core and reach the launcher's
     control socket and the core's admin socket (PR 15 review, D3)."""
+    if not engine_id or engine_id in (".", "..") or Path(engine_id).name != engine_id:
+        raise ValueError("invalid worker id")
     entry = resolved_doc["engines"][engine_id]
     if entry.get("run_mode") != "worker":
         raise ValueError(f"{engine_id} does not run as a worker")
@@ -574,7 +633,7 @@ def spec_for(
         python=venv / "bin" / "python",
         module=module,
         code_path=(str(wheel_path),),
-        state_dir=run / "workers" / engine_id,
+        state_dir=run.with_name(run.name + "-workers") / engine_id,
         env_allow=tuple(env_allow),
         wheel_sha256=digest,
     )

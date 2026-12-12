@@ -592,7 +592,9 @@ def test_spec_for_uses_the_group_venv_and_the_store_wheel(tmp_path):
         str(tmp_path / "s/cas/sha256/ab" / ("ab" * 32) / "frankenweb-0.1.0-py3-none-any.whl"),
     )
     assert spec.wheel_sha256 == "ab" * 32
-    assert spec.state_dir == tmp_path / "r" / "workers" / "searxncrawl"  # the run dir
+    assert spec.state_dir == tmp_path / "r-workers" / "searxncrawl"
+    with pytest.raises(ValueError, match="invalid worker id"):
+        client.spec_for(tmp_path, tmp_path, doc, "../other", "m", ())
     assert WorkerSpec.from_dict(spec.as_dict()) == spec
     no_digest = {k: v for k, v in spec.as_dict().items() if k != "wheel_sha256"}
     with pytest.raises(KeyError, match="wheel_sha256"):
@@ -1046,21 +1048,64 @@ def test_a_non_root_core_needs_the_owners_opt_in(tmp_path, monkeypatch):
         w.stop()
 
 
-def test_a_root_core_drops_the_worker_and_hands_it_its_dirs(tmp_path, monkeypatch):
+@pytest.fixture
+def root_drop(monkeypatch):
     from frankenweb import secrets
 
-    owned: list[tuple[str, int, int]] = []
     monkeypatch.setattr(client.os, "geteuid", lambda: 0)
+    # pytest's directories under /tmp are not root-owned or traversable.
+    monkeypatch.setattr(client, "_check_parent", lambda fd: None)
     monkeypatch.setattr(
         client.pwd, "getpwnam", lambda name: type("U", (), {"pw_uid": 990, "pw_gid": 991})()
     )
-    monkeypatch.setattr(client.os, "chown", lambda p, u, g: owned.append((str(p), u, g)))
-    argv = Worker(_spec(tmp_path))._argv()
-    drop = secrets.engine_drop_argv()
+    return secrets.engine_drop_argv()
+
+
+def test_a_root_core_drops_the_worker_and_hands_it_its_dirs(tmp_path, monkeypatch, root_drop):
+    owned = []
+
+    def record(fd: int, uid: int, gid: int) -> None:
+        path = Path(os.readlink(f"/proc/self/fd/{fd}"))
+        assert (uid, gid) == (990, 991)
+        assert not any(parent in owned for parent in path.parents)
+        owned.append(path)
+
+    monkeypatch.setattr(client.os, "fchown", record)
+    w = tmp_path / "workers" / "w"
+    argv = Worker(_spec(tmp_path, state_dir=w))._argv()
+    drop = root_drop
     assert argv[: len(drop)] == drop and argv[-1] == "dropped"
-    w = tmp_path / "w"
-    want = [str(w), str(w / "home"), str(w / "cwd"), str(w / "cwd" / ".env")]
-    assert owned == [(p, 990, 991) for p in want]
+    assert w.parent.stat().st_mode & 0o777 == 0o711
+    assert owned == [w / "cwd" / ".env", w / "home", w / "cwd", w]
+
+
+def test_untrusted_worker_parent_is_refused(tmp_path):
+    with client._directory(str(tmp_path)) as fd, pytest.raises(OSError, match="root-owned"):
+        client._check_parent(fd)
+
+
+@pytest.mark.parametrize("link", ["ancestor", "parent", "state"])
+def test_root_setup_refuses_links(tmp_path, root_drop, link):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = tmp_path / "ancestor" / "parent" / "state"
+    path = next(p for p in (target, *target.parents) if p.name == link)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(outside)
+    with pytest.raises(OSError):
+        Worker(_spec(tmp_path, state_dir=target))._argv()
+    assert not list(outside.iterdir())
+
+
+def test_cleanup_failure_prevents_handoff(tmp_path, root_drop, monkeypatch):
+    def fail(*args, **kwargs):
+        raise PermissionError("cleanup failed")
+
+    monkeypatch.setattr(client.shutil, "rmtree", fail)
+    monkeypatch.setattr(client.os, "fchown", lambda *_: pytest.fail("unexpected handoff"))
+    with pytest.raises(PermissionError, match="cleanup failed"):
+        Worker(_spec(tmp_path))._argv()
+    assert not (tmp_path / "w").exists()
 
 
 HOST_CHECK = (
