@@ -86,6 +86,8 @@ def test_render_and_write_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 def test_committed_results_match_the_registry() -> None:
     data = json.loads((bench.HERE / "results.json").read_text(encoding="utf-8"))
     assert set(data["pipelines"]) == set(pipelines.PIPELINES)
+    # The committed scores come from the current scorer, expectations and corpus.
+    assert data["scorer_sha256"] == bench.scorer_digest(), "re-run bench.py --write"
     text = bench.RESULTS_MD.read_text(encoding="utf-8")
     for name in pipelines.PIPELINES:
         assert f"| {name} |" in text

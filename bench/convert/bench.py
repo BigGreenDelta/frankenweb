@@ -10,6 +10,7 @@ goes to bench/convert/out/<pipeline>/<page>.md (gitignored) for reading.
 """
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -30,6 +31,21 @@ RESULTS_JSON = HERE / "results.json"
 OUT_DIR = HERE / "out"
 NPM_LOCK = HERE / "js" / "package-lock.json"
 START, END = "<!-- bench:table:start -->", "<!-- bench:table:end -->"
+# Everything the scores depend on besides the converters. results.json stores
+# their digest, so a test fails when they change without a re-run.
+SCORER_FILES = (
+    HERE / "score.py",
+    HERE / "fixtures.py",
+    HERE / "expect.toml",
+    HERE.parents[1] / "corpus" / "corpus.toml",
+)
+
+
+def scorer_digest() -> str:
+    h = hashlib.sha256()
+    for path in SCORER_FILES:
+        h.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")
+    return h.hexdigest()
 
 
 def versions(p: Pipeline) -> str:
@@ -178,7 +194,12 @@ def main(argv: list[str] | None = None) -> int:
     print(block)
     if args.write:
         write_results_md(block)
-        meta = {"python": sys.version.split()[0], "repeat": args.repeat, "pipelines": details}
+        meta = {
+            "python": sys.version.split()[0],
+            "repeat": args.repeat,
+            "scorer_sha256": scorer_digest(),
+            "pipelines": details,
+        }
         RESULTS_JSON.write_text(json.dumps(meta, indent=1, default=str) + "\n", encoding="utf-8")
     return 0
 
