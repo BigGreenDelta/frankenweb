@@ -67,6 +67,9 @@ def fake_python(paths: Paths) -> dict:
     if not py.is_dir():
         (py / "bin").mkdir(parents=True)
         (py / "bin" / "python3.14").write_text("#!/bin/sh\n")
+        (py / "lib").mkdir()
+        (py / "lib" / "os.py").write_text("# stdlib\n")
+        pypi.python_marker(py).write_text(pypi.python_tree(py) + "\n")
     return {"version": pypi.PYTHON, "path": str(py), "tree_sha256": pypi.python_tree(py)}
 
 

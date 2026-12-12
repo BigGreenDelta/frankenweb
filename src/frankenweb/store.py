@@ -12,7 +12,13 @@ verifies; `use` flips the pointer. A generation whose trees changed after sync
 (tampering, a stray write) is rebuilt in place by the next sync, the live one
 included: the changed tree is moved aside as .bad-<key>-<time> (kept for
 inspection until gc), and a running core keeps its open files until it is
-restarted (`fw engines use <genid>`).
+restarted (`fw engines use <genid>`). The pinned interpreter keeps its tree hash in a
+marker beside it; sync reinstalls it when it changed.
+
+What verify resists: accidental changes and naive tampering. Every anchor (resolved.json,
+the .fw-tree markers) lives in the store, so whoever can write the store can also rewrite
+the markers, and the next sync then records the change as good. An anchor outside the
+store (tree hashes in engines.lock) needs reproducible installs and is left for later.
 """
 
 import contextlib

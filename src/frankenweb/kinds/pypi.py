@@ -46,26 +46,65 @@ def _uv_env(store: Path | None = None) -> dict[str, str]:
     return env
 
 
-def python_dir(store: Path) -> Path:
-    """The pinned interpreter, installed into the store (never a moving minor link)."""
+def _install_python(store: Path, reinstall: bool) -> None:
     run(
-        ["uv", "python", "install", "--no-bin", PYTHON],
+        ["uv", "python", "install", "--no-bin", *(["--reinstall"] if reinstall else []), PYTHON],
         env=_uv_env(store),
         what=f"uv python install {PYTHON}",
     )
-    dirs = [
+
+
+def _python_installs(store: Path) -> list[Path]:
+    return [
         d
         for d in (store / "python").glob(f"cpython-{PYTHON}-*")
         if d.is_dir() and not d.is_symlink()
     ]
+
+
+def purge_bytecode(py: Path) -> None:
+    """Remove the interpreter's own bytecode caches.
+
+    They are not part of its tree hash, and uv runs the interpreter during sync
+    without any pycache prefix, so a planted .pyc there would run. Removed before
+    any run from the store interpreter."""
+    for d in sorted(py.rglob("__pycache__"), reverse=True):
+        if d.is_dir() and not d.is_symlink():
+            shutil.rmtree(d)
+
+
+def python_marker(py: Path) -> Path:
+    return py.parent / f".{py.name}.fw-tree"
+
+
+def python_dir(store: Path) -> Path:
+    """The pinned interpreter, installed into the store (never a moving minor link).
+
+    Its tree hash is kept in a marker beside it and checked on every use: an install
+    that changed since it was recorded (or has no marker yet) is reinstalled, so a
+    sync never records a changed interpreter as good. Bytecode caches are removed
+    first, before uv runs anything from it."""
+    for d in _python_installs(store):
+        purge_bytecode(d)
+    _install_python(store, reinstall=False)
+    dirs = _python_installs(store)
     if len(dirs) != 1:
         raise ToolError(f"expected one cpython-{PYTHON} install in the store, found {len(dirs)}")
-    return dirs[0]
+    py = dirs[0]
+    purge_bytecode(py)
+    marker = python_marker(py)
+    tree = python_tree(py)
+    if not marker.is_file() or marker.read_text().strip() != tree:
+        _install_python(store, reinstall=True)
+        purge_bytecode(py)
+        tree = python_tree(py)
+        marker.write_text(tree + "\n")
+    return py
 
 
 def python_tree(py: Path) -> str:
     # The core runs with PYTHONPYCACHEPREFIX, so it never reads the interpreter's own
-    # __pycache__; leave it out of the hash.
+    # __pycache__; leave it out of the hash (python_dir removes it before uv runs).
     return tree_sha256(py, skip=frozenset({"__pycache__"}))
 
 

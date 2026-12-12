@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -6,6 +7,22 @@ import pytest
 from frankenweb import lock, store
 from frankenweb.kinds import github_release, pypi
 from frankenweb.util import tree_sha256
+
+INSTALLS: list[bool] = []
+
+
+def fake_install(store_dir: Path, reinstall: bool) -> None:
+    """Stand-in for `uv python install`: lays down a clean interpreter tree."""
+    py = store_dir / "python" / f"cpython-{pypi.PYTHON}-linux-x86_64-gnu"
+    INSTALLS.append(reinstall)
+    if py.is_dir() and not reinstall:
+        return
+    if py.is_dir():
+        shutil.rmtree(py)
+    (py / "bin").mkdir(parents=True)
+    (py / "bin" / "python3.14").write_text("#!/bin/sh\n")
+    (py / "lib").mkdir()
+    (py / "lib" / "os.py").write_text("# stdlib\n")
 
 
 @pytest.fixture
@@ -21,15 +38,8 @@ def fake_engines(monkeypatch, paths):
         )[2],
     )
     built: list[str] = []
-
-    def python_dir(store_dir: Path) -> Path:
-        py = store_dir / "python" / f"cpython-{pypi.PYTHON}-linux-x86_64-gnu"
-        if not py.is_dir():
-            (py / "bin").mkdir(parents=True)
-            (py / "bin" / "python3.14").write_text("#!/bin/sh\n")
-            (py / "lib").mkdir()
-            (py / "lib" / "os.py").write_text("# stdlib\n")
-        return py
+    monkeypatch.setattr(pypi, "_install_python", fake_install)
+    python_dir = pypi.python_dir
 
     def sync_group(store_dir: Path, group, project, wheel):
         venv = store_dir / "engines" / f"group-{group}" / pypi.venv_key(project, wheel)
@@ -47,7 +57,6 @@ def fake_engines(monkeypatch, paths):
         (d / spec.id).write_text("binary")
         return d, tree_sha256(d)
 
-    monkeypatch.setattr(pypi, "python_dir", python_dir)
     monkeypatch.setattr(pypi, "sync_group", sync_group)
     monkeypatch.setattr(github_release, "sync", sync_release)
     dist = paths.defaults / "dist"
@@ -332,3 +341,55 @@ def test_gc_removes_quarantined_trees(paths):
     bad.mkdir(parents=True)
     assert "engines/group-core/.bad-abc-123" in store.gc(paths)
     assert not bad.exists()
+
+
+def _interpreter(paths) -> Path:
+    return Path(store.resolved(paths)["python"]["path"])
+
+
+def test_sync_reinstalls_a_tampered_interpreter(paths, fake_engines):
+    """R1: the reviewer's probe. A stdlib change makes verify fail; the next sync must
+    reinstall the interpreter, not record the changed tree as good."""
+    lock.make(paths, local=False)
+    store.sync(paths)
+    py = _interpreter(paths)
+    clean = store.resolved(paths)["python"]["tree_sha256"]
+    (py / "lib" / "os.py").write_text("# stdlib\n# tampered\n")
+    assert any("interpreter changed" in p for p in store.verify(paths))
+    store.sync(paths)
+    assert store.verify(paths) == []
+    assert (py / "lib" / "os.py").read_text() == "# stdlib\n"  # a clean tree, not the tampered one
+    assert store.resolved(paths)["python"]["tree_sha256"] == clean
+
+
+def test_interpreter_bytecode_is_removed_before_uv_runs_it(tmp_path, monkeypatch):
+    """R1, second instance: a planted stdlib .pyc is gone before any uv call."""
+    seen: list[list[str]] = []
+    st = tmp_path / "store"
+
+    def install(store_dir: Path, reinstall: bool) -> None:
+        seen.append([str(p) for p in (store_dir / "python").rglob("*.pyc")])
+        fake_install(store_dir, reinstall)
+
+    monkeypatch.setattr(pypi, "_install_python", install)
+    py = pypi.python_dir(st)
+    planted = py / "lib" / "__pycache__" / "platform.cpython-314.pyc"
+    planted.parent.mkdir()
+    planted.write_bytes(b"planted")
+    seen.clear()
+    assert pypi.python_dir(st) == py
+    assert seen == [[]] and not planted.exists()  # no reinstall: the tree itself is clean
+
+
+def test_interpreter_without_a_marker_is_reinstalled(tmp_path, monkeypatch):
+    """A store from before the marker: its interpreter is not trusted, it is reinstalled once."""
+    monkeypatch.setattr(pypi, "_install_python", fake_install)
+    st = tmp_path / "store"
+    py = pypi.python_dir(st)
+    pypi.python_marker(py).unlink()
+    INSTALLS.clear()
+    pypi.python_dir(st)
+    assert INSTALLS == [False, True]
+    INSTALLS.clear()
+    pypi.python_dir(st)
+    assert INSTALLS == [False]
