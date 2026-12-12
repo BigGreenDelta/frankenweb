@@ -101,8 +101,10 @@ class HttpEngine:
         final = str(getattr(resp, "url", url) or url)
         wall = time.monotonic() - start
         # A truncated document could look like a parse failure and earn a paid retry.
-        if oversized or len(body) > opts.max_bytes or (
-            isinstance(body, str) and len(body.encode()) > opts.max_bytes
+        if (
+            oversized
+            or len(body) > opts.max_bytes
+            or (isinstance(body, str) and len(body.encode()) > opts.max_bytes)
         ):
             outcome: ReplyStatus = "not_found" if status in (404, 410) else "too_large"
             return EngineReply(outcome, status, final, ctype, wall_s=wall)
