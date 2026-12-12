@@ -142,15 +142,6 @@ def producers(key: str) -> tuple[FakeFetcher, FakeBrowser]:
         reply = EngineReply("ok", 200, url, "application/pdf", raw=b"%PDF-1.5\n% synthetic")
         return FakeFetcher("http", reply=reply), browser
     replay = Replay(key)
-    if key == "example-domain":
-        # A visible heading in this variant. The title-only recording is a negative control.
-        html = (
-            "<html><body><h1>Example Domain</h1>"
-            "<p>A short page for documentation examples.</p></body></html>"
-        )
-        return FakeFetcher(
-            "http", reply=EngineReply("ok", 200, url, "text/html", html=html)
-        ), browser
     if key.endswith("-login-wall"):
         destination = replay.exchanges[url]["headers"]["location"]
         reply = EngineReply(
@@ -182,8 +173,6 @@ def test_all_cases_through_both_producers(
         key = body["id"]
         seen.append((key, body["generation"]))
         http, browser = producers(key)
-        if observed and key == "example-domain":
-            http = Replay(key)
         core = reader(paths, http)
         core.generation = body["generation"]
         docs = LocalDocs(EngineContext("firecrawl-local", "1", {"run": {"port": 1234}}))
@@ -213,8 +202,7 @@ def test_all_cases_through_both_producers(
     }
     assert report["complete"] and report["ok"]
     if observed:
-        assert set(failed) == {"example-domain", "w3c-dummy-pdf"}
-        assert "must_contain" in failed["example-domain"]
+        assert set(failed) == {"w3c-dummy-pdf"}
         assert "parsed-locally" in failed["w3c-dummy-pdf"]
         assert not report["parity_ok"]
     else:

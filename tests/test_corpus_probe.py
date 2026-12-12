@@ -87,8 +87,7 @@ def test_fixture(paths: Paths, key: str) -> None:
     http = Replay(key)
     core = reader(paths, http)
     result = asyncio.run(probe(core, CASES[key], stats.Call("crawl"), []))
-    # The recorded example page has the phrase only in its HTML title.
-    assert result["failed"] == (["must_contain"] if key == "example-domain" else [])
+    assert result["failed"] == []
     assert len(http.calls) == (2 if key == "reddit-thread-old" else 1)
     assert not paths.cache.exists()
 
@@ -365,16 +364,43 @@ def test_probe_cancels_on_token_change(
 
 def test_required_text_is_in_body_only() -> None:
     case = CASES["example-domain"]
-    env = Envelope(
-        "", "", title="Example Domain", status="ok", engine=EngineRef("e", "v", "gen", "http")
-    )
+    (phrase,) = case["expect"]["must_contain"]
+    env = Envelope("", "", title=phrase, status="ok", engine=EngineRef("e", "v", "gen", "http"))
     assert failures(case, env, [], None) == ["must_contain"]
-    env.markdown = "Example Domain"
+    env.markdown = phrase
     env.title = "excluded"
     exp = {**case["expect"], "must_not_contain": ["excluded", "other"]}
     assert failures({**case, "expect": exp}, env, [], None) == []
     env.markdown += " other"
     assert failures({**case, "expect": exp}, env, [], None) == ["must_not_contain[1]"]
+
+
+@pytest.mark.parametrize(
+    ("title", "body", "failed"),
+    [
+        # The recorded reply: the site's name only in <title>, the phrase in the body.
+        (
+            "Example Domain",
+            "This domain is for use in documentation examples without needing permission.",
+            [],
+        ),
+        ("Example Domain", "", ["must_contain"]),
+        ("Example Domain", "# Example Domain\n\nMore information...", ["must_contain"]),
+        ("This domain is for use in documentation examples", "Example Domain", ["must_contain"]),
+        ("", "this domain is for use in documentation examples", ["must_contain"]),
+        ("", "This domain is for use in illustrative examples in documents.", ["must_contain"]),
+    ],
+)
+def test_example_domain_reads_the_body(title: str, body: str, failed: list[str]) -> None:
+    env = Envelope(
+        "https://example.com/",
+        "https://example.com/",
+        title=title,
+        markdown=body,
+        status="ok",
+        engine=EngineRef("e", "v", "gen", "http"),
+    )
+    assert failures(CASES["example-domain"], env, [], None) == failed
 
 
 def test_red_checks() -> None:

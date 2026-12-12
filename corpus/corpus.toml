@@ -21,9 +21,12 @@ id = "example-domain"
 kind = "plain-article"
 url = "https://example.com/"
 smoke = true
+note = """\
+The page names itself only in its <title>. Text assertions read the body, \
+so the required phrase comes from the body paragraph."""
 [case.expect]
 status = ["ok", "partial"]    # below the default chain's min_chars, so partial is fine
-must_contain = ["Example Domain"]
+must_contain = ["This domain is for use in documentation examples"]
 winners = ["http"]
 cost = "free"
 [case.fixture]
