@@ -126,6 +126,8 @@ class Launcher:
             "-P",  # no current directory on sys.path
             "-m",
             "frankenweb.core",
+            # A pre-authentication Core must reject the command line on rollback.
+            "--require-mcp-handoff",
             "--host",
             self.host,
             "--port",

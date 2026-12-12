@@ -112,7 +112,8 @@ min_chars=0
     # Use the development interpreter against the synthetic generations.
     script = """from frankenweb import core,paths,store
 import sys
-core.main(["--port",sys.argv[1],"--generation",store.read_pointer(paths.resolve(),"current")])"""
+core.main(["--require-mcp-handoff","--port",sys.argv[1],"--generation",
+           store.read_pointer(paths.resolve(),"current")])"""
     launcher = Launcher(
         paths, "127.0.0.1", port, child_argv=[sys.executable, "-c", script, str(port)]
     )

@@ -45,7 +45,7 @@ from .envelope import cursor as cursor_mod
 from .envelope.render import InputError, RenderOpts, parse_options, render, restore_cursor, to_json
 from .envelope.types import Cost, EngineRef, Envelope
 from .kinds import browsers
-from .mcp.access import AccessKey
+from .mcp.access import FD, AccessKey
 from .pacing import Pacer
 from .paths import Paths, resolve
 from .secrets import OpError, SessionLocked, TokenHolder
@@ -764,7 +764,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=9555)
     ap.add_argument("--generation", required=True)
+    ap.add_argument("--require-mcp-handoff", action="store_true")
     args = ap.parse_args(argv)
+    if args.require_mcp_handoff and not os.environ.get(FD):
+        ap.error("Missing live launcher channel")
     hardening.no_dumps()  # the token lives in this process
     logs.setup(logging.INFO)  # JSON lines on stderr, scrubbed of session values
     asyncio.run(serve(resolve(), args.host, args.port, args.generation))
