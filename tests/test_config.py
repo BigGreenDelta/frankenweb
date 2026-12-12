@@ -226,3 +226,30 @@ def test_a_browser_package_counts_in_a_copyleft_group(paths):
     _local(paths, _pypi("a", "shared", "AGPL-3.0-only", "server") + browser)
     with pytest.raises(config.ConfigError, match="group shared"):
         config.load(paths)
+
+
+def _browser(group: str, licence: str | None) -> str:
+    lic = f'licence = "{licence}"\n' if licence else ""
+    return (
+        f'[browsers.br]\nkind = "pypi"\ngroup = "{group}"\npackage = "bz"\n'
+        f'version = "==1.0.0"\nentry = "x:Y"\n{lic}'
+    )
+
+
+def test_a_browser_pypi_entry_needs_a_licence(paths):
+    """G3: it lands in a group venv like any engine."""
+    _local(paths, _browser("core", None))
+    with pytest.raises(config.ConfigError, match="br: no licence recorded"):
+        config.load(paths)
+
+
+def test_a_copyleft_browser_pypi_entry_may_not_run_as_a_worker(paths):
+    """G3: alone in its own group, in the default worker mode."""
+    _local(paths, _browser("brg", "AGPL-3.0-only"))
+    with pytest.raises(config.ConfigError, match="may only run as server"):
+        config.load(paths)
+
+
+def test_a_permissive_browser_pypi_entry_is_accepted(paths):
+    _local(paths, _browser("core", "Apache-2.0"))
+    config.load(paths)

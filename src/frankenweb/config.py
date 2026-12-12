@@ -402,7 +402,10 @@ def validate(cfg: Config) -> None:
             s.table.get("repo") and s.table.get("tag") and s.table.get("asset")
         ):
             problems.append(f"{s.id}: github-release needs repo, tag and asset")
-        if s.section == "engines" and kind != "remote" and (p := licence_problem(s)):
+        # Every pypi entry is installed into a group venv, whatever its section, so the
+        # licence gate covers [browsers] pypi entries too.
+        gated = (s.section == "engines" and kind != "remote") or kind == "pypi"
+        if gated and (p := licence_problem(s)):
             problems.append(p)
     if not problems:
         problems += shared_group_problems(cfg)
