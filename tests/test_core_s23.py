@@ -40,10 +40,21 @@ def ok(url: str = ITEM, body: str = PAGE) -> EngineReply:
     return EngineReply("ok", 200, url, "text/html", html=body)
 
 
-class Reader:
+class Reader(TokenHolder):
+    """The core's token holder, with op read faked: loaded, and a storage_state."""
+
     def __init__(self, loaded: bool = True) -> None:
-        self.loaded = loaded
+        super().__init__()
+        self._fake_loaded = loaded
         self.reads = 0
+
+    @property
+    def loaded(self) -> bool:
+        return self._fake_loaded
+
+    @loaded.setter
+    def loaded(self, value: bool) -> None:
+        self._fake_loaded = value
 
     def read(self, ref: str) -> bytes:
         self.reads += 1
@@ -56,11 +67,11 @@ def make_core(paths, *engines, reader: Reader | None = None, site_session: str =
     if site_session:
         plan = replace(plan, sites=(chains.Site("*.aliexpress.com/*", session=site_session),))
     plan = replace(plan, cache_rules=(chains.CacheRule(1800, match=("*.aliexpress.com",)),))
-    tokens = TokenHolder()
+    reader = reader or Reader()
     c = core.Core(
         paths=paths,
         generation="g1",
-        tokens=tokens,
+        tokens=reader,
         recorder=rec,
         fetchers=list(engines),
         main_content=MainContent(EngineContext("trafilatura", "2.3.1")),
@@ -68,13 +79,11 @@ def make_core(paths, *engines, reader: Reader | None = None, site_session: str =
         slots={e.id: chains.Slot(e, "free") for e in engines},
     )
     c.cache = cache_mod.Cache(paths.cache, plan)
-    reader = reader or Reader()
     c.sessions = OpSessionStore(
         refs_from({"aliexpress": ("op://web-sessions/aliexpress/state", ())}),
         reader,
         watch=logs.REDACTOR,
     )
-    c.tokens = reader  # type: ignore[assignment] - the store and the core read .loaded
     return c, rec
 
 
