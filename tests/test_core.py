@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -384,3 +385,85 @@ def test_paid_engine_never_runs_through_the_core(paths):
         "outcome": "skipped",
         "wall_s": 0.0,
     }
+
+
+def _paid_setup(paths, make_gen, local_engines: str | None):
+    """The reviewer's P5 setup: a repo-paid engine, moved onto the http step locally."""
+
+    def eng(eid: str, entry: str, pkg: str, ver: str, lic: str, cost: str) -> str:
+        return (
+            f'\n[engines.{eid}]\nkind = "pypi"\ngroup = "core"\npackage = "{pkg}"\n'
+            f'version = "=={ver}"\nentry = "{entry}"\nlicence = "{lic}"\ncost = "{cost}"\n'
+        )
+
+    http_e = "frankenweb.engines.scrapling:HttpEngine"
+    main_e = "frankenweb.engines.trafilatura:MainContent"
+    (paths.defaults / "engines.toml").write_text(
+        'schema = 1\n[defaults]\nupdate = "patch"\n'
+        + eng("cloud", http_e, "scrapling[fetchers]", "0.5.1", "BSD-3-Clause", "paid")
+        + eng("scrapling-http", http_e, "scrapling[fetchers]", "0.5.1", "BSD-3-Clause", "free")
+        + eng("trafilatura", main_e, "trafilatura", "2.3.1", "Apache-2.0", "free")
+    )
+    (paths.defaults / "chains.toml").write_text(
+        CHAINS_TOML.replace('http = "http"', 'http = "scrapling-http"')
+    )
+    if local_engines is not None:
+        (paths.local / "engines.local.toml").write_text(local_engines)
+    (paths.local / "chains.local.toml").write_text('[steps]\nhttp = "cloud"\n')
+    entry = {
+        "run_mode": "inproc",
+        "kind": "pypi",
+        "group": "core",
+        "resolved": "scrapling==0.5.1",
+        "entry": http_e,
+    }
+    make_gen(
+        "g1",
+        {
+            "genid": "g1",
+            "groups": {},
+            "engines": {
+                "cloud": entry,
+                "scrapling-http": entry,
+                "trafilatura": {**entry, "resolved": "trafilatura==2.3.1", "entry": main_e},
+            },
+        },
+    )
+
+
+@pytest.mark.parametrize("lower", ["free", "free-remote", "metered"])
+def test_local_engines_file_cannot_lower_a_paid_cost(paths, make_gen, monkeypatch, lower):
+    """F1 (reviewer P5): a local file relabelling a repo-paid engine is refused."""
+    from frankenweb import config
+
+    monkeypatch.delenv("FETCH_TIERS", raising=False)
+    _paid_setup(paths, make_gen, f'[engines.cloud]\ncost = "{lower}"\n')
+    with pytest.raises(config.ConfigError, match="cloud: engines.local.toml may not lower cost"):
+        core.Core.load(paths, "g1", TokenHolder(), None)
+    # The lock is built from the same merged config: it refuses too.
+    with pytest.raises(config.ConfigError, match="may not lower cost"):
+        config.load(paths)
+
+
+def test_local_engines_file_may_raise_a_cost_and_chains_local_alone_is_denied(
+    paths, make_gen, monkeypatch
+):
+    from frankenweb import config
+
+    monkeypatch.delenv("FETCH_TIERS", raising=False)
+    _paid_setup(paths, make_gen, '[engines.scrapling-http]\ncost = "metered"\n')
+    c = core.Core.load(paths, "g1", TokenHolder(), None)
+    assert c.slots["cloud"].cost == "paid" and c.slots["scrapling-http"].cost == "metered"
+    cloud = FakeFetcher("cloud", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
+    c.slots["cloud"].engine = cloud
+    c.fetchers = []
+    res = asyncio.run(c.runner().run("https://x.test/", 5))
+    assert cloud.calls == 0 and res.status == "blocked"
+    assert res.tiers_tried[0].startswith("http: skipped (paid steps are off")
+    # Lowering through [defaults] is caught as well.
+    base = {"defaults": {"cost": "paid"}, "engines": {"x": {"kind": "pypi"}}}
+    merged = {"defaults": {"cost": "free"}, "engines": {"x": {"kind": "pypi"}}}
+    assert config.cost_lowered(base, merged) == [
+        "x: engines.local.toml may not lower cost from 'paid' to 'free'"
+    ]
+    assert config.cost_lowered(base, base) == []

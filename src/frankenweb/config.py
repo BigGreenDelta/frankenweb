@@ -39,6 +39,9 @@ SUPPORTED = {"pypi", "github-release", "remote"}
 UPDATE_RULES = {"strict", "patch", "minor"}
 RUN_MODES = {"inproc", "worker", "server", "service", "remote", "wasm"}
 COSTS = {"free", "free-remote", "metered", "paid"}
+# How much a call may cost, lowest first. A local file may raise an engine's cost,
+# never lower it: otherwise it could take a paid engine past the spending guard.
+COST_RANK = {"free": 0, "free-remote": 1, "metered": 2, "paid": 3}
 # SPDX ids that may run in-process (imported into the core or a worker).
 INPROC_LICENCES = ("MIT", "BSD", "Apache-2.0", "ISC", "MPL-2.0", "PSF", "Unlicense", "LGPL")
 BOUNDARY_ONLY = ("AGPL", "GPL", "SSPL")
@@ -234,7 +237,29 @@ def load(paths: Paths, use_local: bool = True) -> Config:
     merged = merge(base, _load(local_file)) if has_local else base
     cfg = Config(merged, has_local)
     validate(cfg)
+    if has_local and (problems := cost_lowered(base, merged)):
+        raise ConfigError("; ".join(problems))
     return cfg
+
+
+def _cost(doc: dict[str, Any], section: str, name: str) -> Any:
+    table = doc.get(section, {}).get(name, {})
+    return table.get("cost", doc.get("defaults", {}).get("cost"))
+
+
+def cost_lowered(base: dict[str, Any], merged: dict[str, Any]) -> list[str]:
+    """Engines of the repo file whose cost the local file lowers (paid to free, ...).
+
+    An engine only the local file defines keeps the cost it declares."""
+    problems = []
+    for section in SECTIONS:
+        for name in sorted(base.get(section, {})):
+            was, now = _cost(base, section, name), _cost(merged, section, name)
+            if was in COST_RANK and COST_RANK.get(now, -1) < COST_RANK[was]:
+                problems.append(
+                    f"{name}: engines.local.toml may not lower cost from {was!r} to {now!r}"
+                )
+    return problems
 
 
 def spdx_terms(expr: str) -> tuple[str, list[str]]:
