@@ -274,6 +274,18 @@ def test_checker_catches_a_must_contain_typo(corpus: dict[str, Any], tmp_path: P
     assert any("Exampel Domain" in p for p in _problems(reports, "example-domain"))
 
 
+def test_checker_ignores_title_text(corpus: dict[str, Any], tmp_path: Path) -> None:
+    ids = ("example-domain", "quotes-static", "wikipedia-raw")
+    small = _only(corpus, *ids)
+    # The recorded page names itself only in <title>; the body never has it.
+    _case(small, "example-domain")["expect"]["must_contain"] = ["Example Domain"]
+    root = _copy_fixtures(tmp_path, *ids)
+    reports, _ = check.check(small, root=root)
+    assert any("Example Domain" in p for p in _problems(reports, "example-domain"))
+    reports, _ = check.check(_only(corpus, *ids), root=root)
+    assert _problems(reports, "example-domain") == []
+
+
 def test_checker_catches_a_changed_body(corpus: dict[str, Any], tmp_path: Path) -> None:
     ids = ("example-domain", "quotes-static", "wikipedia-raw")
     root = _copy_fixtures(tmp_path, *ids)

@@ -63,7 +63,7 @@ def test_render_and_write_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
     page = load_pages(("example-domain",))[0]
     p = pipelines.Pipeline("fake", "none", "fake", ("pytest",), "MIT")
-    scores = [score_page(page, "Example Domain body")]
+    scores = [score_page(page, "This domain is for use in documentation examples.")]
     summary = summarise("fake", scores, {"example-domain": 0.0012})
     rows = [(p, summary, "pytest 1")]
     table = bench.render_table(rows)

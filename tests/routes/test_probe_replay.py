@@ -58,7 +58,7 @@ def test_description_challenge_and_spend(paths: Paths, credits: int) -> None:
 DOCUMENTS = {
     "govuk-pdf": "Motor Vehicle Block Exemption report",
     "arxiv-pdf-no-ext": "Attention Is All You Need",
-    "arxiv-pdf-small": "Very Deep Convolutional Networks",
+    "arxiv-pdf-small": "VERY DEEP CONVOLUTIONAL NETWORKS",
     "w3c-dummy-pdf": "Dummy PDF file",
     "govuk-docx": "Risk Assessment Template",
 }
@@ -142,15 +142,6 @@ def producers(key: str) -> tuple[FakeFetcher, FakeBrowser]:
         reply = EngineReply("ok", 200, url, "application/pdf", raw=b"%PDF-1.5\n% synthetic")
         return FakeFetcher("http", reply=reply), browser
     replay = Replay(key)
-    if key == "example-domain":
-        # A visible heading in this variant. The title-only recording is a negative control.
-        html = (
-            "<html><body><h1>Example Domain</h1>"
-            "<p>A short page for documentation examples.</p></body></html>"
-        )
-        return FakeFetcher(
-            "http", reply=EngineReply("ok", 200, url, "text/html", html=html)
-        ), browser
     if key.endswith("-login-wall"):
         destination = replay.exchanges[url]["headers"]["location"]
         reply = EngineReply(
@@ -182,8 +173,6 @@ def test_all_cases_through_both_producers(
         key = body["id"]
         seen.append((key, body["generation"]))
         http, browser = producers(key)
-        if observed and key == "example-domain":
-            http = Replay(key)
         core = reader(paths, http)
         core.generation = body["generation"]
         docs = LocalDocs(EngineContext("firecrawl-local", "0.1.1", {"run": {"port": 1234}}))
@@ -213,14 +202,10 @@ def test_all_cases_through_both_producers(
     }
     assert report["complete"] and report["ok"]
     if observed:
-        assert set(failed) == {"example-domain"}
-        assert "must_contain" in failed["example-domain"]
         short = next(row for row in report["cases"] if row["id"] == "w3c-dummy-pdf")
         for side in ("candidate", "live"):
             assert short[side]["status"] == "ok" and not short[side]["failed"]
-        assert not report["parity_ok"]
-    else:
-        assert failed == {} and report["parity_ok"]
+    assert failed == {} and report["parity_ok"]
 
 
 @pytest.mark.parametrize("key", DOCUMENTS)

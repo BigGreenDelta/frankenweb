@@ -61,7 +61,7 @@ def test_core_numbers(scored) -> None:
     assert sum(s.links_kept for s in pages) >= 1059
     assert sum(s.links_main for s in pages) == 1332
     assert (got.corpus_passed, got.corpus_total) == (27, 27)
-    assert got.corpus_strict == 26 and round(got.links_kept, 2) == 0.65
+    assert got.corpus_strict == 27 and round(got.links_kept, 2) == 0.65
     assert (got.pages_ok, got.stress_ok) == (10, 3)
     assert got.groups["boilerplate"] == (21, 23)
     assert got.groups["b2"] == (1, 1)

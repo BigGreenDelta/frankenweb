@@ -18,6 +18,7 @@ from frankenweb import cache, chains, config, documents, stats, supervisor
 from frankenweb.core import Core
 from frankenweb.corpus import load, runner
 from frankenweb.corpus.probe import probe
+from frankenweb.corpus.score import failures
 from frankenweb.documents import DocumentServer
 from frankenweb.engines.base import EngineContext, FetchOpts, Health
 from frankenweb.envelope.types import EngineRef, Table
@@ -318,15 +319,10 @@ def test_real_documents_through_core(
             assert other.client and server.client and other.client.base != server.client.base
             await asyncio.to_thread(runner.compare, replay, report, fetch, fetch, threading.Event())
             assert len(report["cases"]) == 4
-            # The typeset title is uppercase. Keep both the source text and
-            # the corpus's case-sensitive expectation intact until reconciled.
             for side in ("candidate", "live"):
                 assert all(row[side]["status"] == "ok" for row in report["cases"])
-                failed = {
-                    row["id"]: row[side]["failed"] for row in report["cases"] if row[side]["failed"]
-                }
-                assert failed == {"arxiv-pdf-small": ["must_contain"]}
-            assert report["complete"] and report["ok"] and not report["parity_ok"]
+                assert all(not row[side]["failed"] for row in report["cases"])
+            assert report["complete"] and report["ok"] and report["parity_ok"]
         finally:
             await candidate.stop()
         assert other.child.proc and other.child.proc.poll() is not None
@@ -367,12 +363,21 @@ def test_real_documents_through_core(
                 assert all(word in env.markdown for word in words)
                 assert env.cost.cost_class == "free" and env.cost.credits == 0
                 assert [a.step for a in result.attempts] == ["docs"]
+            original_cases = load(ROOT).cases
             for case, (path, phrase, minimum) in cases.items():
                 env, result = await core.fetch_envelope(f"{corpus.base}/{path}")
                 assert env.status == "ok" and len(env.markdown) >= minimum, case
                 assert phrase.casefold() in env.markdown.casefold()
                 if case == "arxiv-pdf-small":
                     assert "## VERY DEEP CONVOLUTIONAL NETWORKS\n" in env.markdown
+                    # The corpus phrase matches case: the title-case form must still fail.
+                    title_case = dict(original_cases[case])
+                    title_case["expect"] = {
+                        **title_case["expect"],
+                        "must_contain": ["Very Deep Convolutional Networks"],
+                    }
+                    assert failures(title_case, env, result.attempts, None) == ["must_contain"]
+                    assert failures(original_cases[case], env, result.attempts, None) == []
                 assert env.cost.cost_class == "free" and env.cost.credits == 0
                 assert env.engine == EngineRef(cargo.NAME, "0.1.1", "sample", "docs")
                 assert all(a.step != "paid" for a in result.attempts)
