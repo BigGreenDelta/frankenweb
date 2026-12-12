@@ -8,6 +8,7 @@ import pytest
 from routefakes import Replay, context
 
 from frankenweb.engines.base import EngineReply
+from frankenweb.engines.fakes import FakeFetcher
 from frankenweb.envelope.types import Links
 from frankenweb.routes import reddit
 
@@ -285,6 +286,32 @@ def test_listing_falls_back_to_the_archive():
     assert lst.title == "r/test: newest posts"
     assert lst.warnings == ["Reddit RSS failed: Reddit RSS HTTP 403"]
     assert "score 5 · 3 comments" in lst.markdown
+
+
+@pytest.mark.parametrize(
+    ("communities", "accepted"),
+    [(["other"], False), (["test", "other"], False), ([None], False), (["TeSt"], True)],
+)
+def test_archive_fallback_checks_every_community(
+    communities: list[str | None], accepted: bool
+) -> None:
+    posts = [dict(POST, id=f"abc{i}", subreddit=sub) for i, sub in enumerate(communities)]
+
+    def reply(url: str) -> EngineReply:
+        result = answer(403, b"") if ".rss" in url else answer(200, {"data": posts})
+        result.final_url = url
+        return result
+
+    http = FakeFetcher("http", reply=reply)
+    route = reddit.RedditRoute(sleep=Sleeps(), env={"ARCTIC_SHIFT_URL": ARCTIC})
+    ctx = context("https://www.reddit.com/r/test/new/", fetcher=http, fetcher_id=http.id)
+    res = asyncio.run(route.run(ctx))
+    assert len(http.calls) == 2 and "subreddit=test" in http.calls[1]
+    if accepted:
+        assert res.status == "ok" and "Hello" in res.markdown and res.blocks
+    else:
+        assert res.status == "failed" and "subreddit" in res.reason
+        assert not res.markdown and not res.blocks
 
 
 def test_listing_needs_a_subreddit_or_author():

@@ -416,6 +416,11 @@ async def arctic_posts(
     if query:
         params["query"] = query
     data = await _get_json(get, base, "/api/posts/search", params, sleep)
+    if subreddit:
+        for post in data:
+            community = post.get("subreddit")
+            if not isinstance(community, str) or community.casefold() != subreddit.casefold():
+                raise RedditError("archive listing does not match the requested subreddit")
     return [
         {
             "id": p.get("id"),
@@ -427,8 +432,7 @@ async def arctic_posts(
             "score": p.get("score"),
             "num_comments": p.get("num_comments"),
         }
-        for p in data or []
-        if isinstance(p, dict)
+        for p in data
     ]
 
 
