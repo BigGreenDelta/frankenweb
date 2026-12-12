@@ -418,3 +418,13 @@ def test_folder_hashes_match_util_tree_hash(tmp_path):
     (tmp_path / "chromium-1" / "x").mkdir(parents=True)
     (tmp_path / "chromium-1" / "x" / "f").write_text("1")
     assert browsers.folder_hashes(tmp_path) == {"chromium-1": tree_sha256(tmp_path / "chromium-1")}
+
+
+def test_browser_lock_check_names_other_install_arguments(bpaths, fake_engines, fake_installer):
+    path = _lock(bpaths, fake_engines, fake_installer)
+    path.write_text(
+        path.read_text().replace('install = ["chromium"]', 'install = ["chromium", "--no-shell"]')
+    )
+    cfg, lk = lock.choose(bpaths)
+    with pytest.raises(store.StoreError, match="other install arguments"):
+        store._check_native_locks(bpaths, cfg, lk)
