@@ -158,8 +158,7 @@ class Core:
             roles = roles_of(engine)
             if "main_content" in roles:
                 mains[eid] = engine
-            if set(roles) - {"main_content"}:
-                core.slots[eid] = chains_mod.Slot(engine, costs.get(eid, "paid"))
+            core.slots[eid] = chains_mod.Slot(engine, costs.get(eid, "paid"))
             if "fetcher" in roles:
                 core.fetchers.append(engine)
         # Chains name [engines] ids only: a [browsers] entry is a binary, not a step.
@@ -170,7 +169,13 @@ class Core:
         )
         core.thresholds = judge.Thresholds.from_env()
         wanted = core.chains.main_content
-        core.main_content = mains.get(wanted) or next(iter(mains.values()), None)
+        # Main-content conversion has no guarded invocation. Reject an explicit
+        # paid selection and never choose one as an implicit fallback.
+        if wanted in mains and wanted in core.paid_ids():
+            raise chains_mod.ChainError(f"convert.main_content: {wanted} is paid or metered")
+        core.main_content = mains.get(wanted) or next(
+            (engine for eid, engine in mains.items() if eid not in core.paid_ids()), None
+        )
         core.guard = guard_mod.make_guard(core.chains.guard, paths.data / "spend.sqlite")
         try:
             core.cache = cache_mod.Cache(paths.cache, core.chains)

@@ -827,6 +827,10 @@ class Runner:
         self.chains = chains
         self.pacer = pacer
         self.engines = engines
+        if main is not None and any(
+            slot.engine is main and slot.cost in PAID_COSTS for slot in engines.values()
+        ):
+            raise ChainError("convert.main_content: paid or metered engine")
         self.main = main
         self.guard = guard or DenyAll()
         self.health = health if health is not None else {}
