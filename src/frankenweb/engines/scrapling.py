@@ -54,6 +54,22 @@ class HttpEngine:
         scoped = request_cookies(url, opts.cookies)
         if scoped:
             extra["cookies"] = cookie_jar(scoped)  # in memory only; never logged or returned
+        # Single-response raw downloads (seller text and OCR images) can
+        # stop curl as soon as decoded chunks would exceed the byte budget.
+        # Headers and one in-flight chunk still reach curl. Ordinary HTML
+        # and redirect-following fetches use Scrapling's buffered response.
+        download = "raw" in opts.want and not opts.follow_redirects
+        buffer = bytearray()
+        if download:
+            from curl_cffi.curl import CURL_WRITEFUNC_ERROR
+
+            def receive(chunk: bytes) -> int:
+                if len(buffer) + len(chunk) > opts.max_bytes:
+                    return CURL_WRITEFUNC_ERROR
+                buffer.extend(chunk)
+                return len(chunk)
+
+            extra["content_callback"] = receive
         token = set_logger(_QUIET)
         try:
             resp = await AsyncFetcher.get(
@@ -78,7 +94,7 @@ class HttpEngine:
         status = int(getattr(resp, "status", 0) or 0)
         headers = getattr(resp, "headers", None) or {}
         ctype = str(headers.get("content-type", "") if hasattr(headers, "get") else "")
-        body = getattr(resp, "body", b"") or b""
+        body = bytes(buffer) if download else getattr(resp, "body", b"") or b""
         final = str(getattr(resp, "url", url) or url)
         wall = time.monotonic() - start
         # Raw bytes when asked for (a document reader needs them whatever the type),

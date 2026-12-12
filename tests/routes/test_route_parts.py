@@ -440,7 +440,7 @@ def test_real_scrapling_never_logs_seller_queries(
     http = scrapling.HttpEngine(EngineContext("http", "0.5.1"))
 
     async def fetch() -> EngineReply:
-        reply = await http.fetch(url, FetchOpts(follow_redirects=False))
+        reply = await http.fetch(url, FetchOpts(follow_redirects=False, want=frozenset({"raw"})))
         assert log.name == before
         return reply
 
@@ -448,3 +448,41 @@ def test_real_scrapling_never_logs_seller_queries(
         reply = asyncio.run(fetch())
     assert reply.status == ("failed" if fail else "ok")
     assert marker not in caplog.text and marker not in reply.error
+
+
+def test_raw_download_stops_on_excess_decoded_bytes() -> None:
+    import gzip
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from typing import Any
+
+    from frankenweb.engines.base import FetchOpts
+
+    payload = b"image" * 10_000
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            pass
+
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Encoding", "gzip")
+            self.end_headers()
+            self.wfile.write(gzip.compress(payload))
+
+    async def fetch(limit: int) -> EngineReply:
+        opts = FetchOpts(max_bytes=limit, follow_redirects=False, want=frozenset({"raw"}))
+        return await http.fetch(url, opts)
+
+    http = scrapling.HttpEngine(EngineContext("http", "0.5.1"))
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        url = f"http://127.0.0.1:{server.server_port}/asset"
+        threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+        try:
+            ok = asyncio.run(fetch(len(payload)))
+            large = asyncio.run(fetch(len(payload) - 1))
+        finally:
+            server.shutdown()
+    assert ok.status == "ok" and ok.raw == payload
+    assert large.status == "failed" and not large.raw
