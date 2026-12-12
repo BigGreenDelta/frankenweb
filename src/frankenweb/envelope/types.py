@@ -77,6 +77,7 @@ class VariantRow:
     price: Price | None = None
     was: Price | None = None
     availability: str = ""
+    sku: str = ""  # Non-Amazon variant identifier, kept as text.
 
 
 @dataclass

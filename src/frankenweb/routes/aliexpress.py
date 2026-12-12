@@ -673,7 +673,7 @@ def item_blocks(item: dict, logged_in: bool, images: list[dict], texts: dict) ->
         )
     )
     groups = [g for g in item.get("option_groups") or [] if g.get("values")]
-    if variants and (groups or len(variants) > 1):
+    if variants:
         rows = []
         for v in variants:
             price, was = shown_price(v, logged_in)
@@ -682,6 +682,7 @@ def item_blocks(item: dict, logged_in: bool, images: list[dict], texts: dict) ->
             rows.append(
                 VariantRow(
                     options=dict(v.get("options") or {}),
+                    sku=v.get("sku_id") or "",
                     price=Price(price, vcur) if price is not None and vcur else None,
                     was=Price(was, vcur) if was is not None and vcur else None,
                     availability="sold out"
@@ -690,11 +691,6 @@ def item_blocks(item: dict, logged_in: bool, images: list[dict], texts: dict) ->
                 )
             )
         blocks.append(Variants([g["name"] for g in groups], rows))
-        sku_rows = [
-            [v.get("sku_id") or "", *[v["options"].get(g["name"], "") for g in groups]]
-            for v in variants
-        ]
-        blocks.append(Table("SKU ids", ["SKU", *[g["name"] for g in groups]], sku_rows))
     specs = item.get("specs") or []
     if specs:
         blocks.append(Table("Specifications", ["Name", "Value"], [[k, v] for k, v in specs]))

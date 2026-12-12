@@ -129,9 +129,21 @@ def test_logged_in_sheet_shows_the_owners_price():
     assert "| Your price (logged in) | Was |" in md and "£128.39" in md
     (var,) = [b for b in blocks if isinstance(b, Variants)]
     assert var.rows[0].price.amount == 128.39 and var.rows[0].was.amount == 160.49
-    (skus,) = [b for b in blocks if isinstance(b, Table) and b.caption == "SKU ids"]
-    assert len(skus.rows) == 7 and all(r[0] for r in skus.rows)
+    assert var.rows[0].sku == "12000026291225059"
+    assert len({row.sku for row in var.rows if row.sku}) == 7
+    assert not any(isinstance(b, Table) and b.caption == "SKU ids" for b in blocks)
     assert any(isinstance(b, Table) and b.caption == "Specifications" for b in blocks)
+
+
+def test_single_sku_without_options_stays_in_the_variants_block() -> None:
+    item = ae.item_data(ae.pdp_result(recorded(A)["pdp"]) or {}, A)
+    item["variants"] = item["variants"][:1]
+    item["option_groups"] = []
+    item["variants"][0]["options"] = {}
+    blocks = ae.item_blocks(item, False, [], {})
+    (var,) = [b for b in blocks if isinstance(b, Variants)]
+    assert var.dimensions == [] and var.rows[0].sku == "12000026291225059"
+    assert var.rows[0].price and var.rows[0].price.amount == 160.49
 
 
 def test_logged_out_variants_table():
