@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shutil
+import sys
 import threading
 import time
 from dataclasses import replace
@@ -13,17 +14,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from frankenweb import config, documents, stats
+from frankenweb import config, documents, stats, supervisor
 from frankenweb.core import Core
 from frankenweb.corpus import load, runner
 from frankenweb.corpus.probe import probe
 from frankenweb.documents import DocumentServer
-from frankenweb.engines.base import FetchOpts
+from frankenweb.engines.base import FetchOpts, Health
 from frankenweb.envelope.types import EngineRef, Table
 from frankenweb.kinds import cargo
 from frankenweb.paths import Paths
 from frankenweb.secrets import TokenHolder
-from frankenweb.util import sha256_file
+from frankenweb.util import sha256_file, tree_sha256
 
 ROOT = Path(__file__).parents[2]
 BIN = os.environ.get("FIRECRAWL_LOCAL_TEST_BIN", "")
@@ -108,6 +109,52 @@ def test_missing_or_key_stays_off(
     assert core.health[cargo.NAME]["ok"] is False
     env, _ = asyncio.run(core.fetch_envelope("https://example.invalid/a.pdf"))
     assert env.tiers_tried == ["docs: skipped (engine not loaded)"]
+
+
+def test_launch_rechecks_inputs(runtime: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    core = load_core(runtime, Path(__file__))
+    server = core.slots[cargo.NAME].engine
+    assert isinstance(server, DocumentServer)
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "")
+    with pytest.raises(OSError, match="cloud key"):
+        server.child.make_argv()
+    monkeypatch.delenv("FIRECRAWL_API_KEY")
+    (server.directory / cargo.NAME).write_bytes(b"changed")
+    with pytest.raises(OSError, match="changed since sync"):
+        server.child.make_argv()
+
+
+def test_isolated_launch_and_exited_child(runtime: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Observe the process before the real entrypoint clears the environment.
+    # Read the kernel flag in this child only. Suppress the pre-exec flag to
+    # simulate its loss on a uid change even in a same-uid developer run.
+    monkeypatch.setenv("FW_FIXTURE_MARKER", "parent")
+    monkeypatch.setattr(supervisor, "_pdeathsig", lambda: None)
+    directory = runtime.local / "probe"
+    directory.mkdir()
+    script = directory / cargo.LAUNCHER
+    script.write_text(
+        f"#!{sys.executable} -I\n"
+        "import ctypes, signal\n"
+        "from pathlib import Path\n"
+        "if Path('/proc/self/environ').read_bytes(): raise SystemExit(10)\n"
+        "sig = ctypes.c_int()\n"
+        "if ctypes.CDLL(None).prctl(2, ctypes.byref(sig), 0, 0, 0): raise SystemExit(2)\n"
+        "if sig.value != signal.SIGKILL: raise SystemExit(3)\n"
+    )
+    script.chmod(0o700)
+    server = DocumentServer(directory, tree_sha256(directory))
+    with server.child._launch() as proc:
+        server.child.proc = proc
+        try:
+            assert proc.wait(timeout=5) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    health = AsyncMock(return_value=Health(True))
+    monkeypatch.setattr(documents.FirecrawlLocal, "health", health)
+    assert not server._probe()
+    health.assert_awaited_once()
 
 
 def test_timeout_and_stop(runtime: Paths, monkeypatch: pytest.MonkeyPatch) -> None:

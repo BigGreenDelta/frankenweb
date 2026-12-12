@@ -107,6 +107,13 @@ def test_optional_cargo_generation_and_integrity(paths: Paths) -> None:
     (source / cargo.NAME).write_bytes(b"changed")
     with pytest.raises(store.StoreError, match="checksum"):
         store.sync(paths)
+    updated = sha256_bytes(b"changed")
+    (source / "firecrawl-local.sha256").write_text(f"{updated}  firecrawl-local\n")
+    third = store.sync(paths, activate="no", stage_live=first.genid)
+    assert third.genid not in {first.genid, second.genid} and not third.activated
+    assert store.resolved(paths, third.genid)["engines"][cargo.NAME]["binary_sha256"] == updated
+    assert (installed / cargo.NAME).read_bytes() == b"fixture"
+    assert store.read_pointer(paths, "current") == first.genid
     (recipe / "entrypoint.sh").write_text("changed")
     with pytest.raises(store.StoreError, match="recipe differs"):
         store.sync(paths)
