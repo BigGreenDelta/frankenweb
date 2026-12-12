@@ -17,9 +17,14 @@ def _run_lines() -> list[str]:
     return cmds
 
 
-def test_users_for_op_and_browsers():
+def test_users_for_op_browsers_and_workers():
     assert "--uid 10001 --gid fw" in FINAL and "--uid 10002 --gid fwop" in FINAL
     cmds = _run_lines()
+    assert "groupadd --system --gid 10003 fwworker" in cmds
+    assert (
+        "useradd --system --uid 10003 --gid fwworker --home-dir /home/fwworker"
+        " --no-create-home --shell /usr/sbin/nologin fwworker" in cmds
+    )
     assert "install -d -o fwop -g fwop -m 0700 /home/fwop/tmp" in cmds
     assert "chmod 0700 /home/fwop /home/fw" in cmds
 

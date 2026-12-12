@@ -4,6 +4,7 @@ import asyncio
 import dataclasses
 import json
 import os
+import pwd
 import subprocess
 import sys
 import time
@@ -1032,13 +1033,16 @@ def test_a_worker_runs_with_no_new_privs_and_its_parent_death_signal(tmp_path, m
     assert info["pdeathsig"] == 9  # set again by the host after setpriv
 
 
-def test_drop_argv_by_privilege(monkeypatch):
-    from frankenweb import secrets
+def test_drop_argv_on_host_without_image_accounts(monkeypatch):
+    def missing(name: str) -> pwd.struct_passwd:
+        raise KeyError(name)
 
+    monkeypatch.setattr(pwd, "getpwnam", missing)
     monkeypatch.setattr(client.os, "geteuid", lambda: 0)
-    assert client.drop_argv() == (secrets.engine_drop_argv(), "dropped")
+    with pytest.raises(OSError, match="no worker user 'fwworker'"):
+        client.drop_argv()
     monkeypatch.setattr(client.os, "geteuid", lambda: 1000)
-    assert client.drop_argv() == (client.SAME_UID_DROP, "same-uid")
+    assert client.drop_argv() == (client.SAME_UID_DROP, None)
     monkeypatch.delenv("FW_UNSAFE_SAME_UID_OP")
     with pytest.raises(OSError, match="FW_UNSAFE_SAME_UID_OP=1"):
         client.drop_argv()
@@ -1077,15 +1081,66 @@ def test_same_uid_warning_and_status_on_every_launch(tmp_path, capsys):
 
 @pytest.fixture
 def root_drop(monkeypatch):
-    from frankenweb import secrets
+    def lookup(name: str) -> pwd.struct_passwd:
+        uid, gid = {"fw": (981, 982), "fwop": (983, 984), "fwworker": (990, 991)}[name]
+        return pwd.struct_passwd((name, "x", uid, gid, "", f"/home/{name}", "/bin/false"))
 
     monkeypatch.setattr(client.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(pwd, "getpwnam", lookup)
     # pytest's directories under /tmp are not root-owned or traversable.
     monkeypatch.setattr(client, "_check_parent", lambda fd: None)
+    return [
+        "setpriv",
+        "--reuid=990",
+        "--regid=991",
+        "--clear-groups",
+        "--inh-caps=-all",
+        "--bounding-set=-all",
+        "--no-new-privs",
+        "--",
+    ]
+
+
+def test_root_worker_rejects_op_before_handing_over_state(tmp_path, monkeypatch, root_drop):
+    monkeypatch.setenv("FW_OP_USER", "fwworker")
+    w = _started(_spec(tmp_path, max_starts=1))
+    try:
+        assert w.state == "down" and "op user" in w.down_reason()
+        assert not w.spec.state_dir.exists()
+    finally:
+        w.stop()
+
+
+@pytest.mark.parametrize(
+    ("uid", "gid", "reason"),
+    [(0, 991, "root"), (990, 0, "root"), (981, 991, "browser"), (990, 982, "browser")],
+)
+def test_root_worker_refuses_shared_ids(monkeypatch, root_drop, uid, gid, reason):
+    original = pwd.getpwnam
+    worker = pwd.struct_passwd(("fwworker", "x", uid, gid, "", "/w", "/bin/false"))
     monkeypatch.setattr(
-        client.pwd, "getpwnam", lambda name: type("U", (), {"pw_uid": 990, "pw_gid": 991})()
+        pwd, "getpwnam", lambda name: worker if name == "fwworker" else original(name)
     )
-    return secrets.engine_drop_argv()
+    with pytest.raises(OSError, match=reason):
+        client.drop_argv()
+
+
+@pytest.mark.parametrize("wrong", ["uid", "gid", "groups", None])
+def test_dropped_host_requires_worker_identity(monkeypatch, root_drop, capsys, wrong):
+    from frankenweb import secrets
+    from frankenweb.workers import host
+
+    monkeypatch.setattr(secrets, "privilege_problem", lambda: None)
+    monkeypatch.setattr(os, "getresuid", lambda: (990, 990, 981 if wrong == "uid" else 990))
+    monkeypatch.setattr(os, "getresgid", lambda: (991, 991, 982 if wrong == "gid" else 991))
+    monkeypatch.setattr(os, "getgroups", lambda: [984] if wrong == "groups" else [])
+    if wrong is None:
+        host.check_privileges("fake", "dropped")
+        return
+    with pytest.raises(SystemExit) as exc:
+        host.check_privileges("fake", "dropped")
+    assert exc.value.code == 126
+    assert "refusing to run engine code: expected fwworker" in capsys.readouterr().err
 
 
 def test_a_root_core_drops_the_worker_and_hands_it_its_dirs(

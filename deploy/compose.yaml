@@ -30,7 +30,7 @@ services:
     # The admin API is a unix socket in the admin volume, shared with the settings
     # sidecar only: no TCP port exists for it, so the router's own fetchers cannot
     # reach it by URL. Only the settings uid may connect (SO_PEERCRED); the launcher,
-    # the core and every engine run as root here and are refused.
+    # the core, browsers and workers run under other uids and are refused.
     command:
       - fw-launcher
       - --port
