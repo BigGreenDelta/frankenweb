@@ -74,6 +74,14 @@ class SessionStore(Protocol):
         ...
 
 
+class SecretWatch(Protocol):
+    """Told which secret values are in memory, so logs can scrub them (logs.Redactor)."""
+
+    def hold(self, owner: str, values: list[str]) -> None: ...
+
+    def drop(self, owner: str) -> None: ...
+
+
 class OpReader(Protocol):
     """The core's op path (secrets.TokenHolder)."""
 
@@ -124,8 +132,10 @@ class OpSessionStore:
         reader: OpReader,
         keep_s: float = DEFAULT_KEEP_S,
         clock: Callable[[], float] = time.monotonic,
+        watch: SecretWatch | None = None,
     ) -> None:
         self.refs = dict(refs)
+        self.watch = watch
         self.reader = reader
         self.keep_s = keep_s
         self.clock = clock
@@ -138,17 +148,25 @@ class OpSessionStore:
 
     def forget(self) -> None:
         with self._lock:
+            names = list(self._kept)
             self._kept.clear()
+        for name in names:
+            self._unwatch(name)
+
+    def _unwatch(self, name: str) -> None:
+        if self.watch is not None:
+            self.watch.drop(name)
 
     def _kept_session(self, name: str) -> Session | None:
         with self._lock:
             got = self._kept.get(name)
             if got is None:
                 return None
-            if self.clock() - got[0] >= self.keep_s:
-                del self._kept[name]
-                return None
-            return got[1]
+            if self.clock() - got[0] < self.keep_s:
+                return got[1]
+            del self._kept[name]
+        self._unwatch(name)
+        return None
 
     async def get(self, name: str) -> Session | None:
         entry = self.refs.get(name)
@@ -165,6 +183,8 @@ class OpSessionStore:
             if (kept := self._kept_session(name)) is not None:
                 return kept
             session = await asyncio.to_thread(self._read, entry)
+            if self.watch is not None:
+                self.watch.hold(name, [str(c.get("value", "")) for c in session.cookies])
             with self._lock:
                 self._kept[name] = (self.clock(), session)
             return session
