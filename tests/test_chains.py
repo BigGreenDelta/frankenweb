@@ -241,7 +241,7 @@ def test_short_page_skips_stealth_and_paid_and_is_returned_with_a_warning():
     paid = FakeFetcher("p", reply=ok())
     c = full(http=["h"], browser=["b"], stealth=["s"], paid=["p"])
     res = run(c, {**slots(http, br, st), **slots(paid, cost="paid")}, guard=AllowAll())
-    assert res.status == "ok" and "short page" in res.warnings[-1]
+    assert res.status == "partial" and "short page" in res.warnings[-1]
     assert st.calls == [] and paid.calls == []
     assert "stealth: skipped (page is short but not blocked)" in res.tiers_tried
     assert "paid: skipped (a free step returned the page)" in res.tiers_tried
@@ -326,7 +326,8 @@ def test_document_url_skips_web_steps_and_fetches_bytes_for_the_parser():
     http, docs = FakeFetcher("h", reply=pdf), FakeDocParser("d")
     res = run(full(http=["h"], docs=["d"]), slots(http, docs), url="https://x.test/a.pdf")
     assert res.status == "ok" and res.step == "docs" and http.opts[0].want == {"raw"}
-    assert [a.step for a in res.attempts] == ["docs", "paid"][: len(res.attempts)]
+    assert res.tiers_tried[0] == "http: document (bytes for the docs step)"
+    assert [a.step for a in res.attempts][:2] == ["http", "docs"]
     nothing = run(full(http=["h"]), slots(http), url="https://x.test/a.pdf")
     assert nothing.status == "error" and "no document reader" in nothing.warnings[-1]
 
@@ -375,9 +376,9 @@ def test_shell_goes_to_a_browser_and_falls_back_to_partial():
     )
     assert res.status == "partial" and res.step == "http"
     assert res.warnings[-1].startswith("Incomplete page: empty app root")
-    # No step left that renders: the http text is accepted, with a warning.
+    # No engine plays a rendering step: still a shell, kept as partial, never ok.
     res = asyncio.run(chains.Runner(full(http=["h"]), slots(http), Main(), env={}).run(URL))
-    assert res.status == "ok" and "no browser step to render it" in res.warnings[0]
+    assert res.status == "partial" and res.warnings[-1].startswith("Incomplete page: empty app")
 
 
 def test_rendered_shell_is_a_partial_result():
@@ -446,5 +447,21 @@ def test_the_image_ships_chains_toml():
         if ln.startswith("COPY") and "/usr/share/frankenweb/" in ln and "engines.toml" in ln
     ]
     assert copy_lines and "chains.toml" in copy_lines[0].split()
-    ignored = (REPO / ".containerignore").read_text().split()
-    assert "chains.toml" not in ignored and "*.toml" not in ignored
+    for ignore_file in (".containerignore", ".dockerignore"):
+        ignored = (REPO / ignore_file).read_text().split()
+        assert "chains.toml" not in ignored and "*.toml" not in ignored
+
+
+def test_document_bytes_never_come_from_a_paid_fetcher():
+    pdf = EngineReply("ok", 200, "https://x.test/a.pdf", "application/pdf", raw=b"%PDF-1.7 x")
+    metered, docs = FakeFetcher("m", reply=pdf), FakeDocParser("d")
+    c = full(http=["m"], docs=["d"])
+    res = run(c, {**slots(docs), **slots(metered, cost="metered")}, url="https://x.test/a.pdf")
+    assert metered.calls == [] and docs.calls == [] and res.status == "error"
+    assert "docs: error (failed)" in res.tiers_tried
+
+
+def test_not_found_names_the_engine_version():
+    gone = EngineReply("not_found", 404, URL, "text/html")
+    res = run(full(http=["h"]), slots(FakeFetcher("h", version="9.9", reply=gone)))
+    assert (res.engine_id, res.engine_version, res.step) == ("h", "9.9", "http")

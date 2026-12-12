@@ -205,7 +205,12 @@ class Verdict:
 
 
 class _Visible(HTMLParser):
-    """Counts the text a visitor sees: no script, style, noscript, template or svg."""
+    """Counts the text a visitor sees: no script, style, noscript, template or svg.
+
+    Counts as lxml's text_content() did in the old router, whose thresholds these are:
+    adjacent text nodes join without a space, and text after a stray </body> (Amazon
+    pages have several) still belongs to the body.
+    """
 
     SKIP = frozenset({"script", "style", "noscript", "template", "svg"})
 
@@ -226,8 +231,6 @@ class _Visible(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if tag in self.SKIP and self.skip:
             self.skip -= 1
-        elif tag == "body":
-            self.in_body = False
 
     def handle_data(self, data: str) -> None:
         if self.skip:
@@ -238,7 +241,7 @@ class _Visible(HTMLParser):
 
 
 def _squash(parts: list[str]) -> int:
-    return len(" ".join(" ".join(parts).split()))
+    return len(" ".join("".join(parts).split()))
 
 
 def visible_text(html: str) -> tuple[int, int | None]:

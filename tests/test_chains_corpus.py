@@ -27,13 +27,6 @@ CASES = {c["id"]: c for c in CORPUS["case"]}
 REPLAYED = sorted(i for i in CASES if (FIXTURES / i / "manifest.json").is_file())
 MAIN = MainContent(EngineContext("trafilatura", "2.3.1"))
 
-# Cases whose offline result differs from the live expectation, with the reason.
-# mdn-reference: the coverage rule (extracted text under 25% of the visible text,
-# here the MDN sidebar and navigation) sends it to a browser. Offline the fake
-# browser fails, so the http text comes back as partial. Live, the corpus run
-# decides whether the rule or the expectation moves.
-KNOWN = {"mdn-reference": "partial"}
-
 
 def corpus_steps() -> set[str]:
     names: set[str] = set()
@@ -135,10 +128,6 @@ def test_replayed_case(case_id):
         else:
             assert res.status in exp["status"]
         return
-    expected_status = KNOWN.get(case_id)
-    if expected_status:
-        assert res.status == expected_status, res.tiers_tried
-        return
     assert res.status in exp["status"], (res.status, res.tiers_tried, res.warnings)
     if winners:
         assert res.step in winners, res.tiers_tried
@@ -162,3 +151,61 @@ def test_docx_fixture_is_parsed_never_read_as_text_b1():
     assert res.status == "ok" and res.step == "docs"
     assert fakes["docs"].seen and fakes["docs"].seen[0][0] > 60_000
     assert "PK" not in res.markdown and fakes["browser"].calls == []
+
+
+class Recording:
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    async def allow(self, url: str, step: str, engine_id: str, cost: str) -> chains.Decision:
+        self.asked.append(engine_id)
+        return chains.Decision(True)
+
+
+@pytest.mark.parametrize("case_id", REPLAYED)
+def test_replayed_case_on_the_shipped_chains(case_id):
+    """The repo chains.toml as it deploys: only the http step has an engine (the replay)."""
+    case = CASES[case_id]
+    exp = case["expect"]
+    d = copy.deepcopy(BASE)
+    d["steps"]["http"] = "http-replay"
+    guard = Recording()
+    runner = chains.Runner(
+        chains.parse(d), {"http-replay": chains.Slot(Replay(case_id))}, MAIN, guard, env={}
+    )
+    res = asyncio.run(runner.run(case["url"], 5))
+    assert guard.asked == []
+    mode = case["fixture"]["replay"]
+    if mode == "shell":
+        assert res.status != "ok", res.tiers_tried
+    if case["kind"] in ("pdf", "docx", "arxiv-pdf"):
+        assert res.status == "error" and "no document reader" in res.warnings[-1]
+        assert not res.markdown
+    if mode == "full" and exp.get("winners") == ["http"]:
+        assert res.status in exp["status"] and res.step == "http", res.tiers_tried
+
+
+def test_visible_text_matches_lxml_on_every_fixture():
+    """The judge's thresholds were tuned on lxml's text_content(); the stdlib count must match."""
+    import lxml.html
+
+    from frankenweb import judge
+
+    def lxml_counts(html: str) -> tuple[int, int | None]:
+        tree = lxml.html.fromstring(html)
+        for n in tree.xpath("//script|//style|//noscript|//template|//svg"):
+            n.drop_tree()
+        bodies = tree.xpath("//body")
+        body = len(" ".join(bodies[0].text_content().split())) if bodies else None
+        return len(" ".join(tree.text_content().split())), body
+
+    checked = 0
+    for case_id in REPLAYED:
+        if CASES[case_id]["fixture"]["replay"] == "route-data" and case_id.startswith("reddit"):
+            continue  # the recorded request is the data API, not the case URL
+        reply = asyncio.run(Replay(case_id).fetch(CASES[case_id]["url"], FetchOpts()))
+        if "html" not in reply.content_type or not reply.html.strip():
+            continue
+        assert judge.visible_text(reply.html) == lxml_counts(reply.html), case_id
+        checked += 1
+    assert checked >= 15

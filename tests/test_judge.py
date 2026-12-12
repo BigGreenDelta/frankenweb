@@ -170,7 +170,7 @@ def test_visible_text_skips_scripts_and_counts_the_body():
         "<html><head><title>T</title><script>var a = 'hidden';</script></head>"
         "<body><p>ab  cd</p><style>x{}</style></body></html>"
     )
-    assert judge.visible_text(html) == (len("T ab cd"), len("ab cd"))
+    assert judge.visible_text(html) == (len("Tab cd"), len("ab cd"))  # lxml joins nodes
     assert judge.visible_text("plain")[1] is None
 
 

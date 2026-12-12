@@ -597,11 +597,6 @@ class Runner:
             return self.env.get(step.proxy[4:], "").strip() or None
         return step.proxy
 
-    def _playable(self, name: str, site: Site | None) -> bool:
-        step = self.chains.steps[name]
-        ids = [site.browser] if name == "browser" and site and site.browser else step.engines
-        return any(i in self.engines for i in ids)
-
     async def _call(
         self,
         step: Step,
@@ -614,11 +609,7 @@ class Runner:
         eng = slot.engine
         if step.name == "docs" and isinstance(eng, DocParser):
             if doc_bytes is None or doc_bytes.raw is None:
-                doc_bytes = await self._bytes(url, timeout_s, proxy)
-            if doc_bytes.raw is None:
-                return EngineReply(
-                    "failed", doc_bytes.http_status, doc_bytes.final_url, error="no bytes"
-                )
+                return EngineReply("failed", None, url, error="no document bytes")
             return await eng.parse(doc_bytes.raw, doc_bytes.content_type, doc_bytes.final_url)
         if step.name in RENDERED_STEPS and isinstance(eng, BrowserProvider):
             return await eng.run_page(url, BrowserOpts(timeout_s=timeout_s, proxy=proxy))
@@ -627,15 +618,37 @@ class Runner:
             return await eng.fetch(url, FetchOpts(timeout_s=timeout_s, proxy=proxy, want=want))
         raise TypeError(f"{type(eng).__name__} cannot play the {step.name} step")
 
-    async def _bytes(self, url: str, timeout_s: float, proxy: str | None) -> EngineReply:
-        """A document's bytes for a DocParser, through the http step's first fetcher."""
+    async def _bytes(
+        self, url: str, timeout_s: float, proxy: str | None, attempts: list[Attempt]
+    ) -> EngineReply | None:
+        """A document's bytes for a DocParser, through a free fetcher of the http step.
+
+        Recorded as an http attempt, so the stats row lists the call. A paid or metered
+        fetcher is never used for this: the guard is asked only for whole steps.
+        """
         for eid in self.chains.steps["http"].engines:
-            eng = self.engines.get(eid, Slot(None)).engine
-            if isinstance(eng, Fetcher):
-                return await eng.fetch(
-                    url, FetchOpts(timeout_s=timeout_s, proxy=proxy, want=frozenset({"raw"}))
+            slot = self.engines.get(eid)
+            if slot is None or slot.cost in PAID_COSTS or not isinstance(slot.engine, Fetcher):
+                continue
+            started = time.monotonic()
+            opts = FetchOpts(timeout_s=timeout_s, proxy=proxy, want=frozenset({"raw"}))
+            try:
+                reply = await slot.engine.fetch(url, opts)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the parser step fails, the chain goes on
+                attempts.append(
+                    Attempt("http", eid, "error", time.monotonic() - started, type(exc).__name__)
                 )
-        return EngineReply("failed", None, url, error="no fetcher for the document bytes")
+                continue
+            ok = reply.raw is not None and reply.status == "ok"
+            wall = reply.wall_s or (time.monotonic() - started)
+            outcome: judge.Outcome = "document" if ok else "error"
+            reason = "bytes for the docs step" if ok else f"no bytes (HTTP {reply.http_status})"
+            attempts.append(Attempt("http", eid, outcome, wall, reason))
+            if ok:
+                return reply
+        return None
 
     async def run(self, url: str, timeout_s: float = 15.0) -> ChainResult:
         doc_kind = judge.document_url(url)
@@ -709,6 +722,8 @@ class Runner:
                         attempts.append(Attempt(name, eid, "skipped", reason=decision.reason))
                         declined = decision.reason
                         continue
+                if name == "docs" and isinstance(slot.engine, DocParser) and doc_bytes is None:
+                    doc_bytes = await self._bytes(url, timeout_s, proxy, attempts)
                 started = time.monotonic()
                 try:
                     reply = await self._call(step, slot, url, timeout_s, proxy, doc_bytes)
@@ -732,26 +747,28 @@ class Runner:
                 t = replace(self.thresholds, min_chars=min_chars)
                 verdict = judge.judge(reply, md, html, shape, t)
                 got = _Got(name, eid, reply, title, md)
-                if (
-                    verdict.kind == "shell"
-                    and shape == "http"
-                    and not any(self._playable(s, site) for s in RENDERED_STEPS if s in queue)
-                ):
-                    # Nothing left that renders: the http text is the best there is.
-                    warnings.append(f"{verdict.reason}; no browser step to render it")
-                    verdict = judge.Verdict("ok")
                 attempts.append(Attempt(name, eid, verdict.outcome, wall, verdict.reason))
                 if verdict.kind == "ok":
                     return finish("ok", got)
                 if verdict.kind == "not_found":
                     # A real "not found" is an answer, not a bot wall: stop here.
                     return finish(
-                        "error", None, step=name, engine_id=eid, final_url=reply.final_url or url
+                        "error",
+                        None,
+                        step=name,
+                        engine_id=eid,
+                        engine_version=getattr(slot.engine, "version", ""),
+                        final_url=reply.final_url or url,
                     )
                 if verdict.kind == "binary":
                     warnings.append(verdict.reason)
                     return finish(
-                        "error", None, step=name, engine_id=eid, final_url=reply.final_url or url
+                        "error",
+                        None,
+                        step=name,
+                        engine_id=eid,
+                        engine_version=getattr(slot.engine, "version", ""),
+                        final_url=reply.final_url or url,
                     )
                 if verdict.kind == "document":
                     # B1: never read a document as text. The documents chain takes over.
@@ -800,8 +817,9 @@ class Runner:
                 note = f"; paid step not allowed: {declined}" if declined else ""
                 warnings.append(f"Incomplete page: {partial[0]}; no other step rendered more{note}")
                 return finish("partial", best)
+            # A short page beats no page, but it is not known to be the whole page.
             warnings.append("short page: no step returned more than this")
-            return finish("ok", best)
+            return finish("partial", best)
         if declined:
             warnings.append(f"paid step not allowed: {declined}")
         if doc_kind:
