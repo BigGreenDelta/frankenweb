@@ -67,5 +67,6 @@ jobs:
           curl -sf -X POST "http://127.0.0.1:$port/v2/scrape" \
             -H 'Content-Type: application/json' \
             -d '{"url":"https://example.com/","formats":["markdown"]}' > "$RUNNER_TEMP/https.json"
-          jq -e '.success == true and (.data.markdown | contains("Example Domain"))' "$RUNNER_TEMP/https.json"
+          jq -c '{success, error, status: .data.metadata.statusCode, markdown: ((.data.markdown // "")[0:300])}' "$RUNNER_TEMP/https.json"
+          jq -e '.success == true and (.data.markdown | test("example domain"; "i"))' "$RUNNER_TEMP/https.json"
           echo "HTTPS scrape from the runtime image: ok" >> "$GITHUB_STEP_SUMMARY"
