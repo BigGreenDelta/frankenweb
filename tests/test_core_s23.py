@@ -250,6 +250,40 @@ def test_a_loaded_session_outside_its_domains_stores_a_public_page(paths):
         logs.REDACTOR.clear()
 
 
+def test_route_cache_veto_discards_the_previous_session_sheet(paths, monkeypatch):
+    c, rec = make_core(paths, fakes.FakeFetcher("http"), site_session="aliexpress")
+    assert c.chains is not None and c.cache is not None
+    site = replace(c.chains.sites[0], route="shop")
+    c.chains = replace(c.chains, sites=(site,))
+    results = iter(
+        [
+            chains.ChainResult("ok", markdown="Signed in", cache_variant="session"),
+            chains.ChainResult("ok", markdown="Expired", no_cache=True),
+            chains.ChainResult("ok", markdown="New session", cache_variant="session"),
+        ]
+    )
+
+    async def route(*args):
+        return next(results)
+
+    monkeypatch.setattr(chains.Runner, "run", route)
+    try:
+        first, _ = asyncio.run(c.fetch(ITEM))
+        assert first["markdown"] == "Signed in"
+        key = cache_mod.make_key(ITEM, "aliexpress", cache_variant="session")
+        assert c.cache.get(key) is not None
+        assert c.cache.get(cache_mod.make_key(ITEM, "aliexpress")) is None
+        hit, res = asyncio.run(c.fetch(ITEM))
+        assert hit["from_cache"] and res.cache_variant == "session"
+        fresh, _ = asyncio.run(c.fetch(ITEM, opts=chains.RequestOpts(fresh=True)))
+        assert fresh["markdown"] == "Expired" and c.cache.size() == 0
+        again, _ = asyncio.run(c.fetch(ITEM))
+        assert again["markdown"] == "New session" and not again["from_cache"]
+    finally:
+        rec.close()
+        logs.REDACTOR.clear()
+
+
 def test_an_unknown_session_is_a_warning_not_an_error(paths):
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http)

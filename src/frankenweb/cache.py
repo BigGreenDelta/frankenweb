@@ -6,7 +6,7 @@ fresh=True skips the lookup and stores the new result.
 
 Key: an opaque sha256 over the normalised URL and the options that change content:
 the session actually applied (its configured name, never a cookie or anything read
-from 1Password), ocr and the explicit wait. Format, fields, sections, max_chars and
+from 1Password), route variant, ocr and the explicit wait. Format, fields, sections, max_chars and
 cursor are not part of it: rendering happens after the cache (S2.4).
 
 Keep times come from chains.toml [cache] (default_ttl_s and [[cache.rule]], first
@@ -90,11 +90,18 @@ def normalize_url(url: str) -> str:
     )
 
 
-def make_key(url: str, session: str = "", ocr: bool = False, wait: PageWait | None = None) -> str:
+def make_key(
+    url: str,
+    session: str = "",
+    ocr: bool = False,
+    wait: PageWait | None = None,
+    cache_variant: str = "",
+) -> str:
     """Opaque: nothing in it can be read back, and nothing secret goes into it."""
     parts = {
         "url": normalize_url(url),
         "session": session,
+        "variant": cache_variant,
         "ocr": ocr,
         "wait": [wait.selector, wait.text, wait.ms] if wait and wait.explicit else None,
     }
@@ -198,6 +205,14 @@ class Cache:
         except Exception as exc:  # noqa: BLE001 - a broken cache is a miss
             LOG.error("cache read failed: %s", type(exc).__name__)
             return None
+
+    def discard(self, key: str) -> None:
+        """Invalidate an older answer when a fresh route reports a stale session."""
+        try:
+            with self._lock, self._conn:
+                self._conn.execute("DELETE FROM entries WHERE key = ?", (key,))
+        except sqlite3.Error as exc:
+            LOG.error("cache delete failed: %s", type(exc).__name__)
 
     def entry(self, ref: str, cached_at: str) -> Hit:
         """The entry a cursor names by its ref (Hit.ref), if it is still that very

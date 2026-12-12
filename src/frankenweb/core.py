@@ -15,8 +15,8 @@ Core.fetch, in order (S2.3):
 3. On a miss: the session's cookies are read from 1Password in memory
    (sessions.OpSessionStore). Without a token: "session locked", logged out.
 4. The chain runs with the guard (guard.py), the pacer (pacing.py) and the cookies.
-5. The whole envelope is stored before any rendering, keyed by the session that was
-   actually applied. Per-request warnings (session) are never stored.
+5. Unless a route vetoes caching, store the envelope before rendering, keyed by
+   the session actually applied and the route variant. Omit per-request warnings.
 """
 
 import argparse
@@ -268,10 +268,13 @@ class Core:
             notes.append("session locked")
         # The session a fetch would apply now: the cache key of a hit.
         intended = wanted if usable and self.tokens.loaded else ""
+        # A route's signed-in sheet is distinct from a generic fetch with cookies.
+        variant = "session" if site and site.route and intended else ""
+        lookup = cache_mod.make_key(url, intended, opts.ocr, opts.wait, variant)
         if self.cache is not None and not opts.fresh:
-            hit = self.cache.get(cache_mod.make_key(url, intended, opts.ocr, opts.wait))
+            hit = self.cache.get(lookup)
             if hit is not None:
-                return self._from_cache(hit, notes, started)
+                return self._from_cache(hit, notes, started, variant)
         cookies, applied = None, ""
         if intended and self.sessions is not None:
             try:
@@ -305,16 +308,19 @@ class Core:
             "class": env.cost.cost_class,
             **{k: v for k, v in out["cost"].items() if k != "cost_class"},
         }
-        if self.cache is not None:
+        if self.cache is not None and res.no_cache:
+            self.cache.discard(lookup)
+        elif self.cache is not None:
             # The whole envelope, before any cut or rendering, without this request's notes.
-            stored = self.cache.put(cache_mod.make_key(url, applied, opts.ocr, opts.wait), out)
+            key = cache_mod.make_key(url, applied, opts.ocr, opts.wait, res.cache_variant)
+            stored = self.cache.put(key, out)
             if stored is not None:
                 out["cached_at"], out["expires_at"] = stored.cached_at, stored.expires_at
         out["warnings"] = out["warnings"] + notes
         return out, res
 
     def _from_cache(
-        self, hit: cache_mod.Hit, notes: list[str], started: float
+        self, hit: cache_mod.Hit, notes: list[str], started: float, variant: str
     ) -> tuple[dict[str, Any], chains_mod.ChainResult]:
         out = dict(hit.envelope)
         out["from_cache"] = True
@@ -337,6 +343,7 @@ class Core:
             title=out.get("title", ""),
             markdown=out.get("markdown", ""),
             from_cache=True,
+            cache_variant=variant,
             cache_age_s=round(hit.age_s, 3),
         )
         return out, res

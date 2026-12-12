@@ -798,6 +798,8 @@ class ChainResult:
     # Set by the core for an answer from the cache: no step ran for this call.
     from_cache: bool = False
     cache_age_s: float | None = None
+    no_cache: bool = False  # a route can veto caching even on a successful handover
+    cache_variant: str = ""  # "session" for a route's signed-in sheet
 
     @property
     def tiers_tried(self) -> list[str]:
