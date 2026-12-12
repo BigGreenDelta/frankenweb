@@ -44,6 +44,7 @@ import json
 import os
 import pwd
 import shutil
+import string
 import struct
 import subprocess
 import sys
@@ -213,7 +214,10 @@ def privilege_problem(status: str | None = None, euid: int | None = None) -> str
     fields = dict(line.split(":", 1) for line in status.splitlines() if ":" in line)
     if "Uid" not in fields:
         return "has no Uid line in its status"
-    uids = {int(u) for u in fields["Uid"].split()}  # real, effective, saved, fs
+    columns = fields["Uid"].split()  # real, effective, saved, fs
+    if len(columns) != 4 or not all(c.isascii() and c.isdigit() for c in columns):
+        return "has a malformed Uid line in its status"
+    uids = {int(u) for u in columns}
     if 0 in uids:
         return "may become root again (uid 0 is its real, saved or fs uid)"
     if op_uid in uids:
@@ -221,7 +225,10 @@ def privilege_problem(status: str | None = None, euid: int | None = None) -> str
     for key in CAP_SETS:
         if key not in fields:
             return f"has no {key} line in its status"
-        caps = int(fields[key].strip() or "0", 16)
+        value = fields[key].strip()
+        if not value or not all(c in string.hexdigits for c in value):
+            return f"has a malformed {key} line in its status"
+        caps = int(value, 16)
         if caps:
             held = [n for bit, n in sorted(CAP_NAMES.items()) if caps >> bit & 1]
             rest = caps & ~sum(1 << bit for bit in CAP_NAMES)
