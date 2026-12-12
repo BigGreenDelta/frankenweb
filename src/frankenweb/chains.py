@@ -170,7 +170,7 @@ class Chains:
         site = self.site_for(url)
         if document:
             base = self.chains["documents"]
-        elif site and site.chain:
+        elif site and site.chain is not None:  # chain = [] runs no step: route only
             base = replace(self.chains["default"], name=f"site:{site.match}", steps=site.chain)
         else:
             base = self.chains["default"]
@@ -832,6 +832,8 @@ class Runner:
             attempts.append(
                 Attempt(f"route:{site.route}", "", "skipped", reason="route not loaded")
             )
+            if site.chain == ():
+                return self._route_only(site.route, None, url, attempts)
             return await self._chain(url, timeout_s, attempts, opts)
         ctx = self._route_context(route, site, url, timeout_s, opts)
         done = await self._run_route(route, ctx, url, attempts) if ctx else None
@@ -843,6 +845,10 @@ class Runner:
             return self._route_result(route, done, url, attempts)
         if done is not None and done.status == "final":
             return self._route_result(route, done, url, attempts)
+        if site.chain == ():
+            # chain = []: only the route may answer (AliExpress: any other step would
+            # return the logged-out page, whose prices are new-shopper prices).
+            return self._route_only(route.name, done, url, attempts)
         res = await self._chain(
             url,
             timeout_s,
@@ -958,6 +964,24 @@ class Runner:
             Attempt(step, done.engine_id, outcome, time.monotonic() - started, done.reason)
         )
         return done
+
+    def _route_only(
+        self, name: str, done: RouteResult | None, url: str, attempts: list[Attempt]
+    ) -> ChainResult:
+        """A site whose chain is empty: the route did not answer, so nothing does."""
+        warnings = list(done.warnings) if done else []
+        why = done.reason if done and done.reason else "the route did not run"
+        warnings.append(f"{name}: {why}; this site is read by its route only")
+        blocked = done is not None and (done.status == "blocked" or done.block)
+        return ChainResult(
+            "blocked" if blocked else "error",
+            step=f"route:{name}",
+            engine_id=done.engine_id if done else "",
+            final_url=url,
+            attempts=attempts,
+            warnings=warnings,
+            no_cache=True,
+        )
 
     def _route_result(
         self, route: Route, done: RouteResult, url: str, attempts: list[Attempt]

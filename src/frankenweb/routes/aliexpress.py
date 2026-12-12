@@ -47,7 +47,7 @@ from .base import Need, RouteContext, RouteResult, SessionError
 
 NAME = "aliexpress-item"
 _HOST = re.compile(r"^([a-z]{2,3}\.|www\.|m\.)?aliexpress\.(com|us)$", re.IGNORECASE)
-_ITEM_PATH = re.compile(r"^/item/(\d{6,})\.html$", re.IGNORECASE)
+_ITEM_PATH = re.compile(r"^/(?:item|i)/(\d{6,})\.html$", re.IGNORECASE)
 PDP_API = "mtop.aliexpress.pdp.pc.query"
 PUNISH = "_____tmd_____"
 # ret codes of an mtop answer that mean "solve the slider first".
@@ -891,18 +891,17 @@ class AliExpressRoute:
                 if code and code >= 400
                 else "the page sent no item data"
             )
-            # A CAPTCHA would meet every other step too; a failed logged-in load is
-            # reported as it is, never replaced by a logged-out sheet.
-            if blocked or used_session:
-                return RouteResult(
-                    "final",
-                    ctx.browser_id,
-                    reason=reason,
-                    block=blocked,
-                    no_cache=True,
-                    warnings=[load.problem] if load.problem else [],
-                )
-            return RouteResult("failed", ctx.browser_id, reason=reason, no_cache=True)
+            # Always final: a CAPTCHA would meet every other step too, a failed
+            # logged-in load is never replaced by a logged-out sheet, and any other
+            # step would return the logged-out page with its new-shopper prices.
+            return RouteResult(
+                "final",
+                ctx.browser_id,
+                reason=reason,
+                block=blocked,
+                no_cache=True,
+                warnings=[load.problem] if load.problem else [],
+            )
         logged_in = state == LOGGED_IN
         item = item_data(result, pid)
         warnings = []

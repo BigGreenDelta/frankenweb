@@ -61,9 +61,63 @@ route = "amazon-variants"
 chain = ["http", "stealth", "paid"]
 session = "amazon"
 
+# AliExpress item pages are read by the route only (chain = []): any other step
+# would return the logged-out page, whose sale prices are new-shopper prices, with
+# no line saying whose prices they are. Hosts are spelled out (bare and sub-domain)
+# so a look-alike host such as notaliexpress.com is not caught by the rule.
 [[site]]
-match = "*aliexpress.com/item/*"
+match = "aliexpress.com/item/*"
 route = "aliexpress-item"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "aliexpress.com/i/*"
+route = "aliexpress-item"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "*.aliexpress.com/item/*"
+route = "aliexpress-item"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "*.aliexpress.com/i/*"
+route = "aliexpress-item"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "aliexpress.us/item/*"
+route = "aliexpress-item"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "aliexpress.us/i/*"
+route = "aliexpress-item"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "*.aliexpress.us/item/*"
+route = "aliexpress-item"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "*.aliexpress.us/i/*"
+route = "aliexpress-item"
+chain = []
 browser = "patchright-stealth"
 session = "aliexpress"
 

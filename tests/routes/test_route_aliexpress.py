@@ -332,8 +332,9 @@ def test_slider_captcha_stops_the_chain():
 )
 def test_no_item_data(reply, reason):
     res = run(Browser(reply))
-    assert res.reason == reason
-    assert res.status == ("final" if reason == "slider CAPTCHA" else "failed")
+    # never "failed": the chain must not answer with the logged-out page instead
+    assert res.reason == reason and res.status == "final"
+    assert res.block == (reason == "slider CAPTCHA")
     store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)})
     res = run(Browser(reply), store=store)
     # a failed logged-in load is reported as it is, never replaced by a logged-out sheet
@@ -412,3 +413,81 @@ def test_runner_hands_the_route_its_browser_and_stops_on_a_captcha():
     assert res.status == "blocked" and res.step == "route:aliexpress-item"
     assert res.tiers_tried == ["route:aliexpress-item: blocked (slider CAPTCHA)"]
     assert br.calls == [url(A)] and http.calls == [] and res.no_cache
+
+
+SHELL = "<html><head><title>AliExpress</title></head><body><div id=root></div></body></html>"
+RENDERED = (
+    "<html><head><title>Widget</title></head><body><article><h1>Widget</h1>"
+    "<p>Welcome deal: GBP 0.99 for new shoppers only.</p><p>" + "spec text " * 120 + "</p>"
+    "</article></body></html>"
+)
+
+
+def shipped_runner(browser, *, load=True):
+    """The repo chains.toml as it deploys, with fakes for its two engines."""
+    import tomllib
+
+    from routefakes import REPO
+
+    http = FakeFetcher(
+        "scrapling-http", reply=EngineReply("ok", 200, url(A), "text/html", html=SHELL)
+    )
+    engines = {
+        "scrapling-http": chains.Slot(http, "free"),
+        "patchright-stealth": chains.Slot(browser, "free"),
+    }
+    plan = chains.parse(tomllib.loads((REPO / "chains.toml").read_text()))
+    from frankenweb.engines.base import EngineContext
+    from frankenweb.engines.trafilatura import MainContent
+
+    main = MainContent(EngineContext("trafilatura", "2.3.1"))
+    return chains.Runner(plan, engines, main, env={}, routes=routes.load() if load else {}), http
+
+
+@pytest.mark.parametrize(
+    "browser",
+    [
+        Browser(page(html=RENDERED)),  # the pdp answer never came
+        Browser(page(pdp_capture(A, body=b"[" * 100_000 + b"]" * 100_000), html=RENDERED)),
+        Browser(RuntimeError("driver gone")),  # the route raises
+    ],
+)
+def test_an_aliexpress_item_never_ends_ok_without_the_route(browser):
+    runner, http = shipped_runner(browser)
+    res = asyncio.run(runner.run(url(A), 5))
+    assert res.status == "error" and res.markdown == "" and "0.99" not in res.markdown
+    assert res.step == "route:aliexpress-item" and res.no_cache
+    assert http.calls == [] and len(res.attempts) == 1
+    assert res.warnings[-1].startswith("aliexpress-item: ")
+
+
+def test_without_the_route_loaded_nothing_answers():
+    runner, http = shipped_runner(Browser(page(html=RENDERED)), load=False)
+    res = asyncio.run(runner.run(url(A), 5))
+    assert res.status == "error" and http.calls == []
+    assert res.tiers_tried == ["route:aliexpress-item: skipped (route not loaded)"]
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        f"https://www.aliexpress.us/item/{A}.html",
+        f"https://aliexpress.com/item/{A}.html",
+        f"https://www.aliexpress.com/i/{A}.html",
+        f"https://m.aliexpress.us/i/{A}.html?x=1",
+    ],
+)
+def test_every_item_url_form_goes_to_the_route(link):
+    br = Browser(page(pdp_capture(A)))
+    runner, _ = shipped_runner(br)
+    res = asyncio.run(runner.run(link, 5))
+    assert res.status == "ok" and res.step == "route:aliexpress-item" and br.calls == [url(A)]
+
+
+def test_a_look_alike_host_is_not_an_aliexpress_page():
+    import tomllib
+
+    from routefakes import REPO
+
+    plan = chains.parse(tomllib.loads((REPO / "chains.toml").read_text()))
+    assert plan.site_for(f"https://notaliexpress.com/item/{A}.html") is None
