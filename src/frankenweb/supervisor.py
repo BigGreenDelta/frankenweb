@@ -5,9 +5,13 @@ PR_SET_PDEATHSIG, so it dies with its parent, and stopping it kills the whole
 group, Chromium grandchildren included. It gets an empty environment plus an
 allowlist. A child that keeps failing is restarted with backoff and stays
 down after `max_starts` failed starts.
+
+PDEATHSIG reaches the direct child only. In the container, init and the
+container end with the launcher, so grandchildren go too; on a bare host, a
+grandchild of a killed launcher can outlive it (the launcher's subreaper
+covers the core's orphans while the launcher lives).
 """
 
-import ctypes
 import os
 import signal
 import subprocess
@@ -16,16 +20,18 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
+from . import hardening
+
 PR_SET_PDEATHSIG = 1
 DEFAULT_ENV_ALLOW = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ")
 
 
 def _pdeathsig() -> None:  # runs in the child between fork and exec
-    try:
-        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+    # libc is loaded in the parent (see spawn): no dlopen after fork in a threaded
+    # process, which can deadlock.
+    libc = hardening.libc()
+    if libc is not None:
         libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
-    except OSError:
-        pass
 
 
 def least_env(allow: Sequence[str], extra: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -42,6 +48,7 @@ def spawn(
     stdout: int | None = None,
     stderr: int | None = None,
 ) -> subprocess.Popen:
+    hardening.libc()  # load before the fork
     return subprocess.Popen(
         list(argv),
         env=dict(env),
@@ -94,11 +101,14 @@ class Managed:
     max_starts: int = 3
     backoff_s: Sequence[float] = (1.0, 3.0, 10.0)
     health_every_s: float = 60.0
+    start_timeout_s: float = 60.0  # starting, never healthy: killed and counted as failed
+    stable_s: float = 60.0  # up this long before the failed-start count resets
     proc: subprocess.Popen | None = None
     state: str = "stopped"  # stopped, starting, up, down
     last_error: str = ""
     failed_starts: int = 0
     _started_at: float = 0.0
+    _up_since: float = 0.0
     _stop: threading.Event = field(default_factory=threading.Event)
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _thread: threading.Thread | None = None
@@ -123,11 +133,13 @@ class Managed:
         self.start()
 
     def _launch(self) -> subprocess.Popen:
-        fds = list(self.make_fds())
-        proc = spawn(self.make_argv(), self.make_env(), pass_fds=fds)
-        for fd in fds:
-            os.close(fd)
-        return proc
+        fds: list[int] = []
+        try:
+            fds = list(self.make_fds())
+            return spawn(self.make_argv(), self.make_env(), pass_fds=fds)
+        finally:
+            for fd in fds:
+                os.close(fd)
 
     def _loop(self) -> None:
         last_health = 0.0
@@ -137,11 +149,13 @@ class Managed:
                     return
                 if self.proc is None or self.proc.poll() is not None:
                     if self.proc is not None:
-                        self.last_error = f"exited with {self.proc.returncode}"
+                        if not self.last_error.startswith(("health", "never healthy")):
+                            self.last_error = f"exited with {self.proc.returncode}"
                         kill_group(self.proc)
-                        if time.monotonic() - self._started_at > 60:
+                        if self._up_since and time.monotonic() - self._up_since >= self.stable_s:
                             self.failed_starts = 0  # it ran fine for a while
                         self.failed_starts += 1
+                        self._up_since = 0.0
                     if self.failed_starts >= self.max_starts:
                         self.state = "down"
                         return
@@ -153,8 +167,8 @@ class Managed:
                     try:
                         self._started_at = time.monotonic()
                         self.proc = self._launch()
-                    except OSError as exc:
-                        self.last_error = str(exc)
+                    except Exception as exc:  # noqa: BLE001 - any failure is a failed start
+                        self.last_error = f"start: {type(exc).__name__}: {exc}"[:500]
                         self.failed_starts += 1
                         self.proc = None
                         continue
@@ -173,15 +187,23 @@ class Managed:
                     self.last_error = f"health: {type(exc).__name__}"
                 if ok:
                     if self.state != "up":
-                        self.failed_starts = 0
+                        self._up_since = now
                     self.state = "up"
                 elif self.state == "up":
                     self.last_error = "health check failed"
                     with self._lock:
                         if self.proc is not None:
                             kill_group(self.proc)
+                elif self.state == "starting" and now - self._started_at >= self.start_timeout_s:
+                    self.last_error = f"never healthy within {self.start_timeout_s:g} s"
+                    with self._lock:
+                        if self.proc is not None:
+                            kill_group(self.proc)
             elif self.health is None and self.state == "starting":
                 self.state = "up"
+                self._up_since = now
+            if self.state == "up" and self._up_since and now - self._up_since >= self.stable_s:
+                self.failed_starts = 0
             self._stop.wait(0.5)
 
     def status(self) -> dict:
