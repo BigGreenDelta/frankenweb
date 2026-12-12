@@ -234,3 +234,15 @@ def test_the_licence_gate_would_refuse_a_copyleft_worker():
     spec = _repo_config().spec("searxncrawl")
     gpl = config.EngineSpec(spec.id, spec.section, {**spec.table, "licence": "AGPL-3.0"}, {})
     assert "may only run as server" in str(config.licence_problem(gpl))
+
+
+def test_the_searxncrawl_group_leaves_nltk_out():
+    """crawl4ai works without nltk (its default chunking is RegexChunking)."""
+    import tomllib
+
+    assert _repo_config().spec("searxncrawl").table["exclude"] == ["nltk"]
+    group = Path(__file__).parent.parent / "engines" / "groups" / "searxncrawl"
+    lock = tomllib.loads((group / "uv.lock").read_text())
+    names = {p["name"] for p in lock["package"]}
+    assert "crawl4ai" in names and "nltk" not in names
+    assert lock["manifest"]["excludes"] == ["nltk"]

@@ -10,3 +10,6 @@ dependencies = [
 [tool.uv]
 package = false
 exclude-newer = "2026-12-12T00:00:00Z"
+exclude-dependencies = [
+    "nltk",
+]
