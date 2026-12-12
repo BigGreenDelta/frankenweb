@@ -1,0 +1,528 @@
+"""S2.3 in the core: cache, sessions, guard and pacing on the request path."""
+
+import asyncio
+import io
+import json
+import logging
+import os
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+
+from frankenweb import cache as cache_mod
+from frankenweb import chains, core, logs, stats
+from frankenweb.engines import fakes
+from frankenweb.engines.base import EngineContext, EngineReply
+from frankenweb.engines.trafilatura import MainContent
+from frankenweb.guard import Budget, BudgetGuard, Ledger
+from frankenweb.secrets import TokenHolder
+from frankenweb.sessions import OpSessionStore, refs_from
+
+CANARY = "canary-session-value-5d1e8b"
+PAGE = (
+    "<html><head><title>Item</title></head><body><article>"
+    + "".join(f"<h2>Part {i}</h2><p>{'word ' * 60}</p>" for i in range(8))
+    + "</article></body></html>"
+)
+ITEM = "https://www.aliexpress.com/item/1.html"
+STATE = {
+    "cookies": [
+        {"name": "xman_t", "value": CANARY, "domain": ".aliexpress.com", "path": "/"},
+        {"name": "_hvn_login", "value": "13", "domain": ".aliexpress.com", "expires": -1},
+        {"name": "t", "value": CANARY + "-other", "domain": ".tracker.example"},
+    ]
+}
+
+
+def ok(url: str = ITEM, body: str = PAGE) -> EngineReply:
+    return EngineReply("ok", 200, url, "text/html", html=body)
+
+
+class Reader:
+    def __init__(self, loaded: bool = True) -> None:
+        self.loaded = loaded
+        self.reads = 0
+
+    def read(self, ref: str) -> bytes:
+        self.reads += 1
+        return json.dumps(STATE).encode()
+
+
+def make_core(paths, *engines, reader: Reader | None = None, site_session: str = "", **slots):
+    rec = stats.Recorder(paths.stats_db)
+    plan = chains.http_only([e.id for e in engines])
+    if site_session:
+        plan = replace(plan, sites=(chains.Site("*.aliexpress.com/*", session=site_session),))
+    plan = replace(plan, cache_rules=(chains.CacheRule(1800, match=("*.aliexpress.com",)),))
+    tokens = TokenHolder()
+    c = core.Core(
+        paths=paths,
+        generation="g1",
+        tokens=tokens,
+        recorder=rec,
+        fetchers=list(engines),
+        main_content=MainContent(EngineContext("trafilatura", "2.3.1")),
+        chains=plan,
+        slots={e.id: chains.Slot(e, "free") for e in engines},
+    )
+    c.cache = cache_mod.Cache(paths.cache, plan)
+    reader = reader or Reader()
+    c.sessions = OpSessionStore(
+        refs_from({"aliexpress": ("op://web-sessions/aliexpress/state", ())}),
+        reader,
+        watch=logs.REDACTOR,
+    )
+    c.tokens = reader  # type: ignore[assignment] - the store and the core read .loaded
+    return c, rec
+
+
+def post(client: TestClient, **body):
+    r = client.post("/v0/fetch", json={"format": "json", **body})
+    assert r.status_code == 200, r.text
+    return json.loads(r.json()["blocks"][0])
+
+
+def rows(paths, rec):
+    rec.close()
+    return list(reversed(stats.recent(paths.stats_db, 50)))
+
+
+def test_a_second_call_is_served_from_the_cache(paths):
+    http = fakes.FakeFetcher("http", reply=ok())
+    c, rec = make_core(paths, http)
+    client = TestClient(core.make_app(c, admin=False))
+    first = post(client, url=ITEM)
+    second = post(client, url=ITEM)
+    assert len(http.calls) == 1
+    assert first["from_cache"] is False and second["from_cache"] is True
+    assert second["cached_at"] == first["cached_at"] and second["expires_at"]
+    assert second["markdown"] == first["markdown"] and second["engine"]["id"] == "http"
+    assert second["cost"]["credits"] == 0 and second["cost"]["class"] == "free"
+    r1, r2 = rows(paths, rec)
+    assert r1["cache_hit"] == 0 and r2["cache_hit"] == 1
+    assert r2["cache_age_s"] is not None and r2["cache_age_s"] >= 0
+    assert r2["winner"] == "http" and r2["engines_tried"] == [] and r2["credits"] == 0
+
+
+def test_rendering_happens_after_the_cache(paths):
+    http = fakes.FakeFetcher("http", reply=ok())
+    c, rec = make_core(paths, http)
+    client = TestClient(core.make_app(c, admin=False))
+    cut = post(client, url=ITEM, max_chars=200)
+    full = post(client, url=ITEM)
+    rec.close()
+    assert cut["truncated"] is True and full["truncated"] is False
+    assert len(full["markdown"]) > len(cut["markdown"]) and full["from_cache"] is True
+    assert len(http.calls) == 1
+
+
+def test_fresh_bypasses_the_cache_and_stores_the_new_page(paths):
+    pages = iter([PAGE, PAGE.replace("Part 0", "Fresh 0")])
+    http = fakes.FakeFetcher("http", reply=lambda url: ok(url, next(pages)))
+    c, rec = make_core(paths, http)
+    client = TestClient(core.make_app(c, admin=False))
+    post(client, url=ITEM)
+    new = post(client, url=ITEM, fresh=True)
+    again = post(client, url=ITEM)
+    rec.close()
+    assert len(http.calls) == 2 and new["from_cache"] is False
+    assert "Fresh 0" in new["markdown"] and "Fresh 0" in again["markdown"]
+    assert again["from_cache"] is True
+
+
+def test_the_cache_keeps_a_page_for_its_domains_ttl_only(paths):
+    http = fakes.FakeFetcher("http", reply=ok())
+    c, rec = make_core(paths, http)
+    now = [1_765_540_800.0]
+    assert c.chains is not None
+    c.cache = cache_mod.Cache(paths.cache, c.chains, clock=lambda: now[0])
+    asyncio.run(c.fetch(ITEM, 5))
+    now[0] += 1799
+    asyncio.run(c.fetch(ITEM, 5))
+    now[0] += 1
+    asyncio.run(c.fetch(ITEM, 5))
+    rec.close()
+    assert len(http.calls) == 2
+
+
+def test_blocked_pages_are_not_cached(paths):
+    http = fakes.FakeFetcher("http", reply=EngineReply("blocked", 403, ITEM, "text/html"))
+    c, rec = make_core(paths, http)
+    asyncio.run(c.fetch(ITEM, 5))
+    env, _ = asyncio.run(c.fetch(ITEM, 5))
+    rec.close()
+    assert len(http.calls) == 2 and env["from_cache"] is False
+
+
+def test_a_site_session_sends_its_cookies_to_free_engines_only(paths):
+    http = fakes.FakeFetcher("http", reply=EngineReply("blocked", 403, ITEM, "text/html"))
+    paid = fakes.FakeFetcher("cloud", reply=ok())
+    c, rec = make_core(paths, http, site_session="aliexpress")
+    assert c.chains is not None
+    c.chains.steps["paid"] = chains.Step("paid", ("cloud",))
+    c.chains.chains["default"] = chains.Chain("default", ("http", "paid"), 0)
+    c.slots["cloud"] = chains.Slot(paid, "paid")
+    c.guard = BudgetGuard(Budget(10, 5), Ledger(paths.data / "spend.sqlite"))
+    env, _res = asyncio.run(c.fetch(ITEM, 5))
+    rec.close()
+    jar = http.opts[0].cookies
+    assert jar is not None and {x["value"] for x in jar} == {CANARY, "13"}
+    assert paid.calls == [ITEM] and paid.opts[0].cookies is None
+    assert env["status"] == "ok" and env["warnings"] == []
+    assert CANARY not in repr(http.opts[0])
+
+
+def test_cookies_never_go_to_another_host(paths):
+    http = fakes.FakeFetcher("http", reply=ok("https://other.example/"))
+    c, rec = make_core(paths, http)
+    asyncio.run(
+        c.fetch("https://other.example/", 5, None, chains.RequestOpts(session="aliexpress"))
+    )
+    rec.close()
+    assert http.opts[0].cookies is None
+
+
+def test_locked_sessions_fetch_logged_out_and_cache_apart(paths):
+    http = fakes.FakeFetcher("http", reply=ok())
+    reader = Reader(loaded=False)
+    c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
+    env, _ = asyncio.run(c.fetch(ITEM, 5))
+    assert env["warnings"] == ["session locked"] and http.opts[0].cookies is None
+    assert reader.reads == 0
+    hit, _ = asyncio.run(c.fetch(ITEM, 5))
+    assert hit["from_cache"] is True and hit["warnings"] == ["session locked"]
+    reader.loaded = True  # unlocked: the logged-out copy is not the logged-in page
+    env2, _ = asyncio.run(c.fetch(ITEM, 5))
+    rec.close()
+    assert env2["from_cache"] is False and env2["warnings"] == []
+    assert http.opts[-1].cookies is not None and len(http.calls) == 2
+    stored = cache_mod.Cache(paths.cache, c.chains).get(cache_mod.make_key(ITEM))
+    assert stored is not None and "session locked" not in stored.envelope["warnings"]
+
+
+def test_an_unknown_session_is_a_warning_not_an_error(paths):
+    http = fakes.FakeFetcher("http", reply=ok())
+    c, rec = make_core(paths, http)
+    env, _ = asyncio.run(c.fetch(ITEM, 5, None, chains.RequestOpts(session="nosuch")))
+    rec.close()
+    assert env["status"] == "ok"
+    assert env["warnings"] == ["session nosuch is not configured; fetched logged out"]
+
+
+def test_an_unreadable_session_is_a_warning_and_logged_out(paths):
+    class Broken(Reader):
+        def read(self, ref: str) -> bytes:
+            return b"{not json " + CANARY.encode()
+
+    http = fakes.FakeFetcher("http", reply=ok())
+    c, rec = make_core(paths, http, reader=Broken(), site_session="aliexpress")
+    env, _ = asyncio.run(c.fetch(ITEM, 5))
+    rec.close()
+    assert env["warnings"] == ["session aliexpress: not a storage_state JSON"]
+    assert http.opts[0].cookies is None and CANARY not in json.dumps(env)
+
+
+@pytest.mark.parametrize(
+    ("body", "says"),
+    [
+        ({"fresh": "yes"}, "fresh"),
+        ({"ocr": 1}, "ocr"),
+        ({"session": 5}, "session"),
+        ({"session": "../etc"}, "session"),
+        ({"session": "x" * 41}, "session"),
+    ],
+)
+def test_request_options_are_strict(paths, body, says):
+    c, rec = make_core(paths, fakes.FakeFetcher("http", reply=ok()))
+    client = TestClient(core.make_app(c, admin=False))
+    r = client.post("/v0/fetch", json={"url": ITEM, "format": "json", **body})
+    assert r.status_code == 422 and says in r.json()["error"]
+    (row,) = rows(paths, rec)
+    assert row["status"] == "bad_request"
+
+
+def test_session_values_never_touch_disk_logs_or_answers(paths, tmp_path, caplog):
+    """The canary cookie value goes through a full logged-in fetch over HTTP, with the
+    cache, stats, the spend ledger and JSON logs on. It must be in none of them."""
+    log_file = tmp_path / "core.log"
+    handler = logging.FileHandler(log_file)
+    handler.setFormatter(logs.JsonFormatter())
+    handler.addFilter(logs.REDACTOR)
+    root = logging.getLogger()
+    root.addHandler(handler)
+    root.setLevel(logging.DEBUG)
+
+    class Echo:
+        """An engine that says the cookie back: in an error, a log line and a raise."""
+
+        id, version = "echo", "1"
+
+        async def start(self): ...
+
+        async def stop(self): ...
+
+        async def health(self):
+            from frankenweb.engines.base import Health
+
+            return Health(True)
+
+        async def fetch(self, url, opts):
+            value = opts.cookies[0]["value"] if opts.cookies else ""
+            logging.getLogger("engine.echo").warning("sent cookie %s", value)
+            raise RuntimeError(f"failed with cookie {value}")
+
+    http = fakes.FakeFetcher("http", reply=ok())
+    try:
+        c, rec = make_core(paths, Echo(), http, site_session="aliexpress")
+        c.guard = BudgetGuard(Budget(10, 5), Ledger(paths.data / "spend.sqlite"))
+        client = TestClient(core.make_app(c, admin=True))
+        answer = client.post("/v0/fetch", json={"url": ITEM, "format": ["markdown", "json"]})
+        assert answer.status_code == 200
+        again = client.post("/v0/fetch", json={"url": ITEM, "format": "json", "fresh": True})
+        status = client.get("/v0/sessions")
+        rec.close()
+        c.cache.close()  # type: ignore[union-attr]
+    finally:
+        root.removeHandler(handler)
+        handler.close()
+    assert http.opts[0].cookies is not None  # the session really was applied
+    # The test engine's own log line is the one place the value is written on purpose;
+    # every record of the core and its modules must be clean.
+    ours = "\n".join(r.getMessage() for r in caplog.records if r.name != "engine.echo")
+    seen = [answer.text, again.text, status.text, ours, repr(c.sessions._kept)]
+    for text in seen:
+        assert CANARY not in text
+    found = []
+    for folder in (tmp_path,):
+        for dirpath, _dirs, files in os.walk(folder):
+            for name in files:
+                data = Path(dirpath, name).read_bytes()
+                if CANARY.encode() in data:
+                    found.append(name)
+    assert found == []
+    assert log_file.stat().st_size > 0 and "<secret>" in log_file.read_text()
+    assert json.loads(status.text)["sessions"][0]["cookies"] == 2
+
+
+# ---------------------------------------------------------------- the guard on every path
+
+
+class Ledgered:
+    """Records every guard question and every paid engine call in one sequence."""
+
+    def __init__(self, answers: dict[str, bool]) -> None:
+        self.answers = answers
+        self.log: list[tuple[str, str, int]] = []
+        self.open: dict[int, str] = {}
+
+    async def allow(self, req: chains.GuardRequest) -> chains.Decision:
+        yes = self.answers.get(req.engine_id, False)
+        self.log.append(("allow" if yes else "deny", req.engine_id, id(req)))
+        if yes:
+            self.open[id(req)] = req.engine_id
+        return chains.Decision(yes, "test")
+
+    async def spent(self, req: chains.GuardRequest, credits: float | None) -> None:
+        assert self.open.pop(id(req)) == req.engine_id, "spent() for a call never allowed"
+        self.log.append(("spent", req.engine_id, id(req)))
+
+
+def paid_engine(kind: str, eid: str, seq: list, reply: EngineReply | Exception):
+    def answer(url: str) -> EngineReply:
+        seq.append(("call", eid, 0))
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    if kind == "fetcher":
+        return fakes.FakeFetcher(eid, reply=answer)
+    if kind == "browser":
+        return fakes.FakeBrowser(eid, reply=answer)
+
+    class Parser(fakes.FakeDocParser):
+        async def parse(self, raw, mime, url, opts=None):
+            seq.append(("call", eid, 0))
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+    return Parser(eid)
+
+
+DOC = EngineReply("ok", 200, "https://x.test/a.pdf", "application/pdf", raw=b"%PDF-1.7 x")
+BLOCK = EngineReply("blocked", 403, "https://x.test/", "text/html")
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+@pytest.mark.parametrize("outcome", ["ok", "blocked", "raise"])
+@pytest.mark.parametrize(
+    ("step", "kind", "cost", "url"),
+    [
+        ("http", "fetcher", "metered", "https://x.test/"),
+        ("browser", "browser", "paid", "https://x.test/"),
+        ("stealth", "browser", "metered", "https://x.test/"),
+        ("vpn", "fetcher", "paid", "https://x.test/"),
+        ("docs", "parser", "metered", "https://x.test/a.pdf"),
+        ("paid", "fetcher", "paid", "https://x.test/"),
+        ("paid", "fetcher", "free", "https://x.test/"),  # any engine on the paid step
+    ],
+)
+def test_no_paid_call_without_allow_and_one_spent_each(step, kind, cost, url, outcome, allowed):
+    seq: list = []
+    reply: EngineReply | Exception = {
+        "ok": EngineReply(
+            "ok", 200, url, "text/html", html=PAGE, markdown="# Doc\n\ntext", credits=1.5
+        ),
+        "blocked": BLOCK,
+        "raise": RuntimeError("engine bug"),
+    }[outcome]
+    eng = paid_engine(kind, "p", seq, reply)
+    free = fakes.FakeFetcher("free", reply=lambda u: DOC if u.endswith(".pdf") else BLOCK)
+    plan = chains.http_only(["free"])
+    steps = dict(plan.steps)
+    steps[step] = chains.Step(step, (*steps[step].engines, "p"))
+    if step == "vpn":
+        steps["vpn"] = chains.Step("vpn", ("p",), "http://proxy.test:1", "blocked_seen")
+    order = ("http", "browser", "stealth", "vpn", "paid")
+    plan = replace(
+        plan,
+        steps=steps,
+        chains={
+            "default": chains.Chain("default", order, 0),
+            "documents": chains.Chain("documents", ("docs", "paid"), 0),
+        },
+    )
+    g = Ledgered({"p": allowed})
+
+    class Seq:
+        def __init__(self, inner):
+            self.inner = inner
+
+        async def allow(self, req):
+            d = await self.inner.allow(req)
+            seq.append(("allow" if d.allowed else "deny", req.engine_id, id(req)))
+            return d
+
+        async def spent(self, req, credits):
+            await self.inner.spent(req, credits)
+            seq.append(("spent", req.engine_id, id(req)))
+
+    runner = chains.Runner(
+        plan,
+        {"free": chains.Slot(free, "free"), "p": chains.Slot(eng, cost)},
+        MainContent(EngineContext("trafilatura", "2.3.1")),
+        Seq(g),
+    )
+    asyncio.run(runner.run(url, 5))
+    calls = [i for i, e in enumerate(seq) if e[0] == "call"]
+    for i in calls:
+        assert seq[i - 1][0] == "allow", seq  # the guard said yes right before
+        assert seq[i + 1][0] == "spent", seq  # and heard the cost right after
+    assert len(calls) == sum(1 for e in seq if e[0] == "spent")
+    assert g.open == {}
+    if not allowed:
+        assert calls == []
+    assert free.calls == [] or all(c for c in free.calls)  # the free engine is never guarded
+    assert not any(e[1] == "free" for e in seq if e[0] in ("allow", "deny"))
+
+
+def test_the_document_bytes_never_come_from_a_paid_fetcher():
+    seq: list = []
+    paid = paid_engine("fetcher", "p", seq, DOC)
+    parser = fakes.FakeDocParser("parser")
+    plan = chains.http_only(["p"])
+    plan = replace(plan, steps={**plan.steps, "docs": chains.Step("docs", ("parser",))})
+    g = Ledgered({"p": False})
+    runner = chains.Runner(
+        plan, {"p": chains.Slot(paid, "metered"), "parser": chains.Slot(parser, "free")}, None, g
+    )
+    res = asyncio.run(runner.run("https://x.test/a.pdf", 5))
+    assert seq == [] and parser.calls == []
+    assert "docs: error (no document bytes)" in res.tiers_tried
+
+
+# ---------------------------------------------------------------- pacing, ocr, health
+
+
+def test_pacing_covers_local_calls_and_skips_remote_ones():
+    waited: list[str] = []
+
+    class P:
+        async def wait(self, url: str) -> float:
+            waited.append(url)
+            return 0.0
+
+    http = fakes.FakeFetcher("http", reply=lambda u: DOC)
+    parser = fakes.FakeDocParser("parser")
+    remote = fakes.FakeFetcher("remote", reply=BLOCK)
+    plan = chains.http_only(["remote", "http"])
+    plan = replace(plan, steps={**plan.steps, "docs": chains.Step("docs", ("parser",))})
+    runner = chains.Runner(
+        plan,
+        {
+            "http": chains.Slot(http, "free"),
+            "parser": chains.Slot(parser, "free"),
+            "remote": chains.Slot(remote, "free-remote"),
+        },
+        None,
+        pacer=P(),
+    )
+    res = asyncio.run(runner.run("https://x.test/a.pdf", 5, opts=chains.RequestOpts(ocr=True)))
+    assert res.status == "ok"
+    # One wait for the bytes fetch; none for the remote engine or the parse.
+    assert waited == ["https://x.test/a.pdf"] and remote.calls == ["https://x.test/a.pdf"]
+    assert parser.opts[0] is not None and parser.opts[0].ocr is True
+
+
+def test_ocr_off_reaches_the_parser_too():
+    http = fakes.FakeFetcher("http", reply=lambda u: DOC)
+    parser = fakes.FakeDocParser("parser")
+    plan = chains.http_only(["http"])
+    plan = replace(plan, steps={**plan.steps, "docs": chains.Step("docs", ("parser",))})
+    runner = chains.Runner(
+        plan, {"http": chains.Slot(http, "free"), "parser": chains.Slot(parser, "free")}, None
+    )
+    asyncio.run(runner.run("https://x.test/a.pdf", 7))
+    assert parser.opts[0] == chains.ParseOpts(timeout_s=7, ocr=False)
+
+
+def test_paid_engines_are_never_health_probed(paths):
+    probed: list[str] = []
+
+    class Probe(fakes.FakeFetcher):
+        async def health(self):
+            probed.append(self.id)
+            return await super().health()
+
+    free, paid, metered = Probe("free"), Probe("paid"), Probe("metered")
+    c, rec = make_core(paths, free)
+    c.slots.update(paid=chains.Slot(paid, "paid"), metered=chains.Slot(metered, "metered"))
+    asyncio.run(c.check_health())
+    rec.close()
+    assert probed == ["free"]
+    assert c.health["paid"]["ok"] is None and "not probed" in c.health["paid"]["detail"]
+
+
+def test_log_lines_carry_the_domain_only(paths):
+    buf = io.StringIO()
+    handler = logging.StreamHandler(buf)
+    handler.setFormatter(logs.JsonFormatter())
+    log = logging.getLogger("frankenweb.core")
+    log.addHandler(handler)
+    old = log.level
+    log.setLevel(logging.INFO)
+    try:
+        c, rec = make_core(paths, fakes.FakeFetcher("http", reply=ok()))
+        client = TestClient(core.make_app(c, admin=False))
+        post(client, url=ITEM + "?token=abc123")
+        client.post("/v0/fetch", json={"url": ITEM + "?token=abc123"})  # a bad request
+        rec.close()
+    finally:
+        log.removeHandler(handler)
+        log.setLevel(old)
+    lines = [json.loads(x) for x in buf.getvalue().splitlines() if '"fetch"' in x]
+    assert [x["status"] for x in lines] == ["ok", "bad_request"]
+    assert lines[0]["domain"] == "www.aliexpress.com" and lines[0]["engine"] == "http"
+    assert "abc123" not in buf.getvalue() and "/item/" not in buf.getvalue()
