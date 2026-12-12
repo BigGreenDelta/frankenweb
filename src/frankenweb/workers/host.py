@@ -44,7 +44,8 @@ from collections.abc import Callable
 from typing import Any
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
-MAX_FRAME = 64 * 1024 * 1024  # one message, either way
+FRAME_TOO_LARGE = -32001  # JSON-RPC server error, distinct from generic failures
+MAX_FRAME: int = 64 * 1024 * 1024  # one message, either way
 TOOLS = {
     "info": "engine_info",
     "health": "engine_health",
@@ -88,7 +89,7 @@ class Host:
             msg = {
                 "jsonrpc": "2.0",
                 "id": msg.get("id"),
-                "error": {"code": -32603, "message": "answer larger than the frame limit"},
+                "error": {"code": FRAME_TOO_LARGE, "message": "answer larger than the frame limit"},
             }
             data = (json.dumps(msg) + "\n").encode()
         view = memoryview(data)

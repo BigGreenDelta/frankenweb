@@ -118,6 +118,12 @@ async def fetch(args: dict[str, Any]) -> dict[str, Any]:
     if MODE == "print":
         os.write(1, b"noise during fetch\n")
         print(url, file=sys.stderr, flush=True)
+    if url == "https://example.test/escaped":
+        from frankenweb.workers import host
+
+        # Each text fits, but quoting the tool result in JSON-RPC exceeds the frame.
+        host.MAX_FRAME = 4096
+        return {"status": "ok", "html": "\\" * 600, "markdown": "\\" * 600}
     if url == "fake://crash":
         os._exit(9)
     if url == "fake://slow":

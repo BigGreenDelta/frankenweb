@@ -956,6 +956,44 @@ def test_no_call_while_the_worker_is_not_up_even_with_a_live_channel(tmp_path):
         w.stop()
 
 
+def test_escaped_fetch_frame_stops_before_paid_fallback(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock
+
+    from frankenweb import chains
+    from frankenweb.engines.fakes import FakeFetcher
+
+    async def go() -> None:
+        engine = WorkerEngine(EngineContext("fake", "1"), _spec(tmp_path))
+        await engine.start()
+        try:
+            assert await asyncio.to_thread(_wait_for, lambda: engine.worker.state == "up")
+            paid = FakeFetcher("paid")
+            guard = AsyncMock(spec=chains.Guard)
+            guard.allow.return_value = chains.Decision(True, "test")
+            guard.spent.return_value = None
+            runner = chains.Runner(
+                chains.http_only(["fake", "paid"]),
+                {"fake": chains.Slot(engine, "free"), "paid": chains.Slot(paid, "paid")},
+                None,
+                guard,
+            )
+            result = await runner.run("https://example.test/escaped")
+            assert result.tiers_tried == ["http: error (response size limit)"]
+            guard.allow.assert_not_awaited()
+            guard.spent.assert_not_awaited()
+            assert paid.calls == []
+            # An ordinary worker failure still reaches the guarded alternative.
+            await runner.run("fake://engine-error")
+            guard.allow.assert_awaited_once()
+            guard.spent.assert_awaited_once()
+            assert paid.calls == ["fake://engine-error"]
+            assert (await engine.health()).ok
+        finally:
+            await engine.stop()
+
+    _run(go())
+
+
 def test_the_host_never_sends_a_frame_over_the_limit(monkeypatch):
     from frankenweb.workers import host
 
@@ -970,7 +1008,7 @@ def test_the_host_never_sends_a_frame_over_the_limit(monkeypatch):
     assert msg == {
         "jsonrpc": "2.0",
         "id": 7,
-        "error": {"code": -32603, "message": "answer larger than the frame limit"},
+        "error": {"code": host.FRAME_TOO_LARGE, "message": "answer larger than the frame limit"},
     }
 
 
