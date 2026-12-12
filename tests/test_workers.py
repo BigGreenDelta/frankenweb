@@ -242,6 +242,7 @@ def test_worker_env_is_an_allowlist_without_secrets(tmp_path, monkeypatch):
     assert "60" not in info["fds"] and "61" not in info["fds"]
     pipe_ids = {v for v in info["fds"].values() if v.startswith("pipe:")}
     assert len(pipe_ids) == 2  # its protocol stdin and stdout, nothing of the parent's
+    assert info["fds"]["0"] == "/dev/null"  # the engine's own children never read the protocol
     assert info["cwd"] == str(tmp_path / "w" / "cwd")
     assert info["isolated"] == 1 and info["dont_write_bytecode"] == 1
     assert info["pycache_prefix"] == str(tmp_path / "w" / "no-pycache")
