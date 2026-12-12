@@ -1119,11 +1119,43 @@ def test_a_short_render_on_a_hash_route_stays_partial_h1():
     assert res.status == "ok" and res.step == "browser"
 
 
-def test_a_short_render_after_an_http_block_is_ok_h2():
-    """Decided: no step judged a shell and the browser ran the scripts, so the short
-    page is taken as the page, with the short-page warning."""
+def test_a_short_render_after_an_http_block_is_partial_h2() -> None:
+    """Ruled: the 403 says this site blocks us, so a short render may be a block page the
+    challenge markers miss. Without a stealth engine to do better it stays partial."""
     http, br = FakeFetcher("h", reply=BLOCKED), FakeBrowser("b", reply=ok(SHORT))
     res = run(full(http=["h"], browser=["b"]), slots(http, br))
     assert res.tiers_tried[0] == "http: blocked (HTTP 403)"
-    assert res.status == "ok" and res.step == "browser"
+    assert res.status == "partial" and res.step == "browser"
     assert res.warnings[-1] == "short page: no step returned more than this"
+
+
+SOFT_BLOCKS = {
+    "s1": "<html><body><p>Press &amp; Hold to confirm you are a human (and not a bot).</p>"
+    "<script src=/px.js></script></body></html>",
+    "s2": "<html><body><h1>Request blocked.</h1><p>We can't connect to the server for this "
+    "app or website at this time.</p></body></html>",
+    "s3": "<html><body><h1>Too many requests</h1><p>Please try again in a few minutes.</p>"
+    "</body></html>",
+}
+
+
+@pytest.mark.parametrize("key", sorted(SOFT_BLOCKS))
+def test_a_soft_block_stub_after_a_403_is_partial_r3(key: str) -> None:
+    stub = SOFT_BLOCKS[key]
+    http, br = FakeFetcher("h", reply=BLOCKED), FakeBrowser("b", reply=ok(stub))
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.tiers_tried[1].startswith("browser: thin (")
+    assert res.status == "partial" and res.step == "browser"
+    # A stealth engine that returns the real page wins, ok.
+    st = FakeBrowser("s", reply=ok())
+    res = run(full(http=["h"], browser=["b"], stealth=["s"]), slots(http, br, st))
+    assert res.status == "ok" and res.step == "stealth"
+
+
+def test_an_error_after_the_short_page_does_not_make_it_partial() -> None:
+    """after_block looks at blocks before the short page won, not after: a later engine
+    error must not turn a whole short page partial."""
+    http, br = FakeFetcher("h", reply=ok(SHORT)), FakeBrowser("b", reply=RuntimeError("boom"))
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.tiers_tried[1] == "browser: error (RuntimeError)"
+    assert res.status == "ok" and res.step == "http"

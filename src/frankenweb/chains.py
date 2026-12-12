@@ -796,6 +796,7 @@ class Runner:
         partial: tuple[str, _Got] | None = None  # http text that looked incomplete
         shell: tuple[str, _Got] | None = None  # a browser rendered, content never came
         spa_route = False  # a hash route: a script app by definition, like an http shell
+        after_block = False  # the short page came after a step was blocked or failed
         doc_bytes: EngineReply | None = None  # a document's bytes, for a DocParser
         blocked_seen = False
         challenged = False
@@ -975,6 +976,7 @@ class Runner:
                     )
                 ):
                     best = got
+                    after_block = blocked_seen
 
         if best is not None and partial is not None and best is partial[1] and shell is not None:
             if len(shell[1].markdown) > len(best.markdown):
@@ -1002,9 +1004,10 @@ class Runner:
                 return finish("partial", best)
             # A short page is the page (example.com): ok, with a warning that no step
             # returned more. After a shell verdict, or on a hash route, it may be a
-            # render that came too early, so it stays partial.
+            # render that came too early; after a block it may be a block page the
+            # challenge markers miss. Those stay partial.
             warnings.append("short page: no step returned more than this")
-            whole = partial is None and shell is None and not spa_route
+            whole = partial is None and shell is None and not spa_route and not after_block
             return finish("ok" if whole else "partial", best)
         if declined:
             warnings.append(f"paid step not allowed: {declined}")
