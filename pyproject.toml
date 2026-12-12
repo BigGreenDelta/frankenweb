@@ -16,6 +16,7 @@ dependencies = [
     "starlette>=0.47",
     "uvicorn>=0.35",
     "html-to-markdown==4.0.3",
+    "idna>=3.10",
 ]
 
 [project.scripts]

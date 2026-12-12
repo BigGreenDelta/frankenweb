@@ -64,7 +64,7 @@ def test_fetch_markdown_and_json_and_stats(paths):
     assert r.status_code == 200
     (block,) = r.json()["blocks"]
     assert block.startswith("---\nurl: ") and 'title: "T & Co"' in block
-    assert "truncated: true" in block and "session locked" in block
+    assert "truncated: true" in block and "session locked" not in block  # no session asked
     r2 = client.post("/v0/fetch", json={"url": "https://x.test/p", "format": ["markdown", "json"]})
     md, js = r2.json()["blocks"]
     env = json.loads(js)
@@ -415,12 +415,14 @@ def test_load_wires_roles_chains_and_costs(paths, make_gen, monkeypatch):
     monkeypatch.delenv("FETCH_TIERS", raising=False)
     _loadable(paths, make_gen)
     c = core.Core.load(paths, "g1", TokenHolder(), None)
-    assert set(c.slots) == {"http"} and c.slots["http"].cost == "free"
+    assert (
+        set(c.slots) == {"http", "trafilatura", "html-to-markdown"}
+        and c.slots["http"].cost == "free"
+    )
     assert [f.id for f in c.fetchers] == ["http"] and c.main_content.id == "trafilatura"
     assert c.chains is not None and c.chains.chains["default"].steps == ("http", "browser", "paid")
     assert isinstance(c.guard, chains.DenyAll)
-    # S2.4: the converter is loaded by its role, is no chain slot, and reaches the runner.
-    assert c.converter.id == "html-to-markdown" and "html-to-markdown" not in c.slots
+    assert c.converter is c.slots["html-to-markdown"].engine
     assert c.runner().converter is c.converter and c.runner().main is c.main_content
     assert len(c.engines()) == 3
     # A converter the chains name but the generation did not load stops the core.
@@ -438,6 +440,35 @@ def test_load_wires_roles_chains_and_costs(paths, make_gen, monkeypatch):
     monkeypatch.setenv("FETCH_SHELL_RATIO", "lots")
     with pytest.raises(ValueError, match="FETCH_SHELL_RATIO"):
         core.Core.load(paths, "g1", TokenHolder(), None)
+
+
+@pytest.mark.parametrize("cost", ["paid", "metered"])
+def test_paid_main_content_cannot_run_as_selection_fallback_or_probe(
+    paths, make_gen, monkeypatch: pytest.MonkeyPatch, cost: str
+) -> None:
+    _loadable(paths, make_gen)
+    (paths.local / "engines.local.toml").write_text(f'[engines.trafilatura]\ncost = "{cost}"\n')
+    with pytest.raises(chains.ChainError, match="main_content"):
+        core.Core.load(paths, "g1", TokenHolder(), None)
+    (paths.defaults / "chains.toml").write_text(
+        CHAINS_TOML.replace('main_content = "trafilatura"', "")
+    )
+    c = core.Core.load(paths, "g1", TokenHolder(), None)
+    assert c.paid_ids() == {"trafilatura"} and c.main_content is None
+    main = c.slots["trafilatura"].engine
+    monkeypatch.setattr(main, "health", lambda: pytest.fail("paid probe"))
+    monkeypatch.setattr(main, "select", lambda *_: pytest.fail("paid conversion"))
+    c.slots["http"].engine = FakeFetcher(
+        "http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE)
+    )
+    c.fetchers = [c.slots["http"].engine]
+    asyncio.run(c.check_health())
+    assert c.health["trafilatura"]["ok"] is None
+    asyncio.run(c.fetch("https://x.test/"))
+    assert c.fetchers[0].calls == 1
+    with pytest.raises(chains.ChainError, match="main_content"):
+        assert c.chains is not None
+        chains.Runner(c.chains, c.slots, main)
 
 
 def test_paid_engine_never_runs_through_the_core(paths):

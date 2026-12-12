@@ -13,7 +13,7 @@ browser = []  # S2.2: crawl4ai or searxncrawl, the corpus decides
 stealth = []  # S2.2: scrapling-stealth
 # Through a VPN exit, only after a step was blocked; skipped while the proxy is unset.
 vpn = { engines = ["scrapling-http"], proxy = "env:FETCH_VPN_PROXY", when = "blocked_seen" }
-docs = []  # S2.3: firecrawl-local
+docs = "firecrawl-local"  # loopback server; skipped until a supervisor starts it
 paid = []  # S2.3: firecrawl-cloud, behind the spending guard
 
 [convert]
@@ -29,10 +29,12 @@ min_chars = 400
 steps = ["docs", "paid"]
 min_chars = 0  # a short form is still a real document
 
-# Keep times (plan 8.4). The cache itself is S2.3. A rule applies when every key it
+# Keep times (plan 8.4, src/frankenweb/cache.py). A rule applies when every key it
 # sets matches (host patterns, content-type patterns); the first such rule wins.
+# Only ok and partial pages are stored; max_bytes caps the cache file's entries.
 [cache]
 default_ttl_s = 86400
+max_bytes = 536870912
 
 [[cache.rule]]
 match = ["www.amazon.co.uk", "*.aliexpress.com"]
@@ -49,6 +51,28 @@ ttl_s = 2592000
 [[cache.rule]]
 match = ["docs.python.org"]
 ttl_s = 2592000
+
+# Pacing (src/frankenweb/pacing.py): fetches that leave this machine for one host
+# go one at a time, each a random gap_s (low, high seconds) after the one before.
+# A [[pacing.rule]] gives its hosts one shared queue. Cache hits, paid and remote
+# engines are not paced.
+[pacing]
+gap_s = [0.2, 0.8]
+
+[[pacing.rule]]  # conservative: AliExpress shows a slider to fast clients
+match = ["aliexpress.com", "*.aliexpress.com", "aliexpress.us", "*.aliexpress.us"]
+gap_s = [0.5, 3.0]
+
+# The spending guard (src/frankenweb/guard.py). No [guard] table: nothing paid or
+# metered ever runs. His chains.local.toml sets a budget:
+#   [guard]
+#   day_credits = 20    # a UTC day may spend this much without asking
+#   call_credits = 5    # one call may be expected to cost at most this
+#   ask = true          # past the day budget, ask the person through the client
+#
+# Logged-in sessions (src/frankenweb/sessions/): a storage_state per site in
+# 1Password, read in memory only. [session.<name>] ref = "op://<vault>/<item>/<field>";
+# a [[site]] rule's session names it. Set in chains.local.toml.
 
 # Site rules ([[site]]: match, chain, route, browser, session) come with the
 # routes in S2.2. First match wins; chains.local.toml entries go first.

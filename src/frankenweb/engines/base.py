@@ -88,6 +88,15 @@ class BrowserOpts:
     capture: tuple[ResponseMatch, ...] = ()
 
 
+@dataclass(frozen=True)
+class ParseOpts:
+    """What a document parse is asked for. ocr: read scanned pages (RequestOpts.ocr);
+    a parser without OCR says so in its reply instead of failing the call."""
+
+    timeout_s: float = 60.0
+    ocr: bool = False
+
+
 @dataclass
 class EngineReply:
     status: ReplyStatus
@@ -163,8 +172,10 @@ class BrowserProvider(Engine, Protocol):
 
 @runtime_checkable
 class DocParser(Engine, Protocol):
-    async def parse(self, raw: bytes, mime: str, url: str) -> EngineReply:
-        """Document bytes in; Markdown in the reply."""
+    async def parse(
+        self, raw: bytes, mime: str, url: str, opts: ParseOpts | None = None
+    ) -> EngineReply:
+        """Document bytes in; Markdown in the reply. opts: None means ParseOpts()."""
         ...
 
 
