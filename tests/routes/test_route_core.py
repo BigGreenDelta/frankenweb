@@ -147,6 +147,7 @@ def test_route_blocks_reach_the_envelope_and_the_stats_row(paths, amazon_quiet):
     rec.close()
     (row,) = stats.recent(paths.stats_db, 10)
     assert row["domain"] == "www.amazon.co.uk" and row["status"] == "ok"
+    assert row["route"] == "amazon-variants"
     assert "B0GC4RH7HT" not in json.dumps(row)
     assert http.unknown == []
 

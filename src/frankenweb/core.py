@@ -271,6 +271,11 @@ def make_app(core: Core, admin: bool):
             return await _fetch(req, call)
         finally:
             if core.recorder:
+                for attempt in call.engines_tried:
+                    step = attempt["step"]
+                    if step.startswith("route:") and attempt["outcome"] != "skipped":
+                        call.route = step.removeprefix("route:")
+                        break
                 core.recorder.record(call)
 
     async def _fetch(req: Request, call: Call) -> JSONResponse:
