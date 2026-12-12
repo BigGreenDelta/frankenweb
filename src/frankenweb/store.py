@@ -70,7 +70,10 @@ def clean_stale_tmp(paths: Paths) -> list[str]:
     """Remove .<name>.tmp-<pid> and .<name>.old-<pid> directories left by a sync that died."""
     removed = []
     tmp = paths.store / "tmp"  # uv's temporary files: nothing runs while we hold the lock
-    if tmp.is_dir():
+    if tmp.is_symlink() or (tmp.exists() and not tmp.is_dir()):
+        tmp.unlink()  # never follow a link: its target is not ours to empty
+        removed.append("tmp")
+    elif tmp.is_dir():
         for d in tmp.iterdir():
             if d.is_dir() and not d.is_symlink():
                 shutil.rmtree(d, ignore_errors=True)
