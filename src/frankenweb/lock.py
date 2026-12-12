@@ -147,9 +147,7 @@ def make(paths: Paths, local: bool) -> Path:
         old_lock = lock_path(paths, local)
         old = read(old_lock, local).data.get("browsers", {}) if old_lock.is_file() else {}
         work = pypi.store_tmp(paths.store)
-        browsers.update(
-            browsers_kind.lock_entries(browser_specs, pypi.locked_versions(core_uv), old, work)
-        )
+        browsers.update(browsers_kind.lock_entries(browser_specs, core_uv.parent, old, work))
 
     data["groups"] = groups
     data["engines"] = engines

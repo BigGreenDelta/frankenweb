@@ -2,8 +2,11 @@
 
 The version of the `follows` package (playwright, patchright) in the core group's
 uv.lock fixes the browser revisions. `fw engines lock` installs them once into a
-throwaway directory and records each revision folder with its tree hash; the
-installers do not check what they download, so that hash is the integrity check.
+throwaway directory under <store>/tmp, with the package installed from the core
+group's uv.lock pins and hashes (fresh downloads, no uv cache), and records each
+revision folder with its tree hash. The installers do not check what they
+download, so that hash is the integrity check: the first download is the anchor,
+and the caller's PLAYWRIGHT_* settings (another download host) never apply.
 `fw engines sync` installs them again with the generation's own core venv into
 <store>/browsers/<key>/ (key: the hash of the lock's browser entries), checks every
 folder against the lock before the directory is renamed into place, and records it
@@ -30,8 +33,10 @@ so no in-process engine can start a browser.
 
 import json
 import os
+import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -86,19 +91,125 @@ def _clean_leftovers(registry: Path) -> None:
             shutil.rmtree(p)
 
 
+def installer_environ(registry: Path, tmpdir: Path | None) -> dict[str, str]:
+    """The installer's whole environment: ours, without the caller's PLAYWRIGHT_*
+    and npm_config_* settings (another download host, another browsers path)."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("PLAYWRIGHT_", "npm_config_", "NPM_CONFIG_"))
+    }
+    env.update(install_env(registry, tmpdir))
+    return env
+
+
 def install(python: list[str], spec: EngineSpec, registry: Path, tmpdir: Path | None) -> None:
     """Run `<python> -m <playwright|patchright> install <args>` into registry."""
     module = BROWSER_MODULES[spec.kind]
-    run(
+    done = subprocess.run(
         [*python, "-m", module, "install", *spec.table["install"]],
-        env=install_env(registry, tmpdir),
-        what=f"{module} install {spec.id}",
+        env=installer_environ(registry, tmpdir),
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
     )
+    if done.returncode:
+        tail = "\n".join((done.stderr or done.stdout).strip().splitlines()[-15:])
+        raise ToolError(f"{module} install {spec.id} failed (exit {done.returncode}):\n{tail}")
+
+
+def closure(uv_lock: Path, root: str) -> set[str]:
+    """The package and everything it depends on, by the core group's uv.lock."""
+    from .pypi import norm
+
+    with uv_lock.open("rb") as f:
+        packages = {norm(p["name"]): p for p in tomllib.load(f).get("package", [])}
+    seen: set[str] = set()
+    todo = [norm(root)]
+    while todo:
+        name = todo.pop()
+        if name in seen or name not in packages:
+            continue
+        seen.add(name)
+        todo += [norm(d["name"]) for d in packages[name].get("dependencies", [])]
+    return seen
+
+
+def pick_requirements(exported: str, names: set[str]) -> str:
+    """The blocks of a `uv export` requirements file (with hashes) for these names."""
+    from .pypi import norm
+
+    blocks: list[list[str]] = []
+    for line in exported.splitlines():
+        if line and not line[0].isspace() and not line.startswith("#"):
+            blocks.append([line])
+        elif blocks and line.strip():
+            blocks[-1].append(line)
+    out = []
+    for block in blocks:
+        name = norm(re.split(r"[=<>!~;\s\[]", block[0], maxsplit=1)[0])
+        if name in names:
+            out.append("\n".join(block))
+    return "\n".join(out) + "\n" if out else ""
+
+
+def lock_python(core_project: Path, pkg: str, workdir: Path) -> list[str]:
+    """An interpreter with `pkg` installed the way a generation's core venv has it:
+    the core group's uv.lock pins and hashes (--require-hashes), fresh downloads
+    (--no-cache), temporary files in the store's tmp. It runs the lock-time install."""
+    from . import pypi
+
+    reqs = run(
+        [
+            "uv",
+            "export",
+            "--frozen",
+            "--no-dev",
+            "--no-emit-project",
+            "--no-header",
+            "--format",
+            "requirements-txt",
+            "--project",
+            str(core_project),
+        ],
+        env={"UV_NO_PROGRESS": "1", "TMPDIR": str(workdir)},
+        what="uv export core",
+    )
+    picked = pick_requirements(reqs, closure(core_project / "uv.lock", pkg))
+    if not re.search(rf"^{re.escape(pypi.norm(pkg))}==", picked, re.M):
+        raise BrowserError(f"{pkg} is not in the core group's requirements")
+    if "--hash=" not in picked:
+        raise BrowserError(f"the core group's export for {pkg} carries no hashes")
+    venv = workdir / f"lock-venv-{pkg}"
+    if venv.exists():
+        shutil.rmtree(venv)
+    env = {"UV_NO_PROGRESS": "1", "TMPDIR": str(workdir), "UV_LINK_MODE": "copy"}
+    run(
+        ["uv", "venv", "--no-cache", "--no-project", "--python", pypi.PYTHON, str(venv)],
+        env=env,
+        what="uv venv (browser lock)",
+    )
+    (venv / "fw-requirements.txt").write_text(picked)
+    run(
+        [
+            "uv",
+            "pip",
+            "sync",
+            "--no-cache",
+            "--require-hashes",
+            "--python",
+            str(venv / "bin" / "python"),
+            str(venv / "fw-requirements.txt"),
+        ],
+        env=env,
+        what=f"uv pip sync {pkg} (browser lock)",
+    )
+    return [str(venv / "bin" / "python"), "-I", "-B"]
 
 
 def lock_entries(
     specs: list[EngineSpec],
-    versions: dict[str, str],
+    core_project: Path,
     old: dict[str, Any],
     workdir: Path,
 ) -> dict[str, dict[str, Any]]:
@@ -106,7 +217,11 @@ def lock_entries(
 
     An entry whose follows pin and install arguments did not change is kept as it
     is (no download). Otherwise the browsers are installed into a throwaway directory
-    with that exact package version (uv tool run) and hashed."""
+    under <store>/tmp, by the package as the core group's uv.lock pins and hashes it
+    (lock_python), and hashed."""
+    from .pypi import locked_versions
+
+    versions = locked_versions(core_project / "uv.lock")
     out: dict[str, dict[str, Any]] = {}
     todo: list[EngineSpec] = []
     for s in specs:
@@ -137,22 +252,14 @@ def lock_entries(
         reg.mkdir(parents=True)
         try:
             pkg = BROWSER_PACKAGES[s.kind]
-            python = [
-                "uv",
-                "run",
-                "--isolated",
-                "--no-project",
-                "--with",
-                out[s.id]["follows"],
-                "python",
-            ]
-            install(python, s, reg, None)
+            install(lock_python(core_project, pkg, workdir), s, reg, workdir)
             _clean_leftovers(reg)
             out[s.id]["revisions"] = folder_hashes(reg)
             if not out[s.id]["revisions"]:
                 raise BrowserError(f"{s.id}: {pkg} installed nothing")
         finally:
             shutil.rmtree(reg, ignore_errors=True)
+            shutil.rmtree(workdir / f"lock-venv-{BROWSER_PACKAGES[s.kind]}", ignore_errors=True)
     check_shared(out)
     return out
 

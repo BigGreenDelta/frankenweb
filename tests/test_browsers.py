@@ -64,12 +64,12 @@ def bpaths(paths):
 @pytest.fixture
 def fake_installer(monkeypatch):
     """Replaces the real `<python> -m playwright install`; records each call."""
-    calls: list[tuple[str, str, Path]] = []
+    calls: list[tuple[str, str, Path, Path | None]] = []
     versions = {"playwright": "1.66.0", "patchright": "1.64.4"}
 
     def install(python, spec, registry, tmpdir):
         version = versions[spec.kind]
-        calls.append((spec.id, " ".join(python), registry))
+        calls.append((spec.id, " ".join(python), registry, tmpdir))
         for folder, body in BUILDS[(spec.kind, version)].items():
             d = registry / folder
             if (d / "INSTALLATION_COMPLETE").exists():
@@ -81,8 +81,14 @@ def fake_installer(monkeypatch):
         (registry / ".links").mkdir(exist_ok=True)
         (registry / ".links" / "abc").write_text(str(python))
 
+    def lock_python(core_project, pkg, workdir):
+        lock_pythons.append((pkg, workdir))
+        return ["lock-python", pkg]
+
+    lock_pythons: list[tuple[str, Path]] = []
     monkeypatch.setattr(browsers, "install", install)
-    return {"calls": calls, "versions": versions}
+    monkeypatch.setattr(browsers, "lock_python", lock_python)
+    return {"calls": calls, "versions": versions, "lock_pythons": lock_pythons}
 
 
 def _lock(bpaths, fake_engines, fake_installer):
@@ -170,11 +176,19 @@ def test_lock_records_follows_revisions_and_hashes(bpaths, fake_engines, fake_in
     pr = lk.data["browsers"]["pr"]
     assert pr["follows"] == "patchright==1.64.4"
     assert pr["revisions"]["ffmpeg-1013"] == pw["revisions"]["ffmpeg-1013"]
-    # Each installs with the exact follows version, into a throwaway dir that is gone.
-    assert all(
-        "playwright==1.66.0" in c[1] or "patchright==1.64.4" in c[1]
-        for c in fake_installer["calls"]
-    )
+    # Each installs with its package from the core group's hashed requirements
+    # (lock_python), into a throwaway dir under <store>/tmp that is gone, with the
+    # installer's temporary files there too.
+    store_tmp = bpaths.store / "tmp"
+    assert sorted(c[:2] for c in fake_installer["calls"]) == [
+        ("pr", "lock-python patchright"),
+        ("pw", "lock-python playwright"),
+    ]
+    assert all(c[2].parent == store_tmp and c[3] == store_tmp for c in fake_installer["calls"])
+    assert sorted(fake_installer["lock_pythons"]) == [
+        ("patchright", store_tmp),
+        ("playwright", store_tmp),
+    ]
     assert not any(c[2].exists() for c in fake_installer["calls"])
 
 
@@ -536,3 +550,120 @@ def test_gc_through_another_spelling_of_the_store_keeps_the_live_trees(
     other = dataclasses.replace(bpaths, store=alias)
     assert store.gc(other, keep=0) == []
     assert store.verify(bpaths, res.genid) == []
+
+
+# --- the lock-time install (review F5) ------------------------------------------------
+
+EXPORT = """greenlet==3.5.6 ; platform_machine == 'x86_64' \\
+    --hash=sha256:aa \\
+    --hash=sha256:bb
+    # via playwright
+playwright==1.66.0 \\
+    --hash=sha256:cc
+    # via scrapling
+pyee==14.0.0 \\
+    --hash=sha256:dd
+    # via
+    #   patchright
+    #   playwright
+typing-extensions==4.15.0 \\
+    --hash=sha256:ee
+    # via pyee
+scrapling==0.4 \\
+    --hash=sha256:ff
+"""
+
+CORE_UV_LOCK = """
+[[package]]
+name = "scrapling"
+version = "0.4"
+dependencies = [{ name = "playwright" }, { name = "lxml" }]
+
+[[package]]
+name = "playwright"
+version = "1.66.0"
+dependencies = [{ name = "greenlet" }, { name = "pyee" }]
+
+[[package]]
+name = "pyee"
+version = "14.0.0"
+dependencies = [{ name = "typing-extensions" }]
+
+[[package]]
+name = "greenlet"
+version = "3.5.6"
+
+[[package]]
+name = "typing-extensions"
+version = "4.15.0"
+"""
+
+
+def test_lock_python_installs_the_core_pins_with_hashes_and_no_cache(tmp_path, monkeypatch):
+    core = tmp_path / "core"
+    core.mkdir()
+    (core / "uv.lock").write_text(CORE_UV_LOCK)
+    work = tmp_path / "store" / "tmp"
+    work.mkdir(parents=True)
+    calls: list[tuple[list[str], dict]] = []
+
+    def run(argv, *, env=None, what="", cwd=None):
+        calls.append((list(argv), dict(env or {})))
+        if argv[1] == "venv":
+            Path(argv[-1]).mkdir()
+        return EXPORT if argv[1] == "export" else ""
+
+    monkeypatch.setattr(browsers, "run", run)
+    python = browsers.lock_python(core, "playwright", work)
+    venv = work / "lock-venv-playwright"
+    assert python == [str(venv / "bin" / "python"), "-I", "-B"]
+    export, mkvenv, sync = calls
+    assert export[0][:3] == ["uv", "export", "--frozen"] and str(core) in export[0]
+    assert mkvenv[0][:3] == ["uv", "venv", "--no-cache"]
+    assert sync[0][:5] == ["uv", "pip", "sync", "--no-cache", "--require-hashes"]
+    assert all(c[1]["TMPDIR"] == str(work) for c in calls)
+    picked = (venv / "fw-requirements.txt").read_text()
+    names = [line.split("==")[0] for line in picked.splitlines() if line[:1].isalpha()]
+    assert names == ["greenlet", "playwright", "pyee", "typing-extensions"]  # not scrapling
+    assert "--hash=sha256:cc" in picked and "platform_machine" in picked
+
+
+def test_lock_python_refuses_a_package_without_hashes(tmp_path, monkeypatch):
+    core = tmp_path / "core"
+    core.mkdir()
+    (core / "uv.lock").write_text(CORE_UV_LOCK)
+    monkeypatch.setattr(browsers, "run", lambda argv, **kw: "playwright==1.66.0\n")
+    with pytest.raises(browsers.BrowserError, match="no hashes"):
+        browsers.lock_python(core, "playwright", tmp_path)
+    monkeypatch.setattr(browsers, "run", lambda argv, **kw: EXPORT)
+    with pytest.raises(browsers.BrowserError, match="patchright is not in"):
+        browsers.lock_python(core, "patchright", tmp_path)
+
+
+def test_the_installer_ignores_the_callers_playwright_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLAYWRIGHT_DOWNLOAD_HOST", "https://mirror.invalid")
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "/elsewhere")
+    monkeypatch.setenv("npm_config_proxy", "http://proxy.invalid")
+    monkeypatch.setenv("HTTPS_PROXY", "http://keep.invalid")
+    env = browsers.installer_environ(tmp_path / "reg", tmp_path / "tmp")
+    assert "PLAYWRIGHT_DOWNLOAD_HOST" not in env and "npm_config_proxy" not in env
+    assert env["PLAYWRIGHT_BROWSERS_PATH"] == str(tmp_path / "reg")
+    assert env["TMPDIR"] == str(tmp_path / "tmp") and env["HTTPS_PROXY"] == "http://keep.invalid"
+
+
+def test_install_runs_with_the_installer_environ(bpaths, tmp_path, monkeypatch):
+    import subprocess
+
+    seen = {}
+
+    def fake_run(argv, *, env, **kw):
+        seen["argv"], seen["env"] = argv, env
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setenv("PLAYWRIGHT_DOWNLOAD_HOST", "https://mirror.invalid")
+    monkeypatch.setattr(browsers.subprocess, "run", fake_run)
+    s = next(s for s in config.load(bpaths, use_local=False).specs() if s.id == "pr")
+    browsers.install(["py"], s, tmp_path / "reg", tmp_path / "tmp")
+    assert seen["argv"] == ["py", "-m", "patchright", "install", "chromium"]
+    assert "PLAYWRIGHT_DOWNLOAD_HOST" not in seen["env"]
+    assert seen["env"]["TMPDIR"] == str(tmp_path / "tmp")
