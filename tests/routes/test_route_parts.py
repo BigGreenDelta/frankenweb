@@ -261,6 +261,7 @@ def test_cookies_for_sends_only_the_hosts_cookies():
     ]
     assert scrapling.cookies_for("https://www.amazon.co.uk/dp/X", jar) == {"a": "1", "b": "2"}
     assert scrapling.cookies_for("https://amazon.co.uk/", jar) == {"a": "1"}
+    assert scrapling.cookies_for("https://evilamazon.co.uk/", jar) == {"d": "4"}
     assert scrapling.cookies_for("https://x.test/", None) == {}
 
 

@@ -253,6 +253,7 @@ def test_logged_out_load():
     assert res.status == "ok" and res.engine_id == "patchright-stealth"
     assert "logged out (no AliExpress session on this server)" in res.markdown
     assert not res.no_cache and res.cache_variant == "" and res.warnings == []
+    assert 160.49 in all_prices(res.blocks) and 128.39 not in all_prices(res.blocks)
     opts = br.opts[0]
     assert [c["name"] for c in opts.cookies or []] == ["aep_usuc_f", "intl_locale"]
     assert opts.capture_any and opts.capture_ms == ae.PDP_WAIT_MS

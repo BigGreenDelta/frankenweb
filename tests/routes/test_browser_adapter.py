@@ -434,3 +434,16 @@ def test_page_deadline_includes_action_and_closes_context() -> None:
     reply = run(engine(api), BrowserOpts(timeout_s=0.02), slow)
     assert (reply.status, reply.error) == ("failed", "TimeoutError")
     assert api.browser.contexts[0].closed
+
+
+def test_capture_loop_stops_at_page_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1.0]
+
+    async def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr(_browser, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(_browser.asyncio, "sleep", sleep)
+    opts = BrowserOpts(timeout_s=1, capture=(ResponseMatch("/missing"),), capture_ms=20000)
+    reply = run(engine(Api()), opts)
+    assert now[0] == pytest.approx(2) and reply.error == "TimeoutError"

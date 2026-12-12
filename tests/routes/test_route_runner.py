@@ -137,9 +137,11 @@ def test_ok_route_answers_and_gets_only_free_engines():
     assert go(r, session="other") and route.contexts[-1].session == "other"
 
 
-def test_a_paid_engine_is_never_handed_to_a_route():
+@pytest.mark.parametrize("cost", ["paid", "metered"])
+def test_a_paid_engine_is_never_handed_to_a_route(cost: str) -> None:
     route = Scripted(RouteResult("ok", "p", markdown="x"))
     r, *_ = runner(route, doc(http=["p"]))
+    r.engines["p"] = chains.Slot(r.engines["p"].engine, cost)
     res = go(r)
     assert res.tiers_tried[0] == "route:scripted: skipped (no free engine for the route)"
     assert route.contexts == []
@@ -238,3 +240,22 @@ def test_route_timeout_records_attempt_and_hands_over() -> None:
     r, *_ = runner(Slow(RouteResult("failed")))
     res = asyncio.run(r.run(URL, 0.01))
     assert res.tiers_tried[:2] == ["route:scripted: error (TimeoutError)", "http: ok"]
+
+
+def test_blocked_route_enables_vpn() -> None:
+    route = Scripted(RouteResult("blocked", "h", tried=frozenset({"http"})))
+    d = doc(
+        {"chain": ["http", "vpn"]},
+        vpn={"engines": ["h"], "proxy": "https://proxy.test", "when": "blocked_seen"},
+    )
+    r, http, *_ = runner(route, d)
+    assert go(r).step == "vpn"
+    assert http.opts[0].proxy == "https://proxy.test"
+
+
+def test_only_ocr_capable_parsers_get_images() -> None:
+    route = Scripted(RouteResult("ok", "h"))
+    r, *_ = runner(route)
+    r.engines["ocr"] = chains.Slot(FakeDocParser("ocr"), "free")
+    go(r)
+    assert route.contexts[0].ocr is None

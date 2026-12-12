@@ -293,3 +293,18 @@ def test_rejected_cookies_do_not_seed_logged_in_prices() -> None:
     accepted = Page(PAGE_1D.replace(">Hello, sign in<", ">Hello, Pat<"))
     run(accepted, sessions=store, session="amazon")
     assert any(amazon.SLOT_PATH in u for u in accepted.calls)
+
+
+def test_lookalike_cookie_domain_is_rejected() -> None:
+    assert not amazon.on_domain({"domain": ".evilamazon.co.uk"}, amazon.LOGIN_DOMAIN)
+
+
+def test_max_priced_caps_swatches_even_for_large_families() -> None:
+    variants = [amazon.Variant(f"{i:010}", [str(i)]) for i in range(amazon.MAX_PRICED + 10)]
+    tw = amazon.Twister(variants[-1].asin, "", ["size"], variants)
+
+    async def fetch(url: str, cookies: object) -> tuple[int, str]:
+        return 200, ""
+
+    asyncio.run(amazon.price_variants(URL_1D, tw, fetch))
+    assert variants[-1].priced and sum(v.priced for v in variants) == amazon.MAX_PRICED
