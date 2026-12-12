@@ -405,7 +405,7 @@ class Core:
             raise cache_mod.EntryGone
         if RENDERER is not None:
             try:
-                RENDERER.from_json(out)
+                RENDERER.restore_cursor(out)
             except ValueError, TypeError, KeyError, OverflowError, RecursionError:
                 raise cache_mod.EntryGone from None
         out["from_cache"] = True

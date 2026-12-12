@@ -971,7 +971,9 @@ def test_paging_is_bound_to_the_request_and_version(paths, monkeypatch: pytest.M
 
     monkeypatch.setattr(core, "CURSORS", SimpleNamespace(decode=decode, BadCursor=ValueError))
     monkeypatch.setattr(
-        core, "RENDERER", SimpleNamespace(parse_options=dict, from_json=dict, render=render)
+        core,
+        "RENDERER",
+        SimpleNamespace(parse_options=dict, from_json=dict, restore_cursor=dict, render=render),
     )
     reader = Reader()
     http = fakes.FakeFetcher("http", reply=ok())
@@ -1022,7 +1024,7 @@ def test_paging_is_bound_to_the_request_and_version(paths, monkeypatch: pytest.M
     reader.set(None)
 
 
-@pytest.mark.parametrize("damage", ["schema", "body", "missing", "eviction", "route"])
+@pytest.mark.parametrize("damage", ["schema", "body", "missing", "nested", "eviction", "route"])
 def test_cursor_does_not_refetch_bad_or_ineligible_entries(
     paths, damage: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1038,6 +1040,20 @@ def test_cursor_does_not_refetch_bad_or_ineligible_entries(
         env["schema_version"] = 2
     if damage == "missing":
         del env["engine"]
+    if damage == "nested":
+        del env["engine"]["version"]
+        if core.RENDERER is None:
+            # The full decoder would supply a default, hiding the damaged row.
+            def restore(data: dict) -> dict:
+                if "version" not in data["engine"]:
+                    raise ValueError("incomplete cached engine")
+                return data
+
+            monkeypatch.setattr(
+                core,
+                "RENDERER",
+                SimpleNamespace(parse_options=dict, from_json=dict, restore_cursor=restore),
+            )
     hit = c.cache.put(key, env)
     if damage == "body":
         with c.cache._conn as db:
