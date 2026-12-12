@@ -4,6 +4,7 @@ import http.client
 import json
 import threading
 import time
+from typing import Any
 
 import pytest
 
@@ -183,7 +184,7 @@ def test_generations_mark_current_and_previous(api, paths, make_gen):
 
 
 def _row(**kw) -> stats.Call:
-    base = dict(
+    base: dict[str, Any] = dict(
         tool="crawl",
         format="markdown",
         domain="example.org",
