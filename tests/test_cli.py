@@ -169,3 +169,38 @@ def test_secrets_load_is_non_dumpable_before_it_reads_the_token(paths, monkeypat
     monkeypatch.setattr(cli.control, "call", lambda *_a, **_k: {"ok": True})
     assert cli.main(["secrets", "load"]) == 0
     assert order == ["no_dumps", "read"]
+
+
+def test_health_runs_the_browser_of_the_live_generation(paths, make_gen, monkeypatch, capsys):
+    import json as json_mod
+
+    from frankenweb.kinds import browsers
+
+    doc = {
+        "genid": "g1",
+        "groups": {"core": {"venv": "/store/venv", "tree_sha256": "x"}},
+        "engines": {},
+        "browsers": {
+            "path": "/store/browsers/k",
+            "key": "k",
+            "revisions": {},
+            "entries": {"pw": {"kind": "playwright", "follows": "playwright==1", "install": []}},
+        },
+    }
+    make_gen("g1", doc)
+    store.set_current(paths, "g1")
+    _env(monkeypatch, paths)
+    seen = []
+    monkeypatch.setattr(
+        browsers,
+        "health",
+        lambda py, kind, genid, env: (
+            seen.append((str(py), kind, genid, env["FW_STORE"])) or {"ok": True, "version": "160"}
+        ),
+    )
+    assert cli.main(["engines", "health", "--browser", "pw"]) == 0
+    assert seen == [("/store/venv/bin/python", "playwright", "g1", str(paths.store))]
+    assert json_mod.loads(capsys.readouterr().out)["version"] == "160"
+    monkeypatch.setattr(browsers, "health", lambda *a: {"ok": False, "detail": "no libs"})
+    assert cli.main(["engines", "health", "--browser", "pw"]) == 1
+    assert cli.main(["engines", "health", "--browser", "nope"]) != 0

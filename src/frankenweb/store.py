@@ -4,6 +4,8 @@
     <store>/mise/ uv-cache/ python/             native tools' own data
     <store>/tmp/                                uv's temporary files during a sync
     <store>/cas/sha256/ab/abcd...               raw artifacts (the core wheel)
+    <store>/browsers/<key>/                     Playwright and Patchright revisions
+                                                (PLAYWRIGHT_BROWSERS_PATH; kinds/browsers)
     <store>/gen/<genid>/                        lock copy + resolved.json
     <store>/current, <store>/previous           one genid each, replaced atomically
 
@@ -34,8 +36,8 @@ from pathlib import Path
 from typing import Any
 
 from . import lock as lock_mod
-from .config import Config
-from .kinds import github_release, pypi
+from .config import BROWSER_PACKAGES, Config
+from .kinds import browsers, github_release, pypi
 from .paths import Paths
 from .util import atomic_write, sha256_bytes, sha256_file, tree_sha256
 
@@ -80,7 +82,7 @@ def clean_stale_tmp(paths: Paths) -> list[str]:
             else:
                 d.unlink(missing_ok=True)
             removed.append(str(d.relative_to(paths.store)))
-    roots = [paths.gen_dir]
+    roots = [paths.gen_dir, paths.store / "browsers"]
     if paths.engines_dir.is_dir():
         roots += list(paths.engines_dir.glob("group-*"))
     for root in roots:
@@ -296,10 +298,32 @@ def _check_native_locks(paths: Paths, cfg: Config, lk: lock_mod.Lock) -> None:
         if group not in lk.data.get("groups", {}):
             raise StoreError(f"group {group} is not in {lk.path.name}")
         _group_project(paths, lk, group)
+    _check_browser_locks(paths, lk, [s for s in enabled if s.kind in BROWSER_PACKAGES])
     if any(s.kind == "github-release" for s in enabled):
         mdir = _mise_dir(paths, lk)
         if sha256_file(mdir / "mise.lock") != lk.data["groups"]["mise"]["mise_lock_sha256"]:
             raise StoreError("mise.lock does not match the lock's hash; relock")
+
+
+def _check_browser_locks(paths: Paths, lk: lock_mod.Lock, specs: list) -> None:
+    """Every enabled browser is locked, for the follows version the core uv.lock pins
+    and for the install arguments the config names."""
+    if not specs:
+        return
+    versions = pypi.locked_versions(_group_project(paths, lk, "core") / "uv.lock")
+    locked = lk.data.get("browsers", {})
+    for s in specs:
+        e = locked.get(s.id)
+        if not e or not e.get("revisions"):
+            raise StoreError(f"{s.id} is enabled but not in {lk.path.name}; relock")
+        pkg = BROWSER_PACKAGES[s.kind]
+        if e.get("follows") != f"{pkg}=={versions.get(pkg)}":
+            raise StoreError(
+                f"{s.id}: the lock follows {e.get('follows')}, uv.lock has"
+                f" {pkg}=={versions.get(pkg)}; relock"
+            )
+        if e.get("install") != list(s.table["install"]) or e.get("kind") != s.kind:
+            raise StoreError(f"{s.id}: the lock was made for other install arguments; relock")
 
 
 def _mise_dir(paths: Paths, lk: lock_mod.Lock) -> Path:
@@ -330,8 +354,24 @@ def _build(paths: Paths, cfg: Config, lk: lock_mod.Lock, wheel: Path, genid: str
             paths.store, group, project, wheel if group == "core" else None
         )
         doc["groups"][group] = {"venv": str(venv), "tree_sha256": tree}
+    browser_specs = [s for s in enabled if s.kind in BROWSER_PACKAGES]
+    if browser_specs:
+        entries = {s.id: lk.data["browsers"][s.id] for s in browser_specs}
+        core_python = Path(doc["groups"]["core"]["venv"]) / "bin" / "python"
+        registry, key = browsers.sync(
+            paths.store, browser_specs, entries, core_python, pypi.store_tmp(paths.store)
+        )
+        doc["browsers"] = {
+            "path": str(registry),
+            "key": key,
+            "revisions": browsers.wanted(entries),
+            "entries": {
+                eid: {"kind": e["kind"], "follows": e["follows"], "install": e["install"]}
+                for eid, e in entries.items()
+            },
+        }
     mise_dir = _mise_dir(paths, lk)
-    for s in enabled:
+    for s in [s for s in enabled if s.kind not in BROWSER_PACKAGES]:
         locked = lk.data["engines"].get(s.id)
         if locked is None:
             raise StoreError(f"{s.id} is enabled but not in {lk.path.name}")
@@ -341,6 +381,7 @@ def _build(paths: Paths, cfg: Config, lk: lock_mod.Lock, wheel: Path, genid: str
             "update": s.update,
             "run_mode": s.run_mode,
             "entry": s.table.get("entry", ""),
+            "cost": s.get("cost", ""),
         }
         if s.kind == "pypi":
             entry["group"] = s.group
@@ -387,6 +428,9 @@ def verify(paths: Paths, genid: str | None = None) -> list[str]:
                 problems.append(f"{eid}: {p} is missing")
             elif tree_sha256(p) != e["tree_sha256"]:
                 problems.append(f"{eid}: install changed since sync")
+    if "browsers" in doc:
+        b = doc["browsers"]
+        problems += browsers.verify_registry(Path(b["path"]), b["revisions"])
     wheel = doc["core_wheel"]
     cas = paths.store / "cas" / "sha256" / wheel["sha256"][:2] / wheel["sha256"] / wheel["name"]
     if not cas.is_file() or sha256_file(cas) != wheel["sha256"]:
@@ -420,6 +464,21 @@ def _gc(paths: Paths, keep: int) -> list[str]:
     for g in generations(paths):
         doc = json.loads((g / "resolved.json").read_text())
         referenced |= {str(Path(i["venv"])) for i in doc["groups"].values()}
+    registries = {
+        str(Path(json.loads((g / "resolved.json").read_text()).get("browsers", {}).get("path", "")))
+        for g in generations(paths)
+    }
+    broot = paths.store / "browsers"
+    if broot.is_dir():
+        for reg in broot.iterdir():
+            if reg.name.startswith(".bad-") or (
+                not reg.name.startswith(".") and str(reg) not in registries
+            ):
+                if reg.is_dir() and not reg.is_symlink():
+                    shutil.rmtree(reg)
+                else:
+                    reg.unlink()
+                dropped.append(str(reg.relative_to(paths.store)))
     groups_root = paths.engines_dir
     if groups_root.is_dir():
         for gdir in groups_root.glob("group-*/*"):

@@ -35,7 +35,7 @@ KINDS = {
 }
 # Kinds this version can lock and sync. The others may be declared but must
 # stay disabled until their stage lands.
-SUPPORTED = {"pypi", "github-release", "remote"}
+SUPPORTED = {"pypi", "github-release", "remote", "playwright", "patchright"}
 UPDATE_RULES = {"strict", "patch", "minor"}
 RUN_MODES = {"inproc", "worker", "server", "service", "remote", "wasm"}
 COSTS = {"free", "free-remote", "metered", "paid"}
@@ -65,6 +65,19 @@ KIND_KEYS = {
     "pypi": {"package", "version"},
     "github-release": {"repo", "tag", "asset"},
     "remote": {"base_url"},
+    "playwright": {"follows", "install"},
+    "patchright": {"follows", "install"},
+}
+# Browser kinds: the Python package whose version fixes the browser revision, and
+# the install arguments its CLI accepts here (no --with-deps: that runs apt as root;
+# no --force).
+BROWSER_PACKAGES = {"playwright": "playwright", "patchright": "patchright"}
+BROWSER_INSTALL_ARGS = {
+    "chromium",
+    "chromium-headless-shell",
+    "ffmpeg",
+    "--only-shell",
+    "--no-shell",
 }
 # Kinds declared for later stages (always disabled for now) may carry their source keys.
 LATER_KEYS = {
@@ -104,6 +117,8 @@ TYPES: dict[str, type | tuple[type, ...]] = {
     "tag": str,
     "asset": (str, dict),
     "base_url": str,
+    "follows": str,
+    "install": list,
 }
 
 
@@ -364,6 +379,33 @@ def _type_name(t: type | tuple[type, ...]) -> str:
     return " or ".join(names.get(x, x.__name__) for x in ts)
 
 
+def _browser_problems(s: EngineSpec) -> list[str]:
+    problems = []
+    if s.section != "browsers":
+        problems.append(f"{s.id}: kind {s.kind} belongs in [browsers]")
+    want = BROWSER_PACKAGES[s.kind]
+    if s.table.get("follows") != want:
+        problems.append(f"{s.id}: follows must be {want!r} (its version fixes the revision)")
+    install = s.table.get("install")
+    if not install or not all(isinstance(a, str) for a in install):
+        problems.append(f"{s.id}: install must be a non-empty list of strings")
+    else:
+        bad = [a for a in install if a not in BROWSER_INSTALL_ARGS]
+        if bad:
+            problems.append(
+                f"{s.id}: install may hold only {sorted(BROWSER_INSTALL_ARGS)}, not {bad}"
+            )
+        if not any(not a.startswith("-") for a in install):
+            problems.append(f"{s.id}: install names no browser")
+    if s.update != "strict":
+        problems.append(f'{s.id}: browsers move only with the owner (update = "strict")')
+    if (s.table.get("run") or {}).get("mode"):
+        problems.append(
+            f"{s.id}: browsers have no run mode; the engines that need them launch them"
+        )
+    return problems
+
+
 def validate(cfg: Config) -> None:
     problems = _shape_problems(cfg)
     if problems:
@@ -402,9 +444,12 @@ def validate(cfg: Config) -> None:
             s.table.get("repo") and s.table.get("tag") and s.table.get("asset")
         ):
             problems.append(f"{s.id}: github-release needs repo, tag and asset")
+        if kind in BROWSER_PACKAGES:
+            problems += _browser_problems(s)
         # Every pypi entry is installed into a group venv, whatever its section, so the
-        # licence gate covers [browsers] pypi entries too.
+        # licence gate covers [browsers] pypi entries too; every browser needs one.
         gated = (s.section == "engines" and kind != "remote") or kind == "pypi"
+        gated = gated or s.section == "browsers"
         if gated and (p := licence_problem(s)):
             problems.append(p)
     if not problems:

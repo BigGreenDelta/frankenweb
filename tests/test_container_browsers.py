@@ -1,0 +1,192 @@
+"""Browsers in the built image (marker `container`): sync, verify, health, the fw
+drop, and that a killed core leaves no browser behind.
+
+Browsers are launched only here, headless, inside the test container.
+"""
+
+import json
+import time
+
+import pytest
+from test_container import IMAGE, MOUNTS, Stack, rt_run
+
+pytestmark = pytest.mark.container
+
+FW_UID = "10001"
+
+# Runs in the generation's core venv as root, like the core: launch, then list the
+# processes of the browser and its driver with their credentials.
+LAUNCH_AND_LIST = r"""
+import json, os, sys
+from frankenweb import store
+from frankenweb.kinds import browsers
+from frankenweb.paths import resolve
+problem = browsers.prepare_environ(store.resolved(resolve()))
+assert problem is None, problem
+from playwright.sync_api import sync_playwright
+mine = os.getpid()
+with sync_playwright() as p:
+    b = p.chromium.launch(headless=True)
+    page = b.new_page()
+    page.set_content("<p>x</p>")
+    procs = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) == mine:
+            continue
+        try:
+            argv = open(f"/proc/{d}/cmdline", "rb").read().split(b"\0")
+            lines = open(f"/proc/{d}/status").read().splitlines()
+            st = dict(l.split(":", 1) for l in lines if ":" in l)
+        except OSError:
+            continue
+        name = os.path.basename(argv[0].decode(errors="replace"))
+        if name in ("node", "headless_shell", "chrome") or b"run-driver" in argv:
+            procs.append({"name": name, "uid": st["Uid"].split(), "capeff": st["CapEff"].strip(),
+                          "nnp": st.get("NoNewPrivs", "").strip()})
+    b.close()
+print(json.dumps(procs))
+"""
+
+# The core stand-in for the kill test: launches a browser on its first run only
+# (the launcher restarts a dead core), then waits.
+CHILD = r"""
+import os, sys, time
+from frankenweb import store
+from frankenweb.kinds import browsers
+from frankenweb.paths import resolve
+if not os.path.exists("/tmp/launched"):
+    open("/tmp/launched", "w").close()
+    assert browsers.prepare_environ(store.resolved(resolve())) is None
+    from playwright.sync_api import sync_playwright
+    p = sync_playwright().start()
+    b = p.chromium.launch(headless=True)
+    b.new_page().set_content("<p>x</p>")
+time.sleep(3600)
+"""
+
+SCAN = r"""
+import json, os
+out = []
+for d in os.listdir("/proc"):
+    if not d.isdigit() or int(d) == os.getpid():
+        continue
+    try:
+        lines = open(f"/proc/{d}/status").read().splitlines()
+        st = dict(l.split(":", 1) for l in lines if ":" in l)
+        argv = open(f"/proc/{d}/cmdline", "rb").read().split(b"\0")
+    except OSError:
+        continue
+    out.append({"pid": int(d), "uid": st["Uid"].split()[0], "state": st["State"].split()[0],
+                "argv0": argv[0].decode(errors="replace")})
+print(json.dumps(out))
+"""
+
+
+@pytest.fixture(scope="module")
+def stack():
+    s = Stack(caps=())
+    try:
+        s.up()
+        yield s
+    finally:
+        s.down()
+
+
+def _resolved(stack: Stack) -> dict:
+    gen = stack.exec("cat", "/var/lib/frankenweb/current").stdout.decode().strip()
+    return json.loads(stack.exec("cat", f"/var/lib/frankenweb/gen/{gen}/resolved.json").stdout)
+
+
+def test_sync_installs_both_browsers_and_verify_covers_them(stack):
+    doc = _resolved(stack)
+    b = doc["browsers"]
+    assert set(b["entries"]) == {"playwright-chromium", "patchright-chromium"}
+    listing = stack.exec("ls", "-A", b["path"]).stdout.decode().split()
+    assert sorted(listing) == sorted(b["revisions"])
+    done = stack.exec("fw", "engines", "verify", check=False)
+    assert done.returncode == 0, done.stdout.decode() + done.stderr.decode()
+    # Nothing in the browser tree is writable by fw (the browsers' uid).
+    writable = stack.exec(
+        "find", b["path"], "(", "-perm", "-o+w", "-o", "-user", "fw", ")", "-print"
+    ).stdout
+    assert writable == b""
+
+
+@pytest.mark.parametrize("browser", ["playwright-chromium", "patchright-chromium"])
+def test_browser_passes_health(stack, browser):
+    done = stack.exec("fw", "engines", "health", "--browser", browser, check=False)
+    print(done.stdout.decode(), done.stderr.decode())
+    out = json.loads(done.stdout)
+    assert done.returncode == 0 and out["ok"] is True, out
+    assert out["version"]
+    # A launch writes nothing into the store: verify still passes.
+    assert stack.exec("fw", "engines", "verify", check=False).returncode == 0
+
+
+def test_the_driver_and_browser_run_as_fw_without_capabilities(stack):
+    py = _resolved(stack)["groups"]["core"]["venv"] + "/bin/python"
+    procs = json.loads(stack.exec(py, "-I", "-B", "-c", LAUNCH_AND_LIST).stdout)
+    print(procs)
+    names = {p["name"] for p in procs}
+    assert "headless_shell" in names and "node" in names, procs
+    for p in procs:
+        assert p["uid"] == [FW_UID] * 4, p
+        assert p["capeff"] == "0000000000000000", p
+        assert p["nnp"] == "1", p
+
+
+def test_a_killed_core_leaves_no_browser_processes(stack):
+    py = _resolved(stack)["groups"]["core"]["venv"] + "/bin/python"
+    tag = f"{stack.tag}-kill"
+    rt_run(
+        "run",
+        "-d",
+        "--init",
+        "--name",
+        tag,
+        "-v",
+        f"{stack.volumes['store']}:{MOUNTS['store']}",
+        IMAGE,
+        "fw-launcher",
+        "--child",
+        py,
+        "-I",
+        "-B",
+        "-c",
+        CHILD,
+    )
+    try:
+
+        def scan() -> list[dict]:
+            out = rt_run("exec", tag, "/opt/fw/bin/python", "-I", "-c", SCAN).stdout
+            return json.loads(out)
+
+        deadline = time.monotonic() + 120
+        before: list[dict] = []
+        while time.monotonic() < deadline:
+            before = scan()
+            if any(p["argv0"].endswith("headless_shell") for p in before):
+                time.sleep(1)  # let the browser settle its helpers
+                before = scan()
+                break
+            time.sleep(1)
+        else:
+            raise AssertionError(rt_run("logs", tag, check=False).stderr.decode()[-2000:])
+        browser = [p for p in before if p["uid"] == FW_UID]
+        assert browser, before
+        core = [p for p in before if p["argv0"] == py]
+        assert len(core) == 1, before
+        rt_run("exec", tag, "kill", "-9", str(core[0]["pid"]))
+        left: list[dict] = browser
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            after = scan()
+            left = [p for p in after if p["uid"] == FW_UID or p["state"] == "Z"]
+            if not left:
+                break
+            time.sleep(1)
+        assert left == [], left
+        # The launcher restarted its child, which launched nothing the second time.
+        assert any(p["argv0"] == py for p in scan())
+    finally:
+        rt_run("rm", "-f", tag, check=False)
