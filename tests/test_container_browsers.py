@@ -176,7 +176,9 @@ def test_a_killed_core_leaves_no_browser_processes(stack):
         assert browser, before
         core = [p for p in before if p["argv0"] == py]
         assert len(core) == 1, before
-        rt_run("exec", tag, "kill", "-9", str(core[0]["pid"]))
+        pid = str(core[0]["pid"])
+        kill9 = "import os, signal, sys; os.kill(int(sys.argv[1]), signal.SIGKILL)"
+        rt_run("exec", tag, "/opt/fw/bin/python", "-I", "-c", kill9, pid)
         left: list[dict] = browser
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
