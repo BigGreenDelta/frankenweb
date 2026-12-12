@@ -15,3 +15,12 @@ def test_published_port_is_loopback_by_default():
 def test_no_core_dumps_in_the_web_service():
     """F2: second layer to PR_SET_DUMPABLE."""
     assert re.search(r"^\s*ulimits:\s*\n\s*core:\s*0\b", COMPOSE, re.M)
+
+
+def test_the_web_service_runs_under_an_init():
+    """S4.1: a reaper above the launcher. The launcher kills and reaps what a dead
+    core leaves behind; init reaps whatever escapes it, such as browser children of a
+    killed launcher."""
+    web = re.search(r"^  web:\n((?:    .*\n|\s*\n)+)", COMPOSE, re.M)
+    assert web, "no web service"
+    assert re.search(r"^    init:\s*true\b", web.group(1), re.M)
