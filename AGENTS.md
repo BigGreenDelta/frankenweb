@@ -71,13 +71,16 @@ To add an engine:
 
 1. Add an `[engines.<id>]` table to `engines.toml` with its `kind`, entry point,
    capabilities and cost.
-2. Pin it exactly: an exact version (the native lock adds the hash), a full commit
-   SHA, or an image digest. Never a branch or `latest`.
-3. Record its SPDX `licence`. AGPL and GPL engines run only across a process or
-   network boundary (server, service or remote mode), never in-process.
+2. Pin it to one exact release: an exact version for a package (the native lock
+   adds its hash), a full 40-character commit SHA for a git source, or a
+   `sha256:` digest for an image. Never a branch, a tag that can move, or `latest`.
+3. Record its SPDX `licence`. AGPL and GPL engines (LGPL excepted) never run
+   in-process: no import, no linking, no vendored copy. They run only as a separate
+   process or service (server, service or remote mode).
 4. Set its update rule: `strict` (never moves without the maintainer), `patch` or
    `minor` (may go live when the corpus is green).
-5. Run `uv run fw engines lock` and commit `engines.lock` with the native locks.
+5. Lock it with `uv run fw engines lock` and commit `engines.lock` with the native
+   locks. This step applies once the `fw` CLI lands with stage S1.
 
 `engines.local.toml` and `engines.local.lock` hold one user's overrides. They merge
 in memory only, are gitignored, and never go into this repo.
