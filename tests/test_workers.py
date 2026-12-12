@@ -581,3 +581,53 @@ def test_code_path_entries_must_be_absolute_and_single(tmp_path, code_path):
         assert w.state == "down" and "code path" in w.managed.last_error
     finally:
         w.stop()
+
+
+# --- the real searxncrawl worker module across the process boundary --------------------------
+
+FAKE_CRAWLER = str(Path(__file__).parent / "fake_crawler")
+
+
+def test_searxncrawl_engine_runs_its_worker_module_in_a_worker(tmp_path, monkeypatch):
+    """frankenweb.workers.searxncrawl in a real worker process (a fake crawler package
+    stands in for the pinned one): fetch, search and the refusals cross the pipe."""
+    from frankenweb.engines import searxncrawl
+
+    monkeypatch.setenv("SEARXNG_URL", "http://searx.test:8080")
+    spec = dataclasses.replace(
+        _spec(tmp_path),
+        module=searxncrawl.MODULE,
+        code_path=(SRC, FAKE_CRAWLER),
+        env_allow=("PATH", "SEARXNG_URL"),
+    )
+
+    async def go():
+        e = searxncrawl.Engine(EngineContext("searxncrawl", "0.33.2", {}), spec)
+        await e.start()
+        try:
+            await asyncio.to_thread(_wait_for, lambda: e.worker.state in ("up", "down"))
+            assert e.worker.state == "up", e.worker.managed.last_error
+            assert (await e.health()).detail == "search providers: searxng"
+            r = await e.fetch("https://a.test/page", FetchOpts(timeout_s=7))
+            assert (r.status, r.http_status, r.final_url) == (
+                "ok",
+                200,
+                "https://a.test/page?landed",
+            )
+            assert r.html == "<h1>Fake page</h1>" and "timeout 7" in r.markdown
+            assert r.content_type == "text/html; charset=utf-8"
+            gone = await e.fetch("https://a.test/missing", FetchOpts(timeout_s=7))
+            assert gone.status == "not_found" and gone.http_status == 404
+            slow = await e.fetch("https://a.test/hang", FetchOpts(timeout_s=7))
+            assert slow.status == "failed" and "timeout after 7" in slow.error
+            proxied = await e.fetch("https://a.test/", FetchOpts(proxy="http://p.test:1"))
+            assert proxied.status == "failed" and "proxy" in proxied.error
+            bad = await e.fetch("file:///etc/passwd", FetchOpts())
+            assert bad.status == "failed" and "http(s) url" in bad.error
+            hits = await e.search(SearchQuery("kittens", limit=3))
+            assert [h.url for h in hits] == [f"https://example.org/{i}" for i in (1, 2, 3)]
+            assert hits[0].engine == "searxng" and hits[0].rank == 1
+        finally:
+            await e.stop()
+
+    _run(go())
