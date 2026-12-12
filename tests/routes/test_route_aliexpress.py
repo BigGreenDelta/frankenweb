@@ -7,6 +7,7 @@ The fixtures hold the pdp API answer and the description HTML of three items. It
 
 import asyncio
 import json
+import time
 from urllib.parse import quote
 
 import pytest
@@ -618,5 +619,22 @@ def test_seller_downloads_are_confined_to_the_cdn() -> None:
     for link in bad:
         assert asyncio.run(route._description(ctx, link)) is None
     good = ["https://x.alicdn.com/image", "https://pdp.aliexpress-media.com/image"]
-    asyncio.run(route._ocr(ctx, bad + good))
+    asyncio.run(route._ocr(ctx, bad + good, time.monotonic() + 5))
     assert http.calls == good and all(not opt.follow_redirects for opt in http.opts)
+
+
+def test_ocr_recogniser_inherits_the_remaining_route_time() -> None:
+    deadlines: list[float] = []
+
+    class Parser(OcrParser):
+        async def parse_until(
+            self, raw: bytes, mime: str, url: str, deadline: float
+        ) -> EngineReply:
+            deadlines.append(deadline)
+            return EngineReply("ok", 200, url)
+
+    route = ae.AliExpressRoute(ocr.Limits(budget_s=30))
+    ctx = context(url(A), fetcher=Desc(A), ocr=Parser("rapidocr"))
+    deadline = time.monotonic() + 2
+    asyncio.run(route._ocr(ctx, ["https://x.alicdn.com/image"], deadline))
+    assert len(deadlines) == 1 and deadlines[0] <= deadline + 0.01

@@ -436,6 +436,19 @@ def test_page_deadline_includes_action_and_closes_context() -> None:
     assert api.browser.contexts[0].closed
 
 
+def test_stalled_cleanup_cannot_extend_a_spent_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def stuck(*args: object) -> None:
+        await asyncio.Event().wait()
+
+    async def go() -> None:
+        monkeypatch.setattr(Context, "close", stuck)
+        async with asyncio.timeout(1):
+            reply = await engine(Api()).run_page(URL, BrowserOpts(timeout_s=0.01), stuck)
+        assert reply.error == "TimeoutError"
+
+    asyncio.run(go())
+
+
 def test_capture_loop_stops_at_page_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     now = [1.0]
 

@@ -270,6 +270,9 @@ class PageBrowser:
                 if not r.done():
                     r.cancel()
             try:
-                await context.close()
+                # The outer cancellation can already have fired during navigation.
+                # Start closing even then, without waiting forever on a dead driver.
+                async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+                    await context.close()
             except Exception:  # noqa: BLE001, S110 - the browser may already be gone
                 pass

@@ -27,7 +27,8 @@ It never tries to solve or get past the check.
 import asyncio
 import json
 import re
-from dataclasses import dataclass, field
+import time
+from dataclasses import dataclass, field, replace
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -873,10 +874,16 @@ class AliExpressRoute:
         body = reply.raw if reply.raw is not None else reply.html.encode()
         return body.decode("utf-8", "replace") if body else None
 
-    async def _ocr(self, ctx: RouteContext, images: list[str]) -> tuple[dict, dict, float]:
+    async def _ocr(
+        self, ctx: RouteContext, images: list[str], deadline: float
+    ) -> tuple[dict, dict, float]:
         if ctx.ocr is None or ctx.fetcher is None:
             return {}, {u: "OCR engine not installed" for u in images}, 0.0
         limits = self.limits or ocr_mod.Limits.from_env()
+        # Cancellation stops awaiting the executor but cannot stop its thread.
+        # Give the recogniser the time remaining after page and description loads.
+        remaining = max(0.0, deadline - time.monotonic())
+        limits = replace(limits, budget_s=min(limits.budget_s, remaining))
 
         async def download(url: str) -> bytes | None:
             if not _seller_asset(url):
@@ -897,6 +904,7 @@ class AliExpressRoute:
         return res.texts, res.skipped, res.seconds
 
     async def run(self, ctx: RouteContext) -> RouteResult:
+        deadline = time.monotonic() + ctx.timeout_s
         pid = item_id(ctx.url) or ""
         cookies, state, why = await self._session(ctx)
         try:
@@ -951,7 +959,7 @@ class AliExpressRoute:
         skipped: dict = {}
         note = ""
         if images and ctx.opts.ocr:
-            texts, skipped, _seconds = await self._ocr(ctx, images)
+            texts, skipped, _seconds = await self._ocr(ctx, images, deadline)
             read = sum(1 for u in images if u in texts)
             note = (
                 f"OCR: {read} of {len(images)} description images read on this server "
