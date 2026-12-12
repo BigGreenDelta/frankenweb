@@ -509,6 +509,30 @@ def test_without_the_route_loaded_nothing_answers():
 
 
 @pytest.mark.parametrize(
+    "alias",
+    [
+        "www.aliexpress.com./item",
+        "aliexpress。us/I",
+        "aliexpress.com/%69tem",
+        "aliexpress.com/a/../item",
+    ],
+)
+def test_item_aliases_cannot_fall_through_to_generic_steps(alias: str) -> None:
+    runner, http = shipped_runner(Browser(page(html=RENDERED)))
+    res = asyncio.run(runner.run(f"https://{alias}/{A}.html", 5))
+    assert res.status == "error" and res.no_cache and not res.markdown
+    assert not http.calls
+
+
+def test_redirect_to_an_item_cannot_return_an_unmarked_welcome_deal() -> None:
+    runner, http = shipped_runner(Browser(page(html=RENDERED)))
+    http.reply = EngineReply("ok", 200, url(A), "text/html", html=RENDERED)
+    res = asyncio.run(runner.run("https://example.test/link", 5))
+    assert res.status == "error" and res.no_cache and not res.markdown
+    assert "requires its site route" in res.warnings[0]
+
+
+@pytest.mark.parametrize(
     "link",
     [
         f"https://www.aliexpress.us/item/{A}.html",
@@ -531,6 +555,7 @@ def test_a_look_alike_host_is_not_an_aliexpress_page():
 
     plan = chains.parse(tomllib.loads((REPO / "chains.toml").read_text()))
     assert plan.site_for(f"https://notaliexpress.com/item/{A}.html") is None
+    assert plan.site_for(f"https://example.test/www.aliexpress.com/item/{A}.html") is None
 
 
 def test_site_rules_do_not_catch_look_alike_hosts():

@@ -51,6 +51,7 @@ import fnmatch
 import html as htmllib
 import json
 import os
+import posixpath
 import re
 import time
 import tomllib
@@ -58,7 +59,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from . import judge
 from .engines.base import (
@@ -133,9 +134,21 @@ class Site:
 
     def matches(self, url: str) -> bool:
         parts = urlsplit(url)
-        return fnmatch.fnmatchcase(
-            f"{(parts.hostname or '').lower()}{parts.path or '/'}", self.match
-        )
+        host = (parts.hostname or "").translate(str.maketrans("。．｡", "...")).rstrip(".")
+        path = parts.path or "/"
+        pattern, slash, tail = self.match.partition("/")
+        if not slash:
+            return fnmatch.fnmatchcase(host + path, self.match)
+        # A wildcard in the host must never consume any of the path.
+        if not fnmatch.fnmatchcase(host, pattern):
+            return False
+        if self.chain == ():
+            # Check route-only rules before the browser can normalise aliases
+            # into a page the generic chain must never return.
+            path = posixpath.normpath(unquote(path).replace("\\", "/")).lower()
+            path = "/" + path.lstrip("/")
+            tail = tail.lower()
+        return fnmatch.fnmatchcase(path, "/" + tail)
 
 
 @dataclass(frozen=True)
@@ -824,7 +837,9 @@ class Runner:
         request; it reaches every engine call and the guard."""
         opts = opts or RequestOpts()
         attempts = [] if attempts is None else attempts
-        site = None if judge.document_url(url) else self.chains.site_for(url)
+        site = self.chains.site_for(url)
+        if judge.document_url(url) and (site is None or site.chain != ()):
+            site = None
         route = self.routes.get(site.route) if site and site.route else None
         if site is None or not site.route:
             return await self._chain(url, timeout_s, attempts, opts)
@@ -1155,6 +1170,13 @@ class Runner:
                     if guarded is not None:
                         await self.guard.spent(guarded, credits)
                 wall = reply.wall_s or (time.monotonic() - started)
+                if reply.final_url and reply.final_url != url:
+                    destination = self.chains.site_for(reply.final_url)
+                    if destination and destination.chain == ():
+                        reason = "redirected to a page that requires its site route"
+                        attempts.append(Attempt(name, eid, "error", wall, reason))
+                        warnings.append(reason)
+                        return finish("error", None, step=name, no_cache=True)
                 if self.health.get(eid, {}).get("ok") is False and reply.status in (
                     "ok",
                     "not_found",
