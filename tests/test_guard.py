@@ -335,3 +335,46 @@ def test_ledger_modes(tmp_path):
 def test_question_puts_the_figures_first():
     text = question(req(estimate=2), 3, Budget(5, 4), 2)
     assert text.splitlines()[0] == "3 of 5 credits used today (UTC); this call may cost up to 2."
+
+
+@pytest.mark.parametrize("scenario", ["broken", "recover", "decline", "foreign", "rollover"])
+def test_approval_rechecks_spend_before_reserving(tmp_path, scenario: str) -> None:
+    now = [DAY]
+    ledger = FlakyLedger(tmp_path / "data" / "spend.sqlite")
+    guard = BudgetGuard(Budget(5, 5), ledger, clock=lambda: now[0])
+    first = req()
+    questions: list[str] = []
+    day = "2025-12-12"
+
+    async def approve(text: str) -> Decision:
+        questions.append(text)
+        if len(questions) == 1:
+            if scenario == "foreign":
+                ledger.add(day, 0, pending=1)
+            elif scenario == "rollover":
+                now[0] += 86400
+            else:
+                ledger.broken = True
+                await guard.spent(first, 7)
+                assert ledger.total(day) == 5 and guard._unwritten
+                ledger.broken = scenario == "broken"
+            return Decision(True)
+        assert len(questions) == 2 and ledger.total(day) == 7
+        return Decision(scenario == "recover")
+
+    assert run(guard.allow(first)).allowed
+    second = req(approver=approve)
+    answer = run(guard.allow(second))
+    assert answer.allowed == (scenario in ("recover", "rollover"))
+    assert questions[0].startswith("5 of 5")
+    if scenario in ("recover", "decline"):
+        assert len(questions) == 2 and questions[1].startswith("7 of 5")
+        assert not guard._unwritten
+        assert ledger.total(day) == (12 if answer.allowed else 7)
+        assert ledger.outstanding(day) == int(answer.allowed)
+    else:
+        assert len(questions) == 1 and ledger.total(day) == 5
+        if scenario == "rollover":
+            assert ledger.total("2025-12-13") == 5
+        else:
+            assert ("unsettled" if scenario == "foreign" else "not writable") in answer.reason

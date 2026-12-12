@@ -207,15 +207,21 @@ class BudgetGuard:
                 False, f"expected cost {est:g} credits is over the per-call cap {b.call_credits:g}"
             )
         async with self._lock:  # one question at a time; parallel calls see the result
-            if not self._flush():
-                return Decision(False, "spend ledger not writable; paid steps stay off")
-            used = self._spent_today()  # reservations of running calls included
-            if self.ledger is None:
-                raise RuntimeError("no spend ledger")
-            active = sum(day == self._day for _, _, day in self._pending.values())
-            if self.ledger.outstanding(self._day) != active:
-                return Decision(False, "unsettled spend from another process for this UTC day")
-            if used + est > b.day_credits:
+            # Settlements can run while the approver is answering. Revalidate
+            # everything on return and only honor approval for the same figures.
+            approved: tuple[str, float] | None = None
+            while True:
+                if not self._flush():
+                    return Decision(False, "spend ledger not writable; paid steps stay off")
+                used = self._spent_today()  # reservations of running calls included
+                if self.ledger is None:
+                    raise RuntimeError("no spend ledger")
+                active = sum(day == self._day for _, _, day in self._pending.values())
+                if self.ledger.outstanding(self._day) != active:
+                    return Decision(False, "unsettled spend from another process for this UTC day")
+                snapshot = (self._day, used)
+                if used + est <= b.day_credits or approved == snapshot:
+                    break
                 why = f"day budget: {used:g} of {b.day_credits:g} credits used or reserved"
                 if not b.ask:
                     return Decision(False, why)
@@ -232,6 +238,7 @@ class BudgetGuard:
                     return Decision(False, f"{why}; the question failed ({type(exc).__name__})")
                 if not isinstance(answer, Decision) or answer.allowed is not True:
                     return Decision(False, f"{why}; not approved")
+                approved = snapshot
             day = self._day
             try:
                 self.ledger.add(day, est, pending=1)  # on disk before the call
