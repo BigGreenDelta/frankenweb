@@ -1,0 +1,205 @@
+"""The worker side: one engine module served as an MCP server over stdio.
+
+It runs inside the engine group's own venv, under that venv's Python, so it uses
+the standard library only (no MCP package: the group venv may not have one). The
+core puts the core wheel on sys.path and calls `main(<module>)`; see
+frankenweb.workers.client for the argv.
+
+The wire is MCP's stdio transport: one JSON-RPC 2.0 message per line, UTF-8.
+Methods: initialize, ping, tools/list, tools/call, notifications/initialized and
+notifications/cancelled. Each engine function becomes a tool:
+
+    info()         -> engine_info
+    health()       -> engine_health
+    fetch(args)    -> engine_fetch
+    search(args)   -> engine_search
+    parse(args)    -> engine_parse
+
+A tool's result is one text block holding the function's JSON answer.
+
+Rules:
+- stdout belongs to the protocol. Before the engine is imported, fd 1 is moved to
+  a private descriptor and fd 1 becomes stderr, so a library that prints (crawl4ai
+  does) cannot corrupt the stream. stdin likewise moves away from fd 0, and the
+  private descriptors are not inherited by the engine's own children (Chromium).
+- Call arguments are never logged: they can hold cookies. An engine error becomes
+  its type name only, unless the engine raised EngineError, whose message the
+  engine wrote for the caller.
+"""
+
+import asyncio
+import contextlib
+import importlib
+import inspect
+import json
+import os
+import sys
+from collections.abc import Callable
+from typing import Any
+
+PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+MAX_FRAME = 64 * 1024 * 1024  # one message, either way
+TOOLS = {
+    "info": "engine_info",
+    "health": "engine_health",
+    "fetch": "engine_fetch",
+    "search": "engine_search",
+    "parse": "engine_parse",
+}
+NO_ARGS = {"info", "health"}
+
+
+class EngineError(Exception):
+    """An engine's own failure; its message is safe to hand to the caller."""
+
+
+def take_stdio() -> tuple[int, int]:
+    """Move the protocol off fds 0 and 1: return (read fd, write fd), both private."""
+    rfd = os.dup(0)  # os.dup makes the copy non-inheritable
+    wfd = os.dup(1)
+    os.dup2(2, 1)  # anything printed from here on lands on stderr
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.close(null)
+    sys.stdout = sys.stderr
+    return rfd, wfd
+
+
+class Host:
+    def __init__(self, module: Any, write_fd: int) -> None:
+        self.module = module
+        self.write_fd = write_fd
+        self.tools: dict[str, Callable[..., Any]] = {}
+        for fn_name, tool in TOOLS.items():
+            fn = getattr(module, fn_name, None)
+            if callable(fn):
+                self.tools[tool] = fn
+        self.tasks: dict[Any, asyncio.Task] = {}
+
+    # --- output -----------------------------------------------------------------
+    def send(self, msg: dict[str, Any]) -> None:
+        data = (json.dumps(msg, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+        if len(data) > MAX_FRAME:
+            msg = {
+                "jsonrpc": "2.0",
+                "id": msg.get("id"),
+                "error": {"code": -32603, "message": "answer larger than the frame limit"},
+            }
+            data = (json.dumps(msg) + "\n").encode()
+        view = memoryview(data)
+        while view:
+            n = os.write(self.write_fd, view)
+            view = view[n:]
+
+    def reply(self, rid: Any, result: dict[str, Any]) -> None:
+        self.send({"jsonrpc": "2.0", "id": rid, "result": result})
+
+    def error(self, rid: Any, code: int, message: str) -> None:
+        self.send({"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}})
+
+    # --- dispatch ---------------------------------------------------------------
+    def handle(self, line: bytes) -> None:
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            self.error(None, -32700, "parse error")
+            return
+        if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
+            self.error(None, -32600, "invalid request")
+            return
+        method = msg.get("method")
+        rid = msg.get("id")
+        params = msg.get("params") or {}
+        if "id" not in msg:  # a notification: never answered
+            if method == "notifications/cancelled" and isinstance(params, dict):
+                task = self.tasks.get(params.get("requestId"))
+                if task is not None:
+                    task.cancel()
+            return
+        if not isinstance(params, dict):
+            self.error(rid, -32602, "params must be an object")
+        elif method == "initialize":
+            asked = params.get("protocolVersion")
+            version = asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
+            name = getattr(self.module, "NAME", self.module.__name__.rsplit(".", 1)[-1])
+            self.reply(
+                rid,
+                {
+                    "protocolVersion": version,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": f"fw-worker-{name}", "version": "1"},
+                },
+            )
+        elif method == "ping":
+            self.reply(rid, {})
+        elif method == "tools/list":
+            self.reply(rid, {"tools": [self._describe(t) for t in self.tools]})
+        elif method == "tools/call":
+            task = asyncio.get_running_loop().create_task(self._call(rid, params))
+            self.tasks[rid] = task
+            task.add_done_callback(lambda _t, rid=rid: self.tasks.pop(rid, None))
+        else:
+            self.error(rid, -32601, f"unknown method {str(method)[:80]}")
+
+    def _describe(self, tool: str) -> dict[str, Any]:
+        fn = self.tools[tool]
+        doc = (inspect.getdoc(fn) or tool).splitlines()[0]
+        return {
+            "name": tool,
+            "description": doc,
+            "inputSchema": {"type": "object", "additionalProperties": True},
+        }
+
+    async def _call(self, rid: Any, params: dict[str, Any]) -> None:
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        fn = self.tools.get(name) if isinstance(name, str) else None
+        if fn is None:
+            self.error(rid, -32602, f"unknown tool {str(name)[:80]}")
+            return
+        if not isinstance(args, dict):
+            self.error(rid, -32602, "arguments must be an object")
+            return
+        try:
+            short = next(k for k, v in TOOLS.items() if v == name)
+            out = fn() if short in NO_ARGS else fn(args)
+            if inspect.isawaitable(out):
+                out = await out
+            text = json.dumps(out, ensure_ascii=False)
+            is_error = False
+        except asyncio.CancelledError:
+            return  # the caller gave up; MCP says no answer is sent
+        except EngineError as exc:
+            text, is_error = str(exc)[:500], True
+        except Exception as exc:  # noqa: BLE001 - the message may carry a URL or a cookie
+            text, is_error = f"engine error: {type(exc).__name__}", True
+        self.reply(rid, {"content": [{"type": "text", "text": text}], "isError": is_error})
+
+    async def serve(self, read_fd: int) -> None:
+        loop = asyncio.get_running_loop()
+        reader = asyncio.StreamReader(limit=MAX_FRAME)
+        with os.fdopen(read_fd, "rb", buffering=0, closefd=False) as pipe:
+            await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), pipe)
+            while True:
+                try:
+                    line = await reader.readline()
+                except ValueError:  # a frame over the limit: the stream is lost
+                    return
+                if not line:
+                    break
+                if line.strip():
+                    self.handle(line)
+        for task in list(self.tasks.values()):
+            task.cancel()
+
+
+def main(module_name: str) -> None:
+    read_fd, write_fd = take_stdio()
+    module = importlib.import_module(module_name)
+    host = Host(module, write_fd)
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(host.serve(read_fd))
+
+
+if __name__ == "__main__":  # pragma: no cover - the core starts it through client.BOOT
+    main(sys.argv[1])
