@@ -12,8 +12,11 @@ from ..routes.reddit import SORTS, TIMES
 type Object = dict[str, Any]
 
 
-def number(default: int, low: int, high: int) -> Object:
-    return dict(type="integer", minimum=low, maximum=high, default=default)
+def number(default: int, low: int, high: int | None = None) -> Object:
+    schema: Object = dict(type="integer", minimum=low, default=default)
+    if high is not None:
+        schema["maximum"] = high
+    return schema
 
 
 def choice(default: str, choices: tuple[str, ...]) -> Object:
@@ -35,7 +38,10 @@ READ = dict(
 )
 FETCH = dict(
     remove_links=FLAG,
-    dedup_mode=choice("exact", ("exact", "none")),
+    dedup_mode=dict(
+        **choice("exact", ("exact", "off")),
+        description="Remove repeated Markdown paragraphs with exact, or keep them with off.",
+    ),
     storage_state=dict(
         **OPTIONAL, description="Configured session name. Never send a file or cookies."
     ),
@@ -71,7 +77,7 @@ register(
         **FETCH,
         urls=LIST,
         concurrency=number(3, 1, 16),
-        timeout=number(15, 1, 120),
+        timeout=number(15, 1),
         wait_for=OPTIONAL,
         wait_ms=number(0, 0, 120000),
         ocr=dict(type="boolean", default=True),
@@ -87,9 +93,9 @@ register(
         **FETCH,
         url=TEXT,
         max_depth=number(2, 0, 10),
-        max_pages=number(25, 1, 100),
+        max_pages=number(25, 1),
         include_subdomains=FLAG,
-        timeout=number(120, 1, 600),
+        timeout=number(120, 1),
     ),
     "url",
 )
@@ -131,7 +137,7 @@ register(
     dict(
         **READ,
         post=TEXT,
-        comment_limit=number(200, 0, 1000),
+        comment_limit=number(200, 0, 25000),
         max_depth=number(6, 0, 50),
         max_comment_chars=number(1500, 1, 20000),
     ),

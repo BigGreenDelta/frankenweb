@@ -335,7 +335,12 @@ class Core:
         # Prefer a signed-in sheet. Only reuse a generic fallback within the
         # same eligible scope and when the route did not veto caching.
         variants = ("session", "") if site and site.route and applied else ("",)
-        keys = {v: cache_mod.make_key(url, applied, opts.ocr, opts.wait, v) for v in variants}
+        keys = {
+            v: cache_mod.make_key(
+                url, applied, opts.ocr, opts.wait, v, keep_duplicates=opts.keep_duplicates
+            )
+            for v in variants
+        }
 
         def eligible() -> bool:
             return not applied or bool(session and self.sessions and self.sessions.current(session))

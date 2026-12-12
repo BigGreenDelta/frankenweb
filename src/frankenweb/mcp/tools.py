@@ -6,7 +6,7 @@ import json
 import logging
 import sqlite3
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Awaitable, Callable
 from contextlib import closing
 from dataclasses import dataclass, field, replace
@@ -70,18 +70,31 @@ def view(page: Page, args: Object, options: RenderOpts) -> list[str]:
     env, ref = page
     blocks = env.blocks
     text = env.markdown
+    if args.get("dedup_mode") == "exact":
+        text = normalise.deduplicate(text)
+    # Offsets refer to the chosen body, even when two views share a cache entry.
+    variant = "raw:" if args.get("dedup_mode") == "off" else ""
     if args.get("remove_links"):
+        variant += "plain:"
         text = LINK.sub(lambda m: "" if m[0].startswith("!") else m[1], text)
         blocks = [b for b in blocks if not isinstance(b, Links)]
     if args.get("images") is False and not any(
         f in ("blocks", "blocks.images") for f in options.fields or ()
     ):
         blocks = [b for b in blocks if not isinstance(b, Images)]
-    return render(replace(env, markdown=text, blocks=blocks), options, entry=ref).texts
+    return render(
+        replace(env, markdown=text, blocks=blocks),
+        replace(options, cursor_variant=variant),
+        entry=ref,
+    ).texts
 
 
 def combine(pages: list[Page], args: Object, options: RenderOpts) -> list[str]:
-    rows = [view(p, args, options) for p in pages]
+    # The extra pages of an include_content search continue via a default crawl.
+    rows = [
+        view(p, {"dedup_mode": "exact"} if i and args.get("include_content") else args, options)
+        for i, p in enumerate(pages)
+    ]
     if len(rows) == 1:
         return rows[0]
     return [
@@ -152,7 +165,12 @@ class Invocation:
                 if urls:
                     pages += await self.batch(
                         urls,
-                        chains.RequestOpts(ocr=True, fresh=args["fresh"], approver=self.approver),
+                        chains.RequestOpts(
+                            ocr=True,
+                            fresh=args["fresh"],
+                            approver=self.approver,
+                            keep_duplicates=True,
+                        ),
                         15,
                         3,
                     )
@@ -186,18 +204,20 @@ class Invocation:
     ) -> list[Page]:
         gate = asyncio.Semaphore(limit)
         count = 0
+        # One version per URL keeps repeated entries' cursors valid, even with fresh.
+        multiplicity = Counter(urls)
 
         async def one(url: str) -> Page:
             nonlocal count
             async with gate:
                 page = await self.fetch(url, opts, timeout)
-                count += 1
+                count += multiplicity[url]
                 await self.progress(count, len(urls))
                 return page
 
         async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(one(url)) for url in urls]
-        return [task.result() for task in tasks]
+            tasks = {url: group.create_task(one(url)) for url in multiplicity}
+        return [tasks[url].result() for url in urls]
 
     async def crawl(self, args: Object) -> list[Page]:
         site = self.call.tool == "crawl_site"
@@ -209,6 +229,7 @@ class Invocation:
         opts = replace(
             request_opts(dict(args, session=session, ocr=args.get("ocr", True))),
             approver=self.approver,
+            keep_duplicates=True,
         )
         if session and (not self.core.sessions or not self.core.sessions.configured(session)):
             raise InputError("storage_state must name a configured session")
@@ -217,8 +238,6 @@ class Invocation:
                 raise InputError("Continue a single result with its URL")
             return [await self.fetch(urls[0], opts, args["timeout"])]
         if not site:
-            if args["dedup_mode"] == "exact":
-                urls = list(dict.fromkeys(urls))
             return await self.batch(urls, opts, args["timeout"], args["concurrency"])
         async with asyncio.timeout(args["timeout"]):
             return await self.site(args, opts)
@@ -232,7 +251,7 @@ class Invocation:
         pages = []
         while queue:
             url, depth = queue.popleft()
-            page = await self.fetch(url, opts, min(args["timeout"], 120))
+            page = await self.fetch(url, opts, args["timeout"])
             pages.append(page)
             await self.progress(len(pages), limit)
             if depth >= args["max_depth"] or len(seen) >= limit:

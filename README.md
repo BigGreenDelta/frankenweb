@@ -64,8 +64,12 @@ counts by status. Read the web and login skills via MCP resources.
 Use `fields`, `sections` and `max_chars` to limit a page. Pass its
 `next_cursor` as `cursor` to continue. Keep the content options and use
 `crawl` with one URL for a page from a batch. `fresh` refreshes an initial
-page. A cursor always reads its original cache entry. `dedup_mode` accepts
-`exact` or `none` for URL batches. Site traversal visits each URL once.
+page. A cursor always reads its original cache entry. On both crawl tools,
+`dedup_mode` defaults to `exact`. It removes repeated Markdown paragraphs
+of at least 40 characters after folding whitespace, preserving headings
+and code. Use `off` to keep every paragraph. Both views use the same
+cached page. Keep the mode unchanged when following a cursor. A batch
+preserves repeated URLs. Site traversal visits each URL once.
 
 Clients supporting the Tasks extension on protocol 2026-07-28 can poll or
 cancel site crawls and large batches. Tasks expire after two hours or on

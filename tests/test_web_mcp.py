@@ -523,3 +523,74 @@ def test_search_from_generation(
             thread.join()
             if core.cache:
                 core.cache.close()
+
+
+@pytest.mark.parametrize("name", ["crawl", "crawl_site"])
+@pytest.mark.parametrize("first", ["exact", "off"])
+def test_dedup_views(web: TestClient, router: Core, name: str, first: str) -> None:
+    paragraph = "This paragraph repeats verbatim in several parts of a single document."
+    code = f"~~~\n{paragraph}\n~~~"
+    raw = f"# Start\n\n{paragraph}\n\n{code}\n\n{paragraph}\n\n{code}\n\n[end](/finish)"
+    router.fetchers[0].reply = EngineReply("ok", 200, URL, "text/markdown", markdown=raw)
+
+    def read(mode: str | None, **kwargs: Any) -> dict:
+        args = {**TOOLS[name], **kwargs}
+        if mode:
+            args["dedup_mode"] = mode
+        answer = call(web, name, **args, format=["markdown", "json"])
+        md, doc = answer["content"]
+        body = json.loads(doc["text"])
+        assert body["markdown"] in md["text"]
+        return body
+
+    one = read(first)
+    assert one["from_cache"] is False
+    exact = read(None)
+    off = read("off")
+    assert one["markdown"] == (exact if first == "exact" else off)["markdown"]
+    assert exact["from_cache"] and off["from_cache"]
+    assert exact["markdown"].count(paragraph) == 3
+    assert off["markdown"].count(paragraph) == 4
+    for mode, body in (("exact", exact), ("off", off)):
+        assert body["markdown"].count(code) == 2
+        assert "https://shop.test/finish" in body["markdown"]
+        page = read(mode, max_chars=50)
+        token = page["next_cursor"]
+        assert token and page["chars_total"] == len(body["markdown"])
+        assert page["markdown"] + read(mode, cursor=token)["markdown"] == body["markdown"]
+        other = "off" if mode == "exact" else "exact"
+        assert call(web, name, **TOOLS[name], cursor=token, format="json", dedup_mode=other)[
+            "isError"
+        ]
+    assert router.fetchers[0].calls == [URL]
+    read("exact", fresh=True)
+    assert read("off")["markdown"] == off["markdown"]
+    assert router.fetchers[0].calls == [URL, URL]
+
+
+def test_crawl_compatibility(web: TestClient, router: Core) -> None:
+    tools = {
+        t["name"]: t["inputSchema"]["properties"]
+        for t in rpc(web, "tools/list")[-1]["result"]["tools"]
+    }
+    for name in ("crawl", "crawl_site"):
+        assert tools[name]["dedup_mode"]["enum"] == ["exact", "off"]
+        assert "maximum" not in tools[name]["timeout"]
+        assert call(web, name, **TOOLS[name], format="json", timeout=0)["isError"]
+        assert call(web, name, **TOOLS[name], format="json", dedup_mode="none")["isError"]
+    assert "maximum" not in tools["crawl_site"]["max_pages"]
+    for mode in ("exact", "off"):
+        result = call(web, "crawl", urls=[URL, URL], timeout=300, format="json", dedup_mode=mode)
+        pages = json.loads(result["content"][0]["text"])["results"]
+        assert [p["url"] for p in pages] == [URL, URL]
+    assert router.fetchers[0].calls == [URL]
+    assert router.fetchers[0].opts[0].timeout_s == 300
+    site = call(web, "crawl_site", url=URL, timeout=900, max_pages=200, format="json")
+    assert len(json.loads(site["content"][0]["text"])["results"]) == 2
+    assert router.fetchers[0].opts[-1].timeout_s == 900
+    assert tools["reddit_thread"]["comment_limit"]["maximum"] == 25000
+    for n in (5000, 25000):
+        result = call(web, "reddit_thread", post="abcd1", comment_limit=n, format="json")
+        assert json.loads(result["content"][0]["text"])["status"] == "ok"
+        assert any(f"limit={n}" in url for url in router.fetchers[0].calls)
+    assert call(web, "reddit_thread", post="abcd1", comment_limit=25001, format="json")["isError"]
