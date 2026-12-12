@@ -218,6 +218,9 @@ class Runner:
                 yield fetch
                 if proc.poll() is not None:
                     raise RuntimeError("candidate exited")
+            # A forced kill or failed cleanup must not certify a comparison.
+            if parent.recv(1) != b"0":
+                raise RuntimeError("candidate cleanup failed")
 
     def run(self) -> dict:
         if not self.busy.acquire(blocking=False):

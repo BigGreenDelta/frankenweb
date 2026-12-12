@@ -3,6 +3,8 @@
 import json
 import os
 import socket
+import sqlite3
+import subprocess
 import sys
 import threading
 from collections.abc import Callable
@@ -162,6 +164,8 @@ def test_candidate_auth_is_separate(launcher: Launcher, monkeypatch: pytest.Monk
     def check_keys(port: int, key: str, body: dict) -> tuple[int, dict]:
         for wrong in ("synthetic-service", "synthetic-client", *keys):
             assert original(port, wrong, body) == (403, {})
+        if key in keys:
+            pytest.fail("candidate key reused")
         keys.append(key)
         return original(port, key, body)
 
@@ -170,7 +174,49 @@ def test_candidate_auth_is_separate(launcher: Launcher, monkeypatch: pytest.Monk
         with launcher.corpus.candidate(paths, CANDIDATE) as fetch:
             result = runner.checked(fetch, CANDIDATE, load(paths.defaults).digest, "empty")
         assert result["failed"] == [] and "synthetic-" not in json.dumps(result)
-    assert len(set(keys)) == 2 and len(stats.recent(paths.stats_db)) == 7
+    assert len(stats.recent(paths.stats_db)) == 7
+
+
+def test_unclean_shutdown_invalidates_comparison(
+    launcher: Launcher, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def force_exit(proc: subprocess.Popen) -> None:
+        proc.kill()
+        proc.wait(timeout=5)
+
+    def live(body: dict) -> tuple[int, dict]:
+        return 200, {
+            "id": body["id"],
+            "generation": LIVE,
+            "status": "error",
+            "wall_s": 1,
+            "failed": [],
+            "stop": None,
+        }
+
+    monkeypatch.setattr(runner.supervisor, "kill_group", force_exit)
+    monkeypatch.setattr(launcher.corpus, "live", live)
+    report = launcher.corpus.run()
+    assert report["cases"][0]["regressions"] == []
+    assert not report["ok"] and not report["complete"] and not report["parity_ok"]
+    assert launcher.corpus.child is None
+
+
+def test_candidate_drains_queued_statistics(launcher: Launcher) -> None:
+    paths = launcher.paths
+    # Hold the writer beyond the HTTP shutdown grace tick.
+    stats.connect(paths.stats_db).close()
+    db = sqlite3.connect(paths.stats_db, check_same_thread=False)
+    try:
+        with launcher.corpus.candidate(paths, CANDIDATE) as fetch:
+            db.execute("BEGIN IMMEDIATE")
+            runner.checked(fetch, CANDIDATE, load(paths.defaults).digest, "empty")
+            timer = threading.Timer(0.7, db.rollback)
+            timer.start()
+        timer.join()
+        assert db.execute("SELECT COUNT(*) FROM calls").fetchone() == (1,)
+    finally:
+        db.close()
 
 
 def test_verify_failure_and_cap(launcher: Launcher, monkeypatch: pytest.MonkeyPatch) -> None:

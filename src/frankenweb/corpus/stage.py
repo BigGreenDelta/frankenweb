@@ -4,7 +4,8 @@ import asyncio
 import os
 import socket
 import sys
-from contextlib import AsyncExitStack
+from collections.abc import AsyncGenerator
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from .. import hardening, store
 from ..paths import resolve
@@ -35,7 +36,18 @@ async def serve(generation: str, listener: socket.socket, channel: socket.socket
         for engine in core.engines():
             cleanup.push_async_callback(engine.stop)
         await core.start()
-        app = Starlette(routes=[case_route(core, key)])
+
+        @asynccontextmanager
+        async def lifespan(_app: Starlette) -> AsyncGenerator[None]:
+            # Uvicorn re-raises SIGTERM after ASGI shutdown. Drain queued calls
+            # here, keeping the outer stack for failures before startup.
+            try:
+                yield
+            finally:
+                await cleanup.aclose()
+                channel.sendall(b"0")
+
+        app = Starlette(routes=[case_route(core, key)], lifespan=lifespan)
         config = uvicorn.Config(app, access_log=False, log_config=None, ws="none")
         server = uvicorn.Server(config)
         async with asyncio.TaskGroup() as group:
