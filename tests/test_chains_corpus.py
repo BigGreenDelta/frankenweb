@@ -95,7 +95,7 @@ def replay(case_id: str):
         paid=["fake-paid"],
     )
     c = chains.parse(d)
-    engines = {e.id: chains.Slot(e) for e in (http, browser, stealth, docs)}
+    engines = {e.id: chains.Slot(e, "free") for e in (http, browser, stealth, docs)}
     engines["fake-paid"] = chains.Slot(paid, "paid")
     res = asyncio.run(chains.Runner(c, engines, MAIN, env={}).run(CASES[case_id]["url"], 5))
     return res, {"http": http, "browser": browser, "stealth": stealth, "docs": docs, "paid": paid}
@@ -171,7 +171,7 @@ def test_replayed_case_on_the_shipped_chains(case_id):
     d["steps"]["http"] = "http-replay"
     guard = Recording()
     runner = chains.Runner(
-        chains.parse(d), {"http-replay": chains.Slot(Replay(case_id))}, MAIN, guard, env={}
+        chains.parse(d), {"http-replay": chains.Slot(Replay(case_id), "free")}, MAIN, guard, env={}
     )
     res = asyncio.run(runner.run(case["url"], 5))
     assert guard.asked == []

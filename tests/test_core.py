@@ -4,7 +4,7 @@ import json
 import pytest
 from starlette.testclient import TestClient
 
-from frankenweb import core, stats
+from frankenweb import chains, core, stats
 from frankenweb.engines.base import EngineContext, EngineReply, Fetcher, FetchOpts, Health
 from frankenweb.engines.trafilatura import MainContent
 from frankenweb.secrets import TokenHolder
@@ -60,6 +60,7 @@ def _core(paths, *fetchers):
         recorder=rec,
         fetchers=list(fetchers),
         main_content=main,
+        slots={f.id: chains.Slot(f, "free") for f in fetchers},
     )
     return c, rec
 
@@ -467,3 +468,17 @@ def test_local_engines_file_may_raise_a_cost_and_chains_local_alone_is_denied(
         "x: engines.local.toml may not lower cost from 'paid' to 'free'"
     ]
     assert config.cost_lowered(base, base) == []
+
+
+def test_a_fetcher_with_no_known_cost_counts_as_paid(paths):
+    """N8: fail closed. A fetcher that did not come through Core.load is guarded."""
+    ok = FakeFetcher("http", EngineReply("ok", 200, "https://x.test/", "text/html", html=PAGE))
+    c, rec = _core(paths, ok)
+    c.slots = {}
+    r = TestClient(core.make_app(c, admin=False)).post(
+        "/v0/fetch", json={"url": "https://x.test/", "format": "json"}
+    )
+    rec.close()
+    env = json.loads(r.json()["blocks"][0])
+    assert ok.calls == 0 and env["status"] == "blocked"
+    assert chains.Slot(ok).cost == "paid"

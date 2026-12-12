@@ -503,10 +503,11 @@ class DenyAll:
 
 @dataclass
 class Slot:
-    """An engine as the chain sees it."""
+    """An engine as the chain sees it. Fails closed: with no cost given it counts as
+    paid, so the guard is asked before it runs."""
 
     engine: Any
-    cost: str = "free"
+    cost: str = "paid"
 
 
 @dataclass

@@ -178,6 +178,8 @@ class Core:
     def runner(self) -> chains_mod.Runner:
         slots = dict(self.slots)
         for f in self.fetchers:
+            # Core.load registers every fetcher with its configured cost; one that
+            # came another way has no known cost and counts as paid.
             slots.setdefault(f.id, chains_mod.Slot(f))
         plan = self.chains or chains_mod.http_only([f.id for f in self.fetchers])
         return chains_mod.Runner(
