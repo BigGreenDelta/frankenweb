@@ -45,3 +45,23 @@ cost = "free"
 update = "strict"
 run = { mode = "server", protocol = "cdp" }
 enabled = false
+
+# ---- worker group: clashing dependencies, own venv, MCP over stdio ----
+
+# Upstream searxNcrawl, pinned. Its wheel installs a top-level package named
+# crawler and its own crawl4ai and playwright ranges, so it gets a venv of its own
+# and runs as a supervised worker. The adapter (our code) calls its library API:
+# crawler.crawl_page_async as a Fetcher and crawler.search_orchestrator.search as a
+# Searcher. SEARXNG_URL is the only setting it reads from the environment here.
+[engines.searxncrawl]
+kind = "pypi"
+group = "searxncrawl"
+package = "searxncrawl"
+version = "==0.33.2"
+entry = "frankenweb.engines.searxncrawl:Engine"
+licence = "MIT"
+caps = ["search", "js_render"]
+cost = "free"
+update = "minor"
+run = { mode = "worker" }
+env_allow = ["PATH", "HOME", "TMPDIR", "LANG", "SEARXNG_URL", "PLAYWRIGHT_BROWSERS_PATH"]

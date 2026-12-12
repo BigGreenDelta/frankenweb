@@ -3,8 +3,10 @@
 Every child starts in its own process group (a new session) with
 PR_SET_PDEATHSIG, so it dies with its parent, and stopping it kills the whole
 group, Chromium grandchildren included. It gets an empty environment plus an
-allowlist. A child that keeps failing is restarted with backoff and stays
-down after `max_starts` failed starts.
+allowlist. A worker child also gets pipes on stdin and stdout (MCP over
+stdio, see frankenweb.workers) and a working directory of its own. A child
+that keeps failing is restarted with backoff and stays down after
+`max_starts` failed starts.
 
 PDEATHSIG reaches the direct child only. In the container, init and the
 container end with the launcher, so grandchildren go too; on a bare host, a
@@ -24,6 +26,10 @@ from . import hardening
 
 PR_SET_PDEATHSIG = 1
 DEFAULT_ENV_ALLOW = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ")
+# Never passed to an engine child, even when its allowlist names them: secrets reach
+# engines only in a call body over a pipe.
+SECRET_WORDS = ("PASSWORD", "TOKEN", "SECRET", "KEY", "AUTH", "CREDENTIAL", "COOKIE", "SESSION")
+DENY_PREFIXES = ("OP_", "FW_")
 
 
 def _pdeathsig() -> None:  # runs in the child between fork and exec
@@ -41,20 +47,37 @@ def least_env(allow: Sequence[str], extra: Mapping[str, str] | None = None) -> d
     return env
 
 
+def engine_env(allow: Sequence[str], forced: Mapping[str, str] | None = None) -> dict[str, str]:
+    """An engine child's environment: the allowlist minus anything that looks secret.
+
+    `forced` values are ours (a private HOME, switches) and win over the allowlist."""
+    env = {
+        k: v
+        for k, v in least_env(allow).items()
+        if not k.upper().startswith(DENY_PREFIXES) and not any(w in k.upper() for w in SECRET_WORDS)
+    }
+    if forced:
+        env.update(forced)
+    return env
+
+
 def spawn(
     argv: Sequence[str],
     env: Mapping[str, str],
     pass_fds: Sequence[int] = (),
     stdout: int | None = None,
     stderr: int | None = None,
+    stdin: int | None = subprocess.DEVNULL,
+    cwd: str | None = None,
 ) -> subprocess.Popen:
     hardening.libc()  # load before the fork
     return subprocess.Popen(
         list(argv),
         env=dict(env),
-        stdin=subprocess.DEVNULL,
+        stdin=stdin,
         stdout=stdout,
         stderr=stderr,
+        cwd=cwd,
         pass_fds=tuple(pass_fds),
         start_new_session=True,
         preexec_fn=_pdeathsig,  # noqa: PLW1509 - no threads touch state the hook needs
@@ -98,6 +121,8 @@ class Managed:
     health: Callable[[], bool] | None = None
     make_fds: Callable[[], Sequence[int]] = lambda: ()
     on_start: Callable[[subprocess.Popen], None] | None = None
+    pipes: bool = False  # stdin and stdout are pipes to us (a worker speaking MCP)
+    cwd: str | None = None
     max_starts: int = 3
     backoff_s: Sequence[float] = (1.0, 3.0, 10.0)
     health_every_s: float = 60.0
@@ -136,7 +161,16 @@ class Managed:
         fds: list[int] = []
         try:
             fds = list(self.make_fds())
-            return spawn(self.make_argv(), self.make_env(), pass_fds=fds)
+            if self.pipes:
+                return spawn(
+                    self.make_argv(),
+                    self.make_env(),
+                    pass_fds=fds,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    cwd=self.cwd,
+                )
+            return spawn(self.make_argv(), self.make_env(), pass_fds=fds, cwd=self.cwd)
         finally:
             for fd in fds:
                 os.close(fd)
