@@ -11,10 +11,13 @@ Sync builds into fresh directories and never touches a running generation;
 `use` flips the pointer.
 """
 
+import contextlib
+import fcntl
 import json
 import os
 import shutil
 import subprocess
+from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -28,6 +31,45 @@ from .util import atomic_write, sha256_bytes, sha256_file, tree_sha256
 
 class StoreError(RuntimeError):
     pass
+
+
+@contextlib.contextmanager
+def locked(paths: Paths) -> Generator[None]:
+    """One sync, gc or use at a time: a gc must not delete a venv a sync just built."""
+    paths.store.mkdir(parents=True, exist_ok=True)
+    with (paths.store / ".lock").open("a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def clean_stale_tmp(paths: Paths) -> list[str]:
+    """Remove .<name>.tmp-<pid> directories left by a sync that died."""
+    removed = []
+    roots = [paths.gen_dir]
+    if paths.engines_dir.is_dir():
+        roots += list(paths.engines_dir.glob("group-*"))
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for d in root.glob(".*.tmp-*"):
+            pid = d.name.rsplit("-", 1)[-1]
+            if pid.isdigit() and not _pid_alive(int(pid)):
+                shutil.rmtree(d, ignore_errors=True)
+                removed.append(str(d.relative_to(paths.store)))
+    return removed
 
 
 # --- core wheel ------------------------------------------------------------------
@@ -87,23 +129,35 @@ def set_current(paths: Paths, genid: str) -> None:
 
 
 def use(paths: Paths, target: str) -> str:
-    """Flip the live generation to a genid, a unique genid prefix, or 'previous'."""
-    if target == "previous":
-        prev = read_pointer(paths, "previous")
-        if not prev:
-            raise StoreError("there is no previous generation")
-        target = prev
-    matches = [g.name for g in generations(paths) if g.name.startswith(target)]
-    if len(matches) != 1:
-        raise StoreError(f"{target!r} matches {len(matches)} generations")
-    set_current(paths, matches[0])
-    return matches[0]
+    """Flip the live generation to a genid, a unique genid prefix, or 'previous'.
+
+    The target is verified first: a generation whose trees changed is refused."""
+    with locked(paths):
+        if target == "previous":
+            prev = read_pointer(paths, "previous")
+            if not prev:
+                raise StoreError("there is no previous generation")
+            target = prev
+        if not target or target.startswith("."):
+            raise StoreError(f"{target!r} is not a generation id")
+        matches = [g.name for g in generations(paths) if g.name.startswith(target)]
+        if len(matches) != 1:
+            raise StoreError(f"{target!r} matches {len(matches)} generations")
+        problems = verify(paths, matches[0])
+        if problems:
+            raise StoreError(f"generation {matches[0]} failed verify: {'; '.join(problems)}")
+        set_current(paths, matches[0])
+        return matches[0]
 
 
 def generations(paths: Paths) -> list[Path]:
     if not paths.gen_dir.is_dir():
         return []
-    gens = [g for g in paths.gen_dir.iterdir() if (g / "resolved.json").is_file()]
+    gens = [
+        g
+        for g in paths.gen_dir.iterdir()
+        if not g.name.startswith(".") and (g / "resolved.json").is_file()
+    ]
     return sorted(gens, key=lambda g: g.stat().st_mtime)
 
 
@@ -144,23 +198,38 @@ def sync(paths: Paths, activate: str = "if-none") -> SyncResult:
     activate: "yes" flips current to the new generation, "if-none" only when there
     is no live one yet, "no" never.
     """
+    with locked(paths):
+        return _sync(paths, activate)
+
+
+def _sync(paths: Paths, activate: str) -> SyncResult:
+    clean_stale_tmp(paths)
     cfg, lk = lock_mod.choose(paths)
     wheel = core_wheel(paths)
     genid = sha256_bytes((lk.identity + sha256_file(wheel)).encode())[:16]
     gdir = paths.gen_dir / genid
+    _check_native_locks(paths, cfg, lk)  # also for a generation already in the store
     created = False
-    if not (gdir / "resolved.json").is_file():
+    if (gdir / "resolved.json").is_file() and not verify(paths, genid):
+        pass  # in the store and every tree still matches
+    else:
+        # New, or in the store but changed: the build rehashes every tree and
+        # rebuilds what changed.
         created = True
         doc = _build(paths, cfg, lk, wheel, genid)
         tmp = paths.gen_dir / f".{genid}.tmp-{os.getpid()}"
         if tmp.exists():
             shutil.rmtree(tmp)
-        tmp.mkdir(parents=True)
-        shutil.copyfile(lk.path, tmp / lk.path.name)
-        (tmp / "resolved.json").write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
-        if gdir.exists():
-            shutil.rmtree(gdir)
-        os.rename(tmp, gdir)
+        try:
+            tmp.mkdir(parents=True)
+            shutil.copyfile(lk.path, tmp / lk.path.name)
+            (tmp / "resolved.json").write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
+            if gdir.exists():
+                shutil.rmtree(gdir)
+            os.rename(tmp, gdir)
+        finally:
+            if tmp.exists():
+                shutil.rmtree(tmp, ignore_errors=True)
     activated = False
     if activate == "yes" or (activate == "if-none" and not read_pointer(paths, "current")):
         set_current(paths, genid)
@@ -168,9 +237,30 @@ def sync(paths: Paths, activate: str = "if-none") -> SyncResult:
     return SyncResult(genid, created, activated)
 
 
+def _check_native_locks(paths: Paths, cfg: Config, lk: lock_mod.Lock) -> None:
+    """Every native lock the generation needs must match the aggregate lock's hash."""
+    enabled = cfg.enabled()
+    for group in sorted({s.group for s in enabled if s.kind == "pypi"} | {"core"}):
+        if group not in lk.data.get("groups", {}):
+            raise StoreError(f"group {group} is not in {lk.path.name}")
+        _group_project(paths, lk, group)
+    if any(s.kind == "github-release" for s in enabled):
+        mdir = _mise_dir(paths, lk)
+        if sha256_file(mdir / "mise.lock") != lk.data["groups"]["mise"]["mise_lock_sha256"]:
+            raise StoreError("mise.lock does not match the lock's hash; relock")
+
+
+def _mise_dir(paths: Paths, lk: lock_mod.Lock) -> Path:
+    return lock_mod.mise_dir(
+        paths, lk.is_local and lk.data.get("groups", {}).get("mise", {}).get("source") == "local"
+    )
+
+
 def _build(paths: Paths, cfg: Config, lk: lock_mod.Lock, wheel: Path, genid: str) -> dict:
     enabled = cfg.enabled()
+    py = pypi.python_dir(paths.store)
     doc: dict[str, Any] = {
+        "python": {"version": pypi.PYTHON, "path": str(py), "tree_sha256": pypi.python_tree(py)},
         "genid": genid,
         "lock": lk.path.name,
         "lock_identity": lk.identity,
@@ -188,9 +278,7 @@ def _build(paths: Paths, cfg: Config, lk: lock_mod.Lock, wheel: Path, genid: str
             paths.store, group, project, wheel if group == "core" else None
         )
         doc["groups"][group] = {"venv": str(venv), "tree_sha256": tree}
-    mise_dir = lock_mod.mise_dir(
-        paths, lk.is_local and lk.data.get("groups", {}).get("mise", {}).get("source") == "local"
-    )
+    mise_dir = _mise_dir(paths, lk)
     for s in enabled:
         locked = lk.data["engines"].get(s.id)
         if locked is None:
@@ -220,14 +308,28 @@ def _build(paths: Paths, cfg: Config, lk: lock_mod.Lock, wheel: Path, genid: str
 
 def verify(paths: Paths, genid: str | None = None) -> list[str]:
     """Rehash every tree of a generation against what sync recorded (offline)."""
-    doc = resolved(paths, genid)
+    try:
+        doc = resolved(paths, genid)
+    except (OSError, ValueError) as exc:
+        return [f"resolved.json unreadable: {type(exc).__name__}"]
     problems = []
+    py = doc.get("python")
+    if py is None:
+        problems.append("no pinned interpreter recorded (built by an older fw); sync again")
+    else:
+        pdir = Path(py["path"])
+        if not pdir.is_dir():
+            problems.append(f"interpreter {pdir} is missing")
+        elif pypi.python_tree(pdir) != py["tree_sha256"]:
+            problems.append("interpreter changed since sync")
     for group, info in doc["groups"].items():
         venv = Path(info["venv"])
         if not venv.is_dir():
             problems.append(f"group {group}: {venv} is missing")
         elif tree_sha256(venv) != info["tree_sha256"]:
             problems.append(f"group {group}: venv changed since sync")
+        elif py is not None and not pypi.link_ok(venv, Path(py["path"])):
+            problems.append(f"group {group}: venv does not use the pinned interpreter")
     for eid, e in doc["engines"].items():
         if "tree_sha256" in e:
             p = Path(e["path"])
@@ -244,10 +346,18 @@ def verify(paths: Paths, genid: str | None = None) -> list[str]:
 
 def gc(paths: Paths, keep: int = 5) -> list[str]:
     """Drop generations beyond the newest `keep` (live and previous always stay)."""
+    if keep < 0:
+        raise StoreError("keep must be 0 or more")
+    with locked(paths):
+        return _gc(paths, keep)
+
+
+def _gc(paths: Paths, keep: int) -> list[str]:
+    dropped = clean_stale_tmp(paths)
     gens = generations(paths)
     pinned = {read_pointer(paths, "current"), read_pointer(paths, "previous")}
-    keep_set = {g.name for g in gens[-keep:]} | {p for p in pinned if p}
-    dropped = []
+    newest = gens[len(gens) - keep :] if keep > 0 else []
+    keep_set = {g.name for g in newest} | {p for p in pinned if p}
     for g in gens:
         if g.name not in keep_set:
             shutil.rmtree(g)

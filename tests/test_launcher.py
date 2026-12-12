@@ -130,3 +130,29 @@ def test_secret_like_variables_do_not_reach_the_core(paths, monkeypatch):
     env = launcher._env()
     assert "UV_INDEX_PRIVATE_PASSWORD" not in env and "MISE_GITHUB_TOKEN" not in env
     assert env["UV_NO_PROGRESS"] == "1"
+
+
+def test_core_never_starts_from_a_changed_generation(paths, make_gen):
+    """F5: the launcher verifies the live generation before it starts the core."""
+    import pytest
+
+    from frankenweb import store
+    from frankenweb.util import tree_sha256
+
+    venv = paths.store / "engines" / "group-core" / "k"
+    (venv / "bin").mkdir(parents=True)
+    make_gen("g1")
+    py = Path(store.resolved(paths, "g1")["python"]["path"])
+    (venv / "bin" / "python").symlink_to(py / "bin" / "python3.14")
+    doc = store.resolved(paths, "g1")
+    doc["groups"] = {"core": {"venv": str(venv), "tree_sha256": tree_sha256(venv)}}
+    import json
+
+    (paths.gen_dir / "g1" / "resolved.json").write_text(json.dumps(doc))
+    store.set_current(paths, "g1")
+    launcher = Launcher(paths, "127.0.0.1", 0)
+    argv = launcher._argv()
+    assert argv[0] == str(venv / "bin" / "python") and "-P" in argv
+    (venv / "bin" / "planted.py").write_text("x")
+    with pytest.raises(OSError, match="failed verify"):
+        launcher._argv()

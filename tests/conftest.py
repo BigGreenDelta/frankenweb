@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -55,18 +56,39 @@ def paths(tmp_path: Path) -> Iterator[Paths]:
     )
     p.local.mkdir()
     yield p
-    if run.exists():
-        for f in run.iterdir():
-            f.unlink()
-        run.rmdir()
+    shutil.rmtree(run, ignore_errors=True)
+
+
+def fake_python(paths: Paths) -> dict:
+    """A stand-in for the pinned interpreter in the store, as resolved.json records it."""
+    from frankenweb.kinds import pypi
+
+    py = paths.store / "python" / f"cpython-{pypi.PYTHON}-linux-x86_64-gnu"
+    if not py.is_dir():
+        (py / "bin").mkdir(parents=True)
+        (py / "bin" / "python3.14").write_text("#!/bin/sh\n")
+    return {"version": pypi.PYTHON, "path": str(py), "tree_sha256": pypi.python_tree(py)}
 
 
 def write_gen(paths: Paths, genid: str, doc: dict | None = None) -> None:
     g = paths.gen_dir / genid
     g.mkdir(parents=True)
-    (g / "resolved.json").write_text(
-        json.dumps(doc or {"genid": genid, "groups": {}, "engines": {}})
-    )
+    doc = doc or {"genid": genid, "groups": {}, "engines": {}}
+    doc.setdefault("python", fake_python(paths))
+    doc.setdefault("core_wheel", fake_wheel(paths))
+    (g / "resolved.json").write_text(json.dumps(doc))
+
+
+def fake_wheel(paths: Paths) -> dict:
+    from frankenweb.util import sha256_bytes
+
+    data = b"wheel"
+    digest = sha256_bytes(data)
+    name = "frankenweb-0.1.0-py3-none-any.whl"
+    dest = paths.store / "cas" / "sha256" / digest[:2] / digest / name
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+    return {"name": name, "sha256": digest}
 
 
 @pytest.fixture

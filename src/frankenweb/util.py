@@ -6,7 +6,6 @@ import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-TREE_SKIP = {"__pycache__"}
 MARKERS = (".fw-tree", ".fw-complete")
 
 
@@ -26,11 +25,14 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def tree_sha256(root: Path) -> str:
-    """Hash of a directory tree: relative paths, file bytes, symlink targets, exec bits."""
+def tree_sha256(root: Path, skip: frozenset[str] = frozenset()) -> str:
+    """Hash of a directory tree: relative paths, file bytes, symlink targets, exec bits.
+
+    Bytecode caches count: a planted .pyc changes the hash. `skip` names directories
+    to leave out (the interpreter's own __pycache__, which the core never reads)."""
     h = hashlib.sha256()
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        dirnames[:] = sorted(d for d in dirnames if d not in TREE_SKIP)
+        dirnames[:] = sorted(d for d in dirnames if d not in skip)
         rel_dir = Path(dirpath).relative_to(root)
         for name in sorted(filenames + [d for d in dirnames if Path(dirpath, d).is_symlink()]):
             if rel_dir == Path(".") and name in MARKERS:
@@ -66,10 +68,17 @@ def run(
 
 
 def atomic_write(path: Path, data: str | bytes) -> None:
+    """Write, fsync, rename, fsync the directory: a power loss leaves old or new, never empty."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
-    if isinstance(data, str):
-        tmp.write_text(data)
-    else:
-        tmp.write_bytes(data)
+    raw = data.encode() if isinstance(data, str) else data
+    with tmp.open("wb") as f:
+        f.write(raw)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)

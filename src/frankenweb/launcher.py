@@ -70,9 +70,13 @@ class Launcher:
             return self.child_argv
         if not self.genid:
             raise OSError("no live generation")
+        problems = store.verify(self.paths, self.genid)  # never run a tree that changed
+        if problems:
+            raise OSError(f"generation {self.genid} failed verify: {'; '.join(problems)}"[:500])
         venv = Path(store.resolved(self.paths, self.genid)["groups"]["core"]["venv"])
         return [
             str(venv / "bin" / "python"),
+            "-P",  # no current directory on sys.path
             "-m",
             "frankenweb.core",
             "--host",
@@ -100,7 +104,9 @@ class Launcher:
         }
         extra.update({k: os.environ[k] for k in CHILD_ENV_PASS if k in os.environ})
         extra["FW_TOKEN_FD"] = str(self._rfd)
-        extra["PYTHONDONTWRITEBYTECODE"] = "1"
+        # Bytecode only from a private cache in the 0700 run directory: __pycache__
+        # in the store is never read or written.
+        extra["PYTHONPYCACHEPREFIX"] = str(self.paths.run / "pycache")
         extra["PYTHONUNBUFFERED"] = "1"
         for k in ("FW_STORE", "FW_CACHE", "FW_DATA", "FW_RUN", "FW_LOCAL", "FW_DEFAULTS"):
             extra[k] = str(getattr(self.paths, k[3:].lower()))

@@ -10,11 +10,12 @@ generation's venv is never touched.
 import os
 import re
 import shutil
+import time
 import tomllib
 from pathlib import Path
 
 from ..config import Config, EngineSpec
-from ..util import run, sha256_bytes, sha256_file, tree_sha256
+from ..util import ToolError, run, sha256_bytes, sha256_file, tree_sha256
 
 PYTHON = "3.14.10"  # the interpreter every generation venv uses; also in deploy/Containerfile
 EXCLUDE_NEWER = "2026-12-12T00:00:00Z"
@@ -41,7 +42,49 @@ def _uv_env(store: Path | None = None) -> dict[str, str]:
         env["UV_CACHE_DIR"] = str(store / "uv-cache")
         env["UV_PYTHON_INSTALL_DIR"] = str(store / "python")
         env["UV_LINK_MODE"] = "hardlink"
+        env["UV_PYTHON_PREFERENCE"] = "only-managed"
     return env
+
+
+def python_dir(store: Path) -> Path:
+    """The pinned interpreter, installed into the store (never a moving minor link)."""
+    run(
+        ["uv", "python", "install", "--no-bin", PYTHON],
+        env=_uv_env(store),
+        what=f"uv python install {PYTHON}",
+    )
+    dirs = [
+        d
+        for d in (store / "python").glob(f"cpython-{PYTHON}-*")
+        if d.is_dir() and not d.is_symlink()
+    ]
+    if len(dirs) != 1:
+        raise ToolError(f"expected one cpython-{PYTHON} install in the store, found {len(dirs)}")
+    return dirs[0]
+
+
+def python_tree(py: Path) -> str:
+    # The core runs with PYTHONPYCACHEPREFIX, so it never reads the interpreter's own
+    # __pycache__; leave it out of the hash.
+    return tree_sha256(py, skip=frozenset({"__pycache__"}))
+
+
+def link_ok(venv: Path, py: Path) -> bool:
+    """The venv's interpreter must be the pinned install in the store."""
+    try:
+        return os.readlink(venv / "bin" / "python").startswith(str(py) + "/")
+    except OSError:
+        return False
+
+
+def check_link(venv: Path, py: Path) -> None:
+    if not link_ok(venv, py):
+        raise ToolError(f"{venv}: bin/python is not the pinned interpreter {py}")
+
+
+def quarantine(path: Path) -> None:
+    """Move a tree that changed after sync out of the way (kept for inspection)."""
+    path.rename(path.with_name(f".bad-{path.name}-{int(time.time())}"))
 
 
 def lock_project(project: Path) -> None:
@@ -120,22 +163,46 @@ def venv_key(project: Path, wheel: Path | None) -> str:
 
 
 def sync_group(store: Path, group: str, project: Path, wheel: Path | None) -> tuple[Path, str]:
-    """Build (or reuse) the group's venv. Returns its path and tree hash."""
+    """Build (or reuse) the group's venv. Returns its path and tree hash.
+
+    A reused venv is rehashed: one that changed since it was built is quarantined
+    and built again."""
     key = venv_key(project, wheel)
     dest = store / "engines" / f"group-{group}" / key
-    done = dest / ".fw-complete"
-    if done.is_file():
-        return dest, (dest / ".fw-tree").read_text().strip()
+    py = python_dir(store)
+    if (dest / ".fw-complete").is_file():
+        recorded = (dest / ".fw-tree").read_text().strip()
+        if tree_sha256(dest) == recorded and link_ok(dest, py):
+            return dest, recorded
+        quarantine(dest)
+    elif dest.exists():
+        quarantine(dest)  # half-built by a crashed sync
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{key}.tmp-{os.getpid()}")
     if tmp.exists():
         shutil.rmtree(tmp)
+    try:
+        _build_venv(store, group, project, wheel, tmp, py)
+        tree = tree_sha256(tmp)
+        (tmp / ".fw-tree").write_text(tree + "\n")
+        (tmp / ".fw-complete").write_text("")
+        os.rename(tmp, dest)
+    finally:
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+    return dest, tree
+
+
+def _build_venv(
+    store: Path, group: str, project: Path, wheel: Path | None, tmp: Path, py: Path
+) -> None:
     env = _uv_env(store)
     run(
         ["uv", "venv", "--relocatable", "--python", PYTHON, "--no-project", str(tmp)],
         env=env,
         what="uv venv",
     )
+    check_link(tmp, py)
     reqs = run(
         [
             "uv",
@@ -180,8 +247,3 @@ def sync_group(store: Path, group: str, project: Path, wheel: Path | None) -> tu
             env=env,
             what="install core wheel",
         )
-    tree = tree_sha256(tmp)
-    (tmp / ".fw-tree").write_text(tree + "\n")
-    (tmp / ".fw-complete").write_text("")
-    os.rename(tmp, dest)
-    return dest, tree

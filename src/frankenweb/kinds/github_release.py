@@ -7,6 +7,7 @@ with its data directory in the store, so a URL without a checksum is refused.
 """
 
 import os
+import shutil
 import tomllib
 from pathlib import Path
 
@@ -95,19 +96,29 @@ def read_lock(specs: list[EngineSpec], mise_dir: Path) -> dict[str, dict[str, st
 
 
 def sync(spec: EngineSpec, mise_dir: Path, store: Path) -> tuple[Path, str]:
-    """mise install --locked for one engine; returns its install dir and tree hash."""
+    """mise install --locked for one engine; returns its install dir and tree hash.
+
+    The first install records its tree hash in .fw-tree. A later sync rehashes the
+    install; one that changed is removed and installed again (mise checks the
+    asset against mise.lock)."""
     env = _env(mise_dir, store)
+    slug = tool_key(spec).replace(":", "-").replace("/", "-")
+    dest = store / "mise" / "installs" / slug / tool_version(spec)
+    marker = dest / ".fw-tree"
+    if marker.is_file() and tree_sha256(dest) != marker.read_text().strip():
+        shutil.rmtree(dest)
     run(
         ["mise", "install", "--locked", f"{tool_key(spec)}@{tool_version(spec)}"],
         cwd=mise_dir,
         env=env,
         what=f"mise install {spec.id}",
     )
-    slug = tool_key(spec).replace(":", "-").replace("/", "-")
-    dest = store / "mise" / "installs" / slug / tool_version(spec)
     if not dest.is_dir():
         raise FileNotFoundError(f"{spec.id}: mise reported success but {dest} is missing")
-    return dest, tree_sha256(dest)
+    tree = tree_sha256(dest)
+    if not marker.is_file():
+        marker.write_text(tree + "\n")
+    return dest, tree
 
 
 def find_bin(install_dir: Path, name: str) -> Path | None:

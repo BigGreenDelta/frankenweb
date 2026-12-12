@@ -22,11 +22,20 @@ def fake_engines(monkeypatch, paths):
     )
     built: list[str] = []
 
+    def python_dir(store_dir: Path) -> Path:
+        py = store_dir / "python" / f"cpython-{pypi.PYTHON}-linux-x86_64-gnu"
+        if not py.is_dir():
+            (py / "bin").mkdir(parents=True)
+            (py / "bin" / "python3.14").write_text("#!/bin/sh\n")
+            (py / "lib").mkdir()
+            (py / "lib" / "os.py").write_text("# stdlib\n")
+        return py
+
     def sync_group(store_dir: Path, group, project, wheel):
         venv = store_dir / "engines" / f"group-{group}" / pypi.venv_key(project, wheel)
         if not (venv / ".fw-complete").exists():
             (venv / "bin").mkdir(parents=True)
-            (venv / "bin" / "python").write_text("#!/bin/sh\n")
+            (venv / "bin" / "python").symlink_to(python_dir(store_dir) / "bin" / "python3.14")
             (venv / ".fw-tree").write_text(tree_sha256(venv))
             (venv / ".fw-complete").write_text("")
             built.append(group)
@@ -38,6 +47,7 @@ def fake_engines(monkeypatch, paths):
         (d / spec.id).write_text("binary")
         return d, tree_sha256(d)
 
+    monkeypatch.setattr(pypi, "python_dir", python_dir)
     monkeypatch.setattr(pypi, "sync_group", sync_group)
     monkeypatch.setattr(github_release, "sync", sync_release)
     dist = paths.defaults / "dist"
@@ -113,3 +123,148 @@ def test_pointer_written_atomically(paths, make_gen):
     assert (paths.store / "current").read_text() == "abc\n"
     assert not list(paths.store.glob(".current.tmp-*"))
     assert json.loads((paths.gen_dir / "abc" / "resolved.json").read_text())["genid"] == "abc"
+
+
+def _venv(paths):
+    return Path(store.resolved(paths)["groups"]["core"]["venv"])
+
+
+def test_verify_catches_a_planted_pyc(paths, fake_engines):
+    """F3: bytecode caches are part of the tree hash."""
+    lock.make(paths, local=False)
+    store.sync(paths)
+    cache = _venv(paths) / "lib" / "__pycache__"
+    cache.mkdir(parents=True)
+    (cache / "mod.cpython-314.pyc").write_bytes(b"planted")
+    assert any("venv changed" in p for p in store.verify(paths))
+
+
+def test_verify_covers_the_interpreter(paths, fake_engines):
+    """F4: the pinned interpreter and its stdlib are hashed; the venv must link to it."""
+    lock.make(paths, local=False)
+    store.sync(paths)
+    py = Path(store.resolved(paths)["python"]["path"])
+    (py / "lib" / "os.py").write_text("# changed\n")
+    assert any("interpreter changed" in p for p in store.verify(paths))
+
+
+def test_verify_refuses_a_venv_on_another_interpreter(paths, fake_engines, tmp_path):
+    lock.make(paths, local=False)
+    store.sync(paths)
+    link = _venv(paths) / "bin" / "python"
+    link.unlink()
+    link.symlink_to(tmp_path / "elsewhere" / "python3.14")
+    problems = store.verify(paths)
+    assert problems  # the link target is part of the tree hash, and the link check fails
+    assert any("pinned interpreter" in p or "venv changed" in p for p in problems)
+
+
+def test_sync_rehashes_a_reused_generation(paths, fake_engines, monkeypatch):
+    """F5: a generation already in the store is verified again; a changed one is rebuilt."""
+    lock.make(paths, local=False)
+    first = store.sync(paths)
+    calls = []
+    real = store._build
+    monkeypatch.setattr(store, "_build", lambda *a: calls.append(1) or real(*a))
+    assert not store.sync(paths).created and calls == []
+    (_venv(paths) / "bin" / "extra").write_text("tampered")
+    again = store.sync(paths)
+    assert again.genid == first.genid and again.created and calls == [1]
+
+
+def test_sync_checks_native_locks_for_a_reused_generation(paths, fake_engines):
+    """F5: uv.lock drift is refused even when the generation is already built."""
+    lock.make(paths, local=False)
+    store.sync(paths)
+    (paths.defaults / "uv.lock").write_text((paths.defaults / "uv.lock").read_text() + "# drift\n")
+    with pytest.raises(store.StoreError, match="does not match"):
+        store.sync(paths)
+
+
+def test_sync_refuses_a_changed_mise_lock(paths, fake_engines):
+    (paths.local / "engines.local.toml").write_text("[engines.bin]\nenabled = true\n")
+    lock.make(paths, local=False)
+    lock.make(paths, local=True)
+    store.sync(paths)
+    mise_lock = lock.mise_dir(paths, True) / "mise.lock"
+    if not mise_lock.is_file():
+        mise_lock = lock.mise_dir(paths, False) / "mise.lock"
+    mise_lock.write_text("changed")
+    with pytest.raises(store.StoreError, match=r"mise\.lock does not match"):
+        store.sync(paths)
+
+
+def test_use_refuses_a_changed_generation(paths, fake_engines):
+    lock.make(paths, local=False)
+    res = store.sync(paths)
+    (_venv(paths) / "bin" / "extra").write_text("tampered")
+    with pytest.raises(store.StoreError, match="failed verify"):
+        store.use(paths, res.genid)
+
+
+def test_gc_keep_zero_keeps_only_live_and_previous(paths, make_gen):
+    """F16"""
+    import os
+    import time
+
+    for i, g in enumerate(["g1", "g2", "g3"]):
+        make_gen(g)
+        t = time.time() - 100 + i
+        os.utime(paths.gen_dir / g, (t, t))
+    store.set_current(paths, "g2")
+    store.gc(paths, keep=0)
+    assert {g.name for g in store.generations(paths)} == {"g2"}
+    with pytest.raises(store.StoreError):
+        store.gc(paths, keep=-1)
+
+
+def test_half_written_generation_is_not_listed_or_usable(paths, make_gen):
+    """F17"""
+    make_gen("aaaa1111")
+    tmp = paths.gen_dir / ".bbbb2222.tmp-99999999"
+    tmp.mkdir()
+    (tmp / "resolved.json").write_text("{")
+    assert [g.name for g in store.generations(paths)] == ["aaaa1111"]
+    with pytest.raises(store.StoreError):
+        store.use(paths, ".")
+    with pytest.raises(store.StoreError):
+        store.use(paths, ".bbbb")
+
+
+def test_stale_tmp_dirs_are_removed(paths, make_gen):
+    """F18: a sync that died leaves .<key>.tmp-<pid>; the next gc or sync removes it."""
+    import os
+
+    dead = paths.engines_dir / "group-core" / ".abc.tmp-99999999"
+    dead.mkdir(parents=True)
+    live = paths.engines_dir / "group-core" / f".def.tmp-{os.getpid()}"
+    live.mkdir()
+    store.gc(paths)
+    assert not dead.exists() and live.exists()
+
+
+def test_sync_group_rebuilds_a_changed_venv(tmp_path, monkeypatch):
+    """F5 inside the pypi kind: a reused venv is rehashed and rebuilt when it changed."""
+    st = tmp_path / "store"
+    py = st / "python" / f"cpython-{pypi.PYTHON}-x"
+    (py / "bin").mkdir(parents=True)
+    (py / "bin" / "python3.14").write_text("")
+    monkeypatch.setattr(pypi, "python_dir", lambda _s: py)
+    builds = []
+
+    def build(_store, _group, _project, _wheel, tmp, pydir):
+        (tmp / "bin").mkdir(parents=True)
+        (tmp / "bin" / "python").symlink_to(pydir / "bin" / "python3.14")
+        (tmp / "lib.py").write_text("ok")
+        builds.append(tmp)
+
+    monkeypatch.setattr(pypi, "_build_venv", build)
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "uv.lock").write_text("lock")
+    venv, tree = pypi.sync_group(st, "core", project, None)
+    assert pypi.sync_group(st, "core", project, None) == (venv, tree) and len(builds) == 1
+    (venv / "lib.py").write_text("tampered")
+    venv2, tree2 = pypi.sync_group(st, "core", project, None)
+    assert venv2 == venv and tree2 == tree and len(builds) == 2
+    assert list(venv.parent.glob(".bad-*"))  # the changed tree is kept aside
