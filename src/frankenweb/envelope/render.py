@@ -28,7 +28,10 @@ The Markdown format is YAML front matter, the body, then the blocks as Markdown
 tables. Front matter values are JSON, which YAML reads as it is.
 """
 
+import dataclasses
 import json
+import types
+import typing
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
@@ -36,7 +39,7 @@ from typing import Any, Literal
 from ..stats import tokens_est
 from . import cursor as cursor_mod
 from . import sections as sections_mod
-from .types import BLOCK_TYPES, Cursor, Envelope
+from .types import BLOCK_TYPES, Cost, Cursor, Envelope
 
 type Format = Literal["markdown", "json"]
 FORMATS: tuple[Format, ...] = ("markdown", "json")
@@ -154,6 +157,71 @@ def to_json(env: Envelope) -> dict[str, Any]:
     cost = out["cost"]
     out["cost"] = {"class": cost.pop("cost_class"), **cost}
     return out
+
+
+def _value(tp: Any, raw: Any, where: str) -> Any:
+    """raw (parsed JSON) as the type tp of a types.py field. Strict: a wrong shape
+    is a ValueError naming where."""
+    if isinstance(tp, typing.TypeAliasType):
+        return _value(tp.__value__, raw, where)
+    origin, args = typing.get_origin(tp), typing.get_args(tp)
+    if origin in (types.UnionType, typing.Union):
+        if raw is None and type(None) in args:
+            return None
+        members = [a for a in args if a is not type(None)]
+        if len(members) == 1:
+            return _value(members[0], raw, where)
+        kinds = {_literal_type(m): m for m in members}
+        if not isinstance(raw, dict) or raw.get("type") not in kinds:
+            raise ValueError(f"{where}: not one of {sorted(k for k in kinds if k)}")
+        return _value(kinds[raw["type"]], raw, where)
+    if origin is list:
+        if not isinstance(raw, list):
+            raise ValueError(f"{where}: a list expected")
+        return [_value(args[0], v, f"{where}[{i}]") for i, v in enumerate(raw)]
+    if origin is dict:
+        if not isinstance(raw, dict):
+            raise ValueError(f"{where}: an object expected")
+        return {k: _value(args[1], v, f"{where}.{k}") for k, v in raw.items()}
+    if origin is Literal:
+        if raw not in args:
+            raise ValueError(f"{where}: {raw!r} is not one of {list(args)}")
+        return raw
+    if dataclasses.is_dataclass(tp) and isinstance(tp, type):
+        return _object(tp, raw, where)
+    if tp is float and isinstance(raw, int | float) and not isinstance(raw, bool):
+        return raw
+    if tp in (str, int, bool) and type(raw) is tp:
+        return raw
+    raise ValueError(f"{where}: {type(raw).__name__} is not {getattr(tp, '__name__', tp)}")
+
+
+def _literal_type(cls: Any) -> str:
+    hint = typing.get_type_hints(cls).get("type")
+    return typing.get_args(hint)[0] if typing.get_origin(hint) is Literal else ""
+
+
+def _object(cls: type, raw: Any, where: str) -> Any:
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where}: an object expected")
+    hints = typing.get_type_hints(cls)
+    names = {f.name: f for f in dataclasses.fields(typing.cast(Any, cls))}
+    json_names = {("class" if (cls, n) == (Cost, "cost_class") else n): n for n in names}
+    unknown = sorted(set(raw) - set(json_names))
+    if unknown:
+        raise ValueError(f"{where}: unknown keys {unknown}")
+    kw = {json_names[k]: _value(hints[json_names[k]], v, f"{where}.{k}") for k, v in raw.items()}
+    try:
+        return cls(**kw)
+    except TypeError as exc:  # a required field is missing
+        raise ValueError(f"{where}: {exc}") from None
+
+
+def from_json(doc: dict[str, Any]) -> Envelope:
+    """The Envelope of a full JSON envelope (to_json output): the cache's way back.
+    from_json(to_json(env)) == env. Keys left out take their defaults; unknown keys
+    and wrong types are a ValueError."""
+    return _object(Envelope, doc, "envelope")
 
 
 def _keys(fields: tuple[str, ...] | None) -> tuple[set[str], set[str] | None]:

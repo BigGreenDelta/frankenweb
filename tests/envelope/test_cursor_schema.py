@@ -194,3 +194,39 @@ def test_unsupported_types_fail_loudly():
         "type": "object",
         "additionalProperties": {"type": "integer"},
     }
+
+
+# ---------------------------------------------------------------- from_json (the cache's way back)
+
+
+def test_from_json_round_trips_through_json_text():
+    from frankenweb.envelope.render import from_json
+
+    for env in (full_envelope(), t.Envelope(url="u", final_url="u")):
+        doc = json.loads(json.dumps(to_json(env)))
+        assert from_json(doc) == env
+    assert from_json({"url": "u", "final_url": "v"}) == t.Envelope(url="u", final_url="v")
+
+
+@pytest.mark.parametrize(
+    ("change", "msg"),
+    [
+        ({"extra": 1}, "unknown keys"),
+        ({"chars": "3"}, "envelope.chars: str is not int"),
+        ({"truncated": 1}, "is not bool"),
+        ({"chars": True}, "is not int"),
+        ({"status": "fine"}, "not one of"),
+        ({"cost": {"cost_class": "free"}}, "unknown keys"),
+        ({"cost": {"class": "free", "credits": True}}, "is not float"),
+        ({"engine": "x"}, "an object expected"),
+        ({"blocks": [{"type": "video"}]}, "not one of"),
+        ({"blocks": [{"type": "links", "items": [{"text": "t"}]}]}, "missing"),
+        ({"blocks": {}}, "a list expected"),
+        ({"blocks": [{"type": "variants", "rows": [{"options": []}]}]}, "an object expected"),
+    ],
+)
+def test_from_json_is_strict(change, msg):
+    from frankenweb.envelope.render import from_json
+
+    with pytest.raises(ValueError, match=msg):
+        from_json(to_json(full_envelope()) | change)
