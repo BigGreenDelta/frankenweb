@@ -65,6 +65,7 @@ async def check() -> None:
             while worker.state not in ("up", "down"):
                 await asyncio.sleep(0.1)
         assert worker.state == "up", worker.status()
+        assert worker.status()["privilege_mode"] == "dropped"
         assert (await worker.call("engine_info", {}))["version"] == "0.33.2"
         with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()

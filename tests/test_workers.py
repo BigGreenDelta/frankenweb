@@ -1039,13 +1039,35 @@ def test_drop_argv_by_privilege(monkeypatch):
         client.drop_argv()
 
 
-def test_a_non_root_core_needs_the_owners_opt_in(tmp_path, monkeypatch):
-    monkeypatch.delenv("FW_UNSAFE_SAME_UID_OP")
+@pytest.mark.parametrize("opt_in", [None, "", "0", "true", "01", "1 "])
+def test_a_non_root_core_needs_the_owners_opt_in(tmp_path, monkeypatch, opt_in, capsys):
+    if opt_in is None:
+        monkeypatch.delenv("FW_UNSAFE_SAME_UID_OP")
+    else:
+        monkeypatch.setenv("FW_UNSAFE_SAME_UID_OP", opt_in)
     w = _started(_spec(tmp_path, max_starts=1))
     try:
         assert w.state == "down" and "FW_UNSAFE_SAME_UID_OP" in w.managed.last_error
+        assert w.status()["privilege_mode"] is None
+        assert "WARNING" not in capsys.readouterr().err
     finally:
         w.stop()
+
+
+def test_same_uid_warning_and_status_on_every_launch(tmp_path, capsys):
+    w = _started(_spec(tmp_path))
+    try:
+        first = w.status()["pid"]
+        assert w.status()["privilege_mode"] == "same-uid"
+        os.kill(first, 9)
+        assert _wait_for(lambda: w.state == "up" and w.status()["pid"] not in (None, first))
+        assert w.status()["privilege_mode"] == "same-uid"
+    finally:
+        w.stop()
+    assert w.status()["privilege_mode"] is None
+    warning = capsys.readouterr().err
+    assert warning.count("WARNING: worker fake running with FW_UNSAFE_SAME_UID_OP=1") == 2
+    assert warning.count("sharing op's uid may read the token during an op call") == 2
 
 
 @pytest.fixture
@@ -1061,7 +1083,9 @@ def root_drop(monkeypatch):
     return secrets.engine_drop_argv()
 
 
-def test_a_root_core_drops_the_worker_and_hands_it_its_dirs(tmp_path, monkeypatch, root_drop):
+def test_a_root_core_drops_the_worker_and_hands_it_its_dirs(
+    tmp_path, monkeypatch, root_drop, capsys
+):
     owned = []
 
     def record(fd: int, uid: int, gid: int) -> None:
@@ -1075,6 +1099,7 @@ def test_a_root_core_drops_the_worker_and_hands_it_its_dirs(tmp_path, monkeypatc
     argv = Worker(_spec(tmp_path, state_dir=w))._argv()
     drop = root_drop
     assert argv[: len(drop)] == drop and argv[-1] == "dropped"
+    assert "FW_UNSAFE_SAME_UID_OP" not in capsys.readouterr().err
     assert w.parent.stat().st_mode & 0o777 == 0o711
     assert owned == [w / "cwd" / ".env", w / "home", w / "cwd", w]
 
@@ -1119,6 +1144,7 @@ HOST_CHECK = (
         ((), "dropped", 126),  # this test process keeps CAP_SETUID in its bounding set
         ((), "same-uid", 126),  # no no_new_privs
         (tuple(client.SAME_UID_DROP), "same-uid", 0),
+        (tuple(client.SAME_UID_DROP), "dropped", 126),  # still has bounding capabilities
         (tuple(client.SAME_UID_DROP), "bogus", 126),
     ],
 )

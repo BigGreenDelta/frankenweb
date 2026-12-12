@@ -46,6 +46,7 @@ import pwd
 import select
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Sequence
@@ -488,6 +489,7 @@ class Worker:
     def __init__(self, spec: WorkerSpec) -> None:
         self.spec = spec
         self.health_detail = ""
+        self._privilege_mode: str | None = None
         self._rpc: Rpc | None = None
         self.managed = supervisor.Managed(
             name=f"worker-{spec.name}",
@@ -517,6 +519,14 @@ class Worker:
             raise OSError("the worker's python must be an absolute path")
         drop, mode = drop_argv()
         _prepare_state(s.state_dir, mode == "dropped")
+        self._privilege_mode = mode
+        if mode == "same-uid":
+            print(
+                f"WARNING: worker {s.name} running with {secrets.UNSAFE_SAME_UID_OP}=1."
+                " A worker sharing op's uid may read the token during an op call.",
+                file=sys.stderr,
+                flush=True,
+            )
         no_pyc = s.state_dir / "no-pycache"
         return [
             *drop,
@@ -572,7 +582,10 @@ class Worker:
         return self.managed.state
 
     def status(self) -> dict[str, Any]:
-        return {**self.managed.status(), "detail": self.health_detail}
+        status = self.managed.status()
+        status["privilege_mode"] = self._privilege_mode if status["pid"] is not None else None
+        status["detail"] = self.health_detail
+        return status
 
     def down_reason(self) -> str:
         m = self.managed
