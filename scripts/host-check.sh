@@ -28,9 +28,14 @@ if [ "$build" = 1 ]; then
   "$rt" build -t "$image" -f deploy/Containerfile .
 fi
 
-# The store against real uv (network, about 200 MB under FW_UV_TEST_DIR).
+# The store against real uv (network, about 200 MB under FW_UV_TEST_DIR), with the uv
+# the image pins: store behaviour depends on its version, and a host's own uv may be
+# older (too old to know the pinned interpreter).
+pin="$(sed -n 's|.*ghcr.io/astral-sh/uv:\([0-9.]*\)@.*|\1|p' deploy/Containerfile | head -1)"
+uvbin="$(uvx --from "uv==$pin" python -c 'import uv; print(uv.find_uv_bin())')"
 uvdir="$(mktemp -d -p "${FW_UV_TEST_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}" fw-uv-check.XXXXXX)"
-FW_UV_TEST_DIR="$uvdir" uv run pytest -m uv -n auto tests/test_store_uv.py || { rm -rf "$uvdir"; exit 1; }
+PATH="$(dirname "$uvbin"):$PATH" FW_UV_TEST_DIR="$uvdir" \
+  uv run pytest -m uv -n auto tests/test_store_uv.py || { rm -rf "$uvdir"; exit 1; }
 rm -rf "$uvdir"
 # One stack per test module: loadfile keeps a module's tests on one worker.
 FW_CONTAINER_RT="$rt" FW_TEST_IMAGE="$image" \
