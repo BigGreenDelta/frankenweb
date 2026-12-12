@@ -172,3 +172,11 @@ def test_visible_text_skips_scripts_and_counts_the_body():
     )
     assert judge.visible_text(html) == (len("T ab cd"), len("ab cd"))
     assert judge.visible_text("plain")[1] is None
+
+
+def test_not_found_by_code_or_by_engine_status():
+    # A browser engine may report a 410 as a plain failure: the code still ends the chain.
+    failed_410 = EngineReply("failed", 410, "https://x.test/", "text/html")
+    assert judge.judge(failed_410, "", "", "rendered", T).kind == "not_found"
+    no_code = EngineReply("not_found", None, "https://x.test/", "text/html")
+    assert judge.judge(no_code, "", "", "http", T) == judge.Verdict("not_found", "HTTP 404")
