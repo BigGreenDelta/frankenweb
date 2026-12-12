@@ -164,17 +164,19 @@ def test_worker_speaks_mcp_over_stdio(tmp_path):
         supervisor.kill_group(proc, grace_s=1)
 
 
-def test_library_prints_do_not_reach_the_protocol(tmp_path):
-    """crawl4ai prints to stdout: the host moves fd 1 to stderr before the import."""
+def test_library_prints_do_not_reach_the_protocol_or_logs(tmp_path, capfd):
+    """Cover direct descriptor writes and Python streams during import and calls."""
     w = _started(_spec(tmp_path, "print"))
     try:
         assert w.state == "up", w.managed.last_error
         reply = _run(w.call("engine_fetch", {"url": "https://a.test/"}))
         assert reply["status"] == "ok"
         info = _run(w.call("engine_info", {}))
-        assert info["fds"]["1"] == info["fds"]["2"]
+        assert info["fds"]["1"] == info["fds"]["2"] == os.devnull
     finally:
         w.stop()
+    out, err = capfd.readouterr()
+    assert "noise" not in out + err and "https://a.test/" not in out + err
 
 
 def test_never_healthy_worker_goes_down(tmp_path):
@@ -1166,10 +1168,11 @@ def test_the_host_checks_its_privileges_before_engine_code(prefix, mode, code):
         assert "refusing to run engine code" in out.stderr or "unknown privilege" in out.stderr
 
 
-def test_a_worker_started_without_the_drop_refuses_to_run(tmp_path, monkeypatch):
+def test_a_worker_started_without_the_drop_refuses_to_run(tmp_path, monkeypatch, capfd):
     monkeypatch.setattr(client, "SAME_UID_DROP", [])  # no setpriv: no no_new_privs
     w = _started(_spec(tmp_path, max_starts=1))
     try:
         assert w.state == "down" and "exited with 126" in w.managed.last_error
+        assert "worker fw_fake_worker: refusing to run engine code" in capfd.readouterr().err
     finally:
         w.stop()

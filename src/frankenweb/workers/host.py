@@ -18,10 +18,10 @@ notifications/cancelled. Each engine function becomes a tool:
 A tool's result is one text block holding the function's JSON answer.
 
 Rules:
-- stdout belongs to the protocol. Before the engine is imported, fd 1 is moved to
-  a private descriptor and fd 1 becomes stderr, so a library that prints (crawl4ai
-  does) cannot corrupt the stream. stdin likewise moves away from fd 0, and the
-  private descriptors are not inherited by the engine's own children (Chromium).
+- The host can report privilege failures on stderr. Before importing the engine,
+  it moves the protocol to private descriptors and redirects all three standard
+  descriptors to /dev/null. Library logs can contain full URLs, even on timeout.
+  Engine children inherit the redirection and cannot inherit the protocol.
 - No engine code runs privileged. The core starts a worker through
   secrets.engine_drop_argv() (another uid, no capabilities, no_new_privs), and the
   host's first act is secrets.assert_unprivileged(): it exits 126 otherwise. In
@@ -63,11 +63,10 @@ def take_stdio() -> tuple[int, int]:
     """Move the protocol off fds 0 and 1: return (read fd, write fd), both private."""
     rfd = os.dup(0)  # os.dup makes the copy non-inheritable
     wfd = os.dup(1)
-    os.dup2(2, 1)  # anything printed from here on lands on stderr
-    null = os.open(os.devnull, os.O_RDONLY)
-    os.dup2(null, 0)
-    os.close(null)
-    sys.stdout = sys.stderr
+    # Redirect the descriptors themselves to cover native writes and subprocesses.
+    with open(os.devnull, "r+b", buffering=0) as null:
+        for fd in (0, 1, 2):
+            os.dup2(null.fileno(), fd)
     return rfd, wfd
 
 

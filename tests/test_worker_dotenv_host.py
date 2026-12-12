@@ -1,4 +1,4 @@
-"""No .env reaches the real searxncrawl worker (review F2), end to end.
+"""Host tests of the locked searxncrawl worker without a browser.
 
 crawl4ai calls a bare load_dotenv() at import. This builds the searxncrawl group
 venv from its committed uv.lock (network for the packages, no browser), plants a
@@ -46,12 +46,14 @@ def group_python(tmp_path_factory) -> Path:
 
 
 @contextlib.contextmanager
-def _worker(python: Path, state: Path) -> Generator[Worker]:
+def _worker(
+    python: Path, state: Path, module: str = "frankenweb.workers.searxncrawl"
+) -> Generator[Worker]:
     spec = WorkerSpec(
         name="searxncrawl",
         python=python,
-        module="frankenweb.workers.searxncrawl",
-        code_path=(str(REPO / "src"),),
+        module=module,
+        code_path=(str(REPO / "src"), str(REPO / "tests" / "fake_worker")),
         state_dir=state,
         env_allow=("PATH", "TMPDIR", "LANG", "SEARXNG_URL", "PLAYWRIGHT_BROWSERS_PATH"),
         start_timeout_s=120.0,
@@ -84,6 +86,20 @@ def test_a_dotenv_above_the_real_worker_is_ignored(group_python, tmp_path, monke
     with _worker(group_python, state) as w:
         assert "searxng" not in w.health_detail
         assert w.health_detail == control
+
+
+def test_real_crawler_timeout_keeps_url_out_of_stderr(group_python, tmp_path, monkeypatch, capfd):
+    monkeypatch.setenv("FW_UNSAFE_SAME_UID_OP", "1")
+    monkeypatch.delenv("SEARXNG_URL", raising=False)
+    url = "https://example.invalid/timeout-path-marker?q=timeout-query-marker"
+    with _worker(group_python, tmp_path / "timeout", "fw_timeout_worker") as w:
+        reply = asyncio.run(w.call("engine_fetch", {"url": url, "timeout_s": 0.05}, 5))
+    assert reply["status"] == "failed" and reply["error"] == "timeout after 0.05 s"
+    assert reply["final_url"] == url
+    err = capfd.readouterr().err
+    assert "WARNING: worker searxncrawl running with FW_UNSAFE_SAME_UID_OP=1" in err
+    assert "timeout-path-marker" not in err
+    assert "timeout-query-marker" not in err
 
 
 def test_real_search_orchestrator_against_loopback(group_python, tmp_path, monkeypatch):

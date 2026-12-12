@@ -30,8 +30,8 @@ It speaks MCP over stdio (see host.py).
   past the allowlist. PYTHON_DOTENV_DISABLED=1 switches python-dotenv off, and an
   empty, read-only .env in the working directory ends the walk for any dotenv
   version.
-- Only fds 0, 1 and 2 are open in the child. stderr is inherited (an undrained
-  pipe would block the worker); call arguments never reach it.
+- Only fds 0, 1 and 2 are open at launch. The host keeps stderr for privilege
+  refusals and redirects it to /dev/null before any engine imports.
 """
 
 import asyncio

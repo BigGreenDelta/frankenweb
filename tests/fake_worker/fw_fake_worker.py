@@ -21,7 +21,8 @@ STATE = {"cancelled": 0, "started": time.time()}
 if MODE == "crash_on_start":
     raise SystemExit(5)
 if MODE == "print":
-    print("library noise on stdout at import")  # must not reach the protocol
+    print("library noise on stdout at import", flush=True)
+    os.write(2, b"library noise on stderr at import\n")
 if MODE == "linger":  # a worker that takes a moment to stop: its children get that time
     import signal
 
@@ -115,7 +116,8 @@ async def fetch(args: dict[str, Any]) -> dict[str, Any]:
     """Behaviour by URL."""
     url = args["url"]
     if MODE == "print":
-        print("noise during fetch")
+        os.write(1, b"noise during fetch\n")
+        print(url, file=sys.stderr, flush=True)
     if url == "fake://crash":
         os._exit(9)
     if url == "fake://slow":
