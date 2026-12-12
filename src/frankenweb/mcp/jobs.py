@@ -215,6 +215,10 @@ class Job:
             row.status = "cancelled"
             self.transition("cancelled")
             raise
+        except TimeoutError:
+            row.status = "timeout"
+            message = "Site crawl timed out" if row.tool == "crawl_site" else "Tool timed out"
+            self.output = result([message], error=True)
         except cache.EntryGone, cursor.CursorExpired:
             row.status = "cursor_expired"
             self.output = result(["cursor expired or session changed"], error=True)
@@ -305,6 +309,9 @@ class Jobs:
                 job.task = asyncio.create_task(job.run(self.gate))
                 if job.background:
                     return job.snapshot(create=True)
+                # A foreground client may abandon an input request. Once the
+                # guard times out, nobody is left to run call's cleanup.
+                job.task.add_done_callback(lambda _: self.forget(job.key))
         except (ValueError, MCPError) as exc:
             row.status = "bad_request"
             if self.core.recorder:

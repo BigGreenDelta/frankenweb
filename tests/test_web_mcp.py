@@ -625,3 +625,46 @@ def test_sdk_context_strips_authorization(web: TestClient, monkeypatch: pytest.M
     assert poll(web, new["taskId"])["status"] == "completed"
     assert {method for method, _ in seen} == {"tools/call", "tasks/get"}
     assert not any(present for _, present in seen)
+
+
+def test_abandoned_approval_releases_slot(router: Core, monkeypatch: pytest.MonkeyPatch) -> None:
+    from frankenweb.mcp import server
+
+    jobs = server.Jobs(router)
+    monkeypatch.setattr(server, "Jobs", lambda _: jobs)
+    ledger = Ledger(router.paths.data / "spend.sqlite")
+    router.slots["http"].cost = "paid"
+    router.guard = BudgetGuard(Budget(0, 2), ledger, ask_timeout_s=0.2)
+    try:
+        with TestClient(
+            make_app(router, False, bearer=AccessKey(verifier(b"synthetic"))),
+            base_url="http://localhost",
+            headers={**HEAD, "authorization": "Bearer synthetic"},
+        ) as client:
+            pending = rpc(
+                client,
+                "tools/call",
+                caps=CAPS,
+                name="crawl",
+                arguments=dict(urls=[URL], format="json"),
+            )[-1]["result"]
+            assert pending["resultType"] == "input_required"
+            deadline = time.monotonic() + 3
+            while jobs.jobs and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert not jobs.jobs and not router.fetchers[0].calls
+    finally:
+        ledger.close()
+
+
+def test_site_timeout_reports_reason(
+    web: TestClient, router: Core, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    async def slow(*args: Any, **kwargs: Any) -> None:
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(router, "fetch_envelope", slow)
+    result = call(web, "crawl_site", url=URL, timeout=1, format="json")
+    assert result["isError"] and "Site crawl timed out" in result["content"][0]["text"]
