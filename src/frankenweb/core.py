@@ -122,7 +122,13 @@ class Core:
 
     @classmethod
     def load(
-        cls, paths: Paths, generation: str, tokens: TokenHolder, recorder: Recorder | None
+        cls,
+        paths: Paths,
+        generation: str,
+        tokens: TokenHolder,
+        recorder: Recorder | None,
+        *,
+        staging: bool = False,
     ) -> Core:
         core = cls(paths, generation, tokens, recorder)
         doc = store.resolved(paths, generation)
@@ -139,6 +145,8 @@ class Core:
         mains: dict[str, Any] = {}
         converters: dict[str, Any] = {}
         for eid, e in sorted(doc["engines"].items()):
+            if staging and (costs.get(eid) != "free" or e.get("cost") != "free"):
+                continue
             if e.get("run_mode") != "inproc" or not e.get("entry"):
                 continue
             mod_name, _, cls_name = e["entry"].partition(":")
@@ -181,7 +189,8 @@ class Core:
         )
         if core.main_content is not None and core.converter is None:
             LOG.warning("no converter loaded: pages are served as selected HTML")
-        core.guard = guard_mod.make_guard(core.chains.guard, paths.data / "spend.sqlite")
+        if not staging:
+            core.guard = guard_mod.make_guard(core.chains.guard, paths.data / "spend.sqlite")
         try:
             core.cache = cache_mod.Cache(paths.cache, core.chains)
         except Exception as exc:  # noqa: BLE001 - no cache is slower, not broken
@@ -563,6 +572,9 @@ def make_app(core: Core, admin: bool):
     routes = [Route("/health", health), Route("/v0/fetch", fetch, methods=["POST"])]
 
     if admin:
+        from .corpus.probe import case_route
+
+        routes.append(case_route(core))
 
         async def status(_req: Request) -> JSONResponse:
             return JSONResponse(

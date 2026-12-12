@@ -340,6 +340,10 @@ _answers: dict[tuple[str, str | None], tuple[float, str, str]] = {}
 type SlotFetcher = Callable[[str, Cookies | None], Awaitable[EngineReply | None]]
 
 
+class PriceBlocked(Exception):
+    """Stop a corpus request at the first blocked batch."""
+
+
 async def price_variants(
     page_url: str,
     tw: Twister,
@@ -367,6 +371,8 @@ async def price_variants(
         url = slot_url(page_url, batch, landing, tw.ajax_params)
         try:
             reply = await fetcher(url, cookies)
+        except PriceBlocked:
+            raise
         except Exception as exc:  # noqa: BLE001 - the table stands without prices
             problems.append(f"price call failed ({type(exc).__name__})")
             continue
@@ -604,13 +610,22 @@ class AmazonRoute:
             scoped = request_cookies(url, cookies)
             if cookies and not _verified_login(ctx, scoped):
                 return None
-            return await ctx.get(
+            reply = await ctx.get(
                 url,
                 raw=True,
                 cookies=scoped or None,
                 timeout_s=SLOT_TIMEOUT_S,
                 follow_redirects=False,
             )
+            if ctx.opts.stop_on_block:
+                body = reply.raw.decode("utf-8", "replace") if reply.raw else reply.html
+                if (
+                    reply.status == "blocked"
+                    or reply.http_status in (403, 429, 503)
+                    or judge.looks_blocked(body[: judge.CHALLENGE_SCAN], body)
+                ):
+                    raise PriceBlocked
+            return reply
 
         return fetch
 
@@ -618,6 +633,10 @@ class AmazonRoute:
         info = await session_for(ctx)
         tried = frozenset({"http"})
         reply = await ctx.get(ctx.url, cookies=info.cookies)
+        if ctx.opts.stop_on_block and (
+            reply.status == "blocked" or reply.http_status in (403, 429, 503)
+        ):
+            return RouteResult("blocked", ctx.fetcher_id, reason="product blocked", tried=tried)
         if not _same_product(ctx.url, reply.final_url):
             return RouteResult(
                 "final", ctx.fetcher_id, reason="unexpected product destination", no_cache=True
@@ -643,7 +662,10 @@ class AmazonRoute:
             return RouteResult("blocked", ctx.fetcher_id, reason="a challenge page", tried=tried)
         page = await ctx.convert(html, reply.final_url or ctx.url) if ctx.convert else None
         page_md = page.markdown if page else ""
-        out = await sheet(html, ctx.url, page_md, self._slot_fetcher(ctx), info, ctx.mask)
+        try:
+            out = await sheet(html, ctx.url, page_md, self._slot_fetcher(ctx), info, ctx.mask)
+        except PriceBlocked:
+            return RouteResult("blocked", ctx.fetcher_id, reason="prices blocked", tried=tried)
         if out is None:
             # An unavailable product may still have a useful description.
             if not judge.judge(reply, page_md, html, "http", ctx.thresholds).accepted:

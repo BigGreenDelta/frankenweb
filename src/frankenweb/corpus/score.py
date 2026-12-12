@@ -1,0 +1,145 @@
+"""Check S5.1 assertions inside the core. Only fixed failure codes leave it."""
+
+import json
+import math
+import re
+from urllib.parse import urlsplit
+
+from ..chains import Attempt
+from ..envelope.render import RenderOpts, render
+from ..envelope.sections import headings
+from ..envelope.types import Block, Envelope, Links, ProductFacts, Variants
+from . import DEFAULT_BUDGET, Case
+
+
+def matches(block: Block, spec: dict) -> bool:
+    if block.type != spec["type"]:
+        return False
+    rows = getattr(block, "rows", [])
+    if not spec.get("min_rows", 0) <= len(rows) <= spec.get("max_rows", math.inf):
+        return False
+    if len(getattr(block, "items", [])) < spec.get("min_items", 0):
+        return False
+    if spec.get("priced") or "currency" in spec:
+        prices = [block.price] if isinstance(block, ProductFacts) else [r.price for r in rows]
+        return bool(prices) and all(
+            p
+            and math.isfinite(p.amount)
+            and p.amount > 0
+            and p.currency == spec.get("currency", p.currency)
+            for p in prices
+        )
+    return True
+
+
+def paginates(env: Envelope, entry: str | None, minimum: int) -> bool:
+    cursor = None
+    offset = 0
+    for n in range(1, 1001):
+        opts = RenderOpts(("json",), max_chars=30_000, cursor=cursor, fields=("body",))
+        page = render(env, opts, entry)
+        text = json.loads(page.texts[0])["markdown"]
+        if not text or not env.markdown.startswith(text, offset):
+            return False
+        offset += len(text)
+        cursor = page.next_cursor
+        if not cursor:
+            return not page.truncated and n >= minimum and offset == len(env.markdown)
+    return False
+
+
+def check(env: Envelope, spec: dict, entry: str | None) -> bool:
+    md = env.markdown
+    minimum = spec.get("min", 1)
+    links = [i.href for b in env.blocks if isinstance(b, Links) for i in b.items]
+    match spec["name"]:
+        case "paginates":
+            return paginates(env, entry, minimum)
+        case "sections":
+            name = spec["value"]
+            opts = RenderOpts(("json",), sections=(name,), fields=("body",))
+            part = json.loads(render(env, opts).texts[0])["markdown"]
+            first, *rest = list(headings(part)) or [None]
+            return bool(
+                first
+                and name in first.text
+                and first.start == 0
+                and all(h and h.level > first.level for h in rest)
+            )
+        case "fragment-links-keep-path":
+            target = urlsplit(env.final_url)
+            fragments = [urlsplit(h) for h in re.findall(r"\]\(([^)\s]*#[^)\s]+)", md)]
+            return any(
+                f.netloc == target.netloc and f.path == target.path for f in fragments
+            ) and all(f.path not in ("", "/") for f in fragments)
+        case "no-zip-bytes":
+            return "PK\x03\x04" not in md and "[Content_Types].xml" not in md
+        case "parsed-locally":
+            return bool(env.engine and env.engine.step == "docs")
+        case "raw-passthrough":
+            return bool(re.search(r"(?m)^==+[^=\n].*?==+\s*$", md) or "[[" in md or "{{" in md)
+        case "not-page-frame":
+            return bool(
+                env.title.strip()
+                and "## Product facts" in md
+                and any(isinstance(b, ProductFacts) and b.price for b in env.blocks)
+            )
+        case "whose-prices-line":
+            line = next((s for s in md.splitlines() if s.startswith("- **Prices:**")), "")
+            return (
+                "your own, logged in" in line
+                if spec["value"] == "logged-in"
+                else "logged out" in line and "new-shopper" in line
+            )
+        case "sku-table":
+            return "| SKU |" in md and any(
+                isinstance(b, Variants) and sum(bool(r.sku) for r in b.rows) >= minimum
+                for b in env.blocks
+            )
+        case "comment-depth":
+            return any(
+                len(line) - len(line.lstrip(" ")) >= 2 * minimum
+                for line in md.splitlines()
+                if line.lstrip().startswith("- **u/")
+            )
+        case "post-count":
+            return len(set(links)) >= minimum
+        case "story-count":
+            return len(set(re.findall(r"\bitem\?id=(\d+)", md))) >= minimum
+        case "quote-count":
+            return md.count("“") >= minimum and md.count("”") >= minimum
+        case "file-list":
+            return md.partition("## Files (")[2].count("\n- ") >= minimum
+        case "counts":
+            return all(re.search(rf"\b{key} \d", md) for key in ("Likes", "Collects", "Downloads"))
+        case _:
+            raise ValueError("unknown check")
+
+
+def failures(case: Case, env: Envelope, attempts: list[Attempt], entry: str | None) -> list[str]:
+    exp = case["expect"]
+    ran = {a.step for a in attempts if a.outcome != "skipped"}
+    winner = env.engine.step if env.engine else ""
+    text = f"{env.title}\n{env.markdown}"
+    tests = {
+        "status": env.status in exp["status"],
+        "min_chars": len(env.markdown) >= exp.get("min_chars", 0),
+        "must_contain": all(s in text for s in exp.get("must_contain", [])),
+        "must_not_contain": all(s not in text for s in exp.get("must_not_contain", [])),
+        "content_type": env.content_type.startswith(exp.get("content_type", "")),
+        "final_url_contains": exp.get("final_url_contains", "") in env.final_url,
+        "winners": winner in exp.get("winners", [winner]),
+        "forbid_steps": ran.isdisjoint(exp.get("forbid_steps", [])),
+        "cost": env.cost.cost_class == "free"
+        and env.cost.credits == 0
+        and "paid" not in ran
+        and winner != "paid"
+        and all(a.cost_class == "free" and a.credits == 0 for a in attempts),
+        "max_wall_s": 0 <= env.cost.wall_s <= exp.get("max_wall_s", DEFAULT_BUDGET),
+        "blocks": all(
+            sum(matches(b, s) for b in env.blocks) >= s.get("min_count", 1)
+            for s in exp.get("blocks", [])
+        ),
+    }
+    bad = [name for name, ok in tests.items() if not ok]
+    return bad + [s["name"] for s in exp.get("checks", []) if not check(env, s, entry)]

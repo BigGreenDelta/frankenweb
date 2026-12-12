@@ -785,6 +785,8 @@ class RequestOpts:
     # Who answers a spending question for this request (S2.3). None: nobody can be
     # asked, the guard decides alone. Not compared, not in repr.
     approver: Approver | None = field(default=None, repr=False, compare=False)
+    # Internal corpus policy for sites where another attempt risks a longer block.
+    stop_on_block: bool = False
 
 
 @dataclass(frozen=True)
@@ -1142,6 +1144,8 @@ class Runner:
             return self._route_result(route, done, url, attempts)
         if done is not None and done.status == "final":
             return self._route_result(route, done, url, attempts)
+        if done is not None and done.status == "blocked" and opts.stop_on_block:
+            return self._route_only(route.name, done, url, attempts)
         if site.chain == ():
             # chain = []: only the route may answer (AliExpress: any other step would
             # return the logged-out page, whose prices are new-shopper prices).
@@ -1540,6 +1544,8 @@ class Runner:
                     raise
                 got = _Got(name, eid, reply, title, md, verdict, blocks)
                 attempt.outcome, attempt.reason = verdict.outcome, verdict.reason
+                if opts.stop_on_block and verdict.kind == "challenge":
+                    return finish("blocked", None, final_url=reply.final_url or url)
                 if verdict.kind == "ok":
                     return finish("ok", got)
                 if verdict.kind == "not_found":
