@@ -169,8 +169,9 @@ def test_a_bad_origin_fails_startup_before_binding(monkeypatch):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    rc = srv.main(["--port", str(port), "--allow-origin", "http://x.example:9560/path"])
-    assert rc == 2
+    admin = srv.AdminClient("http://127.0.0.1:9")
+    with pytest.raises(srv.ConfigError):
+        srv.SettingsSite(admin, "127.0.0.1", port, ("http://x.example:9560/path",))
     with socket.socket() as s:  # nothing bound the port
         s.bind(("127.0.0.1", port))
 
