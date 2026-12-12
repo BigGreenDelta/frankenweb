@@ -32,7 +32,9 @@ def tree_sha256(root: Path, skip: frozenset[str] = frozenset()) -> str:
     to leave out (the interpreter's own __pycache__, which the core never reads)."""
     h = hashlib.sha256()
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        dirnames[:] = sorted(d for d in dirnames if d not in skip)
+        # A skipped name is left out only as a real directory: a symlink by that name
+        # is still hashed (it could point anywhere).
+        dirnames[:] = sorted(d for d in dirnames if d not in skip or Path(dirpath, d).is_symlink())
         rel_dir = Path(dirpath).relative_to(root)
         for name in sorted(filenames + [d for d in dirnames if Path(dirpath, d).is_symlink()]):
             if rel_dir == Path(".") and name in MARKERS:

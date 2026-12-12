@@ -536,3 +536,21 @@ def test_in_place_rebuild_swaps_by_rename(paths, fake_engines, monkeypatch):
     store.sync(paths)
     assert res.genid not in removed and f".{res.genid}.old-{os.getpid()}" in removed
     assert (paths.gen_dir / res.genid / "resolved.json").is_file()
+
+
+def test_a_symlinked_interpreter_pycache_is_removed_and_hashed(tmp_path, monkeypatch):
+    """G2: a __pycache__ that links outside escapes neither the purge nor the hash."""
+    monkeypatch.setattr(pypi, "_install_python", fake_install)
+    st = tmp_path / "store"
+    py = pypi.python_dir(st)
+    clean = pypi.python_tree(py)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "platform.cpython-314.pyc").write_bytes(b"planted")
+    link = py / "lib" / "__pycache__"
+    link.symlink_to(outside, target_is_directory=True)
+    assert pypi.python_tree(py) != clean  # verify sees it
+    pypi.python_dir(st)
+    assert not link.exists() and not link.is_symlink()
+    assert (outside / "platform.cpython-314.pyc").exists()  # the target is left alone
+    assert pypi.python_tree(py) == clean

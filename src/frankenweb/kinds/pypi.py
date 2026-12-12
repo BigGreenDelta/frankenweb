@@ -74,9 +74,18 @@ def purge_bytecode(py: Path) -> None:
 
     They are not part of its tree hash, and uv runs the interpreter during sync
     without any pycache prefix, so a planted .pyc there would run. Removed before
-    any run from the store interpreter."""
-    for d in sorted(py.rglob("__pycache__"), reverse=True):
-        if d.is_dir() and not d.is_symlink():
+    any run from the store interpreter. A __pycache__ that is a symlink or a file
+    (it would point outside the purge and the hash) is unlinked."""
+    found: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(py, followlinks=False):
+        for name in [*dirnames, *filenames]:
+            if name == "__pycache__":
+                found.append(Path(dirpath, name))
+        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+    for d in found:
+        if d.is_symlink() or not d.is_dir():
+            d.unlink()
+        else:
             shutil.rmtree(d)
 
 
