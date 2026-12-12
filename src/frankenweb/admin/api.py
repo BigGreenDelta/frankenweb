@@ -17,12 +17,17 @@ Who can reach it:
   the same network namespace as the launcher and fetch any URL a caller names, so
   anything on a TCP port there is one redirect away from them. A unix socket is
   not a URL.
-- The socket lives in its own directory: in compose a volume shared by the web
+- In compose the socket lives in its own directory, a volume shared by the web
   and settings services only, never the run volume with control.sock.
-- Every connection's peer uid (SO_PEERCRED) must be the one allowed uid: the
-  settings sidecar's in compose, which runs as its own user. The launcher, the
-  core and every engine run as another uid, so even a process inside the web
-  container that finds the socket is refused before a byte is read.
+- Every connection's peer uid (SO_PEERCRED) must be the one allowed uid. Compose
+  passes --admin-peer-uid, the settings sidecar's own uid; the launcher, the core
+  and every engine run as another uid, so even a process inside the web container
+  that finds the socket is refused before a byte is read.
+- Without --admin-peer-uid (a plain `uv run`, or the image's default command) the
+  allowed uid is the launcher's own, the core's too, and the socket sits in the run
+  directory beside control.sock. That mode is for development, where the launcher
+  and the site share one uid: it keeps the fetchers out (a unix socket is not a
+  URL), but not other code running as that uid, which could use control.sock anyway.
 - Requests that carry Origin or any Sec-Fetch-* header come from a browser and
   are refused: nothing legitimate here is a browser.
 """
@@ -45,6 +50,7 @@ from urllib.parse import parse_qsl, urlsplit
 from .. import config as config_mod
 from .. import control, lock, store
 from ..paths import Paths
+from ..readdeadline import REQUEST_DEADLINE_S, deadline_reader
 from . import statsview
 
 LOG = logging.getLogger("frankenweb.admin")
@@ -93,8 +99,17 @@ def content_length(raw: str | None) -> int:
 
 def secure_socket_dir(d: Path) -> None:
     """The socket's directory: a plain directory, owned by us or root, that no one
-    else can write (or a planted socket could stand in for ours)."""
-    d.mkdir(parents=True, exist_ok=True)
+    else can write (or a planted socket could stand in for ours).
+
+    A directory we create gets 0755 whatever the umask: under umask 002 a plain
+    mkdir would give 0775, which the check below refuses. Others may traverse it to
+    reach the socket, which is 0600 and owned by the allowed uid."""
+    try:
+        d.mkdir(parents=True)
+    except FileExistsError:
+        pass
+    else:
+        d.chmod(0o755)
     st = d.lstat()
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         raise OSError(f"{d} is not a plain directory")
@@ -189,9 +204,11 @@ class AdminAPI:
         path: Path,
         allowed_uid: int | None = None,
         handler_timeout: float = HANDLER_TIMEOUT_S,
+        request_deadline: float = REQUEST_DEADLINE_S,
     ) -> None:
         self.view = view
         self.handler_timeout = handler_timeout
+        self.request_deadline = request_deadline
         self.paths = view.paths
         self.path = path
         self.allowed_uid = os.getuid() if allowed_uid is None else allowed_uid
@@ -277,6 +294,13 @@ def _make_handler(api: AdminAPI) -> type[BaseHTTPRequestHandler]:
         server_version = "frankenweb-admin"
         sys_version = ""
         timeout = api.handler_timeout
+
+        def setup(self) -> None:
+            super().setup()
+            # One deadline for the whole request, not only per read: a client that
+            # dribbles a byte before each timeout is still cut off.
+            self.rfile.close()
+            self.rfile = deadline_reader(self.connection, api.request_deadline, self.timeout)
 
         def address_string(self) -> str:
             return "admin.sock"  # a unix peer has no address
