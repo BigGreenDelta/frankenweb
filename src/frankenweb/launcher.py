@@ -19,6 +19,8 @@ import threading
 from pathlib import Path
 
 from . import control, hardening, opreap, store
+from .admin.api import DEFAULT_PORT as ADMIN_PORT
+from .admin.api import AdminAPI
 from .paths import Paths, resolve
 from .secrets import MAX_TOKEN, clean_token, frame, wipe
 from .supervisor import DEFAULT_ENV_ALLOW, Managed, least_env
@@ -65,8 +67,16 @@ class Launcher:
         port: int,
         child_argv: list[str] | None = None,
         subreaper: bool = False,
+        admin: tuple[str, int] | None = None,
+        admin_allow_hosts: tuple[str, ...] = (),
     ):
         self.paths = paths
+        # The internal admin API for the settings sidecar: (host, port), or None for
+        # none. Loopback unless the caller names a wider bind (compose does, inside
+        # the container's own network namespace, and never publishes the port).
+        self.admin = admin
+        self.admin_allow_hosts = admin_allow_hosts
+        self.admin_api: AdminAPI | None = None
         self.subreaper = subreaper
         self.host = host
         self.port = port
@@ -168,6 +178,18 @@ class Launcher:
             finally:
                 wipe(data)
 
+    def status(self) -> dict:
+        """Read-only state for the control socket and the admin API."""
+        return {
+            "launcher_pid": os.getpid(),
+            "generation": self.genid,
+            "current": store.read_pointer(self.paths, "current"),
+            "previous": store.read_pointer(self.paths, "previous"),
+            "core": self.core.status(),
+            "live_verify": self.live_verify,
+            "sessions": "unlocked" if self._token else "locked",
+        }
+
     # --- control socket -----------------------------------------------------
     def handle(self, conn: socket.socket) -> None:
         with conn:
@@ -214,16 +236,7 @@ class Launcher:
             self._push()
             return {"ok": True, "sessions": "locked"}
         if cmd == "status":
-            return {
-                "ok": True,
-                "launcher_pid": os.getpid(),
-                "generation": self.genid,
-                "current": store.read_pointer(self.paths, "current"),
-                "previous": store.read_pointer(self.paths, "previous"),
-                "core": self.core.status(),
-                "live_verify": self.live_verify,
-                "sessions": "unlocked" if self._token else "locked",
-            }
+            return {"ok": True, **self.status()}
         if cmd == "use":
             genid = store.use(self.paths, str(req.get("target", "")))
             self.core.restart()
@@ -300,6 +313,9 @@ class Launcher:
             for sig in (signal.SIGTERM, signal.SIGINT):
                 signal.signal(sig, lambda *_: stop.set())
         srv = self.bind_control()
+        if self.admin is not None:  # fails loudly, before the core starts
+            self.admin_api = AdminAPI(self, *self.admin, allow_hosts=self.admin_allow_hosts)
+            self.admin_api.start()
         threading.Thread(
             target=self.serve_control, args=(srv,), name="control", daemon=True
         ).start()
@@ -309,11 +325,16 @@ class Launcher:
                 LOG.warning("no live generation yet; waiting for fw engines sync")
                 waited = True
             if stop.wait(2):
-                srv.close()
+                self._close(srv)
                 return
         self.core.start()
         stop.wait()
         self.core.stop()
+        self._close(srv)
+
+    def _close(self, srv: socket.socket) -> None:
+        if self.admin_api is not None:
+            self.admin_api.stop()
         srv.close()
 
 
@@ -321,6 +342,19 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="fw-launcher")
     ap.add_argument("--host", default="0.0.0.0")  # noqa: S104 - the container's published port
     ap.add_argument("--port", type=int, default=9555)
+    ap.add_argument(
+        "--admin-host",
+        default="127.0.0.1",
+        help="bind of the internal admin API (loopback unless named; never publish it)",
+    )
+    ap.add_argument("--admin-port", type=int, default=ADMIN_PORT)
+    ap.add_argument(
+        "--admin-allow-host",
+        action="append",
+        default=[],
+        metavar="HOST:PORT",
+        help="Host header the admin API accepts besides loopback, e.g. web:9556",
+    )
     ap.add_argument(
         "--child",
         nargs=argparse.REMAINDER,
@@ -331,7 +365,15 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(name)s %(message)s", stream=sys.stderr
     )
-    Launcher(resolve(), args.host, args.port, args.child or None, subreaper=True).run()
+    Launcher(
+        resolve(),
+        args.host,
+        args.port,
+        args.child or None,
+        subreaper=True,
+        admin=(args.admin_host, args.admin_port),
+        admin_allow_hosts=tuple(args.admin_allow_host),
+    ).run()
     return 0
 
 
