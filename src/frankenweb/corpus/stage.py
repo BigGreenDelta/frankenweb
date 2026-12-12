@@ -4,6 +4,7 @@ import asyncio
 import os
 import socket
 import sys
+from contextlib import AsyncExitStack
 
 from .. import hardening, store
 from ..paths import resolve
@@ -25,8 +26,14 @@ async def serve(generation: str, listener: socket.socket, channel: socket.socket
     tokens = TokenHolder()
     tokens.set(read_frame(channel.fileno()))
     recorder = Recorder(paths.stats_db, int(os.environ.get("FW_STATS_RETENTION_DAYS", "180")))
-    try:
+    async with AsyncExitStack() as cleanup:
+        cleanup.callback(recorder.close)
+        cleanup.callback(tokens.set, None)
         core = Core.load(paths, generation, tokens, recorder, staging=True)
+        if core.cache:
+            cleanup.callback(core.cache.close)
+        for engine in core.engines():
+            cleanup.push_async_callback(engine.stop)
         await core.start()
         app = Starlette(routes=[case_route(core, key)])
         config = uvicorn.Config(app, access_log=False, log_config=None, ws="none")
@@ -38,14 +45,12 @@ async def serve(generation: str, listener: socket.socket, channel: socket.socket
                     raise RuntimeError("staging server did not start")
                 await asyncio.sleep(0.01)
             channel.sendall(b"1")
-    finally:
-        recorder.close()
 
 
 def main() -> None:
     hardening.no_dumps()
-    if sys.argv[1:] == ["sync"]:
-        result = store.sync(resolve(), activate="no")
+    if sys.argv[1] == "sync":
+        result = store.sync(resolve(), activate="no", stage_live=sys.argv[2])
         if result.live_problems or result.activated:
             raise RuntimeError("unsafe generation")
         print(result.genid)

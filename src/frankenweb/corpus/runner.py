@@ -173,9 +173,9 @@ class Runner:
                     proc.stdout.close()
                 self.child = None
 
-    def sync(self, paths: Paths) -> str:
+    def sync(self, paths: Paths, live: str) -> str:
         # A child owns uv and other installers so the launcher reaper sees one known pid.
-        with self.process([sys.executable, *STAGE, "sync"], paths) as proc:
+        with self.process([sys.executable, *STAGE, "sync", live], paths) as proc:
             out, _ = proc.communicate(timeout=900)
             genid = out.decode().strip()
             if proc.returncode or not GENERATION.fullmatch(genid):
@@ -234,7 +234,7 @@ class Runner:
             phase = "sync"
             with TemporaryDirectory(dir=self.paths.run) as tmp:
                 paths = replace(self.paths, run=Path(tmp), cache=Path(tmp) / "cache")
-                genid = self.sync(paths)
+                genid = self.sync(paths, live)
                 report["candidate"] = genid
                 phase = "startup"
                 # Pin both trees against gc and pointer changes until cleanup.

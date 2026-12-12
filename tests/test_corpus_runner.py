@@ -74,7 +74,7 @@ def launcher(paths: Paths, monkeypatch: pytest.MonkeyPatch, make_gen: Callable) 
     )
     app = Launcher(paths, "127.0.0.1", 0)
     monkeypatch.setattr(runner, "ready", lambda p, g: p == paths and g == LIVE)
-    monkeypatch.setattr(app.corpus, "sync", lambda _: CANDIDATE)
+    monkeypatch.setattr(app.corpus, "sync", lambda *_: CANDIDATE)
     monkeypatch.setattr(
         store, "verify", lambda p, g: [] if g == CANDIDATE else ["wrong generation"]
     )
@@ -151,22 +151,26 @@ def test_candidate_auth_is_separate(launcher: Launcher, monkeypatch: pytest.Monk
     paths = launcher.paths
     launcher._token = bytearray(b"synthetic-service")
     monkeypatch.setenv("FW_MCP_BEARER", "synthetic-client")
-    monkeypatch.setenv("FW_MCP_FD", "42")
+    monkeypatch.setenv("FW_MCP_BEARER_FD", "42")
     env = launcher.corpus.env(paths)
-    assert not {"FW_TOKEN_FD", "FW_MCP_BEARER", "FW_MCP_FD"}.intersection(env)
+    assert not {"FW_TOKEN_FD", "FW_MCP_BEARER", "FW_MCP_BEARER_FD"}.intersection(env)
     assert not any("synthetic-" in value for value in env.values())
     original = runner.staged
 
+    keys: list[str] = []
+
     def check_keys(port: int, key: str, body: dict) -> tuple[int, dict]:
-        for wrong in ("synthetic-service", "synthetic-client"):
+        for wrong in ("synthetic-service", "synthetic-client", *keys):
             assert original(port, wrong, body) == (403, {})
+        keys.append(key)
         return original(port, key, body)
 
     monkeypatch.setattr(runner, "staged", check_keys)
-    with launcher.corpus.candidate(paths, CANDIDATE) as fetch:
-        result = runner.checked(fetch, CANDIDATE, load(paths.defaults).digest, "empty")
-    assert result["failed"] == [] and "synthetic-" not in json.dumps(result)
-    assert len(stats.recent(paths.stats_db)) == 3
+    for _ in range(2):
+        with launcher.corpus.candidate(paths, CANDIDATE) as fetch:
+            result = runner.checked(fetch, CANDIDATE, load(paths.defaults).digest, "empty")
+        assert result["failed"] == [] and "synthetic-" not in json.dumps(result)
+    assert len(set(keys)) == 2 and len(stats.recent(paths.stats_db)) == 7
 
 
 def test_verify_failure_and_cap(launcher: Launcher, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -208,15 +212,15 @@ def test_bad_policy(launcher: Launcher, before: str, after: str) -> None:
 def test_sync_never_activates(monkeypatch: pytest.MonkeyPatch, paths: Paths) -> None:
     calls = []
 
-    def sync(paths: Paths, activate: str) -> store.SyncResult:
-        calls.append(activate)
+    def sync(paths: Paths, activate: str, stage_live: str) -> store.SyncResult:
+        calls.append((activate, stage_live))
         return store.SyncResult(CANDIDATE, True, False, [])
 
     monkeypatch.setattr(store, "sync", sync)
     monkeypatch.setattr(stage.hardening, "no_dumps", lambda: None)
-    monkeypatch.setattr(sys, "argv", ["stage", "sync"])
+    monkeypatch.setattr(sys, "argv", ["stage", "sync", LIVE])
     stage.main()
-    assert calls == ["no"]
+    assert calls == [("no", LIVE)]
 
 
 @pytest.mark.parametrize("stop_at", [0, 1, 2])
