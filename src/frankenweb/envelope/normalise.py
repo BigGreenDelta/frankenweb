@@ -22,7 +22,14 @@ from .tokens import ATX, FENCE, code_spans, heading_text
 from .urls import resolve
 
 # A Markdown link or image target, allowing one level of parentheses (Wikipedia).
-_LINK = re.compile(r"(\]\()((?:[^()\s]|\([^()\s]*\))+)((?:\s+\"[^\"]*\")?\))")
+_LINK = re.compile(
+    r"\]\(\s*+(?P<target><[^<>\n]*>|(?:[^()<>\s]++|\([^()\s]*\))++)"
+    r"""(?P<title>\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\)"""
+)
+_DATA_DEF = re.compile(
+    r"^ {0,3}\[([^\[\]\n]{1,999})\]:[ \t]*(?:\n[ \t]*)?<?data:[^\n]*$", re.I | re.M
+)
+_REF_IMAGE = re.compile(r"!\[([^\[\]\n]*)\](?!\()(?:\[([^\[\]\n]{0,999})\])?")
 _SETEXT = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
 _DATA_IMG = re.compile(r"!\[([^\[\]]*)\]\(\s*<?data:[^)]*\)", re.I)
 _DATA_IMG_TAG = re.compile(r"<img\b[^<>]*\bsrc\s*=\s*[\"']?data:[^<>]*>", re.I)
@@ -47,11 +54,14 @@ def _prose(text: str, transform: Callable[[str], str]) -> str:
 
 def _links(text: str, base: str, warnings: list[str] | None) -> str:
     def fix(m: re.Match[str]) -> str:
-        href = m.group(2)
+        target = m["target"]
+        href = target.removeprefix("<").removesuffix(">")
         url = resolve(base, href, warnings)
         if href.startswith("//") and url:
             return m.group()
-        return f"{m.group(1)}{url}{m.group(3)}"
+        if target.startswith("<") and any(c in url for c in " ()"):
+            url = f"<{url}>"
+        return f"]({url}{m['title'] or ''})"
 
     return _LINK.sub(fix, text)
 
@@ -67,7 +77,30 @@ def absolute_links(markdown: str, base: str, warnings: list[str] | None = None) 
 
 def link_targets(markdown: str) -> list[str]:
     """Every link and image target in a Markdown text, in order."""
-    return [m.group(2) for m in _LINK.finditer(markdown)]
+    return [m["target"].removeprefix("<").removesuffix(">") for m in _LINK.finditer(markdown)]
+
+
+def _label(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _without_data_definitions(
+    chunks: list[tuple[bool, list[str]]],
+) -> set[str]:
+    """Collect definitions before resolving images, including forward references
+    across code blocks. Only remove definitions from prose.
+    """
+    labels: set[str] = set()
+
+    def collect(match: re.Match[str]) -> str:
+        labels.add(_label(match[1]))
+        return ""
+
+    for i, (code, lines) in enumerate(chunks):
+        if not code:
+            text = _prose("\n".join(lines), lambda part: _DATA_DEF.sub(collect, part))
+            chunks[i] = False, text.split("\n")
+    return labels
 
 
 # ---------------------------------------------------------------- fences
@@ -270,7 +303,13 @@ def normalise(
     lines = markdown.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     outline = _Outline()
     parts: list[tuple[bool, list[str]]] = []
-    for is_code, chunk in segments(lines):
+    chunks = list(segments(lines))
+    data_labels = _without_data_definitions(chunks) if "data:" in markdown.lower() else set()
+
+    def image(m: re.Match[str]) -> str:
+        return m[1] if _label(m[2] or m[1]) in data_labels else m[0]
+
+    for is_code, chunk in chunks:
         if is_code:
             parts.append((True, chunk))
             continue
@@ -278,6 +317,8 @@ def normalise(
         def process(text: str) -> str:
             text = _html_tables(text, url, convert)
             text = _DATA_IMG_TAG.sub("", _DATA_IMG.sub(r"\1", text))
+            if data_labels:
+                text = _REF_IMAGE.sub(image, text)
             return _links(text, url, warnings)
 
         text = _prose("\n".join(chunk), process)

@@ -233,3 +233,45 @@ def test_mixed_unmatched_and_paired_code_marks():
     text = "text ``` [x](a) `[y](b)` ``[z](c)``"
     assert absolute_links(text, URL) == text.replace("(a)", "(https://x.test/docs/a)")
     assert n(md) == md + "\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected", "target"),
+    [
+        ("[a](<foo>)", "[a](https://x.test/docs/foo)", "https://x.test/docs/foo"),
+        ("[a](  ../foo )", "[a](https://x.test/foo)", "https://x.test/foo"),
+        (
+            '[a]( <foo bar> "title" )',
+            '[a](<https://x.test/docs/foo bar> "title")',
+            "https://x.test/docs/foo bar",
+        ),
+        (
+            "![a](  pic.png 'caption' )",
+            "![a](https://x.test/docs/pic.png 'caption')",
+            "https://x.test/docs/pic.png",
+        ),
+    ],
+)
+def test_destination_delimiters(source: str, expected: str, target: str) -> None:
+    assert absolute_links(source, URL) == expected
+    assert n(source) == expected + "\n"
+    assert n(expected) == expected + "\n"
+    assert link_targets(expected) == [target]
+    assert n(f"`{source}`") == f"`{source}`\n"
+
+
+def test_reference_data_images_become_alt_text_across_fences() -> None:
+    code = "```md\n![literal][chart]\n[keep]: data:image/gif;base64,AA\n```"
+    md = (
+        "![plot][CHART] ![chart][] ![chart] ![visible][keep] ![chart](icon)\n\n"
+        + code
+        + '\n\n[chart]: <DATA:image/png;base64,BBBB> "title"\n\n![after][chart]'
+    )
+    expected = (
+        "plot chart chart ![visible][keep] ![chart](https://x.test/docs/icon)\n\n"
+        + code
+        + "\n\nafter\n"
+    )
+    assert n(md) == expected
+    assert n(expected) == expected
+    assert n("![label][my   id]\n\n[My ID]:\n  data:image/png;base64,BBBB") == "label\n"
