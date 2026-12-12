@@ -1,0 +1,416 @@
+"""Offline wire tests. Baseline contains public parameter names and defaults
+of the eight tool signatures at the fork revision in docs/provenance.
+"""
+
+import json
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from jsonschema import validate
+from starlette.testclient import TestClient
+
+from frankenweb import cache, chains, stats
+from frankenweb.core import Core, make_app
+from frankenweb.engines.base import EngineReply, SearchHit
+from frankenweb.engines.fakes import FakeFetcher, FakeSearcher
+from frankenweb.envelope.schema import SCHEMA_URI
+from frankenweb.guard import Budget, BudgetGuard, Ledger
+from frankenweb.mcp.jobs import TASKS
+from frankenweb.paths import Paths
+from frankenweb.secrets import TokenHolder
+
+URL = "https://shop.test/page"
+HEAD = {"accept": "application/json, text/event-stream"}
+VERSION = "2026-07-28"
+TOOLS = {
+    "crawl": {"urls": [URL]},
+    "crawl_site": {"url": URL, "max_pages": 1},
+    "search": {"query": "needle"},
+    "reddit_posts": {"query": "needle", "subreddit": "testing"},
+    "reddit_thread": {"post": "abcd1"},
+}
+BODY = "# Product\n\n" + "select this page " * 60 + "\n\n[More](https://shop.test/next)"
+
+
+def reply(url: str) -> EngineReply:
+    if "/api/" in url:
+        post = dict(
+            id="abcd1",
+            title="Archived notes",
+            subreddit="testing",
+            selftext=BODY,
+            created_utc=1600000000,
+            url=URL,
+        )
+        return EngineReply(
+            "ok",
+            200,
+            url,
+            "application/json",
+            html=json.dumps({"data": [] if "/comments/" in url else [post]}),
+        )
+    return EngineReply("ok", 200, url, "text/markdown", markdown=BODY)
+
+
+@pytest.fixture
+def router(paths: Paths) -> Iterator[Core]:
+    plan = chains.http_only(["http"], min_chars=0)
+    read = FakeFetcher("http", reply=reply)
+    search = FakeSearcher("index", hits=[SearchHit(URL, "Hit", BODY)])
+    rec = stats.Recorder(paths.stats_db)
+    store = cache.Cache(paths.cache, plan)
+    try:
+        yield Core(
+            paths,
+            "test",
+            TokenHolder(),
+            rec,
+            [read],
+            chains=plan,
+            cache=store,
+            slots={"http": chains.Slot(read, "free"), "index": chains.Slot(search, "free")},
+        )
+    finally:
+        rec.close()
+        store.close()
+
+
+@pytest.fixture
+def web(router: Core) -> Iterator[TestClient]:
+    with TestClient(
+        make_app(router, False),
+        base_url="http://localhost",
+        client=("127.0.0.1", 12345),
+        headers=HEAD,
+    ) as client:
+        yield client
+
+
+def events(r: Any) -> list[dict]:
+    assert r.status_code in (200, 400), r.text
+    if "application/json" in r.headers["content-type"]:
+        return [r.json()]
+    return [
+        json.loads(line[5:])
+        for line in r.text.splitlines()
+        if line.startswith("data:") and line[5:].strip()
+    ]
+
+
+def rpc(
+    web: TestClient,
+    method: str,
+    *,
+    caps: dict | None = None,
+    client: str = "reader",
+    meta: dict | None = None,
+    **params: Any,
+) -> list[dict]:
+    headers = {"mcp-protocol-version": VERSION, "mcp-method": method}
+    if key := params.get("name") or params.get("uri") or params.get("taskId"):
+        headers["mcp-name"] = key
+    params["_meta"] = {
+        "io.modelcontextprotocol/protocolVersion": VERSION,
+        "io.modelcontextprotocol/clientInfo": {"name": client, "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": caps or {},
+        **(meta or {}),
+    }
+    return events(
+        web.post(
+            "/mcp", headers=headers, json=dict(jsonrpc="2.0", id=2, method=method, params=params)
+        )
+    )
+
+
+def call(web: TestClient, name: str, **args: Any) -> dict:
+    return rpc(web, "tools/call", name=name, arguments=args)[-1]["result"]
+
+
+def test_catalog(web: TestClient) -> None:
+    expected = json.loads(Path(__file__).with_name("mcp_baseline.json").read_text())
+    tools = rpc(web, "tools/list")[-1]["result"]["tools"]
+    assert {t["name"] for t in tools} == set(expected)
+    for tool in tools:
+        assert "outputSchema" not in tool
+        old = expected[tool["name"]]
+        schema = tool["inputSchema"]
+        props = schema["properties"]
+        if tool["name"] in TOOLS:
+            old.pop("output_format", None)
+            old.update(format={"required": True}, fresh=False)
+            assert set(props) - old.keys() == {"cursor", "max_chars", "fields", "sections"}
+            assert "default" not in props["format"] and SCHEMA_URI in tool["description"]
+        else:
+            assert set(props) == old.keys()
+        assert set(schema.get("required", [])) == {k for k, v in old.items() if isinstance(v, dict)}
+        for key, value in old.items():
+            if not isinstance(value, dict):
+                assert props[key].get("default") == value
+    skills = rpc(web, "skills/list")[-1]["result"]["skills"]
+    assert {s["frontmatter"]["name"] for s in skills} == {"login", "web"}
+    for s in skills:
+        assert rpc(web, "skills/get", uri=s["uri"])[-1]["result"]["skill"] == s
+        assert rpc(web, "resources/read", uri=s["uri"])[-1]["result"]["contents"][0]["text"]
+
+
+def test_handshake(web: TestClient) -> None:
+    request = dict(
+        jsonrpc="2.0",
+        id=1,
+        method="initialize",
+        params=dict(
+            protocolVersion="2025-11-25",
+            clientInfo={"name": "reader", "version": "1"},
+            capabilities={},
+        ),
+    )
+    resp = web.post("/mcp", json=request)
+    assert events(resp)[-1]["result"]["serverInfo"]["name"] == "web"
+    session = {"mcp-session-id": resp.headers["mcp-session-id"]}
+    assert (
+        web.post(
+            "/mcp", headers=session, json={"jsonrpc": "2.0", "method": "notifications/initialized"}
+        ).status_code
+        == 202
+    )
+    request.update(id=2, method="tools/list", params={})
+    assert len(events(web.post("/mcp", headers=session, json=request))[-1]["result"]["tools"]) == 8
+    assert web.post("/mcp", headers={"mcp-session-id": "other"}, json=request).status_code == 404
+
+
+@pytest.mark.parametrize("name", TOOLS)
+def test_read(web: TestClient, router: Core, name: str) -> None:
+    args = TOOLS[name]
+    schema = json.loads(
+        rpc(web, "resources/read", uri=SCHEMA_URI)[-1]["result"]["contents"][0]["text"]
+    )
+    missing = call(web, name, **args)
+    assert missing["isError"] and "markdown" in missing["content"][0]["text"]
+    first = call(web, name, **args, format="json", max_chars=16)
+    assert "structuredContent" not in first and len(first["content"]) == 1
+    doc = json.loads(first["content"][0]["text"])
+    validate(doc, schema)
+    assert doc["status"] == "ok" and doc["truncated"] and doc["next_cursor"], doc
+    before = sum(len(s.engine.calls) for s in router.slots.values())
+    second = call(
+        web, name, **args, format=["json", "markdown"], cursor=doc["next_cursor"], fresh=True
+    )
+    assert "structuredContent" not in second
+    md, data = second["content"]
+    assert md["text"].startswith("---")
+    more = json.loads(data["text"])
+    validate(more, schema)
+    assert more["from_cache"] and more["markdown"] and not more["truncated"]
+    single = call(web, name, **args, format="markdown")
+    assert len(single["content"]) == 1 and single["content"][0]["text"].startswith("---")
+    assert sum(len(s.engine.calls) for s in router.slots.values()) == before
+    call(web, name, **args, format="json", fresh=True)
+    assert sum(len(s.engine.calls) for s in router.slots.values()) > before
+    assert call(web, name, **args, format="json", cursor=doc["next_cursor"])["isError"]
+
+
+def test_progress(web: TestClient) -> None:
+    messages = rpc(
+        web,
+        "tools/call",
+        name="crawl",
+        arguments=dict(urls=[URL, URL + "2"], format="json"),
+        meta={"progressToken": "test"},
+    )
+    assert [m["params"]["progress"] for m in messages[:-1]] == [1, 2]
+    assert len(json.loads(messages[-1]["result"]["content"][0]["text"])["results"]) == 2
+
+
+CAPS = {"extensions": {TASKS: {}}, "elicitation": {"form": {}}}
+
+
+def poll(web: TestClient, key: str) -> dict:
+    for _ in range(100):
+        job = rpc(web, "tasks/get", caps=CAPS, taskId=key)[-1]["result"]
+        if job["status"] != "working":
+            return job
+        time.sleep(0.02)
+    raise AssertionError("task still working")
+
+
+def test_tasks(web: TestClient, router: Core) -> None:
+    created = rpc(
+        web,
+        "tools/call",
+        name="crawl_site",
+        caps=CAPS,
+        arguments=dict(url=URL, max_pages=3, format="json"),
+    )[-1]["result"]
+    assert created["resultType"] == "task"
+    key = created["taskId"]
+    assert "error" in rpc(web, "tasks/get", caps=CAPS, client="other", taskId=key)[-1]
+    assert "error" in rpc(web, "tasks/get", taskId=key)[-1]
+    job = poll(web, key)
+    assert job["status"] == "completed" and "2 of 3" in job["statusMessage"]
+    assert router.fetchers[0].calls == [URL, "https://shop.test/next"]
+
+
+def test_elicit(web: TestClient, router: Core) -> None:
+    router.slots["http"].cost = "paid"
+    ledger = Ledger(router.paths.data / "spend.sqlite")
+    router.guard = BudgetGuard(Budget(0, 2), ledger)
+    args = dict(urls=[URL], format="json")
+    first = rpc(web, "tools/call", caps=CAPS, name="crawl", arguments=args)[-1]["result"]
+    assert first["resultType"] == "input_required" and not router.fetchers[0].calls
+    key = next(iter(first["inputRequests"]))
+    update: dict[str, Any] = dict(
+        requestState=first["requestState"],
+        inputResponses={key: {"action": "accept", "content": {"approve": True}}},
+    )
+    assert (
+        "error"
+        in rpc(
+            web,
+            "tools/call",
+            caps=CAPS,
+            name="crawl",
+            arguments=dict(args, urls=[URL + "2"]),
+            **update,
+        )[-1]
+    )
+    assert not router.fetchers[0].calls
+    answer = rpc(web, "tools/call", caps=CAPS, name="crawl", arguments=args, **update)[-1]
+    assert "content" in answer["result"] and router.fetchers[0].calls == [URL]
+    assert "error" in rpc(web, "tools/call", caps=CAPS, name="crawl", arguments=args, **update)[-1]
+    ledger.close()
+
+
+def test_auth(router: Core, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    from frankenweb.mcp.server import bearer_from_pipe
+    from frankenweb.secrets import frame
+
+    reader, writer = os.pipe()
+    os.write(writer, frame(b"synthetic"))
+    os.close(writer)
+    monkeypatch.setenv("FW_MCP_BEARER_FD", str(reader))
+    monkeypatch.delenv("MCP_BEARER_TOKEN", raising=False)
+    key = bearer_from_pipe()
+    with TestClient(
+        make_app(router, False, bearer=key), base_url="http://localhost", headers=HEAD
+    ) as client:
+        for path in ("/mcp", "/v0/fetch", "/health"):
+            assert client.post(path).status_code == 401
+        client.headers["authorization"] = "Bearer wrong"
+        assert client.post("/mcp").status_code == 401
+        client.headers["authorization"] = "Bearer synthetic"
+        assert "tools" in rpc(client, "tools/list")[-1]["result"]
+        assert client.get("/v0/secrets").status_code == 404
+    with TestClient(
+        make_app(router, False), base_url="http://localhost", client=("192.0.2.1", 12)
+    ) as client:
+        assert client.post("/mcp", headers={"X-Forwarded-For": "127.0.0.1"}).status_code == 403
+
+
+def test_task_answers_and_cancellation(web: TestClient, router: Core) -> None:
+    ledger = Ledger(router.paths.data / "spend.sqlite")
+    router.slots["http"].cost = "paid"
+    router.guard = BudgetGuard(Budget(0, 2), ledger)
+    for cancel in (True, False):
+        key = rpc(
+            web,
+            "tools/call",
+            caps=CAPS,
+            name="crawl_site",
+            arguments=dict(url=URL, max_pages=1, format="json"),
+        )[-1]["result"]["taskId"]
+        waiting = poll(web, key)
+        assert waiting["status"] == "input_required" and not router.fetchers[0].calls
+        if cancel:
+            rpc(web, "tasks/cancel", taskId=key, caps=CAPS)
+            assert poll(web, key)["status"] == "cancelled"
+        else:
+            question = next(iter(waiting["inputRequests"]))
+            answer = {question: {"action": "accept", "content": {"approve": True}}}
+            assert (
+                "error"
+                in rpc(
+                    web,
+                    "tasks/update",
+                    taskId=key,
+                    caps=CAPS,
+                    client="other",
+                    inputResponses=answer,
+                )[-1]
+            )
+            rpc(web, "tasks/update", taskId=key, caps=CAPS, inputResponses=answer)
+            assert poll(web, key)["status"] == "completed"
+            assert router.fetchers[0].calls == [URL]
+    ledger.close()
+
+
+def test_private_status_and_scope(web: TestClient, router: Core) -> None:
+    from frankenweb.sessions import OpSessionStore, refs_from
+
+    marker = "synthetic-value-12345"
+
+    class Reader(TokenHolder):
+        def read(self, ref: str) -> bytes:
+            return json.dumps(
+                {"cookies": [{"name": "id", "domain": "shop.test", "value": marker}]}
+            ).encode()
+
+    reader = Reader()
+    reader.set(b"fake")
+    router.sessions = OpSessionStore(
+        refs_from({"test": ("op://test/item/state", ("shop.test",))}), reader
+    )
+    assert call(web, "crawl", urls=[URL], format="json", storage_state="/tmp/x")["isError"]
+    args = dict(storage_state="test", max_pages=1, format="json", max_chars=20, url=URL)
+    key = rpc(web, "tools/call", caps=CAPS, name="crawl_site", arguments=args)[-1]["result"][
+        "taskId"
+    ]
+    page = poll(web, key)
+    assert router.fetchers[0].opts[0].cookies
+    assert marker not in str(page) and marker not in str(call(web, "site_sessions"))
+    token = json.loads(page["result"]["content"][0]["text"])["next_cursor"]
+    assert call(web, "crawl", urls=[URL], format="json", cursor=token)["isError"]
+    reader.set(None)
+    assert "error" in rpc(web, "tasks/get", caps=CAPS, taskId=key)[-1]
+    assert call(web, "crawl_site", cursor=token, **args)["isError"]
+    assert router.fetchers[0].calls == [URL]
+
+
+def test_search_content_stats_and_no_model_approval(web: TestClient, router: Core) -> None:
+    result = call(web, "search", format="json", query="needle", include_content=True)
+    assert len(json.loads(result["content"][0]["text"])["results"]) == 2
+    assert router.fetchers[0].calls == [URL]
+    for name in ("aliexpress_fetch_log", "firecrawl_local_log", "site_sessions"):
+        assert not call(web, name)["isError"]
+    assert call(web, "crawl", urls=[URL], format="json", approve=True)["isError"]
+    assert call(web, "crawl", urls=[URL], format="json", output_format="json")["isError"]
+    assert call(web, "crawl", urls=[URL], format="json", max_chars=True)["isError"]
+    assert call(web, "needle")["isError"]
+    assert router.recorder
+    router.recorder.close()
+    rows = stats.recent(router.paths.stats_db)
+    assert len(rows) == 8 and len([row for row in rows if row["status"] == "bad_request"]) == 4
+    assert "needle" not in str(rows) and URL not in str(rows)
+
+
+def test_fields_sections_and_free_only(web: TestClient, router: Core) -> None:
+    router.slots["index"].cost = "paid"
+    error = call(web, "search", query="test", format="json")
+    assert json.loads(error["content"][0]["text"])["status"] == "error"
+    assert not router.slots["index"].engine.calls
+    page = call(
+        web,
+        "crawl",
+        urls=[URL],
+        format="json",
+        fields=["body"],
+        sections=["Product"],
+        remove_links=True,
+    )
+    body = json.loads(page["content"][0]["text"])
+    assert "select this" in body["markdown"] and "](https" not in body["markdown"]
+    assert "engine" not in body and "blocks" not in body

@@ -1,8 +1,8 @@
 """The core child: engines of the live generation behind a small HTTP API.
 
-Public port: GET /health, POST /v0/fetch.
+Public port: GET /health, POST /v0/fetch and MCP at /mcp.
 core.sock (unix, inside the container only): the same plus /v0/status,
-/v0/secrets and /v0/sessions. S2 puts the MCP server "web" on top.
+/v0/secrets and /v0/sessions.
 
 Every call is rendered in the format the caller names and recorded as one
 row in stats.sqlite, and logged as one JSON line (logs.py: domain only).
@@ -291,6 +291,8 @@ class Core:
         timeout_s: float = 15.0,
         attempts: list[chains_mod.Attempt] | None = None,
         opts: chains_mod.RequestOpts | None = None,
+        *,
+        scopes: set[tuple[str, str]] | None = None,
     ) -> tuple[Envelope, chains_mod.ChainResult]:
         """(Envelope, the chain result): what the cache stores and render() reads."""
         started = time.monotonic()
@@ -320,6 +322,8 @@ class Core:
                         notes.append(f"session {wanted} expired: {session.why}")
                     cookies = self.sessions.cookies_for(session, url)
         applied = session.cache_scope if session and cookies else ""
+        if applied and scopes is not None:
+            scopes.add((wanted, applied))
         # Prefer a signed-in sheet. Only reuse a generic fallback within the
         # same eligible scope and when the route did not veto caching.
         variants = ("session", "") if site and site.route and applied else ("",)
@@ -452,7 +456,7 @@ class Core:
         return env, res
 
 
-def make_app(core: Core, admin: bool):
+def make_app(core: Core, admin: bool, *, bearer: bytes | None = None):
     from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import JSONResponse
@@ -645,7 +649,10 @@ def make_app(core: Core, admin: bool):
             Route("/v0/secrets", secrets),
             Route("/v0/sessions", sessions),
         ]
-    return Starlette(routes=routes)
+        return Starlette(routes=routes)
+    from .mcp.server import application
+
+    return application(core, routes, bearer)
 
 
 def request_opts(body: dict[str, Any]) -> chains_mod.RequestOpts:
@@ -699,6 +706,10 @@ def cookie_summary(raw: bytes) -> dict[str, Any]:
 async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
     import uvicorn
 
+    from .mcp.server import bearer_from_pipe
+
+    bearer = bearer_from_pipe()
+
     tokens = TokenHolder()
     fd = os.environ.get("FW_TOKEN_FD")
     if fd:
@@ -714,7 +725,8 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
     paths.core_sock.unlink(missing_ok=True)
     public = uvicorn.Server(
         uvicorn.Config(
-            make_app(core, admin=False),
+            make_app(core, admin=False, bearer=bearer),
+            proxy_headers=False,
             host=host,
             port=port,
             log_level="warning",

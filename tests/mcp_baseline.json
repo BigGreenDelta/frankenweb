@@ -1,0 +1,69 @@
+{
+  "aliexpress_fetch_log": {
+    "days": 7
+  },
+  "crawl": {
+    "concurrency": 3,
+    "dedup_mode": "exact",
+    "fresh": false,
+    "images": false,
+    "ocr": true,
+    "output_format": "markdown",
+    "remove_links": false,
+    "storage_state": null,
+    "timeout": 15,
+    "urls": {
+      "required": true
+    },
+    "wait_for": null,
+    "wait_ms": 0
+  },
+  "crawl_site": {
+    "dedup_mode": "exact",
+    "include_subdomains": false,
+    "max_depth": 2,
+    "max_pages": 25,
+    "output_format": "markdown",
+    "remove_links": false,
+    "storage_state": null,
+    "timeout": 120,
+    "url": {
+      "required": true
+    }
+  },
+  "firecrawl_local_log": {
+    "days": 7
+  },
+  "reddit_posts": {
+    "author": null,
+    "limit": 25,
+    "query": null,
+    "sort": "hot",
+    "subreddit": null,
+    "time": "week"
+  },
+  "reddit_thread": {
+    "comment_limit": 200,
+    "max_comment_chars": 1500,
+    "max_depth": 6,
+    "post": {
+      "required": true
+    }
+  },
+  "search": {
+    "categories": null,
+    "engines": null,
+    "include_content": false,
+    "language": "en",
+    "max_results": 10,
+    "max_retries": 3,
+    "pageno": 1,
+    "providers": null,
+    "query": {
+      "required": true
+    },
+    "safesearch": 1,
+    "time_range": null
+  },
+  "site_sessions": {}
+}

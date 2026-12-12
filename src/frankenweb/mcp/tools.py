@@ -1,0 +1,379 @@
+"""One invocation owns its statistics, guard callbacks and session scopes."""
+
+import asyncio
+import hashlib
+import json
+import logging
+import sqlite3
+import time
+from collections import deque
+from collections.abc import Awaitable, Callable
+from contextlib import closing
+from dataclasses import dataclass, field, replace
+from urllib.parse import urlsplit
+
+from .. import cache, chains, logs, stats
+from ..core import Core, request_opts
+from ..engines.base import Fetcher, Searcher, SearchQuery
+from ..envelope import budget, cursor, normalise
+from ..envelope.render import (
+    OPTION_KEYS,
+    InputError,
+    RenderOpts,
+    parse_options,
+    render,
+    to_json,
+)
+from ..envelope.tokens import LINK
+from ..envelope.types import EngineRef, Envelope, Images, LinkItem, Links
+from ..envelope.urls import resolve
+from ..hosts import url_host
+from ..routes import reddit
+from ..routes.base import RouteContext
+from .catalog import Object
+
+type Page = tuple[Envelope, str | None]
+type Progress = Callable[[int, int], Awaitable[None]]
+
+
+def valid(url: str) -> bool:
+    return bool(
+        url.startswith(("https://", "http://"))
+        and resolve("", url) == url
+        and "\\" not in url
+        and not any(c.isspace() for c in url)
+        and urlsplit(url).username is None
+        and url_host(url)
+    )
+
+
+def history(core: Core, name: str, days: int) -> Object:
+    db = core.paths.stats_db
+    if not db.is_file():
+        return {}
+    scope = (
+        "route='aliexpress-item' OR domain LIKE '%.aliexpress.com' OR domain='aliexpress.com'"
+        if name == "aliexpress_fetch_log"
+        else """EXISTS (SELECT 1 FROM json_each(engines_tried)
+        WHERE json_extract(value,'$.engine')='firecrawl-local')"""
+    )
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        return dict(
+            conn.execute(
+                "SELECT status,count(*) FROM calls WHERE ts>=? AND (" + scope + ") GROUP BY status",  # noqa: S608
+                (time.time() - days * 86400,),
+            )
+        )
+
+
+def view(page: Page, args: Object, options: RenderOpts) -> list[str]:
+    env, ref = page
+    blocks = env.blocks
+    text = env.markdown
+    if args.get("remove_links"):
+        text = LINK.sub(lambda m: "" if m[0].startswith("!") else m[1], text)
+        blocks = [b for b in blocks if not isinstance(b, Links)]
+    if args.get("images") is False and not any(
+        f in ("blocks", "blocks.images") for f in options.fields or ()
+    ):
+        blocks = [b for b in blocks if not isinstance(b, Images)]
+    return render(replace(env, markdown=text, blocks=blocks), options, entry=ref).texts
+
+
+def combine(pages: list[Page], args: Object, options: RenderOpts) -> list[str]:
+    rows = [view(p, args, options) for p in pages]
+    if len(rows) == 1:
+        return rows[0]
+    return [
+        "\n\n".join(row[i] for row in rows)
+        if fmt == "markdown"
+        else '{"results":[' + ",".join(row[i] for row in rows) + "]}"
+        for i, fmt in enumerate(options.formats)
+    ]
+
+
+@dataclass
+class Invocation:
+    core: Core
+    call: stats.Call
+    progress: Progress
+    approver: chains.Approver | None = None
+    scopes: set[tuple[str, str]] = field(default_factory=set)
+    attempts: list[chains.Attempt] = field(default_factory=list)
+
+    def authorized(self) -> bool:
+        store = self.core.sessions
+        return all(store and store.current_scope(n, s) for n, s in self.scopes)
+
+    def record(self) -> None:
+        row = self.call
+        row.wall_s = max(0, time.time() - row.ts)
+        row.engines_tried = [a.stats() for a in self.attempts]
+        row.cost_class, row.credits = chains.total_cost(self.attempts)
+        logs.fetch_line(
+            logging.getLogger(__name__),
+            tool=row.tool,
+            domain=row.domain,
+            status=row.status,
+            engine=row.winner,
+            cache=row.cache_hit,
+            cache_age_s=row.cache_age_s,
+            wall_s=row.wall_s,
+            cost_class=row.cost_class,
+            credits=row.credits,
+        )
+        if self.core.recorder:
+            self.core.recorder.record(row)
+
+    async def read(self, args: Object) -> list[str]:
+        name = self.call.tool
+        if name == "site_sessions":
+            store = self.core.sessions
+            return [json.dumps({"sessions": store.status() if store else []})]
+        if name.endswith("_log"):
+            return [json.dumps(await asyncio.to_thread(history, self.core, name, args["days"]))]
+        opts = parse_options(args)
+        self.call.format = "+".join(opts.formats)
+        if name in ("crawl", "crawl_site"):
+            pages = await self.crawl(args)
+        else:
+            page = await self.lookup(args)
+            pages = [page]
+            if args.get("include_content") and not opts.cursor:
+                urls = [
+                    i.href
+                    for b in page[0].blocks
+                    if isinstance(b, Links)
+                    for i in b.items
+                    if valid(i.href)
+                ]
+                if urls:
+                    pages += await self.batch(
+                        urls,
+                        chains.RequestOpts(ocr=True, fresh=args["fresh"], approver=self.approver),
+                        15,
+                        3,
+                    )
+        if not self.authorized():
+            raise cache.EntryGone
+        first = pages[0][0]
+        if first.engine:
+            self.call.winner, self.call.winner_version = first.engine.id, first.engine.version
+            if first.engine.step.startswith("route:"):
+                self.call.route = first.engine.step[6:]
+        self.call.cache_hit = all(env.from_cache for env, _ in pages)
+        self.call.status = (
+            first.status if all(e.status == first.status for e, _ in pages) else "partial"
+        )
+        return await asyncio.to_thread(combine, pages, args, opts)
+
+    async def fetch(self, url: str, opts: chains.RequestOpts, timeout: int) -> Page:
+        attempts: list[chains.Attempt] = []
+        try:
+            env, res = await self.core.fetch_envelope(
+                url, timeout, attempts, opts, scopes=self.scopes
+            )
+            if res.cache_age_s is not None:
+                self.call.cache_age_s = max(self.call.cache_age_s or 0, res.cache_age_s)
+            return env, res.cache_ref
+        finally:
+            self.attempts.extend(attempts)
+
+    async def batch(
+        self, urls: list[str], opts: chains.RequestOpts, timeout: int, limit: int
+    ) -> list[Page]:
+        gate = asyncio.Semaphore(limit)
+        count = 0
+
+        async def one(url: str) -> Page:
+            nonlocal count
+            async with gate:
+                page = await self.fetch(url, opts, timeout)
+                count += 1
+                await self.progress(count, len(urls))
+                return page
+
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(one(url)) for url in urls]
+        return [task.result() for task in tasks]
+
+    async def crawl(self, args: Object) -> list[Page]:
+        site = self.call.tool == "crawl_site"
+        urls = [args["url"]] if site else args["urls"]
+        if not all(valid(url) for url in urls):
+            raise InputError("Expected HTTP(S) URLs without credentials")
+        self.call.domain = url_host(urls[0])
+        session = args["storage_state"] or ""
+        opts = replace(
+            request_opts(dict(args, session=session, ocr=args.get("ocr", True))),
+            approver=self.approver,
+        )
+        if session and (not self.core.sessions or not self.core.sessions.configured(session)):
+            raise InputError("storage_state must name a configured session")
+        if opts.cursor:
+            if len(urls) != 1:
+                raise InputError("Continue a single result with its URL")
+            return [await self.fetch(urls[0], opts, args["timeout"])]
+        if not site:
+            if args["dedup_mode"] == "exact":
+                urls = list(dict.fromkeys(urls))
+            return await self.batch(urls, opts, args["timeout"], args["concurrency"])
+        async with asyncio.timeout(args["timeout"]):
+            return await self.site(args, opts)
+
+    async def site(self, args: Object, opts: chains.RequestOpts) -> list[Page]:
+        root = args["url"]
+        host = url_host(root)
+        limit = args["max_pages"]
+        seen = {cache.normalize_url(root)}
+        queue = deque([(root, 0)])
+        pages = []
+        while queue:
+            url, depth = queue.popleft()
+            page = await self.fetch(url, opts, min(args["timeout"], 120))
+            pages.append(page)
+            await self.progress(len(pages), limit)
+            if depth >= args["max_depth"] or len(seen) >= limit:
+                continue
+            env = page[0]
+            targets = [i.href for b in env.blocks if isinstance(b, Links) for i in b.items]
+            targets.extend(normalise.link_targets(env.markdown))
+            for raw in targets:
+                child = resolve(env.final_url, raw)
+                if not valid(child):
+                    continue
+                domain = url_host(child)
+                if domain != host and not (
+                    args["include_subdomains"] and domain.endswith("." + host)
+                ):
+                    continue
+                key = cache.normalize_url(child)
+                if key not in seen:
+                    queue.append((child, depth + 1))
+                    seen.add(key)
+                    if len(seen) == limit:
+                        break
+        return pages
+
+    async def lookup(self, args: Object) -> Page:
+        """Query tools share the envelope cache, in a separate key namespace."""
+        name = self.call.tool
+        search = name == "search"
+        url = "frankenweb://search/results" if search else "https://www.reddit.com/"
+        self.call.domain = "" if search else "www.reddit.com"
+        options = {
+            k: v for k, v in args.items() if k not in (*OPTION_KEYS, "fresh", "include_content")
+        }
+        key = hashlib.sha256(json.dumps([name, options], sort_keys=True).encode()).hexdigest()
+        store = self.core.cache
+        hit = None
+        if args.get("cursor"):
+            ref = cursor.decode(args["cursor"])
+            if not store or ref.entry.partition(".")[0] != key:
+                raise cache.EntryGone
+            hit = await asyncio.to_thread(store.entry, ref.entry, ref.cached_at)
+        elif store and not args["fresh"]:
+            hit = await asyncio.to_thread(store.get, key)
+        if hit:
+            self.call.cache_age_s = hit.age_s
+            return self.core._from_cache(hit, [], time.monotonic(), "", url)[0], hit.ref
+        env = Envelope(
+            url, url, status="ok", content_type="text/markdown", fetched_at=cache.iso(time.time())
+        )
+        started = time.monotonic()
+        try:
+            async with asyncio.timeout(120):
+                if search:
+                    await self.search(env, options)
+                else:
+                    await self.reddit(env, options)
+            budget.check_size(env.markdown)
+        except InputError:
+            raise
+        except Exception:
+            env = Envelope(
+                url, url, fetched_at=env.fetched_at, warnings=["Provider unavailable or failed"]
+            )
+        env.chars = env.chars_total = len(env.markdown)
+        env.cost.wall_s = round(time.monotonic() - started, 3)
+        env.tiers_tried = [a.label() for a in self.attempts]
+        if store:
+            saved = await asyncio.to_thread(store.put, key, to_json(env))
+            if saved:
+                env.cached_at, env.expires_at = saved.cached_at, saved.expires_at
+                return env, saved.ref
+        return env, None
+
+    async def search(self, env: Envelope, args: Object) -> None:
+        if not args["query"].strip():
+            raise InputError("Expected a non-empty query")
+        q = SearchQuery(
+            query=args["query"],
+            limit=args["max_results"],
+            language=args["language"],
+            categories=tuple(args["categories"] or ()),
+            time_range=args["time_range"] or "",
+            engines=tuple(args["engines"] or ()),
+            providers=tuple(args["providers"] or ()),
+            safesearch=args["safesearch"],
+            pageno=args["pageno"],
+            max_retries=args["max_retries"],
+        )
+        for eid, slot in self.core.slots.items():
+            engine = slot.engine
+            if slot.cost not in ("free", "free-remote") or not isinstance(engine, Searcher):
+                continue
+            attempt = chains.Attempt("search", eid, "error")
+            self.attempts.append(attempt)
+            start = time.monotonic()
+            try:
+                hits = await engine.search(q)
+            finally:
+                attempt.wall_s = time.monotonic() - start
+            links = [LinkItem(h.title or h.url, h.url) for h in hits[: q.limit] if valid(h.url)]
+            env.engine = EngineRef(eid, engine.version, self.core.generation, "search")
+            env.title = "Search results"
+            env.blocks = [Links(links)]
+            env.markdown = (
+                "\n\n".join(
+                    f"## [{h.title or h.url}]({h.url})\n\n{h.snippet}"
+                    for h in hits[: q.limit]
+                    if valid(h.url)
+                )
+                or "No results"
+            )
+            attempt.outcome = "ok"
+            return
+        env.status = "error"
+        env.warnings.append("No free search provider loaded")
+
+    async def reddit(self, env: Envelope, args: Object) -> None:
+        runner = self.core.runner()
+        for eid in runner.chains.steps["http"].engines:
+            engine = runner._free(eid)
+            if isinstance(engine, Fetcher):
+                break
+        else:
+            raise reddit.RedditError("No free HTTP provider")
+        ctx = RouteContext(env.url, 30, chains.RequestOpts(), fetcher=engine, pacer=self.core.pacer)
+        attempt = chains.Attempt("route:reddit-json", eid, "error")
+        self.attempts.append(attempt)
+        start = time.monotonic()
+        try:
+            if self.call.tool == "reddit_thread":
+                try:
+                    pid = reddit.post_id(args.pop("post"))
+                except ValueError:
+                    raise InputError("Expected a Reddit post id or URL") from None
+                env.url = env.final_url = f"https://www.reddit.com/comments/{pid}/"
+                result = await reddit.thread(ctx.get, pid, **args)
+            else:
+                if not (args["subreddit"] or args["author"]):
+                    raise InputError("Specify a subreddit or author")
+                result = await reddit.posts(ctx.get, **args)
+        finally:
+            attempt.wall_s = time.monotonic() - start
+        env.engine = EngineRef(eid, engine.version, self.core.generation, attempt.step)
+        env.title, env.markdown, env.warnings = result.title, result.markdown, result.warnings
+        env.blocks = [Links(result.links)]
+        attempt.outcome = "ok"
