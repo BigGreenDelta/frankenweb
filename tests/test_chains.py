@@ -762,3 +762,17 @@ def test_proxy_values_stay_out_of_repr_q7():
     secret = "socks5://user:hunter2@proxy.invalid:1080"
     assert "hunter2" not in repr(FetchOpts(proxy=secret))
     assert "hunter2" not in repr(BrowserOpts(proxy=secret))
+
+
+def test_a_document_from_the_paid_step_is_not_fetched_twice_m15():
+    """paid can be the step that finds a document: after the switch it never runs again."""
+    pdf = EngineReply("ok", 200, URL, "application/pdf", raw=b"%PDF-1.7 x")
+    http, p = FakeFetcher("h", reply=BLOCKED), FakeFetcher("p", reply=pdf)
+    guard = AllowAll()
+    res = run(full(http=["h"], paid=["p"]), {**slots(http), **slots(p, cost="paid")}, guard=guard)
+    assert len(p.calls) == 1 and guard.asked == [("paid", "p", "paid")]
+    assert res.tiers_tried[-2:] == [
+        "paid: document (document (pdf): needs a document reader)",
+        "docs: skipped (no engine plays this step)",
+    ]
+    assert "no document reader" in res.warnings[-1]
