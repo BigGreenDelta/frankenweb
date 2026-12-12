@@ -90,10 +90,17 @@ the worst other page loses 43 of 267.
 `tests/bench/test_core_pipeline.py` scores that path with this scorer, in CI,
 and fails if any column falls below the `trafilatura+h2m` row:
 
-| Pipeline | Corpus assertions | Body only | Pages green | Tables | Lists | Code | Links kept | No boilerplate | B2 | Amazon ok |
-|---|---|---|---|---|---|---|---|---|---|---|
-| core (S2.4) | 27/27 | 26/27 | 10/10 | 3/5 | 4/4 | 3/3 | 65% | 21/23 | pass | 3/3 |
-| trafilatura+h2m | 25/27 | 24/27 | 9/10 | 3/5 | 4/4 | 3/3 | 52% | 21/23 | pass | 3/3 |
+| Pipeline | Corpus assertions | Body only | Pages green | Tables | Lists | Code | Links kept | No boilerplate | B2 | Amazon ok | ms/page |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| core (S2.4) | 27/27 | 26/27 | 10/10 | 3/5 | 4/4 | 3/3 | 65% | 21/23 | pass | 3/3 | 8.8 |
+| trafilatura+h2m | 25/27 | 24/27 | 9/10 | 3/5 | 4/4 | 3/3 | 52% | 21/23 | pass | 3/3 | 8.5 |
+
+The two times come from one process on the same pages: the median of 7 runs
+after a warm-up, selection and conversion only. The machine was busy with other
+jobs, so compare the two with each other, not with the table above. On the
+Amazon pages both took between 110 and 230 ms, and the order changed from run
+to run. The core's extra step is the link-loss check: one regular-expression pass
+over the page's anchors, capped at 5000 anchors.
 
 ## Method
 
