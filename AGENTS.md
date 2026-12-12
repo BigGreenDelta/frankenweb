@@ -78,7 +78,9 @@ To add an engine:
    `sha256:` digest for an image. Never a branch, a tag that can move, or `latest`.
 3. Record its SPDX `licence`. AGPL and GPL engines (LGPL excepted) never run
    in-process: no import, no linking, no vendored copy. They run only as a separate
-   process or service (server, service or remote mode).
+   process or service (server, service or remote mode). A pypi group is one venv, so
+   a copyleft pypi engine shares its group only with server or service engines;
+   otherwise it gets a group of its own.
 4. Set its update rule: `strict` (never moves without the maintainer), `patch` or
    `minor` (may go live when the corpus is green).
 5. Lock it with `uv run fw engines lock` and commit `engines.lock` with the native

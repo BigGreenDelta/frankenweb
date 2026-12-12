@@ -259,6 +259,16 @@ def _term_inproc_ok(term: str) -> bool:
     return term.startswith(INPROC_LICENCES)
 
 
+def inproc_ok(lic: str) -> bool:
+    """May code under this licence share a process (or a venv) with other engines?"""
+    op, terms = spdx_terms(lic)
+    ok = [_term_inproc_ok(t) for t in terms]
+    return bool(terms) and (any(ok) if op == "or" else all(ok))
+
+
+BOUNDARY_MODES = {"server", "service"}
+
+
 def licence_problem(spec: EngineSpec) -> str | None:
     """The licence gate: copyleft engines only across a process or network boundary."""
     lic = str(spec.get("licence", ""))
@@ -267,13 +277,34 @@ def licence_problem(spec: EngineSpec) -> str | None:
     mode = "inproc" if spec.in_core else spec.run_mode
     if mode not in {"inproc", "worker", "wasm"}:
         return None
-    op, terms = spdx_terms(lic)
-    ok = [_term_inproc_ok(t) for t in terms]
-    if terms and (any(ok) if op == "or" else all(ok)):
+    if inproc_ok(lic):
         return None
+    op, terms = spdx_terms(lic)
     if any(t.upper().startswith(BOUNDARY_ONLY) and not t.upper().startswith("LGPL") for t in terms):
         return f"{spec.id}: {lic} may only run as server, service or remote, not {mode}"
     return f"{spec.id}: licence {lic} is not on the in-process allowlist"
+
+
+def shared_group_problems(cfg: Config) -> list[str]:
+    """A pypi group is one venv. When it holds an engine that must stay across a process
+    boundary (copyleft), every engine in it must be a server or service: a worker or
+    in-process engine would run with the copyleft package installed beside it. Disabled
+    engines count, because the group's lock installs them too."""
+    by_group: dict[str, list[EngineSpec]] = {}
+    for s in cfg.specs():
+        if s.section == "engines" and s.kind == "pypi":
+            by_group.setdefault(s.group, []).append(s)
+    problems = []
+    for group, specs in sorted(by_group.items()):
+        bound = [s.id for s in specs if not inproc_ok(str(s.get("licence", "")))]
+        near = [s.id for s in specs if s.in_core or s.run_mode not in BOUNDARY_MODES]
+        if bound and near and len(specs) > 1:
+            problems.append(
+                f"group {group}: {', '.join(bound)} must stay across a process boundary but"
+                f" shares a venv with {', '.join(i for i in near if i not in bound) or 'it'};"
+                " give it a group of its own"
+            )
+    return problems
 
 
 def _shape_problems(cfg: Config) -> list[str]:
@@ -366,5 +397,7 @@ def validate(cfg: Config) -> None:
             problems.append(f"{s.id}: github-release needs repo, tag and asset")
         if s.section == "engines" and kind != "remote" and (p := licence_problem(s)):
             problems.append(p)
+    if not problems:
+        problems += shared_group_problems(cfg)
     if problems:
         raise ConfigError("; ".join(problems))

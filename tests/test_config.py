@@ -158,3 +158,41 @@ def test_wrong_types_are_config_errors(paths, text):
     _local(paths, text)
     with pytest.raises(config.ConfigError):
         config.load(paths)
+
+
+def _pypi(eid: str, group: str, licence: str, mode: str | None = None, enabled: bool = True) -> str:
+    run = f'run = {{ mode = "{mode}" }}\n' if mode else ""
+    return (
+        f'[engines.{eid}]\nkind = "pypi"\ngroup = "{group}"\npackage = "{eid}"\n'
+        f'version = "==1.0.0"\nentry = "x:Y"\nlicence = "{licence}"\ncost = "free"\n'
+        f"enabled = {str(enabled).lower()}\n{run}"
+    )
+
+
+def test_copyleft_server_may_not_share_a_group_with_a_worker(paths):
+    """D2: one group is one venv; the MIT worker would run beside the AGPL package."""
+    _local(paths, _pypi("w", "shared", "MIT") + _pypi("a", "shared", "AGPL-3.0-only", "server"))
+    with pytest.raises(config.ConfigError, match="group shared: a must stay across"):
+        config.load(paths)
+
+
+def test_a_disabled_worker_still_counts_in_a_copyleft_group(paths):
+    """Disabled engines are locked into the group venv too."""
+    text = _pypi("w", "shared", "MIT", enabled=False) + _pypi(
+        "a", "shared", "GPL-3.0-only", "service"
+    )
+    _local(paths, text)
+    with pytest.raises(config.ConfigError, match="give it a group of its own"):
+        config.load(paths)
+
+
+def test_copyleft_server_alone_or_with_servers_is_fine(paths):
+    """D2: a copyleft engine in its own group, or with other servers only, is accepted."""
+    _local(
+        paths,
+        _pypi("a", "agpl", "AGPL-3.0-only", "server")
+        + _pypi("s", "srv", "MIT", "server")
+        + _pypi("b", "srv", "GPL-3.0-only", "service")
+        + _pypi("w", "plain", "MIT"),
+    )
+    config.load(paths)
