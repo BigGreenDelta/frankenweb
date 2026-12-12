@@ -29,7 +29,11 @@ async def crawl_page_async(url: str, *, timeout: float) -> CrawledDocument:
         url + "?landed",
         "success",
         f"# Fake page\n\ncrawled with timeout {timeout:g}",
-        html="<h1>Fake page</h1>",
+        html=(
+            "<html><body><article><p>" + "Fake page text. " * 90 + "</p></article></body></html>"
+            if url.endswith("/item")
+            else "<h1>Fake page</h1>"
+        ),
         headers={"content-type": "text/html; charset=utf-8"},
         metadata={"status_code": 200},
     )

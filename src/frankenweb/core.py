@@ -139,11 +139,24 @@ class Core:
         mains: dict[str, Any] = {}
         converters: dict[str, Any] = {}
         for eid, e in sorted(doc["engines"].items()):
-            if e.get("run_mode") != "inproc" or not e.get("entry"):
+            if e.get("run_mode") not in {"inproc", "worker"} or not e.get("entry"):
                 continue
+            if e["run_mode"] == "worker" and e["entry"] != "frankenweb.engines.searxncrawl:Engine":
+                raise ValueError(f"{eid}: unknown worker adapter")
             mod_name, _, cls_name = e["entry"].partition(":")
             engine_cls = getattr(importlib.import_module(mod_name), cls_name)
             version = e["resolved"].split("==")[-1]
+            if e["run_mode"] == "worker":
+                from .workers.client import spec_for
+                from .workers.engine import WorkerEngine
+
+                if not issubclass(engine_cls, WorkerEngine) or not engine_cls.MODULE:
+                    raise ValueError(f"{eid}: expected a worker adapter")
+                spec = cfg.spec(eid)
+                worker = spec_for(
+                    paths.store, paths.run, doc, eid, engine_cls.MODULE, spec.get("env_allow", ())
+                )
+                e = dict(e, worker=worker.as_dict())
             engine = engine_cls(EngineContext(eid, version, e))
             roles = roles_of(engine)
             if "browser" in roles and core.browser_problem:
@@ -724,6 +737,7 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
     finally:
         health_task.cancel()
         sweep_task.cancel()
+        await asyncio.gather(*(e.stop() for e in core.engines()), return_exceptions=True)
         recorder.close()
 
 
