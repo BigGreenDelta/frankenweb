@@ -52,6 +52,7 @@ include = ["src", "tests", "scripts", "tools", "corpus", "bench"]
 # The bake-off candidates live in bench/convert's own uv project, not in this
 # environment; only these exact modules may stay unresolved here.
 allowed-unresolved-imports = [
+    "bs4",
     "crawl4ai.**",
     "html2text",
     "html_to_markdown",

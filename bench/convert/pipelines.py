@@ -69,10 +69,19 @@ def h2m_aggressive(html: str, url: str) -> str:
     return h.convert(html, opts).content or ""
 
 
-def mdify(html: str, url: str = "") -> str:
-    from markdownify import markdownify
+NON_CONTENT = ("script", "style", "noscript", "template")
 
-    return markdownify(html, heading_style="ATX", strip=["img", "script", "style"])
+
+def mdify(html: str, url: str = "") -> str:
+    """markdownify with ATX headings. Script, style and similar elements are removed
+    first: markdownify's strip option drops only the tag and keeps its text."""
+    from bs4 import BeautifulSoup
+    from markdownify import MarkdownConverter
+
+    soup = BeautifulSoup(html, "html.parser")
+    for el in soup.find_all(NON_CONTENT):
+        el.decompose()
+    return MarkdownConverter(heading_style="ATX", strip=["img"]).convert_soup(soup)
 
 
 def h2t(html: str, url: str) -> str:

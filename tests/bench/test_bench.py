@@ -98,3 +98,16 @@ def test_committed_results_match_the_registry() -> None:
 def test_trafilatura_pipeline_smoke() -> None:
     got = worker.run("trafilatura", ("books-product",), repeat=1)["books-product"]
     assert "A Light in the Attic" in got["out"]
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("markdownify") is None,
+    reason="candidate libraries live in bench/convert's own environment",
+)
+def test_markdownify_drops_script_and_style_text() -> None:
+    html = (
+        "<style>.x{color:red}</style><script>var y=1;</script><noscript>no js</noscript><p>kept</p>"
+    )
+    md = pipelines.mdify(html)
+    assert "kept" in md
+    assert "color" not in md and "var y" not in md and "no js" not in md
