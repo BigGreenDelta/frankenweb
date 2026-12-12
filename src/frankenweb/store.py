@@ -28,7 +28,7 @@ import os
 import shutil
 import subprocess
 from collections.abc import Generator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -186,6 +186,7 @@ class SyncResult:
     genid: str
     created: bool
     activated: bool
+    live_problems: list[str] = field(default_factory=list)
 
 
 def _group_project(paths: Paths, lk: lock_mod.Lock, group: str) -> Path:
@@ -205,8 +206,12 @@ def _group_project(paths: Paths, lk: lock_mod.Lock, group: str) -> Path:
 def sync(paths: Paths, activate: str = "if-none") -> SyncResult:
     """fw engines sync --locked: fill the store for the chosen lock, refuse any mismatch.
 
-    activate: "yes" flips current to the new generation, "if-none" only when there
-    is no live one yet or the live one fails verify, "no" never.
+    activate: "yes" flips current to the new generation, "no" never, "if-none" only
+    when there is no live one yet, or when the live one was built by an fw from
+    before the pinned interpreter record (a one-time upgrade: the launcher refuses to
+    start from it). Any other live generation stays live, even one that fails verify:
+    it may be a deliberate rollback, so the problems are reported and the flip is his
+    (`fw engines sync --locked --activate`).
     """
     with locked(paths):
         return _sync(paths, activate)
@@ -242,13 +247,20 @@ def _sync(paths: Paths, activate: str) -> SyncResult:
                 shutil.rmtree(tmp, ignore_errors=True)
     activated = False
     live = read_pointer(paths, "current")
-    # "if-none" also replaces a live generation that fails verify: the launcher
-    # would refuse to start the core from it anyway.
-    broken = bool(live) and live != genid and bool(verify(paths, live))
-    if activate == "yes" or (activate == "if-none" and (not live or broken)):
+    live_problems = verify(paths, live) if live and live != genid else []
+    if activate == "yes" or (activate == "if-none" and (not live or _pre_fix(paths, live))):
         set_current(paths, genid)
         activated = True
-    return SyncResult(genid, created, activated)
+        live_problems = []
+    return SyncResult(genid, created, activated, live_problems)
+
+
+def _pre_fix(paths: Paths, genid: str) -> bool:
+    """Built by an fw from before the pinned interpreter record (readable, no "python")."""
+    try:
+        return "python" not in resolved(paths, genid)
+    except OSError, ValueError:
+        return False
 
 
 def _check_native_locks(paths: Paths, cfg: Config, lk: lock_mod.Lock) -> None:

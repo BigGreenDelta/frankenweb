@@ -22,6 +22,22 @@ def test_sync_reports_the_live_generation_as_live(paths, make_gen, monkeypatch, 
     assert "g1: already in the store, live" in capsys.readouterr().out
 
 
+def test_sync_reports_a_live_generation_that_fails_verify(paths, make_gen, monkeypatch, capsys):
+    """D1: the live generation stays live; sync names its problems and the explicit flip."""
+    _env(monkeypatch, paths)
+    make_gen("g1")
+    store.set_current(paths, "g1")
+    monkeypatch.setattr(
+        store,
+        "sync",
+        lambda p, activate: store.SyncResult("g2", True, False, ["interpreter changed since sync"]),
+    )
+    assert cli.main(["engines", "sync", "--locked"]) == 0
+    err = capsys.readouterr().err
+    assert "g1 fails verify" in err and "interpreter changed" in err
+    assert "fw engines sync --locked --activate" in err
+
+
 def test_tool_errors_are_messages_not_tracebacks(paths, monkeypatch, capsys):
     """F18"""
     _env(monkeypatch, paths)

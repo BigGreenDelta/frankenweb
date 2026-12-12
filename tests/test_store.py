@@ -314,9 +314,9 @@ def test_generation_is_published_by_one_rename(paths, fake_engines, monkeypatch)
     assert any(s.startswith(f".{res.genid}.tmp-") and d == res.genid for s, d in renames)
 
 
-def test_if_none_replaces_a_live_generation_that_fails_verify(paths, fake_engines, make_gen):
-    """An older generation without the pinned interpreter record cannot start; the
-    one-shot sync makes the new one live instead of leaving the stack down."""
+def test_if_none_replaces_a_pre_fix_live_generation(paths, fake_engines, make_gen):
+    """D1, migration: a generation without the pinned interpreter record cannot start;
+    the one-shot sync makes the new one live instead of leaving the stack down."""
     make_gen("old1")
     doc = store.resolved(paths, "old1")
     del doc["python"]
@@ -325,7 +325,26 @@ def test_if_none_replaces_a_live_generation_that_fails_verify(paths, fake_engine
     lock.make(paths, local=False)
     res = store.sync(paths)
     assert res.activated and store.read_pointer(paths, "current") == res.genid
-    assert store.read_pointer(paths, "previous") == "old1"
+    assert store.read_pointer(paths, "previous") == "old1" and res.live_problems == []
+
+
+def test_if_none_never_replaces_a_rolled_back_generation(paths, fake_engines, make_gen):
+    """D1: a live generation he rolled back to stays live even when it fails verify;
+    sync reports the problems and leaves the flip to him."""
+    make_gen(
+        "rolled1",
+        {
+            "genid": "rolled1",
+            "groups": {"core": {"venv": "/nowhere", "tree_sha256": "0"}},
+            "engines": {},
+        },
+    )
+    store.set_current(paths, "rolled1")
+    lock.make(paths, local=False)
+    res = store.sync(paths)
+    assert not res.activated and store.read_pointer(paths, "current") == "rolled1"
+    assert any("missing" in p for p in res.live_problems)
+    assert store.sync(paths, activate="yes").activated  # an explicit --activate still flips
 
 
 def test_if_none_keeps_a_healthy_live_generation(paths, fake_engines, make_gen):

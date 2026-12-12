@@ -14,8 +14,9 @@ x-image: &image ${FW_IMAGE:-localhost/frankenweb:dev}
 services:
   engines-sync:
     # one-shot: fill the store for the lock in use. It never changes a generation that
-    # verifies; one that fails verify is rebuilt, and if the live one fails, the new
-    # one goes live.
+    # verifies; one that fails verify is rebuilt. The new one goes live only when none
+    # is live yet, or the live one predates the pinned interpreter record. A live one
+    # that fails verify otherwise stays live and is reported (it may be a rollback).
     image: *image
     command: ["fw", "engines", "sync", "--locked"]
     volumes:

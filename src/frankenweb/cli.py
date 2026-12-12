@@ -52,6 +52,16 @@ def cmd_sync(paths: Paths, args) -> int:
     is_live = res.activated or store.read_pointer(paths, "current") == res.genid
     live = "live" if is_live else "not live (fw engines use " + res.genid + ")"
     print(f"generation {res.genid}: {state}, {live}")
+    if res.live_problems:
+        cur = store.read_pointer(paths, "current")
+        print(f"the live generation {cur} fails verify:", file=sys.stderr)
+        for problem in res.live_problems:
+            print(f"  {problem}", file=sys.stderr)
+        print(
+            "it stays live; to switch: fw engines sync --locked --activate"
+            f" (or fw engines use {res.genid})",
+            file=sys.stderr,
+        )
     return 0
 
 
