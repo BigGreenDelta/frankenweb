@@ -987,6 +987,17 @@ class Runner:
                 )
             )
             return None
+        if done.final_url and done.final_url != url:
+            destination = self.chains.site_for(done.final_url)
+            if destination and destination.chain == () and destination.route != route.name:
+                from .routes.base import RouteResult
+
+                done = RouteResult(
+                    "final",
+                    done.engine_id,
+                    reason="redirected to a page that requires its site route",
+                    no_cache=True,
+                )
         outcome: judge.Outcome = {
             "ok": "ok",
             "partial": "partial",

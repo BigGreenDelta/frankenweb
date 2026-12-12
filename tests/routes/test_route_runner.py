@@ -272,3 +272,17 @@ def test_only_ocr_capable_parsers_get_images() -> None:
     r.engines["ocr"] = chains.Slot(FakeDocParser("ocr"), "free")
     go(r)
     assert route.contexts[0].ocr is None
+
+
+@pytest.mark.parametrize("status", ["ok", "partial"])
+def test_other_routes_cannot_return_a_route_only_destination(status) -> None:
+    plan = doc()
+    plan["site"].append(
+        {"match": "shop.test/item/*", "route": "aliexpress-item", "chain": [], "browser": "b"}
+    )
+    result = RouteResult(status, "h", markdown="welcome deal", final_url="https://shop.test/item/1")
+    route = Scripted(result)
+    r, http, *_ = runner(route, plan)
+    res = go(r)
+    assert res.status == "error" and res.no_cache and not res.markdown and not http.calls
+    assert res.attempts[0].outcome == "error"

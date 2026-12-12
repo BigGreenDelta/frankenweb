@@ -81,6 +81,15 @@ def uk_product(url: str) -> bool:
     return bool(product_asin(url) and _UK_HOST.search(urlparse(url).hostname or ""))
 
 
+def _same_product(requested: str, final: str) -> bool:
+    parts = urlparse(final)
+    return (
+        parts.scheme == "https"
+        and parts.netloc.lower() in ("amazon.co.uk", "www.amazon.co.uk")
+        and product_asin(final) == product_asin(requested)
+    )
+
+
 def product_shell(url: str, html: str) -> bool:
     """True when an Amazon product page came back without its product.
 
@@ -579,13 +588,17 @@ class AmazonRoute:
         info = await session_for(ctx)
         tried = frozenset({"http"})
         reply = await ctx.get(ctx.url, cookies=info.cookies)
+        if not _same_product(ctx.url, reply.final_url):
+            return RouteResult(
+                "final", ctx.fetcher_id, reason="unexpected product destination", no_cache=True
+            )
         html = reply.html
         code = reply.http_status
         if reply.status == "not_found":
             return RouteResult(
                 "final", ctx.fetcher_id, reason=f"HTTP {code}", final_url=reply.final_url
             )
-        if reply.status != "ok" or not html:
+        if reply.status != "ok" or code != 200 or not html:
             kind = "blocked" if reply.status == "blocked" else "failed"
             return RouteResult(kind, ctx.fetcher_id, reason=f"HTTP {code}", tried=tried)
         if product_shell(ctx.url, html):
@@ -622,7 +635,7 @@ class AmazonRoute:
     async def enrich(self, ctx: RouteContext, html: str, final_url: str) -> RouteResult | None:
         """Facts and variants for a product page another step returned (no session:
         a browser step sends none)."""
-        if not uk_product(final_url or ctx.url) or product_shell(ctx.url, html):
+        if not _same_product(ctx.url, final_url) or product_shell(ctx.url, html):
             return None
         info = SessionInfo(None, False, "this step sends no session")
         try:

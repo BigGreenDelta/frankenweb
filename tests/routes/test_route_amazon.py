@@ -352,3 +352,21 @@ def test_amazon_apex_price_and_delivery_split() -> None:
     )
     facts = amazon.product_facts.facts(html, URL_1D)
     assert facts["Price"] == "£15.00" and facts["Delivery"] == "Free delivery Friday"
+
+
+@pytest.mark.parametrize(
+    "destination",
+    [URL_2D, "https://www.aliexpress.com/item/123456789.html", URL_1D.replace("https:", "http:")],
+)
+def test_different_product_never_reaches_conversion_or_swatches(destination: str) -> None:
+    class Redirect(Page):
+        async def fetch(self, url, opts):
+            reply = await super().fetch(url, opts)
+            reply.final_url = destination
+            return reply
+
+    http = Redirect()
+    stealth = FakeBrowser("patchright-stealth")
+    res = asyncio.run(runner(http, stealth).run(URL_1D))
+    assert res.status == "error" and res.no_cache and not res.markdown and not res.blocks
+    assert http.calls == [URL_1D] and not stealth.calls
