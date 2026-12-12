@@ -15,7 +15,7 @@ import pytest
 from routefakes import HERE, Store, broken_store, context
 
 from frankenweb import chains, routes
-from frankenweb.engines.base import Captured, EngineReply
+from frankenweb.engines.base import Captured, EngineReply, ParseOpts
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.envelope.types import Images, ProductFacts, Table, Variants
 from frankenweb.routes import aliexpress as ae
@@ -707,7 +707,9 @@ def test_ocr_recogniser_inherits_the_remaining_route_time() -> None:
 
 def test_slow_ocr_preserves_the_item_at_the_route_deadline() -> None:
     class Slow(OcrParser):
-        async def parse(self, raw: bytes, mime: str, url: str) -> EngineReply:
+        async def parse(
+            self, raw: bytes, mime: str, url: str, opts: ParseOpts | None = None
+        ) -> EngineReply:
             await asyncio.sleep(1)
             return EngineReply("ok", 200, url)
 

@@ -1,0 +1,348 @@
+"""The session store: site sessions read from 1Password, in memory only.
+
+A session is named in chains.toml ([session.<name>] ref = "op://..."), and a
+[[site]] rule or the caller (RequestOpts.session) picks it for a request. The store
+reads the storage_state through the core's op path (secrets.TokenHolder.read: the
+token reaches op only, never this process's environment, argv or a file), keeps
+the site's own cookies in memory for a few minutes, and forgets them as soon as
+the token is cleared.
+
+Nothing here writes to disk. A Session never shows a cookie in its repr, and every
+error message names the reason only (never op's diagnostic).
+
+Without a token the store raises SessionError(locked=True): the core then adds the
+"session locked" warning and fetches logged out (plan 3.2).
+"""
+
+import asyncio
+import hmac
+import json
+import secrets
+import threading
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
+from typing import Literal, Protocol, runtime_checkable
+from urllib.parse import urlsplit
+
+from ..engines.base import Cookies
+from ..secrets import TokenHolder
+from .sites import (
+    SITES,
+    SiteSpec,
+    StorageStateError,
+    describe,
+    has_login_cookie,
+    live_cookies,
+    site_cookies,
+)
+
+# logged_in: the session carries a login for the site. expired: it is configured,
+# but its login cookies ran out or sit on another domain.
+type SessionState = Literal["logged_in", "expired"]
+
+DEFAULT_KEEP_S = 300.0  # how long a read session stays in memory
+
+
+@dataclass(frozen=True)
+class Session:
+    """One site session, in memory. repr never shows a cookie."""
+
+    name: str
+    state: SessionState
+    cookies: Cookies = field(default_factory=list, repr=False)
+    why: str = ""  # why the state is not logged_in; never a cookie value
+    cache_scope: str = field(default="", repr=False, compare=False)
+
+
+class SessionError(RuntimeError):
+    """A configured session could not be read. locked: no service account token is
+    loaded. The message names the reason only, never a cookie or a token."""
+
+    def __init__(self, message: str, locked: bool = False) -> None:
+        super().__init__(message)
+        self.locked = locked
+
+
+@runtime_checkable
+class SessionStore(Protocol):
+    """What routes and the core need from the session store."""
+
+    def configured(self, name: str) -> bool:
+        """True when a session of this name is set up (it may still be unreadable)."""
+        ...
+
+    async def get(self, name: str) -> Session | None:
+        """The session, or None when none is configured. Raises SessionError when one
+        is configured but cannot be read."""
+        ...
+
+    def logged_in(self, name: str, cookies: Cookies) -> bool:
+        """True when these cookies still carry the site's login, on its login domain."""
+        ...
+
+    def cookies_for(self, session: Session, url: str) -> Cookies | None:
+        """The session's cookies when url is on the site's own domains, else None."""
+        ...
+
+
+class SecretWatch(Protocol):
+    """Told which secret values are in memory, so logs can scrub them (logs.Redactor)."""
+
+    def hold(self, owner: str, values: list[str]) -> None: ...
+
+    def drop(self, owner: str) -> None: ...
+
+
+class OpReader(Protocol):
+    """The core's op path (secrets.TokenHolder)."""
+
+    @property
+    def loaded(self) -> bool: ...
+
+    def read(self, ref: str) -> bytes: ...
+
+
+@dataclass(frozen=True)
+class SessionRef:
+    """One configured session: a 1Password reference and the site it belongs to.
+    The reference names where the secret lives; it is not a secret itself."""
+
+    name: str
+    ref: str
+    spec: SiteSpec
+
+
+def site_spec(name: str, domains: tuple[str, ...] = ()) -> SiteSpec:
+    """The built-in site of this name, or a plain one for the given domains."""
+    if name in SITES and not domains:
+        return SITES[name]
+    if not domains:
+        raise ValueError(
+            f"session {name!r}: not a built-in site ({', '.join(sorted(SITES))}); give domains"
+        )
+    base = SITES.get(name)
+    if base is not None:
+        return SiteSpec(
+            base.name,
+            base.title,
+            base.login_url,
+            domains,
+            base.login_cookies,
+            base.main_domain if base.main_domain in domains else "",
+            base.home_url,
+        )
+    return SiteSpec(name, name, "", domains)
+
+
+class OpSessionStore:
+    """Sessions from 1Password through the core's op path."""
+
+    def __init__(
+        self,
+        refs: Mapping[str, SessionRef],
+        reader: OpReader,
+        keep_s: float = DEFAULT_KEEP_S,
+        clock: Callable[[], float] = time.monotonic,
+        watch: SecretWatch | None = None,
+    ) -> None:
+        self.refs = dict(refs)
+        self.watch = watch
+        self.reader = reader
+        self.keep_s = keep_s
+        self.clock = clock
+        self._kept: dict[str, tuple[float, Session]] = {}
+        self._lock = threading.Lock()
+        self._reads: dict[str, asyncio.Lock] = {}
+        self._generation = 0
+        # Only the random scope reaches cache keys. The in-memory fingerprint
+        # lets a verified reread of the same jar reuse its pages after keep_s.
+        self._key = secrets.token_bytes(32)
+        self._identities: dict[str, tuple[SessionRef, bytes, str]] = {}
+        if isinstance(reader, TokenHolder):
+            reader.on_change(self.forget)
+
+    def configured(self, name: str) -> bool:
+        return name in self.refs
+
+    def forget(self) -> None:
+        with self._lock:
+            self._generation += 1
+            self._identities.clear()
+            for name in self._kept:
+                self._unwatch(name)
+            self._kept.clear()
+
+    def sweep(self) -> None:
+        """Drop what memory should no longer hold: everything once the token is
+        cleared, else each session past keep_s. The core calls it on every fetch and
+        every few seconds, so a cleared token empties memory without waiting for a read."""
+        if not self.reader.loaded:
+            self.forget()
+            return
+        now = self.clock()
+        with self._lock:
+            old = [n for n, (at, _s) in self._kept.items() if now - at >= self.keep_s]
+            for name in old:
+                del self._kept[name]
+                self._unwatch(name)
+
+    def _unwatch(self, name: str) -> None:
+        if self.watch is not None:
+            self.watch.drop(name)
+
+    def _bind(self, entry: SessionRef, session: Session) -> Session:
+        fingerprint = hmac.digest(
+            self._key, json.dumps(session.cookies, sort_keys=True).encode(), "sha256"
+        )
+        old = self._identities.get(entry.name)
+        scope = old[2] if old and old[:2] == (entry, fingerprint) else secrets.token_hex(16)
+        self._identities[entry.name] = (entry, fingerprint, scope)
+        if self.watch is not None:
+            self.watch.hold(entry.name, [str(c["value"]) for c in session.cookies])
+        return replace(session, cache_scope=scope)
+
+    def current(self, session: Session) -> bool:
+        """An in-flight request may outlive the token, reference or login."""
+        with self._lock:
+            identity = self._identities.get(session.name)
+            return bool(
+                identity
+                and identity[0] == self.refs.get(session.name)
+                and identity[2] == session.cache_scope
+                and self.reader.loaded
+                and len(live_cookies(session.cookies)) == len(session.cookies)
+            )
+
+    def _kept_session(self, name: str) -> Session | None:
+        with self._lock:
+            got = self._kept.get(name)
+            if got is None:
+                return None
+            entry = self.refs.get(name)
+            if entry and self._identities[name][0] == entry and self.clock() - got[0] < self.keep_s:
+                session = got[1]
+                live = live_cookies(session.cookies)
+                if len(live) != len(session.cookies):
+                    session = self._bind(entry, self._session(entry, live))
+                    self._kept[name] = (got[0], session)
+                return session
+            del self._kept[name]
+            self._unwatch(name)
+        return None
+
+    async def get(self, name: str, *, fresh: bool = False) -> Session | None:
+        if name not in self.refs:
+            return None
+        lock = self._reads.setdefault(name, asyncio.Lock())
+        async with lock:  # serialize refreshes and readers of this name
+            entry = self.refs.get(name)
+            if entry is None:
+                return None
+            if not self.reader.loaded:
+                self.forget()
+                raise SessionError("session locked: no service account token loaded", locked=True)
+            if not fresh and (kept := self._kept_session(name)) is not None:
+                return kept
+            with self._lock:
+                generation = self._generation
+                self._kept.pop(name, None)
+                self._unwatch(name)
+            try:
+                session = await asyncio.to_thread(self._read, entry)
+            except SessionError, asyncio.CancelledError:
+                with self._lock:
+                    self._identities.pop(name, None)
+                raise
+            with self._lock:
+                if (
+                    generation != self._generation
+                    or not self.reader.loaded
+                    or self.refs.get(name) != entry
+                ):
+                    raise SessionError(
+                        "session locked: reference or token changed during read", locked=True
+                    )
+                session = self._bind(entry, session)
+                self._kept[name] = (self.clock(), session)
+            return session
+
+    def _read(self, entry: SessionRef) -> Session:
+        from ..secrets import OpError, SessionLocked
+
+        try:
+            raw = self.reader.read(entry.ref)
+        except SessionLocked:
+            raise SessionError(
+                "session locked: no service account token loaded", locked=True
+            ) from None
+        except OpError:
+            raise SessionError(f"session {entry.name}: read failed") from None
+        except Exception as exc:  # noqa: BLE001 - name the type only
+            raise SessionError(f"session {entry.name}: {type(exc).__name__}") from None
+        try:
+            state = json.loads(raw)
+        except ValueError:
+            raise SessionError(f"session {entry.name}: not a storage_state JSON") from None
+        try:
+            cookies = site_cookies(state, entry.spec)
+        except StorageStateError as exc:
+            raise SessionError(f"session {entry.name}: {exc}") from None
+        return self._session(entry, live_cookies(cookies))
+
+    def _session(self, entry: SessionRef, cookies: Cookies) -> Session:
+        if cookies and (not entry.spec.login_cookies or has_login_cookie(cookies, entry.spec)):
+            return Session(entry.name, "logged_in", cookies)
+        return Session(entry.name, "expired", cookies, f"no live {entry.spec.title} login cookie")
+
+    def logged_in(self, name: str, cookies: Cookies) -> bool:
+        entry = self.refs.get(name)
+        if entry is None:
+            return False
+        return bool(live_cookies(cookies)) and (
+            not entry.spec.login_cookies or has_login_cookie(cookies, entry.spec)
+        )
+
+    def cookies_for(self, session: Session, url: str) -> Cookies | None:
+        entry = self.refs.get(session.name)
+        if entry is None:
+            return None
+        try:
+            host = urlsplit(url).hostname or ""
+        except ValueError:
+            return None
+        if not host or not entry.spec.covers(host) or session.state != "logged_in":
+            return None
+        live = live_cookies(session.cookies)
+        return live if self.logged_in(session.name, live) else None
+
+    def status(self) -> list[dict[str, object]]:
+        """Non-secret: every configured session, its reference and what memory holds
+        (counts and dates only)."""
+        out: list[dict[str, object]] = []
+        for name, entry in sorted(self.refs.items()):
+            item: dict[str, object] = {"site": name, "ref": entry.ref}
+            kept = self._kept_session(name)
+            if kept is not None:
+                item.update(state=kept.state, **describe(kept.cookies, entry.spec))
+            out.append(item)
+        return out
+
+
+def refs_from(
+    table: Mapping[str, tuple[str, tuple[str, ...]]], env_value: str = ""
+) -> dict[str, SessionRef]:
+    """Configured sessions: chains [session.<name>] tables as {name: (ref, domains)},
+    then S1's SITE_SESSIONS (site=op://..., comma or semicolon separated) for built-in
+    sites the tables do not name. Raises ValueError on a bad entry."""
+    out: dict[str, SessionRef] = {}
+    for name, (ref, domains) in table.items():
+        if not ref.startswith("op://"):
+            raise ValueError(f"session.{name}.ref must be an op:// reference")
+        out[name] = SessionRef(name, ref, site_spec(name, tuple(d.lower() for d in domains)))
+    for part in env_value.replace(";", ",").split(","):
+        name, sep, ref = part.partition("=")
+        name, ref = name.strip().lower(), ref.strip()
+        if sep and name in SITES and name not in out and ref.startswith("op://"):
+            out[name] = SessionRef(name, ref, SITES[name])
+    return out

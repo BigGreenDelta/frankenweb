@@ -31,7 +31,7 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from .base import EngineContext, EngineReply, Health
+from .base import EngineContext, EngineReply, Health, ParseOpts
 
 # Lines the recogniser is less sure of than this are dropped as noise.
 MIN_SCORE = 0.6
@@ -266,8 +266,11 @@ class RapidOcr:
                 lines.append(text)
         return lines
 
-    async def parse(self, raw: bytes, mime: str, url: str) -> EngineReply:
-        return await self.parse_until(raw, mime, url, None)
+    async def parse(
+        self, raw: bytes, mime: str, url: str, opts: ParseOpts | None = None
+    ) -> EngineReply:
+        deadline = time.monotonic() + opts.timeout_s if opts else None
+        return await self.parse_until(raw, mime, url, deadline)
 
     async def parse_until(
         self, raw: bytes, mime: str, url: str, deadline: float | None

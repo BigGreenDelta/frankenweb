@@ -10,21 +10,32 @@ Routes talk to engines through roles only (Fetcher, BrowserProvider, DocParser),
 never to a library. A browser route's action uses nothing but the Playwright Page
 API, so any BrowserProvider that passes a Page can play it.
 
-Sessions (S2.3) are reached through the small SessionStore protocol below; cookies
+Sessions are reached through the shared SessionStore protocol. Cookies
 stay in memory, never in a log, a reply, a reason or the cache.
 """
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from importlib.util import find_spec
 from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
-from ..engines.base import BrowserProvider, Cookies, DocParser, Fetcher, FetchOpts
+from ..engines.base import (
+    BrowserOpts,
+    BrowserProvider,
+    Cookies,
+    DocParser,
+    EngineReply,
+    Fetcher,
+    FetchOpts,
+    PageAction,
+)
 from ..envelope.types import Block
 from ..judge import Thresholds
+from ..sessions import Session as Session
+from ..sessions import SessionError as SessionError
+from ..sessions import SessionStore as SessionStore
 
 if TYPE_CHECKING:
-    from ..chains import RequestOpts
+    from ..chains import Pacer, RequestOpts
 
 # What a route needs from the core: a fetcher (the http step's free engine), a
 # browser (the site rule's browser engine), an OCR parser (a DocParser with the
@@ -35,20 +46,6 @@ type Need = Literal["fetcher", "browser"]
 # blocked: the site turned the route away; the chain runs, and the vpn step may.
 # final: stop here; the result is blocked (block=True) or an error.
 type RouteStatus = Literal["ok", "partial", "failed", "blocked", "final"]
-
-
-# ---------------------------------------------------------------- sessions (S2.3)
-
-# Use the store's own exception type whenever it is installed. Only the
-# standalone routes build has no sessions package.
-if TYPE_CHECKING or find_spec("frankenweb.sessions") is None:
-    from ._session_contract import Session as Session
-    from ._session_contract import SessionError as SessionError
-    from ._session_contract import SessionStore as SessionStore
-else:
-    from ..sessions import Session as Session
-    from ..sessions import SessionError as SessionError
-    from ..sessions import SessionStore as SessionStore
 
 
 # ---------------------------------------------------------------- context and result
@@ -74,6 +71,23 @@ class RouteContext:
     convert: Callable[[str, str], tuple[str, str]] | None = None
 
     thresholds: Thresholds = field(default_factory=Thresholds)
+    pacer: Pacer | None = None
+    resolved: Session | SessionError | None = field(default=None, repr=False)
+
+    async def load_session(self) -> Session | None:
+        """Use the same read as Core's cache lookup, even when that read failed."""
+        if isinstance(self.resolved, SessionError):
+            raise self.resolved
+        if self.resolved is not None:
+            return self.resolved
+        return await self.sessions.get(self.session) if self.sessions else None
+
+    async def run_page(self, opts: BrowserOpts, action: PageAction | None = None) -> EngineReply:
+        if self.browser is None:
+            raise RuntimeError("no browser")
+        if self.pacer:
+            await self.pacer.wait(self.url)
+        return await self.browser.run_page(self.url, opts, action)
 
     async def get(
         self,
@@ -84,10 +98,12 @@ class RouteContext:
         cookies: Cookies | None = None,
         max_bytes: int = 20_000_000,
         timeout_s: float | None = None,
-    ):
+    ) -> EngineReply:
         """One request through the fetcher. Raises RuntimeError without one."""
         if self.fetcher is None:
             raise RuntimeError("no fetcher")
+        if self.pacer:
+            await self.pacer.wait(url)
         opts = FetchOpts(
             timeout_s=timeout_s or self.timeout_s,
             max_bytes=max_bytes,

@@ -775,7 +775,9 @@ def test_a_document_from_the_paid_step_is_not_fetched_twice_m15():
     pdf = EngineReply("ok", 200, URL, "application/pdf", raw=b"%PDF-1.7 x")
     http, p = FakeFetcher("h", reply=BLOCKED), FakeFetcher("p", reply=pdf)
     guard = AllowAll()
-    res = run(full(http=["h"], paid=["p"]), {**slots(http), **slots(p, cost="paid")}, guard=guard)
+    res = run(
+        full(http=["h"], paid=["p"], docs=[]), {**slots(http), **slots(p, cost="paid")}, guard=guard
+    )
     assert len(p.calls) == 1 and guard.asked == [("paid", "p", "paid")]
     assert res.tiers_tried[-2:] == [
         "paid: document (document (pdf): needs a document reader)",

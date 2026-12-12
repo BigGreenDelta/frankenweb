@@ -275,7 +275,7 @@ class ThingiverseRoute:
             capture=(ResponseMatch(complete_path, ""), ResponseMatch(files_path, "")),
             capture_ms=WAIT_MS,
         )
-        reply = await ctx.browser.run_page(ctx.url, opts)
+        reply = await ctx.run_page(opts)
         thing = files = None
         for c in reply.captured:
             try:

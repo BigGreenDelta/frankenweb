@@ -415,7 +415,7 @@ async def session_for(ctx: RouteContext) -> SessionInfo:
     if store is None or not name or not store.configured(name):
         return SessionInfo(None, False, "no Amazon session on this server")
     try:
-        session = await store.get(name)
+        session = await ctx.load_session()
     except SessionError as exc:
         return SessionInfo(None, True, f"session could not be read ({exc})")
     if session is None:

@@ -13,6 +13,7 @@ from frankenweb.engines.base import EngineContext
 from frankenweb.engines.trafilatura import MainContent
 from frankenweb.kinds import browsers
 from frankenweb.secrets import TokenHolder
+from frankenweb.sessions import OpSessionStore
 
 CHAINS_TOML = """
 schema = 1
@@ -153,7 +154,7 @@ def test_route_blocks_reach_the_envelope_and_the_stats_row(paths, amazon_quiet):
 
 
 def test_core_runner_hands_over_routes_and_sessions(paths):
-    store = object()
+    store = OpSessionStore({}, TokenHolder())
     c = core.Core(
         paths=paths,
         generation="g",

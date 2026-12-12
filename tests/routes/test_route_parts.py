@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from frankenweb.engines import rapidocr, scrapling
-from frankenweb.engines.base import Cookies, EngineContext, EngineReply, request_cookies
+from frankenweb.engines.base import Cookies, EngineContext, EngineReply, ParseOpts, request_cookies
 from frankenweb.engines.fakes import FakeDocParser
 from frankenweb.routes import _html, ocr
 
@@ -72,7 +72,9 @@ class Parser(FakeDocParser):
         super().__init__("ocr", markdown="Line one\n+\nLine two")
         self.fail, self.error = fail or set(), error or set()
 
-    async def parse(self, raw, mime, url):
+    async def parse(
+        self, raw: bytes, mime: str, url: str, opts: ParseOpts | None = None
+    ) -> EngineReply:
         self.calls.append(url)
         self.seen.append((len(raw), mime))
         if url in self.error:
@@ -147,7 +149,9 @@ def test_images_past_the_deadline_are_the_tail_of_the_page():
         return now[0]
 
     class Slow(Parser):
-        async def parse(self, raw, mime, url):
+        async def parse(
+            self, raw: bytes, mime: str, url: str, opts: ParseOpts | None = None
+        ) -> EngineReply:
             now[0] += 6.0  # each recognition takes 6 s of the 15 s budget
             return await super().parse(raw, mime, url)
 
@@ -303,7 +307,9 @@ def test_a_parallel_parser_gets_that_many_images_at_once():
     class Two(Parser):
         parallel = 2
 
-        async def parse(self, raw, mime, url):
+        async def parse(
+            self, raw: bytes, mime: str, url: str, opts: ParseOpts | None = None
+        ) -> EngineReply:
             running[0] += 1
             running[1] = max(running)
             await asyncio.sleep(0.01)

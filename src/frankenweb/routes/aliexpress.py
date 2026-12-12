@@ -872,7 +872,7 @@ class AliExpressRoute:
         if store is None or not name or not store.configured(name):
             return None, NO_SESSION, ""
         try:
-            session = await store.get(name)
+            session = await ctx.load_session()
         except SessionError as exc:
             return None, SESSION_ERROR, str(exc)
         if session is None:
@@ -901,7 +901,7 @@ class AliExpressRoute:
             capture_any=True,
             skip_resources=SKIP_RESOURCES,
         )
-        reply = await ctx.browser.run_page(ctx.url, opts, keep_cookies)
+        reply = await ctx.run_page(opts, keep_cookies)
         load = outcome(reply, item_id(ctx.url) or "")
         if cookies and ctx.sessions and load.product_url and after:
             # A site-wide login marker can be host-only or restricted to /login.
