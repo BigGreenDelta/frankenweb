@@ -505,3 +505,18 @@ def test_site_rules_do_not_catch_look_alike_hosts():
     assert found is not None and found.route == "reddit-json"
     found = plan.site_for("https://thingiverse.com/thing:5")
     assert found is not None and found.route == "thingiverse"
+
+
+def test_a_huge_description_is_cut_before_parsing():
+    class Huge(Desc):
+        async def fetch(self, url, opts):
+            if "desc.htm" in url:
+                self.calls.append(url)
+                return EngineReply("ok", 200, url, "text/html", raw=b"<p>word</p>" * 200_000)
+            return await super().fetch(url, opts)
+
+    res = run(Browser(page(pdp_capture(A))), fetcher=Huge(A))
+    assert res.status == "ok"
+    assert res.warnings == [
+        f"the seller's description was cut at {ae.DESC_PARSE_CHARS:,} characters"
+    ]

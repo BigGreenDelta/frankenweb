@@ -83,7 +83,8 @@ def html_to_text(fragment: str) -> str:
     if not fragment or not fragment.strip():
         return ""
     text = to_markdown(fragment)
-    text = re.sub(r"\[\[link\]\]\([^)]*\)\s*\[\[comments\]\]\([^)]*\)", "", text)
+    # bounded: an unbounded [^)]* rescans the rest of the text from every "[[link]]("
+    text = re.sub(r"\[\[link\]\]\([^)\n]{0,2048}\)\s*\[\[comments\]\]\([^)\n]{0,2048}\)", "", text)
     text = re.sub(r"\[link\]\s*\[comments\]", "", text)
     text = re.sub(r"[ \t]+", " ", text)
     return re.sub(r"\n\s*\n\s*\n+", "\n\n", text).strip()

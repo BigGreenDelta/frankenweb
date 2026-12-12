@@ -292,3 +292,47 @@ def test_a_parallel_parser_gets_that_many_images_at_once():
 
 def test_rapidocr_says_how_many_it_runs_at_once():
     assert engine(OCR_WORKERS="3").parallel == 3
+
+
+# ---------------------------------------------------------------- hostile input (H2)
+
+
+@pytest.mark.parametrize(
+    "hostile",
+    [
+        "<img " * 40_000,
+        "<p>x" * 50_000,
+        "<b>x" * 25_000 + "</b>" * 25_000,
+        "[](" * 70_000,
+        '<a href="/x">' * 16_000,
+        "![" * 100_000,
+        "<i></i>" * 30_000,
+    ],
+)
+def test_fragment_parsing_is_linear_on_hostile_200kb(hostile):
+    import time
+
+    from frankenweb.routes import aliexpress, reddit
+
+    started = time.perf_counter()
+    _html.to_markdown(hostile, "https://site.test", images=True)
+    aliexpress.description_images(hostile)
+    aliexpress.description_markdown(hostile, {"https://x": ["a"]}, {})
+    reddit.html_to_text(hostile.replace("<", "[[link]]("))
+    # quadratic code took 8 to 36 s on 200 KB; linear code takes well under 1 s
+    assert time.perf_counter() - started < 2.0
+
+
+def test_image_sources_and_the_after_image_hook():
+    html = (
+        '<p>a<img src="//cdn.test/1.jpg" alt="x"><img src="/2.png"><img src="//cdn.test/1.jpg"></p>'
+    )
+    assert _html.image_sources(html, "https://site.test") == [
+        "https://cdn.test/1.jpg",
+        "https://site.test/2.png",
+    ]
+    md = _html.to_markdown(html, images=True, after_image=lambda u: f"> read {u[-5:]}\n\n")
+    assert md == (
+        "a\n\n![x](https://cdn.test/1.jpg)\n\n> read 1.jpg\n\n![](/2.png)\n\n> read 2.png"
+        "\n\n![](https://cdn.test/1.jpg)\n\n> read 1.jpg"
+    )

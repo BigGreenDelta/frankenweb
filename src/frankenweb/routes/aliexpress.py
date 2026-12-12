@@ -24,6 +24,7 @@ stops the chain with a blocked result: every other step would meet the same chec
 It never tries to solve or get past the check.
 """
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass, field
@@ -42,7 +43,7 @@ from ..envelope.types import (
     Variants,
 )
 from . import ocr as ocr_mod
-from ._html import to_markdown
+from ._html import image_sources, to_markdown
 from .base import Need, RouteContext, RouteResult, SessionError
 
 NAME = "aliexpress-item"
@@ -61,6 +62,9 @@ REGION_COOKIES = (
 # How long to wait for the pdp answer once the page has loaded.
 PDP_WAIT_MS = 20000
 DESC_MAX_BYTES = 5 * 1024 * 1024
+# The description HTML parsed: seller text, so a bounded share of it (the rest is cut
+# with a warning). The parser is linear; this keeps one page's work small anyway.
+DESC_PARSE_CHARS = 1_000_000
 SKIP_RESOURCES = frozenset({"image", "media", "font"})
 
 # Whose prices a sheet shows, by session state.
@@ -401,17 +405,9 @@ def session_line(state: str | None, why: str = "") -> str:
 # ---------------------------------------------------------------- description
 
 
-_IMG_SRC = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*[\"']([^\"']+)[\"']", re.IGNORECASE)
-
-
 def description_images(html: str | None) -> list[str]:
     """Image URLs of the description, in page order, without repeats."""
-    seen: list[str] = []
-    for src in _IMG_SRC.findall(html or ""):
-        url = _https(src.replace("&amp;", "&"))
-        if url.startswith("http") and url not in seen:
-            seen.append(url)
-    return seen
+    return [u for u in image_sources(html) if u.startswith("http")]
 
 
 def description_markdown(
@@ -419,29 +415,25 @@ def description_markdown(
     ocr_texts: dict[str, list[str]] | None = None,
     ocr_skipped: dict[str, str] | None = None,
 ) -> str:
-    """The description HTML as Markdown, each image on its own line with its OCR text."""
+    """The description HTML as Markdown, each image on its own line with its OCR text.
+    Linear in the HTML (one parser pass, no regex over the output)."""
     if not html:
         return ""
-    text = to_markdown(html, images=True)
     ocr_texts = ocr_texts or {}
     ocr_skipped = ocr_skipped or {}
 
-    def image(found: re.Match[str]) -> str:
-        url = _https(found.group(1).replace("&amp;", "&"))
-        block = f"\n\n![]({url})\n\n"
+    def after(url: str) -> str:
         lines = ocr_texts.get(url)
         if lines:
             quoted = "\n".join(f"> {line}" for line in lines)
-            block += f"> **OCR text from this image** (machine-read):\n>\n{quoted}\n\n"
-        elif url in ocr_texts:
-            block += "> **OCR:** no text found in this image.\n\n"
-        elif url in ocr_skipped:
-            block += f"> **OCR skipped:** {ocr_skipped[url]}.\n\n"
-        return block
+            return f"> **OCR text from this image** (machine-read):\n>\n{quoted}\n\n"
+        if url in ocr_texts:
+            return "> **OCR:** no text found in this image.\n\n"
+        if url in ocr_skipped:
+            return f"> **OCR skipped:** {ocr_skipped[url]}.\n\n"
+        return ""
 
-    text = re.sub(r"!\[[^\]]*\]\(([^)\s]+)\)", image, text)
-    lines = [line.rstrip() for line in text.splitlines()]
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return to_markdown(html, images=True, after_image=after)
 
 
 def image_status(urls: list[str], texts: dict, skipped: dict, ocr_on: bool = True) -> list[dict]:
@@ -908,7 +900,11 @@ class AliExpressRoute:
         desc_html = await self._description(ctx, item["desc_url"])
         if desc_html is None:
             warnings.append("the seller's description could not be loaded")
-        images = description_images(desc_html)
+        if desc_html is not None and len(desc_html) > DESC_PARSE_CHARS:
+            desc_html = desc_html[:DESC_PARSE_CHARS]
+            warnings.append(f"the seller's description was cut at {DESC_PARSE_CHARS:,} characters")
+        # Off the event loop: other requests go on while a long description is parsed.
+        images = await asyncio.to_thread(description_images, desc_html)
         texts: dict = {}
         skipped: dict = {}
         note = ""
@@ -922,7 +918,7 @@ class AliExpressRoute:
             )
         elif images:
             note = "OCR: off for this crawl; every image is listed under Description images."
-        description = description_markdown(desc_html, texts, skipped)
+        description = await asyncio.to_thread(description_markdown, desc_html, texts, skipped)
         listed = image_status(images, texts, skipped, ocr_on=ctx.opts.ocr)
         if listed:
             description += "\n\n" + image_list_markdown(listed)
