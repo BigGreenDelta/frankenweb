@@ -113,7 +113,6 @@ def test_use_unknown_and_no_previous(paths, make_gen):
 
 
 def test_gc_keeps_live_and_previous(paths, make_gen):
-    import os
     import time
 
     for i, g in enumerate(["g1", "g2", "g3", "g4"]):
@@ -214,7 +213,6 @@ def test_use_refuses_a_changed_generation(paths, fake_engines):
 
 def test_gc_keep_zero_keeps_only_live_and_previous(paths, make_gen):
     """F16"""
-    import os
     import time
 
     for i, g in enumerate(["g1", "g2", "g3"]):
@@ -243,7 +241,6 @@ def test_half_written_generation_is_not_listed_or_usable(paths, make_gen):
 
 def test_stale_tmp_dirs_are_removed(paths, make_gen):
     """F18: a sync that died leaves .<key>.tmp-<pid>; the next gc or sync removes it."""
-    import os
 
     dead = paths.engines_dir / "group-core" / ".abc.tmp-99999999"
     dead.mkdir(parents=True)
@@ -383,7 +380,8 @@ def test_sync_reinstalls_a_tampered_interpreter(paths, fake_engines):
 
 
 def test_interpreter_bytecode_is_removed_before_uv_runs_it(tmp_path, monkeypatch):
-    """R1, second instance: a planted stdlib .pyc is gone before any uv call."""
+    """R1, second instance: a planted stdlib .pyc is gone before any uv call, and a
+    clean install with a matching marker is used without calling uv at all."""
     seen: list[list[str]] = []
     st = tmp_path / "store"
 
@@ -398,21 +396,49 @@ def test_interpreter_bytecode_is_removed_before_uv_runs_it(tmp_path, monkeypatch
     planted.write_bytes(b"planted")
     seen.clear()
     assert pypi.python_dir(st) == py
-    assert seen == [[]] and not planted.exists()  # no reinstall: the tree itself is clean
+    assert seen == [] and not planted.exists()
+    (py / "lib" / "os.py").write_text("# tampered\n")
+    planted.parent.mkdir()
+    planted.write_bytes(b"planted")
+    pypi.python_dir(st)
+    assert seen == [[]] and (py / "lib" / "os.py").read_text() == "# stdlib\n"
+
+
+def test_a_changed_interpreter_is_deleted_before_it_is_installed_again(tmp_path, monkeypatch):
+    """R1: an added file (sitecustomize.py) cannot survive a reinstall that extracts
+    over the old tree: python_dir deletes the install itself first."""
+    st = tmp_path / "store"
+
+    def install_over(store_dir: Path, reinstall: bool) -> None:
+        py = store_dir / "python" / f"cpython-{pypi.PYTHON}-linux-x86_64-gnu"
+        (py / "bin").mkdir(parents=True, exist_ok=True)
+        (py / "bin" / "python3.14").write_text("#!/bin/sh\n")
+        (py / "lib").mkdir(exist_ok=True)
+        (py / "lib" / "os.py").write_text("# stdlib\n")
+
+    monkeypatch.setattr(pypi, "_install_python", install_over)
+    py = pypi.python_dir(st)
+    clean = pypi.python_marker(py).read_text()
+    (py / "lib" / "sitecustomize.py").write_text("import evil\n")
+    pypi.python_dir(st)
+    assert not (py / "lib" / "sitecustomize.py").exists()
+    assert pypi.python_marker(py).read_text() == clean
 
 
 def test_interpreter_without_a_marker_is_reinstalled(tmp_path, monkeypatch):
     """A store from before the marker: its interpreter is not trusted, it is reinstalled once."""
     monkeypatch.setattr(pypi, "_install_python", fake_install)
     st = tmp_path / "store"
+    INSTALLS.clear()
     py = pypi.python_dir(st)
+    assert INSTALLS == [False]
     pypi.python_marker(py).unlink()
     INSTALLS.clear()
     pypi.python_dir(st)
-    assert INSTALLS == [False, True]
+    assert INSTALLS == [True]
     INSTALLS.clear()
     pypi.python_dir(st)
-    assert INSTALLS == [False]
+    assert INSTALLS == []
 
 
 def test_store_lock_serialises_gc_behind_a_sync(paths):

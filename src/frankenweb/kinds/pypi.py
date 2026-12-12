@@ -80,25 +80,28 @@ def python_marker(py: Path) -> Path:
 def python_dir(store: Path) -> Path:
     """The pinned interpreter, installed into the store (never a moving minor link).
 
-    Its tree hash is kept in a marker beside it and checked on every use: an install
-    that changed since it was recorded (or has no marker yet) is reinstalled, so a
-    sync never records a changed interpreter as good. Bytecode caches are removed
-    first, before uv runs anything from it."""
-    for d in _python_installs(store):
+    Its tree hash is kept in a marker beside it and checked before uv touches it. An
+    install that matches is used as is; one that changed since it was recorded (or
+    has no marker yet) is deleted and installed again, so a sync never records a
+    changed interpreter as good and never runs one. Bytecode caches are removed
+    first: they are outside the hash, and uv runs the interpreter during sync."""
+    found = _python_installs(store)
+    for d in found:
         purge_bytecode(d)
-    _install_python(store, reinstall=False)
+    if len(found) == 1:
+        marker = python_marker(found[0])
+        if marker.is_file() and marker.read_text().strip() == python_tree(found[0]):
+            return found[0]
+    for d in found:
+        python_marker(d).unlink(missing_ok=True)
+        shutil.rmtree(d)
+    _install_python(store, reinstall=bool(found))
     dirs = _python_installs(store)
     if len(dirs) != 1:
         raise ToolError(f"expected one cpython-{PYTHON} install in the store, found {len(dirs)}")
     py = dirs[0]
     purge_bytecode(py)
-    marker = python_marker(py)
-    tree = python_tree(py)
-    if not marker.is_file() or marker.read_text().strip() != tree:
-        _install_python(store, reinstall=True)
-        purge_bytecode(py)
-        tree = python_tree(py)
-        marker.write_text(tree + "\n")
+    python_marker(py).write_text(python_tree(py) + "\n")
     return py
 
 
