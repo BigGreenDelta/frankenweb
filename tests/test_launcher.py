@@ -176,6 +176,7 @@ def test_a_live_generation_that_fails_verify_shows_in_status_and_log(paths, make
         launcher._argv()
     assert "live generation g1 fails verify" in caplog.text
     assert "fw engines use <a generation that verifies>" in caplog.text
+    assert "fw engines verify --generation <id>" in caplog.text  # status checks only the live one
     assert "fw engines sync --locked rebuilds it; then fw engines use g1" in caplog.text
     a, b = socket.socketpair()
     try:
