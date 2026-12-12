@@ -1,0 +1,226 @@
+"""The Thingiverse route: thing ids, the Markdown and blocks, and the captured API answers.
+
+THING and FILES are the shapes of the page's own /api/v2/things/<id>/complete and
+/api/things/<id>/files answers, with made-up values (ported from the fork's route
+tests, commit 7ec3d32).
+"""
+
+import asyncio
+import json
+
+import pytest
+from routefakes import context
+
+from frankenweb.engines.base import Captured, EngineReply
+from frankenweb.engines.fakes import FakeBrowser
+from frankenweb.envelope.types import Links, Table
+from frankenweb.routes import thingiverse as tv
+
+THING = {
+    "id": 42,
+    "name": "Test Holder",
+    "public_url": "https://www.thingiverse.com/thing:42",
+    "created_at": "2015-09-09T00:55:09+00:00",
+    "creator": {"name": "maker1", "public_url": "https://www.thingiverse.com/maker1"},
+    "license": "Creative Commons - Attribution",
+    "like_count": 58468,
+    "collect_count": 12,
+    "make_count": 441,
+    "remix_count": 37,
+    "comment_count": 229,
+    "file_count": 2,
+    "download_count": 1200,
+    "is_featured": True,
+    "tags": [{"name": "battery"}, {"name": "stackable"}],
+    "ancestors": [
+        {"id": 7, "name": "Original", "public_url": "https://www.thingiverse.com/thing:7"}
+    ],
+    "description_html": "<p>fallback description</p>",
+    "details_parts": [
+        {
+            "type": "summary",
+            "name": "Summary",
+            "data": [
+                {"content": '<div><h2>About</h2><p>See <a href="/thing:9">this</a>.</p></div>'}
+            ],
+        },
+        {
+            "type": "settings",
+            "name": "Print Settings",
+            "data": [
+                {
+                    "printer": "<div><p>Hephestos 2</p></div>",
+                    "supports": "No",
+                    "infill": "<div><p>15%</p></div>",
+                    "notes": "",
+                }
+            ],
+        },
+        {"type": "tips", "name": "Post-Printing"},
+        {
+            "type": "design",
+            "name": "How I Designed This",
+            "data": [{"content": "<p>Fusion 360.</p>"}],
+        },
+    ],
+    "zip_data": {"files": [{"name": "zip-only.stl"}]},
+}
+FILES = [
+    {"name": "AA-Base.stl", "size": 92584, "public_url": "https://www.thingiverse.com/download:1"},
+    {"name": "big.stl", "size": 22_990_000, "public_url": "https://www.thingiverse.com/download:2"},
+]
+URL = "https://www.thingiverse.com/thing:42"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://www.thingiverse.com/thing:1004996", "1004996"),
+        ("https://thingiverse.com/thing:1004996/", "1004996"),
+        ("https://www.thingiverse.com/thing:1004996/files", "1004996"),
+        ("http://WWW.Thingiverse.com/thing:5/comments?x=1", "5"),
+        ("https://www.thingiverse.com/adoniram", None),
+        ("https://www.thingiverse.com/thing:abc", None),
+        ("https://www.thingiverse.com/thing:5/files/extra", None),
+        ("https://evil-thingiverse.com/thing:5", None),
+        ("https://www.printables.com/model/12345", None),
+    ],
+)
+def test_thing_id(url, expected):
+    assert tv.thing_id(url) == expected
+
+
+def test_target_is_the_canonical_thing_page():
+    route = tv.ThingiverseRoute()
+    assert (
+        route.target("https://thingiverse.com/thing:5/files")
+        == "https://www.thingiverse.com/thing:5"
+    )
+    assert route.target("https://example.com/") is None
+
+
+def test_markdown_has_the_page_facts():
+    md = tv.thing_markdown(THING, FILES, URL)
+    assert md.startswith("# Test Holder\n")
+    assert "- **Designer:** [maker1](https://www.thingiverse.com/maker1)" in md
+    assert "- **Published:** 2015-09-09" in md
+    assert "- **Licence:** Creative Commons - Attribution" in md
+    assert "Likes 58,468" in md and "Makes 441" in md and "Downloads 1,200" in md
+    assert "- **Marked:** featured" in md
+    assert "- **Tags:** battery, stackable" in md
+    assert "- **Remix of:** [Original](https://www.thingiverse.com/thing:7)" in md
+    # The summary part wins over description_html; site links get the host.
+    assert "## About" in md and "fallback description" not in md
+    assert "[this](https://www.thingiverse.com/thing:9)" in md
+    # Print settings: one line each, empty values left out, no empty sections.
+    assert "- **Printer:** Hephestos 2\n- **Supports:** No\n- **Infill:** 15%" in md
+    assert "Notes" not in md and "Post-Printing" not in md
+    assert "## How I Designed This\n\nFusion 360." in md
+    assert "## Files (2)" in md
+    assert "- [AA-Base.stl](https://www.thingiverse.com/download:1) (90.4 KB)" in md
+    assert "(21.9 MB)" in md and "zip-only.stl" not in md
+
+
+def test_without_a_file_list_the_zip_names_stand_in():
+    thing = {**THING, "details_parts": []}
+    md = tv.thing_markdown(thing, None, URL)
+    assert "## Files (1)\n\n- zip-only.stl" in md
+    assert "fallback description" in md
+
+
+def test_blocks():
+    links, stats, settings = tv.thing_blocks(THING, FILES)
+    assert isinstance(links, Links)
+    assert [(i.text, i.href) for i in links.items] == [
+        ("AA-Base.stl", "https://www.thingiverse.com/download:1"),
+        ("big.stl", "https://www.thingiverse.com/download:2"),
+    ]
+    assert isinstance(stats, Table) and stats.caption == "Stats"
+    assert ["Likes", "58468"] in stats.rows and ["Downloads", "1200"] in stats.rows
+    assert isinstance(settings, Table) and settings.caption == "Print Settings"
+    assert settings.rows == [["Printer", "Hephestos 2"], ["Supports", "No"], ["Infill", "15%"]]
+    # zip names have no link: no Links block
+    assert not [
+        b for b in tv.thing_blocks({**THING, "details_parts": []}, None) if isinstance(b, Links)
+    ]
+
+
+def _api(path: str, body: object, status: int = 200) -> Captured:
+    return Captured(
+        f"https://www.thingiverse.com{path}", status, "application/json", json.dumps(body).encode()
+    )
+
+
+def browser(*captured: Captured, status: str = "ok", http: int = 200) -> FakeBrowser:
+    return FakeBrowser(
+        "stealth",
+        reply=EngineReply(
+            status, http, URL, "text/html", html="<html></html>", captured=list(captured)
+        ),
+    )
+
+
+def run(br: FakeBrowser, url: str = URL):
+    ctx = context(url, browser=br, browser_id=br.id)
+    return asyncio.run(tv.ThingiverseRoute().run(ctx))
+
+
+def test_run_writes_the_captured_answers():
+    br = browser(
+        _api("/api/v2/things/42/complete", THING), _api("/api/things/42/files?page=1", FILES)
+    )
+    res = run(br)
+    assert res.status == "ok" and res.engine_id == "stealth" and res.title == "Test Holder"
+    assert "## Files (2)" in res.markdown and res.warnings == []
+    assert len(res.blocks) == 3 and res.final_url == URL
+    opts = br.opts[0]
+    assert [m.url_contains for m in opts.capture] == [
+        "/api/v2/things/42/complete",
+        "/api/things/42/files",
+    ]
+    assert opts.capture_ms == tv.WAIT_MS and not opts.cookies
+
+
+def test_answers_for_another_thing_or_a_bad_status_are_ignored():
+    other = {**THING, "name": "Other thing"}
+    br = browser(
+        _api("/api/v2/things/420/complete", other),
+        _api("/api/v2/things/42/complete/extra", other),
+        _api("/api/v2/things/42/complete", {"error": "x"}, status=500),
+        _api("/api/v2/things/42/complete", THING),
+        _api("/api/v2/things/42/complete", other),
+    )
+    res = run(br)
+    assert res.status == "ok" and res.title == "Test Holder"
+    assert res.warnings == ["file sizes missing: the page's file list request did not answer"]
+
+
+def test_bad_json_is_skipped():
+    bad = Captured(
+        "https://www.thingiverse.com/api/v2/things/42/complete", 200, "application/json", b"{nope"
+    )
+    res = run(browser(bad, _api("/api/v2/things/42/complete", THING)))
+    assert res.status == "ok"
+
+
+@pytest.mark.parametrize(
+    ("reply", "status", "reason"),
+    [
+        (browser(), "failed", "the page sent no thing data"),
+        (browser(status="blocked", http=403), "blocked", "HTTP 403"),
+        (
+            browser(_api("/api/v2/things/42/complete", THING), status="not_found", http=404),
+            "failed",
+            "HTTP 404",
+        ),
+        (
+            browser(_api("/api/v2/things/42/complete", {"id": 42})),
+            "failed",
+            "the page sent no thing data",
+        ),
+    ],
+)
+def test_failures_hand_over_to_the_chain(reply, status, reason):
+    res = run(reply)
+    assert (res.status, res.reason) == (status, reason)
+    assert res.markdown == "" and res.blocks == []

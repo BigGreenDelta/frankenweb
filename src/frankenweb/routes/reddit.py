@@ -111,7 +111,9 @@ async def _get_json(get: Get, base: str, path: str, params: dict, sleep: Sleep) 
         body = body if isinstance(body, dict) else {}
         error = str(body.get("error") or "")
         timed_out = code == 422 or "timeout" in error.lower() or "timed out" in error.lower()
-        if timed_out and attempt < len(RETRY_DELAYS):
+        if timed_out:
+            if attempt == len(RETRY_DELAYS):
+                break
             await sleep(RETRY_DELAYS[attempt])
             continue
         if code != 200:
