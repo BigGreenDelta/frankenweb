@@ -29,10 +29,9 @@ class Handoff:
 
     def open(self) -> int:
         with self.lock:
-            if self.sender:
-                self.sender.close()
+            self._disconnect()
             self.sender, child = socket.socketpair()
-            self.sender.settimeout(10)
+            self.sender.settimeout(5)
             # Initial frame, consumed before serving. Only live updates need
             # an acknowledgement. pass_fds grants access to this child alone.
             self.sender.sendall(frame(self.digest or b""))
@@ -57,18 +56,31 @@ class Handoff:
                 return False
             if not self.sender:
                 return False
-            self.digest = digest
+            # Stage, confirm, then pin only after the Core reports application.
+            # A delayed reader must never activate an abandoned first load.
             try:
                 self.sender.sendall(frame(digest))
-                return self.sender.recv(1) == b"1"
+                if self.sender.recv(1) == b"P":
+                    self.sender.sendall(b"C")
+                    if self.sender.recv(1) == b"1":
+                        self.digest = digest
+                        return True
             except OSError:
-                return False
+                pass
+            # Discard even a late acknowledgement. EOF relocks the live
+            # listener. Only a previously verified pin survives the restart.
+            self._disconnect()
+            return False
+
+    def _disconnect(self) -> None:
+        if self.sender:
+            self.sender.close()
+            self.sender = None
+        self.fd = None
 
     def close(self) -> None:
         with self.lock:
-            if self.sender:
-                self.sender.close()
-                self.sender = None
+            self._disconnect()
             self.digest = None
 
 
@@ -98,6 +110,9 @@ class AccessKey:
             with channel:
                 try:
                     while (data := read_frame(channel.fileno())) and len(data) == 32:
+                        channel.sendall(b"P")
+                        if channel.recv(1) != b"C":
+                            break
                         key.digest = data
                         channel.sendall(b"1")
                 except OSError, ValueError:

@@ -18,7 +18,7 @@ import pytest
 from frankenweb import control, store, supervisor
 from frankenweb.launcher import Launcher
 from frankenweb.mcp import probe
-from frankenweb.mcp.access import FD
+from frankenweb.mcp.access import FD, AccessKey, Handoff, verifier
 from frankenweb.paths import Paths
 
 
@@ -325,3 +325,114 @@ def test_readiness_rejects_flip_after_discovery(monkeypatch: pytest.MonkeyPatch)
     with pytest.raises(ValueError, match="probe failed"):
         probe.check("http://127.0.0.1/mcp", b"synthetic")
     assert len(health) == 2
+
+
+def handoff_load(handoff: Handoff, token: bytes) -> bool:
+    with socket.socket() as control:
+        return handoff.load(control, len(token), token)
+
+
+def receive(handoff: Handoff, monkeypatch: pytest.MonkeyPatch) -> AccessKey:
+    monkeypatch.delenv("MCP_BEARER_TOKEN", raising=False)
+    monkeypatch.setenv(FD, str(handoff.open()))
+    return AccessKey.receive()
+
+
+def test_failed_initial_load_allows_corrected_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Handoff()
+    first, corrected = secrets.token_hex().encode(), secrets.token_hex().encode()
+    socket.close(h.open())  # child died before it read the startup frame
+    try:
+        assert not handoff_load(h, first)
+        assert h.digest is None
+        key = receive(h, monkeypatch)
+        assert not key.accepts(b"Bearer " + first)
+        assert handoff_load(h, corrected)
+        assert key.accepts(b"Bearer " + corrected)
+        assert not handoff_load(h, first)
+        assert key.accepts(b"Bearer " + corrected)
+        assert h.digest == verifier(corrected)
+    finally:
+        h.close()
+
+
+@pytest.mark.parametrize("prior", [False, True])
+@pytest.mark.parametrize("response", [b"", b"?", b"P?", b"P"])
+def test_uncertain_load_discards_channel(
+    prior: bool, response: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = Handoff()
+    token = secrets.token_hex().encode()
+    try:
+        if prior:
+            receive(h, monkeypatch)
+            assert handoff_load(h, token)
+        # Simulate a child that stops responding or sends a malformed acknowledgement.
+        with socket.socket(fileno=h.open()) as child:
+            assert h.sender
+            h.sender.settimeout(0.1)
+            if response:
+                child.sendall(response)
+            assert not handoff_load(h, token)
+            assert h.digest == (verifier(token) if prior else None)
+            assert h.sender is None
+            assert not handoff_load(h, token)
+        replacement = receive(h, monkeypatch)
+        assert replacement.accepts(b"Bearer " + token) == prior
+        other = secrets.token_hex().encode()
+        assert handoff_load(h, other) != prior
+        assert replacement.accepts(b"Bearer " + other) != prior
+    finally:
+        h.close()
+
+
+def test_unconfirmed_verifier_never_opens_listener(monkeypatch: pytest.MonkeyPatch) -> None:
+    from frankenweb.secrets import frame
+
+    h = Handoff()
+    token = secrets.token_hex().encode()
+    try:
+        key = receive(h, monkeypatch)
+        assert h.sender
+        h.sender.sendall(frame(verifier(token)))
+        assert h.sender.recv(1) == b"P"
+        assert not key.accepts(b"Bearer " + token)
+    finally:
+        h.close()
+    assert not key.accepts(b"Bearer " + token)
+
+
+def test_lost_applied_reply_relocks_core(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    launcher = Launcher(paths, "127.0.0.1", 0)
+    h = launcher.access
+    token = secrets.token_hex().encode()
+    key = receive(h, monkeypatch)
+    sender = h.sender
+    original = socket.socket.recv
+    lost = False
+
+    def lose_ack(sock: socket.socket, *args: Any) -> bytes:
+        nonlocal lost
+        data = original(sock, *args)
+        if sock is sender and data == b"1":
+            lost = True
+            raise TimeoutError
+        return data
+
+    monkeypatch.setattr(socket.socket, "recv", lose_ack)
+    monkeypatch.setattr(control, "core_request", lambda *args, **kw: (200, {"ok": True}))
+    try:
+        assert launcher._health()
+        assert not handoff_load(h, token)
+        assert lost and h.digest is None
+        assert not launcher._health()
+        deadline = time.monotonic() + 2
+        while key.accepts(b"Bearer " + token) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not key.accepts(b"Bearer " + token)
+        replacement = receive(h, monkeypatch)
+        assert launcher._health()
+        assert not replacement.accepts(b"Bearer " + token)
+        assert handoff_load(h, secrets.token_hex().encode())
+    finally:
+        h.close()

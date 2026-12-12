@@ -31,7 +31,9 @@ client bearer from a secret source into the running web container.
 ```
 
 The launcher retains a verifier in memory, sends it only to the live Core and
-keeps it on generation changes. Retry loading while the Core starts. Restart
+keeps it on generation changes. A first load is pinned only after the Core
+acknowledges applying it. On a channel failure the public listener locks
+and the supervisor starts a new Core. Retry once the Core is ready. Restart
 the launcher to rotate the bearer. Load it again after a launcher restart.
 Activate a generation with bearer support before starting this launcher.
 An earlier Core will reject its command line. The private Core socket still

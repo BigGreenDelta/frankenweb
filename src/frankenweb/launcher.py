@@ -172,6 +172,10 @@ class Launcher:
         return least_env(DEFAULT_ENV_ALLOW, extra)
 
     def _health(self) -> bool:
+        # A failed acknowledgement discarded the channel. The supervisor
+        # must give the next child a fresh one even if the private socket works.
+        if self.access.sender is None:
+            return False
         if self.child_argv:
             return self.core.proc is not None and self.core.proc.poll() is None
         status, body = control.core_request(self.paths.core_sock, "GET", "/health", timeout=5)
