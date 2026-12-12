@@ -1,0 +1,223 @@
+"""Real Core, session store and cache with synthetic readers and fixture-only engines."""
+
+import asyncio
+import json
+from collections.abc import Generator
+from contextlib import contextmanager
+
+import pytest
+import test_route_aliexpress as ali
+import test_route_amazon as uk
+from starlette.testclient import TestClient
+
+from frankenweb import cache, chains, core, routes, stats
+from frankenweb.engines.base import Cookies, EngineReply, FetchOpts
+from frankenweb.engines.fakes import FakeBrowser
+from frankenweb.envelope.types import Cursor
+from frankenweb.pacing import Pacer
+from frankenweb.paths import Paths
+from frankenweb.secrets import SessionLocked, TokenHolder
+from frankenweb.sessions import OpSessionStore, refs_from
+
+
+class Reader(TokenHolder):
+    def __init__(self, jar: Cookies) -> None:
+        super().__init__()
+        self.jar = jar
+        self.available = True
+        self.fail = False
+        self.reads = 0
+
+    @property
+    def loaded(self) -> bool:
+        return self.available
+
+    def read(self, ref: str) -> bytes:
+        self.reads += 1
+        if self.fail:
+            raise SessionLocked
+        return json.dumps({"cookies": self.jar}).encode()
+
+
+class Pace(Pacer):
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[str] = []
+
+    async def wait(self, url: str) -> float:
+        self.calls.append(url)
+        return await super().wait(url)
+
+
+@contextmanager
+def combined(
+    paths: Paths, runner: chains.Runner, reader: Reader
+) -> Generator[tuple[core.Core, cache.Cache, OpSessionStore, Pace]]:
+    refs = refs_from(
+        {
+            "amazon": ("op://example/amazon/state", ()),
+            "aliexpress": ("op://example/aliexpress/state", ()),
+            "shop": ("op://example/shop/state", ("aliexpress.com",)),
+        }
+    )
+    store = OpSessionStore(refs, reader)
+    entries = cache.Cache(paths.cache, runner.chains)
+    pacer = Pace()
+    recorder = stats.Recorder(paths.stats_db)
+    app = core.Core(
+        paths,
+        "fixture",
+        reader,
+        recorder,
+        main_content=runner.main,
+        chains=runner.chains,
+        slots=runner.engines,
+        routes=routes.load(),
+        sessions=store,
+        cache=entries,
+        pacer=pacer,
+    )
+    try:
+        yield app, entries, store, pacer
+    finally:
+        recorder.close()
+        entries.close()
+
+
+GREETING = uk.PAGE_1D.replace(">Hello, sign in<", ">Hello, Pat<")
+
+
+def test_private_sheet_fresh_fallback_and_recovery(paths: Paths) -> None:
+    reader = Reader([dict(uk.COOKIES[0], domain="www.amazon.co.uk")])
+    http = uk.Page(GREETING)
+    browser = FakeBrowser(
+        "patchright-stealth", reply=EngineReply("ok", 200, uk.URL_1D, "text/html", html=GREETING)
+    )
+    with combined(paths, uk.runner(http, browser), reader) as (app, entries, store, pace):
+        with TestClient(core.make_app(app, admin=False)) as client:
+
+            def post(fresh: bool = False) -> dict:
+                request = {"format": "json", "url": uk.URL_1D, "fresh": fresh}
+                response = client.post("/v0/fetch", json=request)
+                assert response.status_code == 200
+                return json.loads(response.json()["blocks"][0])
+
+            first = post()
+            assert "your own" in first["markdown"] and not first["from_cache"]
+            assert [b["type"] for b in first["blocks"]] == ["product_facts", "variants"]
+            assert all("your own" in b["prices"] for b in first["blocks"])
+            assert http.opts[0].cookies and http.opts[1].cookies
+            session = asyncio.run(store.get("amazon"))
+            assert session is not None
+            key = cache.make_key(uk.URL_1D, session.cache_scope, cache_variant="session")
+            fallback_key = cache.make_key(uk.URL_1D, session.cache_scope)
+            assert entries.get(key) and entries.get(cache.make_key(uk.URL_1D)) is None
+            # Both variants must be invalidated on a fresh logged-out fallback.
+            assert entries.put(fallback_key, dict(first, markdown="stale fallback"))
+            hit = post()
+            assert hit["from_cache"] and hit["blocks"] == first["blocks"]
+            assert len(pace.calls) == len(http.calls) == 2
+            http.status = 503
+            fallback = post(fresh=True)
+            assert fallback["engine"]["step"] == "stealth"
+            assert "logged out" in fallback["markdown"] and "your own" not in fallback["markdown"]
+            assert browser.opts[0].cookies is None and http.opts[-1].cookies is None
+            assert entries.size() == 0
+            http.status = 200
+            restored = post()
+            assert not restored["from_cache"] and "your own" in restored["markdown"]
+            assert len(http.opts) == 6 and http.opts[5].cookies
+            assert entries.get(key) and entries.get(fallback_key) is None
+            assert entries.get(cache.make_key(uk.URL_1D)) is None
+            assert len(pace.calls) == len(http.calls) + len(browser.calls) == 7
+            assert reader.reads == 2
+    rows = list(reversed(stats.recent(paths.stats_db, 10)))
+    assert [bool(r["cache_hit"]) for r in rows] == [False, True, False, False]
+    assert all(rows[i]["route"] == "amazon-variants" for i in [0, 2, 3])
+    assert all(r["domain"] == "www.amazon.co.uk" for r in rows)
+    assert "B0GC4RH7HT" not in json.dumps(rows)
+
+
+def test_private_swatch_host_change_keeps_rows_unpriced(paths: Paths) -> None:
+    class Redirect(uk.Page):
+        async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+            reply = await super().fetch(url, opts)
+            if uk.amazon.SLOT_PATH in url:
+                reply.final_url = url.replace("www.amazon.co.uk", "amazon.co.uk")
+            return reply
+
+    reader = Reader([dict(uk.COOKIES[0], domain="www.amazon.co.uk")])
+    http = Redirect(GREETING)
+    runner = uk.runner(http, FakeBrowser("patchright-stealth"))
+    with combined(paths, runner, reader) as (app, _, _, _):
+        env, result = asyncio.run(app.fetch(uk.URL_1D))
+        assert http.opts[1].cookies and not http.opts[1].follow_redirects
+        assert result.status == "ok" and result.warnings
+        variants = env["blocks"][1]
+        assert "your own" not in variants["prices"]
+        assert len(variants["rows"]) == 2 and all(r["price"] is None for r in variants["rows"])
+
+
+@pytest.mark.parametrize(
+    ("session", "marker"),
+    [
+        ("shop", {"name": "preference", "value": "region"}),
+        ("aliexpress", {"value": ""}),
+        ("aliexpress", {"name": "xman_us_t", "value": "x_lid="}),
+        ("aliexpress", {"domain": "login.aliexpress.com"}),
+        ("aliexpress", {"path": "/login"}),
+        ("aliexpress", {"expires": 1}),
+    ],
+)
+def test_ineligible_session_keeps_only_regular_prices(
+    paths: Paths, session: str, marker: dict
+) -> None:
+    jar = [dict(ali.COOKIES[0], **marker)]
+    url = ali.url(ali.WELCOME)
+    browser = ali.Browser(ali.page(ali.pdp_capture(ali.WELCOME), final=url), after=jar)
+    runner, _ = ali.shipped_runner(browser)
+    with combined(paths, runner, Reader(jar)) as (app, entries, _, _):
+        env, result = asyncio.run(app.fetch(url, opts=chains.RequestOpts(session=session)))
+        assert result.status == "ok" and result.no_cache and not result.cache_variant
+        assert "regular prices only" in env["markdown"] and "4.89" not in env["markdown"]
+        assert set(ali.all_prices(result.blocks)) == {12.04}
+        assert entries.size() == 0
+
+
+def test_private_session_ocr_keys_and_locked_cursor(paths: Paths) -> None:
+    reader = Reader(ali.COOKIES)
+    browser = ali.Browser(ali.page(ali.pdp_capture(ali.A)))
+    runner, _ = ali.shipped_runner(browser)
+    parser = ali.OcrParser("ocr", markdown="Fixture image text")
+    runner.engines["ocr"] = chains.Slot(parser, "free")
+    runner.engines["scrapling-http"] = chains.Slot(ali.Desc(ali.A), "free")
+    url = ali.url(ali.A)
+    with combined(paths, runner, reader) as (app, entries, _, pace):
+        plain, first = asyncio.run(app.fetch(url))
+        assert first.cache_variant == "session" and not first.no_cache and first.cache_ref
+        assert not parser.calls and len(pace.calls) == 2
+        ocr, second = asyncio.run(app.fetch(url, opts=chains.RequestOpts(ocr=True)))
+        assert not second.from_cache and "Fixture image text" in ocr["markdown"]
+        assert second.cache_ref and first.cache_ref != second.cache_ref
+        assert entries.get(first.cache_ref.partition(".")[0])
+        assert entries.get(second.cache_ref.partition(".")[0])
+        again, hit = asyncio.run(app.fetch(url))
+        assert (
+            hit.from_cache and hit.cache_variant == "session" and again["blocks"] == plain["blocks"]
+        )
+        assert len(browser.calls) == 2
+        cursor = Cursor(first.cache_ref, plain["cached_at"], 0)
+        reader.available = False
+        with pytest.raises(cache.EntryGone):
+            asyncio.run(app.fetch(url, opts=chains.RequestOpts(cursor=cursor)))
+        locked, result = asyncio.run(app.fetch(url))
+        assert (
+            not result.from_cache
+            and result.no_cache
+            and "regular prices only" in locked["markdown"]
+        )
+        reader.available = True
+        reader.fail = True
+        before = reader.reads
+        _, failed = asyncio.run(app.fetch(url, opts=chains.RequestOpts(fresh=True)))
+        assert reader.reads == before + 1 and failed.no_cache and not failed.cache_variant
