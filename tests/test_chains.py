@@ -237,13 +237,14 @@ def test_http_ok_stops_the_chain():
     assert res.tiers_tried == ["http: ok"]
 
 
-def test_short_page_skips_stealth_and_paid_and_is_returned_with_a_warning():
+def test_short_page_skips_stealth_and_paid_and_is_ok_with_a_warning():
     short = ok("<html><body><p>Hello there, a short page.</p></body></html>")
     http, br, st = FakeFetcher("h", reply=short), FakeBrowser("b", reply=short), FakeBrowser("s")
     paid = FakeFetcher("p", reply=ok())
     c = full(http=["h"], browser=["b"], stealth=["s"], paid=["p"])
     res = run(c, {**slots(http, br, st), **slots(paid, cost="paid")}, guard=AllowAll())
-    assert res.status == "partial" and "short page" in res.warnings[-1]
+    # A short page that is no shell is the whole page: ok, with a warning.
+    assert res.status == "ok" and res.warnings == ["short page: no step returned more than this"]
     assert st.calls == [] and paid.calls == []
     assert "stealth: skipped (page is short but not blocked)" in res.tiers_tried
     assert "paid: skipped (a free step returned the page)" in res.tiers_tried
@@ -1085,3 +1086,144 @@ def test_to_markdown_uses_an_engines_one_pass_markdown():
     title, md = chains.to_markdown(MAIN, ARTICLE, URL)
     assert title == "A" and md == MAIN.markdown(ARTICLE, URL) and "## Part 3" in md
     assert chains.page_title("<html><body>no title</body></html>") == ""
+
+
+def test_a_short_page_after_a_browser_shell_stays_partial():
+    """The browser saw loading placeholders; a short stealth page is not known to be whole."""
+    loading = ok("<html><body><p>Loading...</p><p>Please wait</p></body></html>")
+    http, br, st = (
+        FakeFetcher("h", reply=BLOCKED),
+        FakeBrowser("b", reply=loading),
+        FakeBrowser("s", reply=ok(SHORT)),
+    )
+    res = run(full(http=["h"], browser=["b"], stealth=["s"]), slots(http, br, st))
+    assert res.tiers_tried[1].startswith("browser: shell (loading placeholders")
+    assert res.tiers_tried[2] == "stealth: thin (thin page (26 chars))"
+    assert res.status == "partial" and res.step == "stealth"
+    assert res.warnings[-1] == "short page: no step returned more than this"
+
+
+def test_inert_template_cannot_trigger_payment() -> None:
+    page = (
+        "<html><body><p>Welcome to our office. Our new opening hours are Monday to Friday "
+        "from 9 am to 6 pm.</p>"
+        "<template><script src=/unused.js></script><div id=app></div></template></body></html>"
+    )
+    http, paid = FakeFetcher("h", reply=ok(page)), FakeFetcher("p", reply=ok())
+    guard = Ledger()
+    res = run(
+        full(http=["h"], paid=["p"]), {**slots(http), **slots(paid, cost="paid")}, guard=guard
+    )
+    assert guard.asked == [] and paid.calls == []
+    assert res.status == "ok" and res.step == "http"
+
+
+def test_clean_short_http_then_browser_shell_stays_partial_c7() -> None:
+    http = FakeFetcher("h", reply=ok(SHORT))
+    br = FakeBrowser("b", reply=ok("<body><p>Loading...</p><p>Please wait</p></body>"))
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert [a.outcome for a in res.attempts[:2]] == ["thin", "shell"]
+    assert res.step == "http" and res.status == "partial"
+
+
+@pytest.mark.parametrize("step", ["http", "browser"])
+def test_winning_short_final_hash_route_stays_partial(step: str) -> None:
+    final = URL + "#/app"
+    reply = ok(SHORT.replace("Hello", "Hello again"), final)
+    http = FakeFetcher("h", reply=reply if step == "http" else ok(SHORT))
+    br = FakeBrowser("b", reply=reply if step == "browser" else ok(SHORT))
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.final_url == final and res.step == step
+    assert res.status == "partial"
+
+
+REDIRECT = (
+    '<html><head><meta http-equiv="ReFrEsH" content="0; URL=/new"></head><body>'
+    '<p>If you are not redirected automatically, please follow <a href="/new">this link</a>.</p>'
+    "</body></html>"
+)
+
+
+def test_immediate_redirect_is_only_a_fallback() -> None:
+    http = FakeFetcher("h", reply=ok(REDIRECT))
+    stub = run(full(http=["h"]), slots(http))
+    assert stub.status == "partial" and stub.tiers_tried[0] == "http: shell (meta refresh redirect)"
+    destination = (
+        "<html><body><p>Welcome to our office. Our new opening hours are Monday to Friday "
+        "from 9 am to 6 pm.</p></body></html>"
+    )
+    br = FakeBrowser("b", reply=ok(destination, URL + "/new"))
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert len(res.markdown) < len(stub.markdown)
+    assert res.step == "browser" and res.final_url == URL + "/new"
+    assert "Welcome to our office" in res.markdown and "redirected" not in res.markdown
+
+
+def test_a_short_render_on_a_hash_route_stays_partial_h1():
+    """A hash route is a script app by definition: a short render may have come too early."""
+    http, br = FakeFetcher("h", reply=ok(SHORT)), FakeBrowser("b", reply=ok(SHORT))
+    res = run(full(http=["h"], browser=["b"]), slots(http, br), url="https://x.test/#/app")
+    assert http.calls == [] and res.tiers_tried[0].startswith("http: skipped (a hash route")
+    assert res.status == "partial" and res.step == "browser"
+    assert res.warnings[-1] == "short page: no step returned more than this"
+    # A full render on a hash route is ok.
+    res = run(
+        full(http=["h"], browser=["b"]),
+        slots(http, FakeBrowser("b", reply=ok())),
+        url="https://x.test/#/app",
+    )
+    assert res.status == "ok" and res.step == "browser"
+
+
+def test_a_short_render_after_an_http_block_is_partial_h2() -> None:
+    """Ruled: the 403 says this site blocks us, so a short render may be a block page the
+    challenge markers miss. Without a stealth engine to do better it stays partial."""
+    http, br = FakeFetcher("h", reply=BLOCKED), FakeBrowser("b", reply=ok(SHORT))
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.tiers_tried[0] == "http: blocked (HTTP 403)"
+    assert res.status == "partial" and res.step == "browser"
+    assert res.warnings[-1] == "short page: no step returned more than this"
+
+
+SOFT_BLOCKS = {
+    "s1": "<html><body><p>Press &amp; Hold to confirm you are a human (and not a bot).</p>"
+    "<script src=/px.js></script></body></html>",
+    "s2": "<html><body><h1>Request blocked.</h1><p>We can't connect to the server for this "
+    "app or website at this time.</p></body></html>",
+    "s3": "<html><body><h1>Too many requests</h1><p>Please try again in a few minutes.</p>"
+    "</body></html>",
+}
+
+
+@pytest.mark.parametrize("key", sorted(SOFT_BLOCKS))
+def test_a_soft_block_stub_after_a_403_is_partial_r3(key: str) -> None:
+    stub = SOFT_BLOCKS[key]
+    http, br = FakeFetcher("h", reply=BLOCKED), FakeBrowser("b", reply=ok(stub))
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.tiers_tried[1].startswith("browser: thin (")
+    assert res.status == "partial" and res.step == "browser"
+    # A stealth engine that returns the real page wins, ok.
+    st = FakeBrowser("s", reply=ok())
+    res = run(full(http=["h"], browser=["b"], stealth=["s"]), slots(http, br, st))
+    assert res.status == "ok" and res.step == "stealth"
+
+
+def test_an_error_after_the_short_page_does_not_make_it_partial() -> None:
+    """after_block looks at blocks before the short page won, not after: a later engine
+    error must not turn a whole short page partial."""
+    http, br = FakeFetcher("h", reply=ok(SHORT)), FakeBrowser("b", reply=RuntimeError("boom"))
+    res = run(full(http=["h"], browser=["b"]), slots(http, br))
+    assert res.tiers_tried[1] == "browser: error (RuntimeError)"
+    assert res.status == "ok" and res.step == "http"
+
+
+def test_a_short_render_on_a_hash_route_without_an_http_step_stays_partial_r5() -> None:
+    d = doc(steps={**BASE["steps"], "browser": ["b"]})
+    d["chain"] = {**d["chain"], "default": {"steps": ["browser", "paid"], "min_chars": 400}}
+    br = FakeBrowser("b", reply=ok(SHORT))
+    res = run(chains.parse(d), slots(br), url="https://x.test/#/app")
+    assert res.tiers_tried[0] == "browser: thin (thin page (26 chars))"
+    assert res.status == "partial" and res.step == "browser"
+    # The same chain on a plain URL: the short render is the page.
+    res = run(chains.parse(d), slots(br), url="https://x.test/app")
+    assert res.status == "ok" and res.step == "browser"
