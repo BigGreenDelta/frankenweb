@@ -5,15 +5,26 @@ This bench runs each candidate over the offline corpus fixtures and scores the
 Markdown against the corpus assertions plus structure and boilerplate checks.
 Nothing here is wired into `src/`.
 
+The tables were re-scored after review. The scorer now parses the Markdown as
+CommonMark with GFM tables, and markdownify no longer keeps script and style
+text. The recommendation did not change. html-to-markdown's lead over
+markdownify grew.
+
 ## Recommendation
 
 1. **Converter: html-to-markdown 4.0.3 (MIT).** With the same input it scores
-   at least as well as the other converters:
-   - Same main-content HTML (the `trafilatura+...` and `readability-lxml+...`
-     rows): it ties markdownify on every check. html2text lost one more table
-     (2/5 against 3/5).
+   at least as well as every other converter, and better on structure:
+   - Same trafilatura HTML: tables 3/5 against markdownify's 1/5, lists 4/4
+     against 2/4, links kept 52% against 27%. markdownify writes trafilatura's
+     multi-line inline code as fences, and those fences swallow the tables,
+     lists and links that follow.
+   - Same readability-lxml HTML: tables 3/5 against 2/5 for both markdownify
+     and html2text. Links kept: 32% against 26% for markdownify; html2text also
+     keeps 32%.
    - Whole page, no main-content step: html-to-markdown takes 1.4 ms a page,
-     markdownify 13 ms.
+     markdownify 14 ms. markdownify flattens Hacker News's nested tables into
+     rows with more cells than the header. GFM drops the extra cells, so every
+     story link is lost (25/27).
    - With `base_url` set it resolves relative and `#fragment` links itself, so
      B2 is fixed inside the converter. markdownify leaves bare `#fragment`
      links (B2 fails on the whole-page row).
@@ -54,11 +65,11 @@ Nothing here is wired into `src/`.
      only 3 of 10 quotes.
    - Crawl4AI, with the browser tier's filter settings: all corpus assertions
      pass, but `skip_internal_links` drops every `#fragment` link instead of
-     fixing it (B2). It keeps 61% of links, lets more chrome through (19/23)
-     and takes 38 ms a page. Its package carries a modified copy of html2text
+     fixing it (B2). It keeps 3 of 5 tables and 60% of links, lets more
+     chrome through (19/23) and takes 37 ms a page. Its package carries a modified copy of html2text
      (`crawl4ai/html2text/`), and upstream html2text is GPL-3.0-or-later. It
      brings 97 dependencies.
-   - Defuddle: leaves bare `#fragment` links (B2) and is the slowest at 60 ms.
+   - Defuddle: leaves bare `#fragment` links (B2) and is the slowest at 61 ms.
    - resiliparse: the fastest main-content step (1.2 ms). Its minimal HTML has
      no tables, so every table is lost.
    - htomd: returned nothing for the arXiv abstract.
@@ -85,9 +96,15 @@ The decision stays with the maintainer.
   - B2 (`fragment-links-keep-path`) gets its own column.
 - **Bench checks** (`expect.toml`): strings that must sit in a Markdown table
   row, a list item or a code block, and page chrome that must not appear.
-  Tests check every string against the fixture: content strings lie inside
-  the page's main element, chrome strings outside it.
-- **Tables** count in GFM form with or without outer pipes.
+  Tests check every string against the fixture. Content strings lie inside a
+  `<table>`, `<li>` or `<pre>` of the page's main element. Chrome strings lie
+  outside that element.
+- **Stale results fail CI:** `results.json` stores a digest of the scorer, the
+  expectations and `corpus.toml`, and a test compares it.
+- **Markdown structure** comes from a CommonMark parse with GFM tables
+  (markdown-it-py). Tables, list items, code blocks and links inside a code
+  block do not count. Lists and tables inside a block quote do. A table row
+  keeps only as many cells as its header, as GFM renders it.
 - **Links kept:** the share of links inside the page's main element that reach
   the Markdown, after both sides are resolved against the page URL. The
   average is over the 10 pages.
@@ -98,6 +115,8 @@ The decision stays with the maintainer.
 - **Settings:**
   - `trafilatura` uses the options the router's http tier uses today:
     `favor_recall`, links, tables, no images.
+  - `markdownify` gets the HTML with `script`, `style`, `noscript` and
+    `template` elements removed. Its own `strip` option keeps their text.
   - `crawl4ai` uses the browser tier's settings: main-content selectors, the
     pruning filter at 0.45 that keeps `pre` and `code`, and its Markdown
     generator with `skip_internal_links`. When no main selector matches, it
