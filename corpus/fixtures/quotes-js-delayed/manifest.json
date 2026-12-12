@@ -1,0 +1,20 @@
+{
+ "id": "quotes-js-delayed",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:00:13Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://quotes.toscrape.com/js-delayed/",
+   "status": 200,
+   "final_url": "https://quotes.toscrape.com/js-delayed/",
+   "headers": {
+    "content-type": "text/html; charset=utf-8"
+   },
+   "body": "00.html",
+   "stored": "identity",
+   "bytes": 6014,
+   "sha256": "ad6a4b1c83add0bab63313a2fd79b161dba68190d592a2f19e7e62a38c9a4819"
+  }
+ ]
+}

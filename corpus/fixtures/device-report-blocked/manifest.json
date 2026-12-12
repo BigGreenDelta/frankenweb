@@ -1,0 +1,22 @@
+{
+ "id": "device-report-blocked",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:01:00Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://device.report/manual/15704063",
+   "status": 403,
+   "final_url": "https://device.report/manual/15704063",
+   "headers": {
+    "content-type": "text/html; charset=UTF-8",
+    "server": "cloudflare",
+    "cf-mitigated": "challenge"
+   },
+   "body": "00.html",
+   "stored": "identity",
+   "bytes": 5047,
+   "sha256": "6e11eeba22df5f5522382da0c81b34056a68f0d9de16c4ffecccf4c35ec22299"
+  }
+ ]
+}

@@ -1,0 +1,24 @@
+{
+ "id": "python-docs-asyncio-task",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T09:59:56Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://docs.python.org/3/library/asyncio-task.html",
+   "status": 200,
+   "final_url": "https://docs.python.org/3/library/asyncio-task.html",
+   "headers": {
+    "content-type": "text/html",
+    "content-length": "26047",
+    "last-modified": "Sat, 12 Dec 2026 06:32:59 GMT",
+    "etag": "\"6b1cea9b-2b939\"",
+    "server": "nginx"
+   },
+   "body": "00.html.gz",
+   "stored": "gzip",
+   "bytes": 178489,
+   "sha256": "43a76fabbb98914af4b9b8f3d853ed166e0f66b2c166d025dae32686c0122e4b"
+  }
+ ]
+}

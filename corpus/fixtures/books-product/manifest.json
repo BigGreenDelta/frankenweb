@@ -1,0 +1,22 @@
+{
+ "id": "books-product",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T09:59:50Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html",
+   "status": 200,
+   "final_url": "https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html",
+   "headers": {
+    "content-type": "text/html",
+    "last-modified": "Wed, 08 Feb 2023 21:02:32 GMT",
+    "etag": "W/\"63e40de8-243f\""
+   },
+   "body": "00.html",
+   "stored": "identity",
+   "bytes": 9279,
+   "sha256": "a6e572bec156bf80ff3149b89b6d218cdcf8866ccc26ccf69a5431db8e142c6a"
+  }
+ ]
+}

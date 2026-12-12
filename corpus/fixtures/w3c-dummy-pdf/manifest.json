@@ -1,0 +1,24 @@
+{
+ "id": "w3c-dummy-pdf",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:00:47Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf",
+   "status": 200,
+   "final_url": "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf",
+   "headers": {
+    "content-type": "application/pdf; qs=0.001",
+    "content-length": "13264",
+    "last-modified": "Mon, 27 Aug 2007 17:15:36 GMT",
+    "etag": "\"33d0-438b181451e00\"",
+    "server": "cloudflare"
+   },
+   "body": "00.pdf",
+   "stored": "identity",
+   "bytes": 13264,
+   "sha256": "3df79d34abbca99308e79cb94461c1893582604d68329a41fd4bec1885e6adb4"
+  }
+ ]
+}

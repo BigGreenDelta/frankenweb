@@ -1,0 +1,41 @@
+{
+ "id": "amazon-variants-1d",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:02:37Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://www.amazon.co.uk/dp/B0GC4RH7HT",
+   "status": 200,
+   "final_url": "https://www.amazon.co.uk/dp/B0GC4RH7HT",
+   "headers": {
+    "content-type": "text/html;charset=UTF-8",
+    "server": "Server"
+   },
+   "body": "00.html.gz",
+   "stored": "gzip",
+   "bytes": 1861662,
+   "sha256": "f299d25d2b77dd9ffe255b30629517d9e8a48203ce6afec746a4e097120af289",
+   "scrubbed": [
+    "amazon-glow-location",
+    "own-ip",
+    "session-tokens"
+   ]
+  },
+  {
+   "url": "https://www.amazon.co.uk/gp/product/ajax/twisterDimensionSlotsDefault?isDimensionSlotsAjax=1&asinList=B0GC4RH7HT,B0GC5536J3&vs=1&asin=B0GC4RH7HT&productTypeDefinition=VACUUM_CLEANER&productGroupId=office_product_display_on_website&parentAsin=B0GC5DYT36&isPrime=0&deviceOs=unrecognized&landingAsin=B0GC4RH7HT&deviceType=web",
+   "status": 200,
+   "final_url": "https://www.amazon.co.uk/gp/product/ajax/twisterDimensionSlotsDefault?isDimensionSlotsAjax=1&asinList=B0GC4RH7HT,B0GC5536J3&vs=1&asin=B0GC4RH7HT&productTypeDefinition=VACUUM_CLEANER&productGroupId=office_product_display_on_website&parentAsin=B0GC5DYT36&isPrime=0&deviceOs=unrecognized&landingAsin=B0GC4RH7HT&deviceType=web",
+   "headers": {
+    "content-type": "application/amazonui-streaming-json;charset=UTF-8",
+    "server": "Server"
+   },
+   "body": "01.txt",
+   "stored": "identity",
+   "bytes": 3987,
+   "sha256": "8f58774ab0dd5bcfa7350ba9a9eeacad444b29be88d307b24583109a83f85fac",
+   "role": "amazon-twister-slots"
+  }
+ ],
+ "note": "Exchanges with role amazon-twister-slots are the page's own swatch price calls (twisterDimensionSlotsDefault, 8 ASINs each), built from the page's twister data as the amazon route does; recorded once by hand, not by corpus/record.py."
+}

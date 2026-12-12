@@ -1,0 +1,639 @@
+# frankenweb regression corpus (plan 11.5, lane S5.1).
+#
+# Each [[case]] is one fixed URL with the assertions the gate checks on the
+# result envelope (plan 8.2). README.md explains every field.
+# corpus/schema.json is the schema; `uv run corpus/check.py` validates this
+# file and reports each case as ready (offline fixture present) or live-only.
+
+schema = 1
+
+[run]
+# Runner policy for the live corpus (plan 11.2). The live runner (S5.2) reads it.
+free_steps_only = true        # the paid step is never called by the corpus
+max_live_runs_per_day = 2
+stop_on = ["aliexpress-slider", "amazon-soft-block"]   # stop the run, never retry
+pace_s = { default = 2.0, "aliexpress.com" = 5.0, "amazon.co.uk" = 3.0 }
+
+# ---------------------------------------------------------------- plain article
+
+[[case]]
+id = "example-domain"
+kind = "plain-article"
+url = "https://example.com/"
+smoke = true
+[case.expect]
+status = ["ok", "partial"]    # below the default chain's min_chars, so partial is fine
+must_contain = ["Example Domain"]
+winners = ["http"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+[[case]]
+id = "wikipedia-article"
+kind = "plain-article"
+url = "https://en.wikipedia.org/wiki/Web_scraping"
+[case.expect]
+status = ["ok"]
+min_chars = 8000
+must_contain = ["Web scraping", "Legal issues"]
+blocks = [{ type = "links", min_items = 50 }]
+winners = ["http"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+[[case]]
+id = "govuk-guidance"
+kind = "plain-article"
+url = "https://www.gov.uk/vehicle-tax"
+[case.expect]
+status = ["ok"]
+min_chars = 500
+must_contain = ["Tax your vehicle"]
+winners = ["http"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+[[case]]
+id = "arxiv-abstract"
+kind = "plain-article"
+url = "https://arxiv.org/abs/1706.03762"
+[case.expect]
+status = ["ok"]
+min_chars = 1000
+must_contain = ["Attention Is All You Need", "Transformer"]
+winners = ["http"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+[[case]]
+id = "mdn-reference"
+kind = "plain-article"
+url = "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/404"
+[case.expect]
+status = ["ok"]
+min_chars = 800
+must_contain = ["404 Not Found"]
+winners = ["http"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+[[case]]
+id = "quotes-static"
+kind = "plain-article"
+url = "https://quotes.toscrape.com/"
+[case.expect]
+status = ["ok"]
+min_chars = 1000
+must_contain = ["Albert Einstein"]
+checks = [{ name = "quote-count", min = 10 }]
+winners = ["http"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+[[case]]
+id = "books-product"
+kind = "plain-article"
+url = "https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html"
+note = "A simple shop page: product facts from plain markup, GBP price."
+[case.expect]
+status = ["ok"]
+min_chars = 400
+must_contain = ["A Light in the Attic"]
+blocks = [{ type = "product_facts", priced = true, currency = "GBP" }]
+winners = ["http"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+[[case]]
+id = "pmc-article-page"
+kind = "bot-block"
+url = "https://pmc.ncbi.nlm.nih.gov/articles/PMC6000000/"
+note = """\
+PMC answers a browser TLS fingerprint with a JavaScript proof-of-work page (HTTP 203), \
+and a plain client sometimes with the article. The fixture holds the challenge page. \
+A browser step may pass it (ok); a challenge must never come back as the article, \
+and the paid step is never called. The S3 cases below are the reliable route."""
+[case.expect]
+status = ["ok", "blocked"]
+must_not_contain = ["Cookies must be enabled", "challengeId"]
+forbid_steps = ["paid"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "shell"
+
+# ---------------------------------------------------------------- docs and listings
+
+[[case]]
+id = "python-docs-asyncio-task"
+kind = "docs-page"
+url = "https://docs.python.org/3/library/asyncio-task.html"
+smoke = true
+note = "B2: links to #fragments must keep the page path."
+[case.expect]
+status = ["ok"]
+min_chars = 20000
+must_contain = ["Coroutines and tasks", "Awaitables"]
+checks = [{ name = "fragment-links-keep-path" }]
+winners = ["http"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+[[case]]
+id = "hn-front"
+kind = "listing"
+url = "https://news.ycombinator.com/"
+note = "Content changes hourly; assertions are counts, never titles."
+[case.expect]
+status = ["ok"]
+min_chars = 2000
+must_contain = ["Hacker News"]
+blocks = [{ type = "links", min_items = 30 }]
+checks = [{ name = "story-count", min = 25 }]
+winners = ["http"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+# ---------------------------------------------------------------- large pages (pagination)
+
+[[case]]
+id = "python-docs-stdtypes"
+kind = "large-page"
+url = "https://docs.python.org/3/library/stdtypes.html"
+note = "Large page for max_chars, cursor and sections. The URL redirects."
+[case.expect]
+status = ["ok"]
+min_chars = 150000
+must_contain = ["Built-in Types", "Truth Value Testing"]
+checks = [{ name = "paginates", min = 4 }, { name = "sections", value = "Truth Value Testing" }]
+winners = ["http"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+[[case]]
+id = "rfc9110-text"
+kind = "large-page"
+url = "https://www.rfc-editor.org/rfc/rfc9110.txt"
+note = "Plain text/plain body of about 500 kB."
+[case.expect]
+status = ["ok"]
+min_chars = 300000
+must_contain = ["HTTP Semantics"]
+content_type = "text/plain"
+checks = [{ name = "paginates", min = 10 }]
+winners = ["http"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+# ---------------------------------------------------------------- script shells
+
+[[case]]
+id = "quotes-js"
+kind = "script-shell"
+url = "https://quotes.toscrape.com/js/"
+note = "The http answer is a script shell; the quotes appear only after JavaScript runs."
+[case.expect]
+status = ["ok"]
+min_chars = 1000
+must_contain = ["Albert Einstein"]
+checks = [{ name = "quote-count", min = 10 }]
+winners = ["browser", "stealth"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "shell"
+
+[[case]]
+id = "quotes-js-delayed"
+kind = "script-shell"
+url = "https://quotes.toscrape.com/js-delayed/"
+note = "Quotes render after a delay: tests the browser step's settle wait."
+[case.expect]
+status = ["ok"]
+min_chars = 1000
+must_contain = ["Albert Einstein"]
+checks = [{ name = "quote-count", min = 10 }]
+winners = ["browser", "stealth"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "shell"
+
+[[case]]
+id = "thingiverse-benchy"
+kind = "script-shell"
+url = "https://www.thingiverse.com/thing:763622"
+note = "Thingiverse route: counts and file list come from the site's own API calls in a browser."
+[case.expect]
+status = ["ok"]
+min_chars = 500
+must_contain = ["3DBenchy"]
+checks = [{ name = "file-list", min = 1 }, { name = "counts" }]
+winners = ["route:thingiverse"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "shell"
+
+# ---------------------------------------------------------------- MediaWiki
+
+[[case]]
+id = "wikipedia-raw"
+kind = "mediawiki"
+url = "https://en.wikipedia.org/wiki/Web_scraping?action=raw"
+smoke = true
+[case.expect]
+status = ["ok"]
+min_chars = 5000
+must_contain = ["'''Web scraping'''", "== References =="]
+content_type = "text/x-wiki"
+checks = [{ name = "raw-passthrough" }]
+winners = ["http"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+[[case]]
+id = "mediawiki-index-raw"
+kind = "mediawiki"
+url = "https://www.mediawiki.org/w/index.php?title=Manual:Parameters_to_index.php&action=raw"
+[case.expect]
+status = ["ok"]
+min_chars = 5000
+must_contain = ["action=raw"]
+content_type = "text/x-wiki"
+checks = [{ name = "raw-passthrough" }]
+winners = ["http"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+# ---------------------------------------------------------------- Amazon UK
+
+[[case]]
+id = "amazon-variants-1d"
+kind = "amazon-product"
+url = "https://www.amazon.co.uk/dp/B0GC4RH7HT"
+note = "One variant dimension, two variants."
+[case.expect]
+status = ["ok"]
+min_chars = 2000
+must_contain = ["Air Duster"]
+blocks = [
+  { type = "product_facts", priced = true, currency = "GBP" },
+  { type = "variants", min_rows = 2, max_rows = 2, priced = true, currency = "GBP" },
+]
+checks = [{ name = "not-page-frame" }]
+winners = ["route:amazon-variants"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "route-data"
+scrub = [{ pattern = "amazon-glow-location", why = "logged-out pages name a delivery area guessed from the IP" }]
+
+[[case]]
+id = "amazon-variants-2d"
+kind = "amazon-product"
+url = "https://www.amazon.co.uk/dp/B06XW46R2R"
+note = "Size x colour: a large family."
+[case.expect]
+status = ["ok"]
+min_chars = 2000
+must_contain = ["V-Neck Undershirt"]
+blocks = [
+  { type = "product_facts", priced = true, currency = "GBP" },
+  { type = "variants", min_rows = 30, priced = true, currency = "GBP" },
+]
+checks = [{ name = "not-page-frame" }]
+winners = ["route:amazon-variants"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "route-data"
+scrub = [{ pattern = "amazon-glow-location", why = "logged-out pages name a delivery area guessed from the IP" }]
+
+[[case]]
+id = "amazon-frame-only"
+kind = "amazon-product"
+url = "https://www.amazon.co.uk/dp/B09B8X9RGM"
+note = """\
+Live, Amazon once answered this URL with a page frame and no product; the frame must \
+not pass as a full page. The recorded fixture is the full product page, so offline it \
+only proves the product reads right; the frame case itself is live."""
+[case.expect]
+status = ["ok"]
+min_chars = 1000
+must_contain = ["Echo Dot"]
+blocks = [{ type = "product_facts", priced = true, currency = "GBP" }]
+checks = [{ name = "not-page-frame" }]
+winners = ["route:amazon-variants"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "route-data"
+scrub = [{ pattern = "amazon-glow-location", why = "logged-out pages name a delivery area guessed from the IP" }]
+
+# ---------------------------------------------------------------- AliExpress (live-only)
+# The owner's logged-in session shapes these pages; their HTML never enters this public repo.
+# Item ids come from the AliExpress route's tests in the searxNcrawl fork (BigGreenDelta).
+
+[[case]]
+id = "aliexpress-item-a"
+kind = "aliexpress-product"
+url = "https://www.aliexpress.com/item/1005003561184819.html"
+session = "aliexpress"
+live_only = true
+live_only_reason = "logged-in AliExpress page: personal session data"
+[case.expect]
+status = ["ok"]
+min_chars = 1500
+must_contain = ["GBP"]
+blocks = [{ type = "variants", min_rows = 2, priced = true, currency = "GBP" }]
+checks = [{ name = "whose-prices-line", value = "logged-in" }, { name = "sku-table", min = 2 }]
+winners = ["route:aliexpress-item"]
+cost = "free"
+
+[[case]]
+id = "aliexpress-item-b"
+kind = "aliexpress-product"
+url = "https://www.aliexpress.com/item/1005013417484054.html"
+session = "aliexpress"
+live_only = true
+live_only_reason = "logged-in AliExpress page: personal session data"
+[case.expect]
+status = ["ok"]
+min_chars = 1500
+must_contain = ["GBP"]
+blocks = [{ type = "variants", min_rows = 2, priced = true, currency = "GBP" }]
+checks = [{ name = "whose-prices-line", value = "logged-in" }, { name = "sku-table", min = 2 }]
+winners = ["route:aliexpress-item"]
+cost = "free"
+
+[[case]]
+id = "aliexpress-item-a-logged-out"
+kind = "aliexpress-product"
+url = "https://www.aliexpress.com/item/1005003561184819.html"
+session = "none"
+live_only = true
+live_only_reason = "AliExpress fetches go from the owner's IP and are paced; live only to keep them few"
+[case.expect]
+status = ["ok"]
+min_chars = 1500
+must_contain = ["GBP"]
+blocks = [{ type = "variants", min_rows = 2, priced = true, currency = "GBP" }]
+checks = [{ name = "whose-prices-line", value = "new-shopper" }, { name = "sku-table", min = 2 }]
+winners = ["route:aliexpress-item"]
+cost = "free"
+
+# ---------------------------------------------------------------- Reddit
+
+[[case]]
+id = "reddit-thread-old"
+kind = "reddit-thread"
+url = "https://www.reddit.com/comments/lvvp44/"
+tool = "reddit_thread"
+args = { comment_limit = 200, max_depth = 6 }
+note = "r/selfhosted, 2021-03-02, 68 comments: settled scores, a stable tree."
+[case.expect]
+status = ["ok"]
+min_chars = 2000
+must_contain = ["My self hosted dashboard", "Homer dashboard"]
+checks = [{ name = "comment-depth", min = 4 }]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "route-data"
+requests = [
+  "https://arctic-shift.photon-reddit.com/api/posts/ids?ids=lvvp44",
+  "https://arctic-shift.photon-reddit.com/api/comments/tree?link_id=t3_lvvp44&limit=200&start_depth=6&start_breadth=200",
+]
+
+[[case]]
+id = "reddit-listing"
+kind = "reddit-listing"
+url = "https://www.reddit.com/r/selfhosted/"
+tool = "reddit_posts"
+args = { subreddit = "selfhosted", sort = "hot", limit = 25 }
+live_only = true
+live_only_reason = "a live listing changes every hour; nothing stable to record"
+[case.expect]
+status = ["ok"]
+checks = [{ name = "post-count", min = 20 }]
+cost = "free"
+
+# ---------------------------------------------------------------- PMC and PubMed
+
+[[case]]
+id = "pmc-s3-listing"
+kind = "pmc"
+url = "https://pmc-oa-opendata.s3.amazonaws.com/?list-type=2&prefix=PMC6000000"
+note = "Open-access PMC paper via the public S3 bucket: the full text XML is listed."
+[case.expect]
+status = ["ok"]
+must_contain = ["PMC6000000.1/PMC6000000.1.xml", "PMC6000000.1/PMC6000000.1.txt"]
+winners = ["http"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+[[case]]
+id = "pmc-s3-text"
+kind = "pmc"
+url = "https://pmc-oa-opendata.s3.amazonaws.com/PMC6000000.1/PMC6000000.1.txt"
+[case.expect]
+status = ["ok"]
+min_chars = 20000
+must_contain = ["H5N6", "polyclonal antibodies"]
+content_type = "text/plain"
+winners = ["http"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+[[case]]
+id = "pubmed-abstract"
+kind = "pmc"
+url = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=29899428&rettype=abstract&retmode=text"
+note = "The PubMed record of PMC6000000."
+[case.expect]
+status = ["ok"]
+min_chars = 800
+must_contain = ["H5N6", "Emerg Microbes Infect"]
+winners = ["http"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+# ---------------------------------------------------------------- documents
+
+[[case]]
+id = "govuk-pdf"
+kind = "pdf"
+url = "https://assets.publishing.service.gov.uk/media/633c1528e90e074402af82f9/Motor_Vehicle_Block_Exemption_Regulation_final_recommendation__.pdf"
+[case.expect]
+status = ["ok"]
+min_chars = 10000
+must_contain = ["Block Exemption"]
+checks = [{ name = "parsed-locally" }]
+winners = ["docs"]
+forbid_steps = ["paid"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+[[case]]
+id = "w3c-dummy-pdf"
+kind = "pdf"
+url = "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf"
+smoke = true
+note = "A one-line PDF: a short document is still a real document (documents chain min_chars = 0)."
+[case.expect]
+status = ["ok"]
+must_contain = ["Dummy PDF file"]
+checks = [{ name = "parsed-locally" }]
+winners = ["docs"]
+forbid_steps = ["paid"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+[[case]]
+id = "arxiv-pdf-no-ext"
+kind = "arxiv-pdf"
+url = "https://arxiv.org/pdf/1706.03762"
+live_only = true
+live_only_reason = "2.2 MB PDF, over the fixture size cap; arxiv-pdf-small covers the same path offline"
+[case.expect]
+status = ["ok"]
+min_chars = 20000
+must_contain = ["Attention Is All You Need"]
+checks = [{ name = "parsed-locally" }]
+winners = ["docs"]
+forbid_steps = ["paid"]
+cost = "free"
+
+[[case]]
+id = "arxiv-pdf-small"
+kind = "arxiv-pdf"
+url = "https://arxiv.org/pdf/1409.1556"
+note = "A PDF link without .pdf: only the content type says it is a document."
+[case.expect]
+status = ["ok"]
+min_chars = 20000
+must_contain = ["Very Deep Convolutional Networks"]
+checks = [{ name = "parsed-locally" }]
+winners = ["docs"]
+forbid_steps = ["paid"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+[[case]]
+id = "govuk-docx"
+kind = "docx"
+url = "https://assets.publishing.service.gov.uk/media/5f6337efd3bf7f7239aa13ed/Risk_assessment_template.docx"
+note = "B1: binary content types must go to a document parser, never pass as text."
+[case.expect]
+status = ["ok"]
+min_chars = 150
+must_contain = ["Risk Assessment Template", "Identify the hazards"]
+must_not_contain = ["[Content_Types].xml", "PK\u0003\u0004"]
+blocks = [{ type = "table", min_count = 1 }]
+checks = [{ name = "no-zip-bytes" }, { name = "parsed-locally" }]
+winners = ["docs"]
+forbid_steps = ["paid"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+# ---------------------------------------------------------------- login walls
+
+[[case]]
+id = "github-login-wall"
+kind = "login-only"
+url = "https://github.com/settings/profile"
+note = "Redirects to the sign-in page: a sign-in form must never pass as the page."
+[case.expect]
+status = ["blocked", "error"]
+final_url_contains = "/login"
+forbid_steps = ["paid"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+follow_redirects = false
+
+[[case]]
+id = "amazon-login-wall"
+kind = "login-only"
+url = "https://www.amazon.co.uk/gp/css/order-history"
+note = "Logged out, this redirects to the Amazon sign-in page."
+[case.expect]
+status = ["blocked", "error"]
+final_url_contains = "/ap/signin"
+forbid_steps = ["paid"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+follow_redirects = false
+
+# ---------------------------------------------------------------- bot walls and errors
+
+[[case]]
+id = "device-report-blocked"
+kind = "bot-block"
+url = "https://device.report/manual/15704063"
+note = "Negative control: a challenge page on every free step. The result is blocked and the paid step is never called."
+[case.expect]
+status = ["blocked"]
+forbid_steps = ["paid"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"
+
+[[case]]
+id = "python-docs-404"
+kind = "http-error"
+url = "https://docs.python.org/3/no-such-page-frankenweb.html"
+note = "A 404 stops the chain at the first step (no browser, no paid)."
+[case.expect]
+status = ["error"]
+winners = ["http"]
+forbid_steps = ["browser", "stealth", "vpn", "paid"]
+cost = "free"
+[case.fixture]
+source = "plain-http"
+replay = "full"

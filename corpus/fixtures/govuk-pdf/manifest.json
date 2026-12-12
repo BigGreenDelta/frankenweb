@@ -1,0 +1,25 @@
+{
+ "id": "govuk-pdf",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:00:44Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://assets.publishing.service.gov.uk/media/633c1528e90e074402af82f9/Motor_Vehicle_Block_Exemption_Regulation_final_recommendation__.pdf",
+   "status": 200,
+   "final_url": "https://assets.publishing.service.gov.uk/media/633c1528e90e074402af82f9/Motor_Vehicle_Block_Exemption_Regulation_final_recommendation__.pdf",
+   "headers": {
+    "content-type": "application/pdf",
+    "content-length": "849834",
+    "content-disposition": "inline; filename=\"Motor_Vehicle_Block_Exemption_Regulation_final_recommendation__.pdf\"",
+    "last-modified": "Tue, 04 Oct 2022 11:12:40 GMT",
+    "etag": "\"633c1528-cf7aa\"",
+    "server": "nginx"
+   },
+   "body": "00.pdf",
+   "stored": "identity",
+   "bytes": 849834,
+   "sha256": "d519adf51e77a07dc6d69139ee2e70fc4889abe2e6aa2b60ad79ff86035eaa0c"
+  }
+ ]
+}

@@ -1,0 +1,22 @@
+{
+ "id": "wikipedia-raw",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:00:19Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://en.wikipedia.org/wiki/Web_scraping?action=raw",
+   "status": 200,
+   "final_url": "https://en.wikipedia.org/wiki/Web_scraping?action=raw",
+   "headers": {
+    "content-type": "text/x-wiki; charset=UTF-8",
+    "last-modified": "Fri, 27 Nov 2026 20:15:21 GMT",
+    "server": "mw-web.eqiad.migration-556964956c-hhj57"
+   },
+   "body": "00.wiki",
+   "stored": "identity",
+   "bytes": 35087,
+   "sha256": "3584a89bb6dcebb97a5807f62c15ef36d3f933f2c40c1a04b0c1a4600c37566a"
+  }
+ ]
+}

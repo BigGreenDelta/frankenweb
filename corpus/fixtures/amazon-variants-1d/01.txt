@@ -1,0 +1,31 @@
+                                                   
+
+    {
+        "ASIN" : "B0GC4RH7HT",
+        "Type" : "JSON",
+        "sortOfferInfo" : "",
+        "isPrimeEligible" : "false",
+        "Value" :
+        {
+            "content" :
+            {"twisterSlotJson":{"isFOD":false,"price":17.19},"twisterSlotDiv":"<div data-csa-c-type=\"widget\" data-csa-c-slot-id=\"apex_dp_twister\" data-csa-c-content-id=\"apex\" >\n                  <div data-csa-c-type=\"widget\" data-csa-c-slot-id=\"apex_dp_twister\" data-csa-c-content-id=\"apex_with_rio_cx\" >\n                        <div id=\"apex_price\" class=\"a-section a-spacing-none apex_on_twister_price\">                                                                                                                                             <style>\n\t\t/* Temporary CSS overrides for savings. Sim: https://sim.amazon.com/issues/DPOffersDev-11797 */\n\t\t.centralizedApexPriceSavingsOverrides {\n\t\t\tcolor: var(--aok-sfs-color-retail-savings-fg, var(--deal-savings-color, #CC0C39)) !important;\n\t\t\tfont-weight: 300!important;\n\t\t}\n\t<\/style>\n\t   <style>\n\t\t\t\t.centralizedApexPriceSavingsPercentageMargin,\n\t\t\t\t.centralizedApexPricePriceToPayMargin {\n\t\t\t\t\tmargin-right: 3px;\n\t\t\t\t}\n\t\t\t<\/style> <div class=\"a-section a-spacing-none apex-core-price-identifier\"> <div class=\"a-section a-spacing-none aok-align-center aok-relative\">      <span data-pricetopay-label=\"{priceToPay}\" data-pricetopay-savings-label=\"{priceToPay} with {savings} percent savings\" class=\"aok-offscreen apex-pricetopay-accessibility-label\"> £17.19 <\/span>           <span class=\"a-price a-text-price aok-align-center centralizedApexPricePriceToPayMargin apex-pricetopay-value\" data-a-size=\"s\" data-a-color=\"base\"><span class=\"a-offscreen\"> <\/span><span aria-hidden=\"true\">£17.19<\/span><\/span>            <\/div>       <\/div>         <\/div> <\/div>\n                      <\/div>"}
+
+        }
+    }
+        
+        &&&
+                              
+
+    {
+        "ASIN" : "B0GC5536J3",
+        "Type" : "JSON",
+        "sortOfferInfo" : "",
+        "isPrimeEligible" : "false",
+        "Value" :
+        {
+            "content" :
+            {"twisterSlotJson":{"isFOD":false,"price":19.09},"twisterSlotDiv":"<div data-csa-c-type=\"widget\" data-csa-c-slot-id=\"apex_dp_twister\" data-csa-c-content-id=\"apex\" >\n                  <div data-csa-c-type=\"widget\" data-csa-c-slot-id=\"apex_dp_twister\" data-csa-c-content-id=\"apex_with_rio_cx\" >\n                        <div id=\"apex_price\" class=\"a-section a-spacing-none apex_on_twister_price\">                                                                                                                                             <style>\n\t\t/* Temporary CSS overrides for savings. Sim: https://sim.amazon.com/issues/DPOffersDev-11797 */\n\t\t.centralizedApexPriceSavingsOverrides {\n\t\t\tcolor: var(--aok-sfs-color-retail-savings-fg, var(--deal-savings-color, #CC0C39)) !important;\n\t\t\tfont-weight: 300!important;\n\t\t}\n\t<\/style>\n\t   <style>\n\t\t\t\t.centralizedApexPriceSavingsPercentageMargin,\n\t\t\t\t.centralizedApexPricePriceToPayMargin {\n\t\t\t\t\tmargin-right: 3px;\n\t\t\t\t}\n\t\t\t<\/style> <div class=\"a-section a-spacing-none apex-core-price-identifier\"> <div class=\"a-section a-spacing-none aok-align-center aok-relative\">      <span data-pricetopay-label=\"{priceToPay}\" data-pricetopay-savings-label=\"{priceToPay} with {savings} percent savings\" class=\"aok-offscreen apex-pricetopay-accessibility-label\"> £19.09 <\/span>           <span class=\"a-price a-text-price aok-align-center centralizedApexPricePriceToPayMargin apex-pricetopay-value\" data-a-size=\"s\" data-a-color=\"base\"><span class=\"a-offscreen\"> <\/span><span aria-hidden=\"true\">£19.09<\/span><\/span>            <\/div>       <\/div>         <\/div> <\/div>\n                      <\/div>"}
+
+        }
+    }
+             

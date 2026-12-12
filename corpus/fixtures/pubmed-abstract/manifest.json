@@ -1,0 +1,21 @@
+{
+ "id": "pubmed-abstract",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:00:41Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=29899428&rettype=abstract&retmode=text",
+   "status": 200,
+   "final_url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=29899428&rettype=abstract&retmode=text",
+   "headers": {
+    "content-type": "text/plain; charset=UTF-8",
+    "server": "Finatra"
+   },
+   "body": "00.txt",
+   "stored": "identity",
+   "bytes": 2676,
+   "sha256": "35503b66558c8c4e87910cee50798e8b66a61c4b9da5309d448f48e1fe096b59"
+  }
+ ]
+}

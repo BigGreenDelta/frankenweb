@@ -1,0 +1,24 @@
+{
+ "id": "thingiverse-benchy",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:00:16Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://www.thingiverse.com/thing:763622",
+   "status": 200,
+   "final_url": "https://www.thingiverse.com/thing:763622",
+   "headers": {
+    "content-type": "text/html; charset=utf-8",
+    "server": "cloudflare"
+   },
+   "body": "00.html",
+   "stored": "identity",
+   "bytes": 40819,
+   "sha256": "3d12f889fd80b655ae3195535abbea291e3ba1cd3bd5a0489ea40b9a24ed5a48",
+   "scrubbed": [
+    "session-tokens"
+   ]
+  }
+ ]
+}

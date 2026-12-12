@@ -1,0 +1,36 @@
+{
+ "id": "reddit-thread-old",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:00:31Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://arctic-shift.photon-reddit.com/api/posts/ids?ids=lvvp44",
+   "status": 200,
+   "final_url": "https://arctic-shift.photon-reddit.com/api/posts/ids?ids=lvvp44",
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "etag": "W/\"2324-Gso4jW1w/RFnLiPETCQgHuqyE4M\"",
+    "server": "cloudflare"
+   },
+   "body": "00.json",
+   "stored": "identity",
+   "bytes": 8996,
+   "sha256": "acffb83d3b6f5655896a6a115c05437f4a73bc785b996337a1e4ef198a071815"
+  },
+  {
+   "url": "https://arctic-shift.photon-reddit.com/api/comments/tree?link_id=t3_lvvp44&limit=200&start_depth=6&start_breadth=200",
+   "status": 200,
+   "final_url": "https://arctic-shift.photon-reddit.com/api/comments/tree?link_id=t3_lvvp44&limit=200&start_depth=6&start_breadth=200",
+   "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "etag": "W/\"18931-aXL+w1khYyN8Vutdy6+PCLfzZXM\"",
+    "server": "cloudflare"
+   },
+   "body": "01.json.gz",
+   "stored": "gzip",
+   "bytes": 100657,
+   "sha256": "aec0b493ff1286526e41b311c32b08be118c337aee12127a4ecae9ecb5cf5254"
+  }
+ ]
+}

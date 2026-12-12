@@ -1,0 +1,23 @@
+{
+ "id": "python-docs-404",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:01:03Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://docs.python.org/3/no-such-page-frankenweb.html",
+   "status": 404,
+   "final_url": "https://docs.python.org/3/no-such-page-frankenweb.html",
+   "headers": {
+    "content-type": "text/html",
+    "content-length": "2437",
+    "etag": "\"6b1d18f3-254c\"",
+    "server": "nginx"
+   },
+   "body": "00.html",
+   "stored": "identity",
+   "bytes": 9548,
+   "sha256": "884e87066dcdc49fabc98040c6936cc710ee1602151b2ae31c6053f77da0debb"
+  }
+ ]
+}

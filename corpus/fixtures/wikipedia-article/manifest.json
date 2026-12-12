@@ -1,0 +1,26 @@
+{
+ "id": "wikipedia-article",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T09:59:34Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://en.wikipedia.org/wiki/Web_scraping",
+   "status": 200,
+   "final_url": "https://en.wikipedia.org/wiki/Web_scraping",
+   "headers": {
+    "content-type": "text/html; charset=UTF-8",
+    "content-length": "48255",
+    "last-modified": "Sat, 28 Nov 2026 00:01:26 GMT",
+    "server": "ATS/9.2.16"
+   },
+   "body": "00.html.gz",
+   "stored": "gzip",
+   "bytes": 248355,
+   "sha256": "111aaf4058687fd702bf4cbd520aa8167dd24019ed533ce56a808bed9f5829fe",
+   "scrubbed": [
+    "session-tokens"
+   ]
+  }
+ ]
+}

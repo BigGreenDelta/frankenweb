@@ -1,0 +1,20 @@
+{
+ "id": "quotes-static",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T09:59:47Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://quotes.toscrape.com/",
+   "status": 200,
+   "final_url": "https://quotes.toscrape.com/",
+   "headers": {
+    "content-type": "text/html; charset=utf-8"
+   },
+   "body": "00.html",
+   "stored": "identity",
+   "bytes": 11064,
+   "sha256": "efdc2605a2062dceb335ba421bd61d3a6795fb88bfa9873096ecd4a9406de1e3"
+  }
+ ]
+}

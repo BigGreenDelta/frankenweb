@@ -1,0 +1,22 @@
+{
+ "id": "rfc9110-text",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:00:06Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+   "status": 200,
+   "final_url": "https://www.rfc-editor.org/rfc/rfc9110.txt",
+   "headers": {
+    "content-type": "text/plain;charset=utf-8",
+    "etag": "\"7c9fc097e78bd883e559172c885e074c\"",
+    "server": "cloudflare"
+   },
+   "body": "00.txt.gz",
+   "stored": "gzip",
+   "bytes": 502941,
+   "sha256": "21c1cdce6ab0e5509b04d84a28000836c7a087cf786efe6f04877ebfff47232a"
+  }
+ ]
+}

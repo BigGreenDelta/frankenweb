@@ -1,0 +1,24 @@
+{
+ "id": "pmc-s3-text",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:00:38Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://pmc-oa-opendata.s3.amazonaws.com/PMC6000000.1/PMC6000000.1.txt",
+   "status": 200,
+   "final_url": "https://pmc-oa-opendata.s3.amazonaws.com/PMC6000000.1/PMC6000000.1.txt",
+   "headers": {
+    "content-type": "binary/octet-stream",
+    "content-length": "46049",
+    "last-modified": "Sat, 04 Jul 2026 14:48:31 GMT",
+    "etag": "\"c2b95187054470fa358f76943c6cce73\"",
+    "server": "AmazonS3"
+   },
+   "body": "00.bin",
+   "stored": "identity",
+   "bytes": 46049,
+   "sha256": "7d08d2fbcd7edc7a042d42e144cb069b7f4268508172f29cd1db68ede48e8104"
+  }
+ ]
+}

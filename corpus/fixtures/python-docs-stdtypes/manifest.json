@@ -1,0 +1,24 @@
+{
+ "id": "python-docs-stdtypes",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:00:03Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://docs.python.org/3/library/stdtypes.html",
+   "status": 200,
+   "final_url": "https://docs.python.org/3/builtins/stdtypes.html",
+   "headers": {
+    "content-type": "text/html",
+    "content-length": "102894",
+    "last-modified": "Sat, 12 Dec 2026 06:32:58 GMT",
+    "etag": "\"6b1cea9a-c8458\"",
+    "server": "nginx"
+   },
+   "body": "00.html.gz",
+   "stored": "gzip",
+   "bytes": 820312,
+   "sha256": "96f858f28bb4e9a5910c5ecb3d58f9810c83de6796f45c254c6863f40b97fdba"
+  }
+ ]
+}

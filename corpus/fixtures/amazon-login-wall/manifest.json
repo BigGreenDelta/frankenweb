@@ -1,0 +1,21 @@
+{
+ "id": "amazon-login-wall",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:02:50Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://www.amazon.co.uk/gp/css/order-history",
+   "status": 302,
+   "final_url": "https://www.amazon.co.uk/gp/css/order-history",
+   "headers": {
+    "location": "https://www.amazon.co.uk/ap/signin?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.co.uk%2Fyour-orders%2Forders&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=amzn_retail_yourorders_uk&openid.mode=checkid_setup&language=en_GB&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0",
+    "server": "Server"
+   },
+   "body": "00.bin",
+   "stored": "identity",
+   "bytes": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+ ]
+}

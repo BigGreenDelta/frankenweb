@@ -1,0 +1,24 @@
+{
+ "id": "mdn-reference",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T09:59:43Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/404",
+   "status": 200,
+   "final_url": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/404",
+   "headers": {
+    "content-type": "text/html",
+    "content-length": "21314",
+    "last-modified": "Sat, 12 Dec 2026 00:44:56 GMT",
+    "etag": "\"0a08989797080432e6f1daf95252a0a1\"",
+    "server": "Google Frontend"
+   },
+   "body": "00.html.gz",
+   "stored": "gzip",
+   "bytes": 212128,
+   "sha256": "4feb25d99b7ea91af9690325a7c002a58adf6b0c0576ddbfe51142235003b7be"
+  }
+ ]
+}

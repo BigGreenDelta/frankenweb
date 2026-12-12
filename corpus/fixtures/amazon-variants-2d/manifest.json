@@ -1,0 +1,99 @@
+{
+ "id": "amazon-variants-2d",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:02:42Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://www.amazon.co.uk/dp/B06XW46R2R",
+   "status": 200,
+   "final_url": "https://www.amazon.co.uk/dp/B06XW46R2R",
+   "headers": {
+    "content-type": "text/html;charset=UTF-8",
+    "server": "Server"
+   },
+   "body": "00.html.gz",
+   "stored": "gzip",
+   "bytes": 2697018,
+   "sha256": "6073e8f455a673f464a7bdae00abe4296df019a95c63a205d96abb7a0f61efad",
+   "scrubbed": [
+    "amazon-glow-location",
+    "own-ip",
+    "session-tokens"
+   ]
+  },
+  {
+   "url": "https://www.amazon.co.uk/gp/product/ajax/twisterDimensionSlotsDefault?isDimensionSlotsAjax=1&asinList=B06XW46R2R,B071WY2DVN,B0F6NGWKGV,B0F6NGNDKV,B0F6NMFKKJ,B0F6NLQV8Y,B06XW578NR,B0721D4HBS&vs=1&asin=B06XW46R2R&productTypeDefinition=UNDERWEAR&productGroupId=apparel_display_on_website&parentAsin=B08WKJ31MS&isPrime=0&deviceOs=unrecognized&landingAsin=B06XW46R2R&deviceType=web",
+   "status": 200,
+   "final_url": "https://www.amazon.co.uk/gp/product/ajax/twisterDimensionSlotsDefault?isDimensionSlotsAjax=1&asinList=B06XW46R2R,B071WY2DVN,B0F6NGWKGV,B0F6NGNDKV,B0F6NMFKKJ,B0F6NLQV8Y,B06XW578NR,B0721D4HBS&vs=1&asin=B06XW46R2R&productTypeDefinition=UNDERWEAR&productGroupId=apparel_display_on_website&parentAsin=B08WKJ31MS&isPrime=0&deviceOs=unrecognized&landingAsin=B06XW46R2R&deviceType=web",
+   "headers": {
+    "content-type": "application/amazonui-streaming-json;charset=UTF-8",
+    "content-length": "1408",
+    "server": "Server"
+   },
+   "body": "01.txt",
+   "stored": "identity",
+   "bytes": 23088,
+   "sha256": "2b780c14cc710fbdca0bd6fc5aa79494ccc97cbdaa78050aa9d74f53b7793ef4",
+   "role": "amazon-twister-slots"
+  },
+  {
+   "url": "https://www.amazon.co.uk/gp/product/ajax/twisterDimensionSlotsDefault?isDimensionSlotsAjax=1&asinList=B0F6NJBTX6,B0F6NMFKKS,B0F6NH5KG9,B0F6NMV135,B06XWMJ835,B071GDV5G6,B0F6NKF2MV,B0F6NJNXPL&vs=1&asin=B06XW46R2R&productTypeDefinition=UNDERWEAR&productGroupId=apparel_display_on_website&parentAsin=B08WKJ31MS&isPrime=0&deviceOs=unrecognized&landingAsin=B06XW46R2R&deviceType=web",
+   "status": 200,
+   "final_url": "https://www.amazon.co.uk/gp/product/ajax/twisterDimensionSlotsDefault?isDimensionSlotsAjax=1&asinList=B0F6NJBTX6,B0F6NMFKKS,B0F6NH5KG9,B0F6NMV135,B06XWMJ835,B071GDV5G6,B0F6NKF2MV,B0F6NJNXPL&vs=1&asin=B06XW46R2R&productTypeDefinition=UNDERWEAR&productGroupId=apparel_display_on_website&parentAsin=B08WKJ31MS&isPrime=0&deviceOs=unrecognized&landingAsin=B06XW46R2R&deviceType=web",
+   "headers": {
+    "content-type": "application/amazonui-streaming-json;charset=UTF-8",
+    "server": "Server"
+   },
+   "body": "02.txt",
+   "stored": "identity",
+   "bytes": 21824,
+   "sha256": "a910c96a2f7f54062e64499078a5f4ea39da500fb0dfeb595bf66d1c0aae3cbf",
+   "role": "amazon-twister-slots"
+  },
+  {
+   "url": "https://www.amazon.co.uk/gp/product/ajax/twisterDimensionSlotsDefault?isDimensionSlotsAjax=1&asinList=B0F6NLYPWM,B0F6NH842P,B06XWLG7SC,B072K7FM6V,B0F6NH96ND,B0F6NLSYR8,B0F6NLZ142,B0F6NH6JC2&vs=1&asin=B06XW46R2R&productTypeDefinition=UNDERWEAR&productGroupId=apparel_display_on_website&parentAsin=B08WKJ31MS&isPrime=0&deviceOs=unrecognized&landingAsin=B06XW46R2R&deviceType=web",
+   "status": 200,
+   "final_url": "https://www.amazon.co.uk/gp/product/ajax/twisterDimensionSlotsDefault?isDimensionSlotsAjax=1&asinList=B0F6NLYPWM,B0F6NH842P,B06XWLG7SC,B072K7FM6V,B0F6NH96ND,B0F6NLSYR8,B0F6NLZ142,B0F6NH6JC2&vs=1&asin=B06XW46R2R&productTypeDefinition=UNDERWEAR&productGroupId=apparel_display_on_website&parentAsin=B08WKJ31MS&isPrime=0&deviceOs=unrecognized&landingAsin=B06XW46R2R&deviceType=web",
+   "headers": {
+    "content-type": "application/amazonui-streaming-json;charset=UTF-8",
+    "server": "Server"
+   },
+   "body": "03.txt",
+   "stored": "identity",
+   "bytes": 21822,
+   "sha256": "11c9487780d0c2de09c6b511839184017dcaae4b33cb49d98031c92240fe4f54",
+   "role": "amazon-twister-slots"
+  },
+  {
+   "url": "https://www.amazon.co.uk/gp/product/ajax/twisterDimensionSlotsDefault?isDimensionSlotsAjax=1&asinList=B06XWM4PWG,B071WY2Q28,B0F6NJ17K9,B0F6NP6S4M,B0F6NMN85B,B0F6NNT9ZJ,B071GDVFDV,B0F6NKQ2L7&vs=1&asin=B06XW46R2R&productTypeDefinition=UNDERWEAR&productGroupId=apparel_display_on_website&parentAsin=B08WKJ31MS&isPrime=0&deviceOs=unrecognized&landingAsin=B06XW46R2R&deviceType=web",
+   "status": 200,
+   "final_url": "https://www.amazon.co.uk/gp/product/ajax/twisterDimensionSlotsDefault?isDimensionSlotsAjax=1&asinList=B06XWM4PWG,B071WY2Q28,B0F6NJ17K9,B0F6NP6S4M,B0F6NMN85B,B0F6NNT9ZJ,B071GDVFDV,B0F6NKQ2L7&vs=1&asin=B06XW46R2R&productTypeDefinition=UNDERWEAR&productGroupId=apparel_display_on_website&parentAsin=B08WKJ31MS&isPrime=0&deviceOs=unrecognized&landingAsin=B06XW46R2R&deviceType=web",
+   "headers": {
+    "content-type": "application/amazonui-streaming-json;charset=UTF-8",
+    "content-length": "1332",
+    "server": "Server"
+   },
+   "body": "04.txt",
+   "stored": "identity",
+   "bytes": 22245,
+   "sha256": "3023e1825cf900aab2b5609d49bd4af869b78bc6e8d011b646cbe047b7450db0",
+   "role": "amazon-twister-slots"
+  },
+  {
+   "url": "https://www.amazon.co.uk/gp/product/ajax/twisterDimensionSlotsDefault?isDimensionSlotsAjax=1&asinList=B0F6NJ17K6,B0F6NH9DGN,B0F6NH5R72,B06XW4XHW2&vs=1&asin=B06XW46R2R&productTypeDefinition=UNDERWEAR&productGroupId=apparel_display_on_website&parentAsin=B08WKJ31MS&isPrime=0&deviceOs=unrecognized&landingAsin=B06XW46R2R&deviceType=web",
+   "status": 200,
+   "final_url": "https://www.amazon.co.uk/gp/product/ajax/twisterDimensionSlotsDefault?isDimensionSlotsAjax=1&asinList=B0F6NJ17K6,B0F6NH9DGN,B0F6NH5R72,B06XW4XHW2&vs=1&asin=B06XW46R2R&productTypeDefinition=UNDERWEAR&productGroupId=apparel_display_on_website&parentAsin=B08WKJ31MS&isPrime=0&deviceOs=unrecognized&landingAsin=B06XW46R2R&deviceType=web",
+   "headers": {
+    "content-type": "application/amazonui-streaming-json;charset=UTF-8",
+    "server": "Server"
+   },
+   "body": "05.txt",
+   "stored": "identity",
+   "bytes": 11977,
+   "sha256": "ce3d93dbb5fc909afb4159491cd626d42413400881621970a7ce17af6a6923c2",
+   "role": "amazon-twister-slots"
+  }
+ ],
+ "note": "Exchanges with role amazon-twister-slots are the page's own swatch price calls (twisterDimensionSlotsDefault, 8 ASINs each), built from the page's twister data as the amazon route does; recorded once by hand, not by corpus/record.py."
+}
