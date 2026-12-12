@@ -286,3 +286,40 @@ def test_other_routes_cannot_return_a_route_only_destination(status) -> None:
     res = go(r)
     assert res.status == "error" and res.no_cache and not res.markdown and not http.calls
     assert res.attempts[0].outcome == "error"
+
+
+@pytest.mark.parametrize("case", ["status", "bytes", "utf8", "browser", "conversion", "result"])
+def test_route_size_limit_never_escalates(case: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(chains.budget, "MAX_BYTES", 100)
+    reply = EngineReply("ok", 200, URL, html="small")
+    if case in {"status", "browser"}:
+        reply.status = "too_large"
+    elif case == "bytes":
+        reply.raw = b"x" * 101
+    elif case == "utf8":
+        reply.html = "é" * 51
+
+    class Read(Scripted):
+        async def run(self, ctx: routes.RouteContext) -> RouteResult:
+            if case == "browser":
+                await ctx.run_page(chains.BrowserOpts())
+            else:
+                await ctx.get(URL)
+            if case == "conversion":
+                assert ctx.convert
+                await ctx.convert("é" * 51, URL)
+            return RouteResult("failed", "h", markdown="é" * 51 if case == "result" else "")
+
+    http = FakeFetcher("h", reply=reply)
+    browser = FakeBrowser("b", reply=reply)
+    r, _, _, paid = runner(Read(RouteResult("ok")), doc({"browser": "b"}), http, browser)
+    guard = AsyncMock(spec=chains.Guard)
+    r.guard = guard
+    result = go(r)
+    assert result.status == "error" and result.no_cache
+    assert result.tiers_tried == ["route:scripted: error (route resource limit)"]
+    assert len(http.calls) + len(browser.calls) == 1 and not paid.calls
+    guard.allow.assert_not_awaited()
+    guard.spent.assert_not_awaited()

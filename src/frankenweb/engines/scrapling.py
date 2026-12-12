@@ -60,11 +60,14 @@ class HttpEngine:
         # and redirect-following fetches use Scrapling's buffered response.
         download = "raw" in opts.want and not opts.follow_redirects
         buffer = bytearray()
+        oversized = False
         if download:
             from curl_cffi.curl import CURL_WRITEFUNC_ERROR
 
             def receive(chunk: bytes) -> int:
+                nonlocal oversized
                 if len(buffer) + len(chunk) > opts.max_bytes:
+                    oversized = True
                     return CURL_WRITEFUNC_ERROR
                 buffer.extend(chunk)
                 return len(chunk)
@@ -83,7 +86,7 @@ class HttpEngine:
             )
         except Exception as exc:  # noqa: BLE001 - any transport failure is a failed step
             return EngineReply(
-                "failed",
+                "too_large" if oversized else "failed",
                 None,
                 url,
                 error=type(exc).__name__,
@@ -98,7 +101,7 @@ class HttpEngine:
         final = str(getattr(resp, "url", url) or url)
         wall = time.monotonic() - start
         # A truncated document could look like a parse failure and earn a paid retry.
-        if len(body) > opts.max_bytes or (
+        if oversized or len(body) > opts.max_bytes or (
             isinstance(body, str) and len(body.encode()) > opts.max_bytes
         ):
             outcome: ReplyStatus = "not_found" if status in (404, 410) else "too_large"

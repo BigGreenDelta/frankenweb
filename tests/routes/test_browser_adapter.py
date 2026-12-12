@@ -487,3 +487,19 @@ def test_capture_loop_stops_at_page_deadline(monkeypatch: pytest.MonkeyPatch) ->
     opts = BrowserOpts(timeout_s=1, capture=(ResponseMatch("/missing"),), capture_ms=20000)
     reply = run(engine(Api()), opts)
     assert now[0] == pytest.approx(2) and reply.error == "TimeoutError"
+
+
+@pytest.mark.parametrize(
+    ("status", "outcome"), [(200, "too_large"), (404, "not_found"), (410, "not_found")]
+)
+def test_browser_rejects_oversized_utf8_instead_of_clipping(
+    status: int, outcome: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(self: Page) -> str:
+        return "é" * 6
+
+    monkeypatch.setattr(Page, "content", body)
+    over = run(engine(Api({"status": status})), BrowserOpts(max_bytes=11))
+    assert over.status == outcome and not over.html
+    exact = run(engine(Api()), BrowserOpts(max_bytes=12))
+    assert exact.status == "ok" and exact.html == "é" * 6

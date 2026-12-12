@@ -280,12 +280,17 @@ class PageBrowser:
             html = await page.content()
             code = resp.status if resp is not None else None
             headers = (resp.headers or {}) if resp is not None else {}
+            status = reply_status(code)
+            if len(html) > opts.max_bytes or len(html.encode()) > opts.max_bytes:
+                if status != "not_found":
+                    status = "too_large"
+                html = ""
             return EngineReply(
-                reply_status(code),
+                status,
                 code,
                 page.url or url,
                 str(headers.get("content-type", "text/html")),
-                html=html[: opts.max_bytes],
+                html=html,
                 captured=list(captured),
                 wall_s=time.monotonic() - start,
             )

@@ -1008,6 +1008,8 @@ class AliExpressRoute:
         desc_html = await self._description(ctx, item["desc_url"])
         if desc_html is None:
             warnings.append("the seller's description could not be loaded")
+        if desc_html and ctx.mask:
+            desc_html = await asyncio.to_thread(ctx.mask, desc_html)
         if desc_html is not None and len(desc_html) > DESC_PARSE_CHARS:
             desc_html = desc_html[:DESC_PARSE_CHARS]
             warnings.append(f"the seller's description was cut at {DESC_PARSE_CHARS:,} characters")

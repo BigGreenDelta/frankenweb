@@ -491,4 +491,4 @@ def test_raw_download_stops_on_excess_decoded_bytes() -> None:
         finally:
             server.shutdown()
     assert ok.status == "ok" and ok.raw == payload
-    assert large.status == "failed" and not large.raw
+    assert large.status == "too_large" and not large.raw

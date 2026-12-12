@@ -28,6 +28,7 @@ from ..engines.base import (
     FetchOpts,
     PageAction,
 )
+from ..envelope import budget
 from ..envelope.types import Block
 from ..judge import Thresholds
 from ..sessions import Session as Session
@@ -71,6 +72,8 @@ class RouteContext:
     # The core converts a full page once, within the remaining route deadline.
     convert: Callable[[str, str], Awaitable[Converted]] | None = None
 
+    # Apply before site-specific text clipping, after checking login evidence.
+    mask: Callable[[str], str] | None = field(default=None, repr=False)
     thresholds: Thresholds = field(default_factory=Thresholds)
     pacer: Pacer | None = None
     resolved: Session | SessionError | None = field(default=None, repr=False)
@@ -103,7 +106,7 @@ class RouteContext:
         # alone are public and may still be sent after a failed session read.
         if authenticated:
             self._check_session()
-        return await self.browser.run_page(self.url, opts, action)
+        return _checked(await self.browser.run_page(self.url, opts, action))
 
     async def get(
         self,
@@ -129,7 +132,17 @@ class RouteContext:
             cookies=cookies,
             want=frozenset({"raw"}) if raw else frozenset({"html"}),
         )
-        return await self.fetcher.fetch(url, opts)
+        return _checked(await self.fetcher.fetch(url, opts))
+
+
+def _checked(reply: EngineReply) -> EngineReply:
+    """A route must not turn an oversized response into a retriable miss."""
+    if reply.status == "too_large" or len(reply.raw or b"") > budget.MAX_BYTES:
+        raise budget.LimitExceeded
+    for text in (reply.html, reply.markdown):
+        if len(text) > budget.MAX_BYTES // 4:
+            budget.check_size(text)
+    return reply
 
 
 @dataclass

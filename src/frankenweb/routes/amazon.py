@@ -548,14 +548,17 @@ async def sheet(
     page_markdown: str,
     fetcher: SlotFetcher,
     info: SessionInfo | None,
+    mask: Callable[[str], str] | None = None,
 ) -> Sheet | None:
     """Facts, whose-prices line and variants above the page text, or None when the page
     is not a product page (an interstitial, a CAPTCHA)."""
-    found = product_facts.facts(html, url)
-    tw = twister(html)
+    greeting = page_login(html)
+    if mask:
+        html = await asyncio.to_thread(mask, html)
+    found = await asyncio.to_thread(product_facts.facts, html, url)
+    tw = await asyncio.to_thread(twister, html)
     if tw is None and not found:
         return None
-    greeting = page_login(html)
     login = greeting if info and info.cookies else LOGGED_OUT
     blocks: list[Block] = []
     warnings: list[str] = []
@@ -640,7 +643,7 @@ class AmazonRoute:
             return RouteResult("blocked", ctx.fetcher_id, reason="a challenge page", tried=tried)
         page = await ctx.convert(html, reply.final_url or ctx.url) if ctx.convert else None
         page_md = page.markdown if page else ""
-        out = await sheet(html, ctx.url, page_md, self._slot_fetcher(ctx), info)
+        out = await sheet(html, ctx.url, page_md, self._slot_fetcher(ctx), info, ctx.mask)
         if out is None:
             # An unavailable product may still have a useful description.
             if not judge.judge(reply, page_md, html, "http", ctx.thresholds).accepted:

@@ -963,14 +963,21 @@ class Runner:
         """RouteContext callback for a full page. Keep title, body and generic blocks
         together so a route can append its own typed facts without converting twice.
         """
-        if len(html) > budget.MAX_BYTES:
-            raise budget.LimitExceeded
-        if self.mask:
+        deadline = time.monotonic() + timeout_s
+
+        def convert() -> convert_mod.Converted:
             budget.check_size(html)
-            html = await asyncio.to_thread(self.mask.for_conversion, html)
-            url = self.mask.for_conversion(url)
-        job = bind(convert_mod.html_to_markdown, html, url, self.main, self.converter)
-        return await asyncio.to_thread(budget.run, job, timeout_s)
+            clean = self.mask.for_conversion if self.mask else None
+            job = bind(
+                convert_mod.html_to_markdown,
+                clean(html) if clean else html,
+                clean(url) if clean else url,
+                self.main,
+                self.converter,
+            )
+            return budget.run(job, deadline - time.monotonic())
+
+        return await asyncio.to_thread(convert)
 
     def _slots(self, step: Step, site: Site | None) -> tuple[list[str], list[Attempt]]:
         ids = list(step.engines)
@@ -1227,6 +1234,7 @@ class Runner:
             pacer=self.pacer,
             session=opts.session or site.session,
             convert=convert,
+            mask=self.mask.for_conversion if self.mask else None,
             thresholds=replace(self.thresholds, min_chars=self.chains.plan(url)[0].min_chars),
         )
 
@@ -1234,6 +1242,8 @@ class Runner:
         self, route: Route, ctx: RouteContext, url: str, attempts: list[Attempt]
     ) -> RouteResult | None:
         """The route's result, recorded as one attempt; None when it raised."""
+        from .routes.base import RouteResult
+
         step = f"route:{route.name}"
         if route.target(url) is None:
             attempts.append(
@@ -1244,6 +1254,14 @@ class Runner:
         try:
             async with asyncio.timeout(ctx.timeout_s):
                 done = await route.run(ctx)
+                budget.check_size(done.markdown)
+        except budget.LimitExceeded:
+            done = RouteResult(
+                "final",
+                ctx.browser_id or ctx.fetcher_id,
+                reason="route resource limit",
+                no_cache=True,
+            )
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - a route's bug: the chain still runs
@@ -1260,8 +1278,6 @@ class Runner:
         if done.final_url and done.final_url != url:
             destination = self.chains.site_for(done.final_url)
             if destination and destination.chain == () and destination.route != route.name:
-                from .routes.base import RouteResult
-
                 done = RouteResult(
                     "final",
                     done.engine_id,
