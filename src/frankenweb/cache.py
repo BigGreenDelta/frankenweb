@@ -38,6 +38,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from .chains import CacheRule, Chains
 from .engines.base import PageWait
+from .hosts import canonical_host, canonical_netloc, url_host
 
 LOG = logging.getLogger("frankenweb.cache")
 CURSOR_GRACE_S = 3600.0
@@ -62,7 +63,8 @@ class EntryGone(LookupError):
 
 
 def normalize_url(url: str) -> str:
-    """Cache key part: scheme and host lower-cased, fragment dropped.
+    """Cache key part: scheme lower-cased, host canonical (hosts.canonical_host),
+    the scheme's default port dropped, fragment dropped.
 
     A hash route (#/... or #!/...) is a different page of a single-page app, so it
     stays: /track#/results/A and /track#/results/B must not share an entry.
@@ -70,7 +72,13 @@ def normalize_url(url: str) -> str:
     parts = urlsplit(url.strip())
     fragment = parts.fragment if parts.fragment.startswith(("/", "!/")) else ""
     return urlunsplit(
-        (parts.scheme.lower(), parts.netloc.lower(), parts.path or "/", parts.query, fragment)
+        (
+            parts.scheme.lower(),
+            canonical_netloc(parts.scheme, parts.netloc),
+            parts.path or "/",
+            parts.query,
+            fragment,
+        )
     )
 
 
@@ -95,7 +103,7 @@ def media_type(content_type: str) -> str:
 
 def ttl_for(host: str, content_type: str, rules: tuple[CacheRule, ...], default_ttl_s: int) -> int:
     """The first rule whose every key matches (host globs, content-type globs) wins."""
-    host, ctype = host.lower(), media_type(content_type)
+    host, ctype = canonical_host(host), media_type(content_type)
     for rule in rules:
         if rule.match and not any(fnmatch.fnmatchcase(host, p.lower()) for p in rule.match):
             continue
@@ -191,7 +199,7 @@ class Cache:
         """Store an envelope; None when it is not cached (status, ttl 0 or an error)."""
         if envelope.get("status") not in CACHED_STATUSES:
             return None
-        host = (urlsplit(str(envelope.get("url", ""))).hostname or "").lower()
+        host = url_host(str(envelope.get("url", "")))
         ctype = str(envelope.get("content_type", ""))
         ttl = self.ttl(host, ctype)
         if ttl <= 0:

@@ -20,9 +20,9 @@ import time
 import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
 
 from .chains import Chains, PaceRule
+from .hosts import url_host
 
 
 @dataclass
@@ -56,10 +56,7 @@ class Pacer:
 
     def queue(self, url: str) -> tuple[str, tuple[float, float]]:
         """The queue a URL waits in and its gap. "" for no host."""
-        try:
-            host = (urlsplit(url).hostname or "").lower()
-        except ValueError:
-            host = ""
+        host = url_host(url)
         if not host:
             return "", (0.0, 0.0)
         for i, rule in enumerate(self.rules):

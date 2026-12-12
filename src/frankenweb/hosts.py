@@ -1,0 +1,58 @@
+"""One spelling per host, for every rule that keys on a host.
+
+The pacer's queues, the cache key and keep times, and a session's domains must all
+see the same name for the same server. Otherwise `www.example.com.` (an absolute DNS
+name), `WWW.EXAMPLE.COM`, `www.example。com` (an ideographic full stop) and the
+Unicode and punycode spellings of one name would each get a queue or entry of their
+own, and a pacing rule would miss them.
+"""
+
+from urllib.parse import urlsplit
+
+import idna
+
+# Dots that IDNA (UTS 46) reads as a label separator.
+_DOTS = str.maketrans({"。": ".", "．": ".", "｡": "."})
+
+DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def canonical_host(host: str) -> str:
+    """Lower case, the dot forms made ".", trailing dots gone, IDNA (UTS 46) A-labels.
+
+    A host IDNA refuses (an underscore, a glob) keeps the rest of the cleaning.
+    An IPv6 literal comes back as it is, lower-cased, without brackets.
+    """
+    h = host.strip().translate(_DOTS).lower().rstrip(".")
+    if not h or ":" in h:
+        return h
+    try:
+        return idna.encode(h, uts46=True).decode("ascii")
+    except idna.IDNAError, UnicodeError:
+        return h
+
+
+def url_host(url: str) -> str:
+    """The canonical host of a URL; "" when it has none or cannot be parsed."""
+    try:
+        return canonical_host(urlsplit(url).hostname or "")
+    except ValueError:
+        return ""
+
+
+def canonical_netloc(scheme: str, netloc: str) -> str:
+    """netloc with the host made canonical and the scheme's default port dropped.
+    The user part stays as it is."""
+    userinfo, sep, hostport = netloc.rpartition("@")
+    if hostport.startswith("["):  # [v6]:port
+        end = hostport.find("]")
+        host, rest = hostport[1:end], hostport[end + 1 :]
+        port = rest[1:] if rest.startswith(":") else ""
+    else:
+        host, _, port = hostport.partition(":")
+    host = canonical_host(host)
+    if ":" in host:
+        host = f"[{host}]"
+    if port and port.isdigit() and int(port) == DEFAULT_PORTS.get(scheme.lower()):
+        port = ""
+    return f"{userinfo}{sep}{host}{':' + port if port else ''}"

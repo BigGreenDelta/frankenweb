@@ -11,6 +11,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from ..hosts import canonical_host
+
 
 @dataclass(frozen=True)
 class SiteSpec:
@@ -40,7 +42,7 @@ class SiteSpec:
 
     def covers(self, host: str) -> bool:
         """True when a request to host may carry this site's cookies."""
-        host = host.strip().lstrip(".").lower()
+        host = canonical_host(host.strip().lstrip("."))
         return any(host == d or host.endswith("." + d) for d in self.domains)
 
 

@@ -68,6 +68,7 @@ from .engines.base import (
     ParseOpts,
 )
 from .envelope.types import CostClass, Status
+from .hosts import canonical_host
 from .paths import Paths
 
 SCHEMA = 1
@@ -135,7 +136,7 @@ class Site:
     def matches(self, url: str) -> bool:
         parts = urlsplit(url)
         return fnmatch.fnmatchcase(
-            f"{(parts.hostname or '').lower()}{parts.path or '/'}", self.match
+            f"{canonical_host(parts.hostname or '')}{parts.path or '/'}", self.match
         )
 
 

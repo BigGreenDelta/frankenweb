@@ -320,6 +320,7 @@ name = "frankenweb"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "idna" },
     { name = "scrapling", extra = ["fetchers"] },
     { name = "starlette" },
     { name = "trafilatura" },
@@ -341,6 +342,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "idna", specifier = ">=3.10" },
     { name = "scrapling", extras = ["fetchers"], specifier = "==0.5.1" },
     { name = "starlette", specifier = ">=0.47" },
     { name = "trafilatura", specifier = "==2.3.1" },
