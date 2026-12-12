@@ -61,7 +61,7 @@ class Reader(TokenHolder):
         return json.dumps(STATE).encode()
 
 
-def make_core(paths, *engines, reader: Reader | None = None, site_session: str = "", **slots):
+def make_core(paths, *engines, reader: TokenHolder | None = None, site_session: str = "", **slots):
     rec = stats.Recorder(paths.stats_db)
     plan = chains.http_only([e.id for e in engines])
     if site_session:
@@ -270,9 +270,10 @@ def test_route_cache_veto_discards_the_previous_session_sheet(paths, monkeypatch
     try:
         first, _ = asyncio.run(c.fetch(ITEM))
         assert first["markdown"] == "Signed in"
-        key = cache_mod.make_key(ITEM, "aliexpress", cache_variant="session")
+        session = asyncio.run(c.sessions.get("aliexpress"))
+        key = cache_mod.make_key(ITEM, session.cache_scope, cache_variant="session")
         assert c.cache.get(key) is not None
-        assert c.cache.get(cache_mod.make_key(ITEM, "aliexpress")) is None
+        assert c.cache.get(cache_mod.make_key(ITEM, session.cache_scope)) is None
         hit, res = asyncio.run(c.fetch(ITEM))
         assert hit["from_cache"] and res.cache_variant == "session"
         fresh, _ = asyncio.run(c.fetch(ITEM, opts=chains.RequestOpts(fresh=True)))
@@ -697,3 +698,95 @@ def test_the_sweep_loop_forgets_without_any_fetch(paths):
     asyncio.run(tick())
     logs.REDACTOR.clear()
     assert c.sessions._kept == {}
+
+
+def test_private_hits_require_the_current_readable_session(
+    paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reader = TokenHolder()
+    reader.set(b"first")
+    payload = json.dumps(STATE).encode()
+    monkeypatch.setattr(reader, "read", lambda ref: payload)
+    http = fakes.FakeFetcher("http", reply=ok())
+    c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
+    client = TestClient(core.make_app(c, admin=False))
+    try:
+        post(client, url=ITEM)
+        assert post(client, url=ITEM)["from_cache"]
+        reader.set(None)
+        assert post(client, url=ITEM)["warnings"] == ["session locked"]
+        reader.set(b"next")
+        monkeypatch.setattr(reader, "read", lambda ref: b"invalid")
+        assert post(client, url=ITEM)["warnings"]
+        assert len(http.calls) == 2  # only the public page is eligible
+        monkeypatch.setattr(reader, "read", lambda ref: payload)
+        assert not post(client, url=ITEM)["from_cache"]
+        reader.set(b"replacement")
+        assert not post(client, url=ITEM)["from_cache"]
+        ref = c.sessions.refs["aliexpress"]
+        c.sessions.refs["aliexpress"] = replace(ref, ref="op://example/another/state")
+        assert not post(client, url=ITEM)["from_cache"]
+        monkeypatch.setattr(reader, "read", lambda ref: b"invalid")
+        assert post(client, url=ITEM, fresh=True)["warnings"]
+        assert http.opts[-1].cookies is None
+        monkeypatch.setattr(reader, "read", lambda ref: payload)
+        assert not post(client, url=ITEM)["from_cache"]
+        assert http.opts[6].cookies
+    finally:
+        rec.close()
+        reader.set(None)
+
+
+def test_late_private_reply_cannot_overwrite_the_replacement(paths) -> None:
+    reader = Reader()
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class Slow(fakes.FakeFetcher):
+        async def fetch(self, url, opts):
+            assert opts.cookies
+            self.calls.append(url)
+            if len(self.calls) == 1:
+                started.set()
+                await release.wait()
+                return ok(url, PAGE.replace("Part 0", "Old account"))
+            return ok(url, PAGE.replace("Part 0", "New account"))
+
+    http = Slow("http")
+    c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
+
+    async def race() -> None:
+        old = asyncio.create_task(c.fetch(ITEM))
+        await asyncio.wait_for(started.wait(), 2)
+        reader.set(b"replacement")
+        await c.fetch(ITEM)
+        release.set()
+        assert (await old)[0]["cached_at"] is None
+        hit, _ = await c.fetch(ITEM)
+        assert hit["from_cache"] and "New account" in hit["markdown"]
+
+    try:
+        asyncio.run(race())
+    finally:
+        reader.set(None)
+        rec.close()
+
+
+def test_login_expiry_denies_a_private_cache_hit(paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    state = json.loads(json.dumps(STATE))
+    state["cookies"][1]["expires"] = 101
+    reader = Reader()
+    monkeypatch.setattr(reader, "read", lambda ref: json.dumps(state).encode())
+    http = fakes.FakeFetcher("http", reply=ok())
+    c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
+    try:
+        monkeypatch.setattr(time, "time", lambda: 100)
+        asyncio.run(c.fetch(ITEM))
+        monkeypatch.setattr(time, "time", lambda: 101)
+        env, _ = asyncio.run(c.fetch(ITEM))
+        assert not env["from_cache"] and "expired" in env["warnings"][0]
+        assert http.opts[0].cookies and http.opts[1].cookies is None
+    finally:
+        rec.close()
+        reader.set(None)

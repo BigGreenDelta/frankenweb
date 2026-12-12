@@ -10,10 +10,8 @@ row in stats.sqlite, and logged as one JSON line (logs.py: domain only).
 Core.fetch, in order (S2.3):
 
 1. The session: RequestOpts.session, else the [[site]] rule's session.
-2. The cache (cache.py): unless fresh, a live entry under the session that would
-   be applied answers at once; no engine, guard or pacing runs.
-3. On a miss: the session's cookies are read from 1Password in memory
-   (sessions.OpSessionStore). Without a token: "session locked", logged out.
+2. Validate the current session and domain before accessing private entries.
+3. Unless fresh, look for a live entry in the eligible cache partition.
 4. The chain runs with the guard (guard.py), the pacer (pacing.py) and the cookies.
 5. Unless a route vetoes caching, store the envelope before rendering, keyed by
    the session actually applied and the route variant. Omit per-request warnings.
@@ -261,32 +259,31 @@ class Core:
         notes: list[str] = []  # per-request warnings: never stored in the cache
         if self.sessions is not None:
             self.sessions.sweep()  # a cleared token: nothing read under it stays
-        usable = bool(wanted) and self.sessions is not None and self.sessions.configured(wanted)
-        if wanted and not usable:
-            notes.append(f"session {wanted} is not configured; fetched logged out")
-        elif usable and not self.tokens.loaded:
-            notes.append("session locked")
-        # The session a fetch would apply now: the cache key of a hit.
-        intended = wanted if usable and self.tokens.loaded else ""
-        # A route's signed-in sheet is distinct from a generic fetch with cookies.
-        variant = "session" if site and site.route and intended else ""
-        lookup = cache_mod.make_key(url, intended, opts.ocr, opts.wait, variant)
+        session = None
+        cookies = None
+        if wanted:
+            if self.sessions is None or not self.sessions.configured(wanted):
+                notes.append(f"session {wanted} is not configured; fetched logged out")
+            else:
+                try:
+                    session = await self.sessions.get(wanted, fresh=opts.fresh)
+                except SessionError as exc:
+                    notes.append("session locked" if exc.locked else str(exc))
+                if session is not None:
+                    if session.state != "logged_in":
+                        notes.append(f"session {wanted} expired: {session.why}")
+                    cookies = self.sessions.cookies_for(session, url)
+        applied = session.cache_scope if session and cookies else ""
+        variant = "session" if site and site.route and applied else ""
+        lookup = cache_mod.make_key(url, applied, opts.ocr, opts.wait, variant)
+
+        def eligible() -> bool:
+            return not applied or bool(session and self.sessions and self.sessions.current(session))
+
         if self.cache is not None and not opts.fresh:
             hit = self.cache.get(lookup)
-            if hit is not None:
+            if hit is not None and eligible():
                 return self._from_cache(hit, notes, started, variant)
-        cookies, applied = None, ""
-        if intended and self.sessions is not None:
-            try:
-                session = await self.sessions.get(intended)
-            except SessionError as exc:
-                notes.append("session locked" if exc.locked else str(exc))
-                session = None
-            if session is not None:
-                if session.state != "logged_in":
-                    notes.append(f"session {intended} expired: {session.why}")
-                cookies = self.sessions.cookies_for(session, url)
-                applied = intended if cookies else ""
         res = await self.runner().run(url, timeout_s, attempts, opts, cookies)
         env = Envelope(
             url=url,
@@ -310,7 +307,7 @@ class Core:
         }
         if self.cache is not None and res.no_cache:
             self.cache.discard(lookup)
-        elif self.cache is not None:
+        elif self.cache is not None and eligible():
             # The whole envelope, before any cut or rendering, without this request's notes.
             key = cache_mod.make_key(url, applied, opts.ocr, opts.wait, res.cache_variant)
             stored = self.cache.put(key, out)

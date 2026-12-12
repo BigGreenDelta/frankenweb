@@ -5,7 +5,7 @@ results are not, so a declined paid step or a bot wall is never served for a day
 fresh=True skips the lookup and stores the new result.
 
 Key: an opaque sha256 over the normalised URL and the options that change content:
-the session actually applied (its configured name, never a cookie or anything read
+the session actually applied (its random scope, never a cookie or anything read
 from 1Password), route variant, ocr and the explicit wait. Format, fields, sections, max_chars and
 cursor are not part of it: rendering happens after the cache (S2.4).
 

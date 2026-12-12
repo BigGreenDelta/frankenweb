@@ -15,11 +15,13 @@ Without a token the store raises SessionError(locked=True): the core then adds t
 """
 
 import asyncio
+import hmac
 import json
+import secrets
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
@@ -50,6 +52,7 @@ class Session:
     state: SessionState
     cookies: Cookies = field(default_factory=list, repr=False)
     why: str = ""  # why the state is not logged_in; never a cookie value
+    cache_scope: str = field(default="", repr=False, compare=False)
 
 
 class SessionError(RuntimeError):
@@ -152,6 +155,10 @@ class OpSessionStore:
         self._lock = threading.Lock()
         self._reads: dict[str, asyncio.Lock] = {}
         self._generation = 0
+        # Only the random scope reaches cache keys. The in-memory fingerprint
+        # lets a verified reread of the same jar reuse its pages after keep_s.
+        self._key = secrets.token_bytes(32)
+        self._identities: dict[str, tuple[SessionRef, bytes, str]] = {}
         if isinstance(reader, TokenHolder):
             reader.on_change(self.forget)
 
@@ -161,6 +168,7 @@ class OpSessionStore:
     def forget(self) -> None:
         with self._lock:
             self._generation += 1
+            self._identities.clear()
             for name in self._kept:
                 self._unwatch(name)
             self._kept.clear()
@@ -183,44 +191,79 @@ class OpSessionStore:
         if self.watch is not None:
             self.watch.drop(name)
 
+    def _bind(self, entry: SessionRef, session: Session) -> Session:
+        fingerprint = hmac.digest(
+            self._key, json.dumps(session.cookies, sort_keys=True).encode(), "sha256"
+        )
+        old = self._identities.get(entry.name)
+        scope = old[2] if old and old[:2] == (entry, fingerprint) else secrets.token_hex(16)
+        self._identities[entry.name] = (entry, fingerprint, scope)
+        if self.watch is not None:
+            self.watch.hold(entry.name, [str(c["value"]) for c in session.cookies])
+        return replace(session, cache_scope=scope)
+
+    def current(self, session: Session) -> bool:
+        """An in-flight request may outlive the token, reference or login."""
+        with self._lock:
+            identity = self._identities.get(session.name)
+            return bool(
+                identity
+                and identity[0] == self.refs.get(session.name)
+                and identity[2] == session.cache_scope
+                and self.reader.loaded
+                and len(live_cookies(session.cookies)) == len(session.cookies)
+            )
+
     def _kept_session(self, name: str) -> Session | None:
         with self._lock:
             got = self._kept.get(name)
             if got is None:
                 return None
-            if self.clock() - got[0] < self.keep_s:
+            entry = self.refs.get(name)
+            if entry and self._identities[name][0] == entry and self.clock() - got[0] < self.keep_s:
                 session = got[1]
                 live = live_cookies(session.cookies)
                 if len(live) != len(session.cookies):
-                    session = self._session(self.refs[name], live)
+                    session = self._bind(entry, self._session(entry, live))
                     self._kept[name] = (got[0], session)
                 return session
             del self._kept[name]
             self._unwatch(name)
         return None
 
-    async def get(self, name: str) -> Session | None:
-        entry = self.refs.get(name)
-        if entry is None:
+    async def get(self, name: str, *, fresh: bool = False) -> Session | None:
+        if name not in self.refs:
             return None
-        if not self.reader.loaded:
-            # The token was cleared: nothing read under it stays in memory.
-            self.forget()
-            raise SessionError("session locked: no service account token loaded", locked=True)
-        if (kept := self._kept_session(name)) is not None:
-            return kept
         lock = self._reads.setdefault(name, asyncio.Lock())
-        async with lock:  # one op read per session at a time
-            if (kept := self._kept_session(name)) is not None:
+        async with lock:  # serialize refreshes and readers of this name
+            entry = self.refs.get(name)
+            if entry is None:
+                return None
+            if not self.reader.loaded:
+                self.forget()
+                raise SessionError("session locked: no service account token loaded", locked=True)
+            if not fresh and (kept := self._kept_session(name)) is not None:
                 return kept
             with self._lock:
                 generation = self._generation
-            session = await asyncio.to_thread(self._read, entry)
+                self._kept.pop(name, None)
+                self._unwatch(name)
+            try:
+                session = await asyncio.to_thread(self._read, entry)
+            except SessionError, asyncio.CancelledError:
+                with self._lock:
+                    self._identities.pop(name, None)
+                raise
             with self._lock:
-                if generation != self._generation or not self.reader.loaded:
-                    raise SessionError("session locked: token changed during read", locked=True)
-                if self.watch is not None:
-                    self.watch.hold(name, [str(c.get("value", "")) for c in session.cookies])
+                if (
+                    generation != self._generation
+                    or not self.reader.loaded
+                    or self.refs.get(name) != entry
+                ):
+                    raise SessionError(
+                        "session locked: reference or token changed during read", locked=True
+                    )
+                session = self._bind(entry, session)
                 self._kept[name] = (self.clock(), session)
             return session
 
