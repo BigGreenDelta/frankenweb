@@ -1,0 +1,523 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/BigGreenDelta/frankenweb/corpus/schema.json",
+  "title": "frankenweb corpus",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "run",
+    "case"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "run": {
+      "$ref": "#/$defs/run"
+    },
+    "case": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/case"
+      }
+    }
+  },
+  "$defs": {
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "free_steps_only",
+        "max_live_runs_per_day",
+        "stop_on"
+      ],
+      "properties": {
+        "free_steps_only": {
+          "const": true
+        },
+        "max_live_runs_per_day": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2
+        },
+        "stop_on": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "aliexpress-slider",
+              "amazon-soft-block"
+            ]
+          }
+        },
+        "pace_s": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "step": {
+      "description": "A chain step (chains.toml [steps]) or a site route, written route:<name>.",
+      "enum": [
+        "http",
+        "browser",
+        "stealth",
+        "vpn",
+        "docs",
+        "paid",
+        "route:amazon-variants",
+        "route:aliexpress-item",
+        "route:thingiverse",
+        "route:reddit-json"
+      ]
+    },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "url",
+        "expect"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"
+        },
+        "kind": {
+          "enum": [
+            "plain-article",
+            "docs-page",
+            "listing",
+            "large-page",
+            "script-shell",
+            "mediawiki",
+            "amazon-product",
+            "aliexpress-product",
+            "reddit-thread",
+            "reddit-listing",
+            "pmc",
+            "pdf",
+            "arxiv-pdf",
+            "docx",
+            "login-only",
+            "bot-block",
+            "http-error"
+          ]
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https://[^\\s]+$"
+        },
+        "tool": {
+          "enum": [
+            "crawl",
+            "reddit_thread",
+            "reddit_posts"
+          ],
+          "default": "crawl"
+        },
+        "args": {
+          "type": "object"
+        },
+        "session": {
+          "enum": [
+            "none",
+            "aliexpress",
+            "amazon"
+          ],
+          "default": "none"
+        },
+        "smoke": {
+          "type": "boolean",
+          "default": false
+        },
+        "live_only": {
+          "type": "boolean",
+          "default": false
+        },
+        "live_only_reason": {
+          "type": "string",
+          "minLength": 10
+        },
+        "note": {
+          "type": "string"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "fixture": {
+          "$ref": "#/$defs/fixture"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "live_only": {
+                "const": true
+              }
+            },
+            "required": [
+              "live_only"
+            ]
+          },
+          "then": {
+            "required": [
+              "live_only_reason"
+            ],
+            "not": {
+              "required": [
+                "fixture"
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "fixture"
+            ],
+            "not": {
+              "required": [
+                "live_only_reason"
+              ]
+            }
+          }
+        },
+        {
+          "$comment": "A page fetched with one of the owner's sessions is never recorded: live-only, no fixture.",
+          "if": {
+            "properties": {
+              "session": {
+                "enum": [
+                  "aliexpress",
+                  "amazon"
+                ]
+              }
+            },
+            "required": [
+              "session"
+            ]
+          },
+          "then": {
+            "properties": {
+              "live_only": {
+                "const": true
+              }
+            },
+            "required": [
+              "live_only"
+            ]
+          }
+        }
+      ]
+    },
+    "expect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "cost"
+      ],
+      "properties": {
+        "status": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "ok",
+              "partial",
+              "blocked",
+              "error"
+            ]
+          }
+        },
+        "min_chars": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "must_contain": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "must_not_contain": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "content_type": {
+          "type": "string"
+        },
+        "final_url_contains": {
+          "type": "string"
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/block"
+          }
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/check"
+          }
+        },
+        "winners": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/step"
+          }
+        },
+        "forbid_steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          }
+        },
+        "cost": {
+          "const": "free"
+        },
+        "max_wall_s": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "block": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "product_facts",
+            "variants",
+            "table",
+            "links",
+            "images"
+          ]
+        },
+        "min_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "min_rows": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_rows": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "min_items": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "priced": {
+          "type": "boolean"
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "enum": [
+            "fragment-links-keep-path",
+            "no-zip-bytes",
+            "raw-passthrough",
+            "parsed-locally",
+            "not-page-frame",
+            "whose-prices-line",
+            "sku-table",
+            "comment-depth",
+            "post-count",
+            "story-count",
+            "quote-count",
+            "file-list",
+            "counts",
+            "paginates",
+            "sections"
+          ]
+        },
+        "min": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "value": {
+          "type": "string"
+        }
+      }
+    },
+    "fixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "replay"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "plain-http",
+            "router-json"
+          ]
+        },
+        "replay": {
+          "enum": [
+            "full",
+            "shell",
+            "route-data"
+          ]
+        },
+        "requests": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^https://[^\\s]+$"
+          }
+        },
+        "follow_redirects": {
+          "type": "boolean",
+          "default": true
+        },
+        "scrub": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "pattern",
+              "why"
+            ],
+            "properties": {
+              "pattern": {
+                "enum": [
+                  "amazon-glow-location"
+                ]
+              },
+              "why": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "source",
+        "recorded_at",
+        "exchanges"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "plain-http",
+            "router-json"
+          ]
+        },
+        "recorded_at": {
+          "type": "string"
+        },
+        "recorder": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "exchanges": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "url",
+              "status",
+              "final_url",
+              "headers",
+              "body",
+              "stored",
+              "bytes",
+              "sha256"
+            ],
+            "properties": {
+              "url": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer"
+              },
+              "final_url": {
+                "type": "string"
+              },
+              "headers": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "body": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]+$"
+              },
+              "stored": {
+                "enum": [
+                  "identity",
+                  "gzip"
+                ]
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "scrubbed": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "role": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

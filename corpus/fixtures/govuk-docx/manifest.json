@@ -1,0 +1,25 @@
+{
+ "id": "govuk-docx",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:00:54Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://assets.publishing.service.gov.uk/media/5f6337efd3bf7f7239aa13ed/Risk_assessment_template.docx",
+   "status": 200,
+   "final_url": "https://assets.publishing.service.gov.uk/media/5f6337efd3bf7f7239aa13ed/Risk_assessment_template.docx",
+   "headers": {
+    "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "content-length": "68742",
+    "content-disposition": "inline; filename=\"Risk_assessment_template.docx\"",
+    "last-modified": "Thu, 17 Sep 2020 10:18:23 GMT",
+    "etag": "\"5f6337ef-10c86\"",
+    "server": "nginx"
+   },
+   "body": "00.docx",
+   "stored": "identity",
+   "bytes": 68742,
+   "sha256": "5d4824823bc157be5a369bd41db3cc12ba5e5b2b0c061a35bc542d0378d4f8c3"
+  }
+ ]
+}

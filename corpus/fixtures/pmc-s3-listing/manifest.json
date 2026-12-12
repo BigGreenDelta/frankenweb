@@ -1,0 +1,21 @@
+{
+ "id": "pmc-s3-listing",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:00:34Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://pmc-oa-opendata.s3.amazonaws.com/?list-type=2&prefix=PMC6000000",
+   "status": 200,
+   "final_url": "https://pmc-oa-opendata.s3.amazonaws.com/?list-type=2&prefix=PMC6000000",
+   "headers": {
+    "content-type": "application/xml",
+    "server": "AmazonS3"
+   },
+   "body": "00.xml",
+   "stored": "identity",
+   "bytes": 3112,
+   "sha256": "51f1aa3ff344db04213e51b24841f17dfcb7388c490d121f48bd08f84c70b867"
+  }
+ ]
+}

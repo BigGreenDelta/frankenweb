@@ -1,0 +1,26 @@
+{
+ "id": "govuk-guidance",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T09:59:37Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://www.gov.uk/vehicle-tax",
+   "status": 200,
+   "final_url": "https://www.gov.uk/vehicle-tax",
+   "headers": {
+    "content-type": "text/html; charset=utf-8",
+    "content-length": "11986",
+    "etag": "W/\"b4533c472b394fb41892252a35c57203\"",
+    "server": "nginx"
+   },
+   "body": "00.html.gz",
+   "stored": "gzip",
+   "bytes": 69408,
+   "sha256": "a1474d4f5b27c4f4af13bb5fd7e0f2448d7c49675791bdd03e30af2a7381fe81",
+   "scrubbed": [
+    "session-tokens"
+   ]
+  }
+ ]
+}

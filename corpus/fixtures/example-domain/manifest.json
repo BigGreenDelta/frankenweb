@@ -1,0 +1,22 @@
+{
+ "id": "example-domain",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T09:59:31Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://example.com/",
+   "status": 200,
+   "final_url": "https://example.com/",
+   "headers": {
+    "content-type": "text/html; charset=utf-8",
+    "last-modified": "Thu, 10 Dec 2026 21:00:20 GMT",
+    "server": "cloudflare"
+   },
+   "body": "00.html",
+   "stored": "identity",
+   "bytes": 577,
+   "sha256": "25ddf2c883e0d1958ea971d279a7e4f0fd446724ee3db7db19dadabd4a62e484"
+  }
+ ]
+}

@@ -1,0 +1,25 @@
+{
+ "id": "amazon-frame-only",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:02:47Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://www.amazon.co.uk/dp/B09B8X9RGM",
+   "status": 200,
+   "final_url": "https://www.amazon.co.uk/dp/B09B8X9RGM",
+   "headers": {
+    "content-type": "text/html;charset=UTF-8",
+    "server": "Server"
+   },
+   "body": "00.html.gz",
+   "stored": "gzip",
+   "bytes": 1163746,
+   "sha256": "758db19c285011c580ec35314ef43ce44f71464a89280108ff1f06ddae60f7b9",
+   "scrubbed": [
+    "amazon-glow-location",
+    "session-tokens"
+   ]
+  }
+ ]
+}

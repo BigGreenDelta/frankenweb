@@ -1,0 +1,25 @@
+{
+ "id": "arxiv-pdf-small",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T10:01:50Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://arxiv.org/pdf/1409.1556",
+   "status": 200,
+   "final_url": "https://arxiv.org/pdf/1409.1556",
+   "headers": {
+    "content-type": "application/pdf",
+    "content-length": "200010",
+    "content-disposition": "inline; filename=\"1409.1556v6.pdf\"",
+    "last-modified": "Fri, 20 Jan 2023 13:03:52 GMT",
+    "etag": "CPfHiPOa1vwCEAE=",
+    "server": "Google Frontend"
+   },
+   "body": "00.pdf",
+   "stored": "identity",
+   "bytes": 200010,
+   "sha256": "83728f9efc21081792902b4c17a4657022d1e4a92ec81655c2427f4ef0755e50"
+  }
+ ]
+}

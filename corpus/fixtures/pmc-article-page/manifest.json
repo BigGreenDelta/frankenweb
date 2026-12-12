@@ -1,0 +1,22 @@
+{
+ "id": "pmc-article-page",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T09:59:53Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC6000000/",
+   "status": 203,
+   "final_url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC6000000/",
+   "headers": {
+    "content-type": "text/html; charset=utf-8",
+    "content-length": "2204",
+    "server": "Microsoft-IIS/10.0"
+   },
+   "body": "00.html",
+   "stored": "identity",
+   "bytes": 5581,
+   "sha256": "0ad8d8004b7416a98a03e2b14d5e7aea30cff3014766a0a801e01a7eb23567fd"
+  }
+ ]
+}

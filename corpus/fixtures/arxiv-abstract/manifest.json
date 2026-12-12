@@ -1,0 +1,23 @@
+{
+ "id": "arxiv-abstract",
+ "source": "plain-http",
+ "recorded_at": "2026-12-12T09:59:40Z",
+ "recorder": "corpus/record.py",
+ "exchanges": [
+  {
+   "url": "https://arxiv.org/abs/1706.03762",
+   "status": 200,
+   "final_url": "https://arxiv.org/abs/1706.03762",
+   "headers": {
+    "content-type": "text/html; charset=utf-8",
+    "content-length": "44230",
+    "last-modified": "Mon, 24 Aug 2026 20:04:45 GMT",
+    "server": "Google Frontend"
+   },
+   "body": "00.html",
+   "stored": "identity",
+   "bytes": 44230,
+   "sha256": "4dc896b86d954997eb7b2572b29a761da642de00f4229bf648da3580b2ca7785"
+  }
+ ]
+}
