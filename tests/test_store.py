@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+import stat
 from pathlib import Path
 
 import pytest
@@ -333,6 +334,15 @@ def test_store_venvs_are_copies_and_uv_temp_files_stay_in_the_store(tmp_path):
     env = pypi._uv_env(tmp_path)
     assert env["UV_LINK_MODE"] == "copy"
     assert env["TMPDIR"] == str(tmp_path / "tmp") and (tmp_path / "tmp").is_dir()
+    assert stat.S_IMODE((tmp_path / "tmp").stat().st_mode) == 0o700
+
+
+def test_an_existing_store_tmp_dir_is_tightened(tmp_path):
+    """F1: a <store>/tmp left 0755 by an older fw becomes 0700."""
+    (tmp_path / "tmp").mkdir(mode=0o755)
+    (tmp_path / "tmp").chmod(0o755)
+    pypi._uv_env(tmp_path)
+    assert stat.S_IMODE((tmp_path / "tmp").stat().st_mode) == 0o700
 
 
 def test_uv_pip_sync_requires_hashes_and_never_uses_the_cache(tmp_path, monkeypatch):

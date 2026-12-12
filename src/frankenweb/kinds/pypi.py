@@ -53,7 +53,8 @@ def _uv_env(store: Path | None = None) -> dict[str, str]:
         # --no-cache unpacks every wheel into a temporary cache: keep it on the store
         # volume, not in the container's /tmp.
         tmp = store / "tmp"
-        tmp.mkdir(parents=True, exist_ok=True)
+        tmp.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp.chmod(0o700)  # also an existing one: uv's temp tree is ours alone
         env["TMPDIR"] = str(tmp)
     return env
 
