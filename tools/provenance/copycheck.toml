@@ -1,0 +1,30 @@
+# copycheck settings: which upstream source frankenweb must not copy from.
+#
+# Both pins are full commit ids of DasDigitaleMomentum/searxNcrawl:
+# - the fork point (release 0.33.2, the version the old fork is built on)
+# - upstream main when the provenance pass ran
+# Add a pin when the searxncrawl engine pin moves to a newer release.
+
+# Shortest run of consecutive substantive lines that counts as a copy.
+min_lines = 6
+
+# Left out on both sides. Licence texts are shared by every MIT project;
+# lockfiles and binaries are generated, not written.
+exclude = [
+  "LICENSE*",
+  "COPYING*",
+  "*.lock",
+  "package-lock.json",
+  "*.png",
+  "*.gif",
+  "*.jpg",
+  "*.ico",
+]
+
+[[upstream]]
+url = "https://github.com/DasDigitaleMomentum/searxNcrawl.git"
+ref = "e502f1de0a75f7842504d02d72b9287f7861e50d"
+
+[[upstream]]
+url = "https://github.com/DasDigitaleMomentum/searxNcrawl.git"
+ref = "e955cb0cadc05df8889ece4e2442af8ee58baa2b"
