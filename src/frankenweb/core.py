@@ -136,6 +136,8 @@ def _clean_block(value: Any, clean: Callable[[str], str]) -> Any:
         return clean(value)
     if isinstance(value, list):
         return [_clean_block(v, clean) for v in value]
+    if isinstance(value, dict):
+        return {clean(k): _clean_block(v, clean) for k, v in value.items()}
     if is_dataclass(value) and not isinstance(value, type):
         return replace(
             value,

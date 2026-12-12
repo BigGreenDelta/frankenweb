@@ -892,7 +892,7 @@ def test_charges_across_attempts_and_failed_calls(paths, winner: str) -> None:
 def test_route_fallback_reuse_veto_and_signed_in_recovery(
     paths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from frankenweb.envelope.types import Table
+    from frankenweb.envelope.types import Table, VariantRow, Variants
 
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http, site_session="aliexpress")
@@ -905,7 +905,13 @@ def test_route_fallback_reuse_veto_and_signed_in_recovery(
         replies = iter(
             [
                 chains.ChainResult(
-                    "ok", markdown="sheet", blocks=[Table(rows=[[CANARY]])], cache_variant="session"
+                    "ok",
+                    markdown="sheet",
+                    blocks=[
+                        Table(rows=[[CANARY]]),
+                        Variants(rows=[VariantRow(options={CANARY: CANARY})]),
+                    ],
+                    cache_variant="session",
                 ),
                 chains.ChainResult("ok", markdown="stale", no_cache=True),
                 chains.ChainResult("ok", markdown="recovered", cache_variant="session"),
@@ -920,6 +926,7 @@ def test_route_fallback_reuse_veto_and_signed_in_recovery(
         hit = post(client, url=ITEM)
         assert hit["from_cache"] and hit["markdown"] == "sheet"
         assert hit["blocks"][0]["rows"] == [["<secret>"]]
+        assert hit["blocks"][1]["rows"][0]["options"] == {"<secret>": "<secret>"}
         assert post(client, url=ITEM, fresh=True)["markdown"] == "stale"
         assert c.cache.size() == 0
         assert post(client, url=ITEM)["markdown"] == "recovered"
