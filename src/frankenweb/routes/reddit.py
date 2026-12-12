@@ -332,8 +332,12 @@ async def rss_entries(get: Get, subreddit: str, sort: str, time: str, limit: int
     reply = await get(f"https://www.reddit.com/r/{subreddit}/{sort}/.rss{query}")
     if reply.http_status != 200:
         raise RedditError(f"Reddit RSS HTTP {reply.http_status}")
+    return await asyncio.to_thread(_parse_feed, _body(reply))
+
+
+def _parse_feed(body: str) -> list[dict]:
     try:
-        root = ET.fromstring(_body(reply).encode())  # noqa: S314
+        root = ET.fromstring(body.encode())  # noqa: S314
     except ET.ParseError as exc:
         raise RedditError("Reddit RSS was not a feed") from exc
     if root.tag != f"{_ATOM}feed":

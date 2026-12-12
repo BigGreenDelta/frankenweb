@@ -435,7 +435,13 @@ def description_markdown(
     ocr_texts = ocr_texts or {}
     ocr_skipped = ocr_skipped or {}
 
+    written: set[str] = set()
+
     def after(url: str) -> str:
+        # A repeated thumbnail must not duplicate a whole banner's recognised text.
+        if url in written:
+            return ""
+        written.add(url)
         lines = ocr_texts.get(url)
         if lines:
             quoted = "\n".join(f"> {line}" for line in lines)

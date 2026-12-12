@@ -365,3 +365,15 @@ def test_ocr_stops_between_slices(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(rapidocr.ImageLimitError, match="OCR time budget"):
         e._recognise(png.tobytes(), 1)
     assert now == [1]
+
+
+def test_deep_nesting_does_not_multiply_output_size() -> None:
+    from frankenweb.routes import aliexpress
+
+    html = "<blockquote><ul>" * 1000 + "<li>x<br>" * 1000
+    assert len(_html.to_markdown(html)) < 100_000
+    image = "https://x.alicdn.com/image"
+    md = aliexpress.description_markdown(
+        f'<img src="{image}">' * 1000, {image: ["banner text"]}, {}
+    )
+    assert md.count("banner text") == 1

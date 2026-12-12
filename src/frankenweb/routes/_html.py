@@ -17,6 +17,8 @@ _SPACES = re.compile(r"[ \t\r\f\v]+")
 _BLANKS = re.compile(r"\n{3,}")
 
 
+# A prefix is repeated for every line. Keep its expansion independent of input depth.
+_MAX_INDENT = 16
 _HEADING = {f"h{i}" for i in range(1, 7)}
 
 # Each image line gets this text after it (the AliExpress route puts OCR text there).
@@ -61,7 +63,7 @@ class _Writer(HTMLParser):
             self._emit("\n" * (n - self.trailing))
 
     def _prefix(self) -> str:
-        return "> " * self.quote
+        return "> " * min(self.quote, _MAX_INDENT)
 
     def _src(self, src: str) -> str:
         if src.startswith("//"):
@@ -87,7 +89,7 @@ class _Writer(HTMLParser):
             self.lists.append([tag == "ol", 0])
         elif tag == "li":
             self._newlines(1)
-            depth = max(0, len(self.lists) - 1)
+            depth = min(_MAX_INDENT, max(0, len(self.lists) - 1))
             mark = "-"
             if self.lists and self.lists[-1][0]:
                 self.lists[-1][1] += 1

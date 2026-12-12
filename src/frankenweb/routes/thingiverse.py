@@ -10,6 +10,7 @@ browser, keeps the JSON answers to two of the page's own requests
 sends no request of its own and uses no account or API key.
 """
 
+import asyncio
 import json
 import re
 from datetime import datetime
@@ -283,8 +284,8 @@ class ThingiverseRoute:
             "ok",
             ctx.browser_id,
             title=str(thing.get("name") or ""),
-            markdown=thing_markdown(thing, files, ctx.url),
-            blocks=thing_blocks(thing, files),
+            markdown=await asyncio.to_thread(thing_markdown, thing, files, ctx.url),
+            blocks=await asyncio.to_thread(thing_blocks, thing, files),
             warnings=warnings,
             final_url=ctx.url,
         )
