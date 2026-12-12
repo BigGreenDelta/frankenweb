@@ -207,6 +207,8 @@ class PageBrowser:
                 await context.route("**/*", gate)
             page = await context.new_page()
 
+            # Response hook and task registration follow the maintainer's
+            # crawler/site_routes.py changes in fork commit 7ec3d32.
             def on_response(response: Any) -> None:
                 ctype = str((response.headers or {}).get("content-type", ""))
                 which = [i for i, m in enumerate(opts.capture) if matches(m, response.url, ctype)]

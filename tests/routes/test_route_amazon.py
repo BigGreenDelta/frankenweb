@@ -308,3 +308,13 @@ def test_max_priced_caps_swatches_even_for_large_families() -> None:
 
     asyncio.run(amazon.price_variants(URL_1D, tw, fetch))
     assert variants[-1].priced and sum(v.priced for v in variants) == amazon.MAX_PRICED
+
+
+def test_amazon_apex_price_and_delivery_split() -> None:
+    html = (
+        '<div id="corePriceDisplay_desktop_feature_div"><span class="apex-pricetopay-value">'
+        '<span aria-hidden="true">£15.00</span></span></div>'
+        '<div id="deliveryBlockMessage">Free delivery Friday Details and terms</div>'
+    )
+    facts = amazon.product_facts.facts(html, URL_1D)
+    assert facts["Price"] == "£15.00" and facts["Delivery"] == "Free delivery Friday"

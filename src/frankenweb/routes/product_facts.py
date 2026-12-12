@@ -7,7 +7,8 @@ product's rating or none. This reads those fields from the HTML itself and gives
 short Markdown section for above the page text plus a typed product_facts block.
 
 Sources, in order: Amazon's product page widgets, then schema.org Product JSON-LD
-(used by most other shops).
+(used by most other shops). The Amazon apex price selectors and delivery
+split include the maintainer's changes from fork commit edd6409.
 """
 
 import json
