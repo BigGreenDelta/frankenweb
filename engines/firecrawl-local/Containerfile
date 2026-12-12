@@ -61,7 +61,7 @@ COPY entrypoint.sh /usr/local/bin/firecrawl-local-entrypoint
 COPY healthcheck.sh /usr/local/bin/firecrawl-local-healthcheck
 
 RUN chmod 0755 /usr/local/bin/firecrawl-local-entrypoint /usr/local/bin/firecrawl-local-healthcheck \
- && useradd --system --uid 10001 --user-group --home-dir /home/firecrawl --create-home \
+ && useradd --uid 10001 --user-group --home-dir /home/firecrawl --create-home \
       --shell /usr/sbin/nologin firecrawl
 
 # The entrypoint forces these again and drops everything else; they are here so

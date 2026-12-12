@@ -13,6 +13,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 engine=${FW_ENGINE:-podman}
 tag=${FW_IMAGE:-localhost/frankenweb-firecrawl-local:0.1.1}
 out=${FW_BINARY_OUT:-$(mktemp -d)}
+mkdir -p "$out"
 
 opts=()
 if [ "$engine" = podman ]; then
