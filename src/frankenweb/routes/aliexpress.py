@@ -854,6 +854,10 @@ def _with_region(cookies: Cookies) -> Cookies:
     return [*cookies, *region]
 
 
+class DescriptionBlocked(Exception):
+    pass
+
+
 class AliExpressRoute:
     name = NAME
     needs: frozenset[Need] = frozenset({"browser"})
@@ -902,6 +906,19 @@ class AliExpressRoute:
             skip_resources=SKIP_RESOURCES,
         )
         reply = await ctx.run_page(opts, keep_cookies, authenticated=bool(cookies))
+        # A valid product and a slider may arrive in the same capture batch.
+        # Inspect every capture before accepting a product or reading seller assets.
+        if ctx.opts.stop_on_block and (
+            reply.status == "blocked"
+            or reply.http_status in (403, 429, 503)
+            or any(
+                PUNISH in c.url
+                or c.status in (403, 429, 503)
+                or blocked_reason(parse_mtop(c.body.decode("utf-8", "replace")))
+                for c in reply.captured
+            )
+        ):
+            return Load(None, BLOCKED, reply.http_status)
         load = outcome(reply, item_id(ctx.url) or "")
         if cookies and ctx.sessions and load.product_url and after:
             # A site-wide login marker can be host-only or restricted to /login.
@@ -925,9 +942,15 @@ class AliExpressRoute:
             reply = await ctx.get(url, raw=True, max_bytes=DESC_MAX_BYTES, follow_redirects=False)
         except Exception:  # noqa: BLE001 - the rest of the page still stands
             return None
+        body = reply.raw if reply.raw is not None else reply.html.encode()
+        if ctx.opts.stop_on_block and (
+            reply.status == "blocked"
+            or reply.http_status in (403, 429, 503)
+            or page_blocked(reply.final_url, body[:20000].decode("utf-8", "replace"))
+        ):
+            raise DescriptionBlocked
         if reply.status != "ok" or reply.http_status != 200:
             return None
-        body = reply.raw if reply.raw is not None else reply.html.encode()
         return body.decode("utf-8", "replace") if body else None
 
     async def _ocr(
@@ -1005,7 +1028,12 @@ class AliExpressRoute:
         logged_in = state == LOGGED_IN
         item = item_data(result, pid)
         warnings = []
-        desc_html = await self._description(ctx, item["desc_url"])
+        try:
+            desc_html = await self._description(ctx, item["desc_url"])
+        except DescriptionBlocked:
+            return RouteResult(
+                "final", ctx.fetcher_id, reason="description blocked", block=True, no_cache=True
+            )
         if desc_html is None:
             warnings.append("the seller's description could not be loaded")
         if desc_html and ctx.mask:

@@ -1,0 +1,265 @@
+"""Offline producer checks at the private corpus boundary."""
+
+import asyncio
+import json
+import threading
+
+import pytest
+from routefakes import Replay
+from test_corpus_probe import CASES, CORPUS, jar, reader
+from test_route_aliexpress import FIX, A, Browser, Desc, page, pdp_capture
+from test_route_corpus import thing_browser
+
+from frankenweb import chains, stats
+from frankenweb.corpus import runner
+from frankenweb.corpus.probe import probe
+from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
+from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
+from frankenweb.engines.firecrawl_local import Answer, FirecrawlLocal
+from frankenweb.envelope.types import Table
+from frankenweb.paths import Paths
+from frankenweb.routes import aliexpress, amazon
+from frankenweb.routes.product_facts import detail_price
+from frankenweb.sessions.store import OpSessionStore, refs_from
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_mixed_slider_stops_before_description(paths: Paths, reverse: bool) -> None:
+    case = CASES["aliexpress-item-a-logged-out"]
+    captures = [pdp_capture(A), pdp_capture(A, body=(FIX / "punish.jsonp").read_bytes())]
+    if reverse:
+        captures.reverse()
+    browser = FakeBrowser(
+        "patchright-stealth", reply=EngineReply("ok", 200, case["url"], captured=captures)
+    )
+    http = FakeFetcher("http")
+    core = reader(paths, http)
+    core.slots[browser.id] = chains.Slot(browser, "free")
+    result = asyncio.run(probe(core, case, stats.Call("crawl"), []))
+    assert result["stop"] == "aliexpress-slider"
+    assert len(browser.calls) == 1 and not http.calls
+
+
+@pytest.mark.parametrize("credits", [0, 3])
+def test_description_challenge_and_spend(paths: Paths, credits: int) -> None:
+    case = CASES["aliexpress-item-a-logged-out"]
+    browser = Browser(page(pdp_capture(A)))
+    http = FakeFetcher("http", reply=EngineReply("blocked", 403, "", credits=credits))
+    core = reader(paths, http)
+    core.slots[browser.id] = chains.Slot(browser, "free")
+    result = asyncio.run(probe(core, case, stats.Call("crawl"), []))
+    assert len(browser.calls) == len(http.calls) == 1
+    if credits:
+        assert result["failed"] == ["cost"]
+    else:
+        assert result["stop"] == "aliexpress-slider"
+
+
+DOCUMENTS = {
+    "govuk-pdf": "Motor Vehicle Block Exemption report",
+    "arxiv-pdf-no-ext": "Attention Is All You Need",
+    "arxiv-pdf-small": "Very Deep Convolutional Networks",
+    "w3c-dummy-pdf": "Dummy PDF file",
+    "govuk-docx": "Risk Assessment Template",
+}
+
+
+def document(key: str) -> str:
+    if key == "govuk-docx":
+        return """# Risk Assessment Template
+
+| | | | | | | | | |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Identify the hazards** | **People at risk** | | **Cause** | **Effect** | **Action** | \
+**Owner** | **Due date** | **Review date** |
+"""
+    if key == "w3c-dummy-pdf":
+        return DOCUMENTS[key]
+    return (
+        "# "
+        + DOCUMENTS[key]
+        + "\n\n"
+        + "\n\n".join(
+            f"Section {n}. The following figures summarize the comparison for group {n}. "
+            "The control group was measured separately."
+            for n in range(200)
+        )
+    )
+
+
+class LocalDocs(FirecrawlLocal):
+    """The production adapter with only its wire transport replaced."""
+
+    observed = False
+
+    async def _call(self, method: str, path: str, body: dict | None, timeout: float) -> Answer:
+        if method == "GET":
+            return Answer(200, b'{"engine":"firecrawl-local","version":"0.1.1"}')
+        if method == "OPTIONS":
+            return Answer(501, b'{"code":"CLOUD_ONLY"}')
+        assert path == "/v2/scrape" and body
+        key = next(k for k in DOCUMENTS if CASES[k]["url"] == body["url"])
+        docx = key == "govuk-docx"
+        meta = {
+            "engine": "local-document" if docx else "local-pdf",
+            "url": body["url"],
+            "statusCode": 200,
+            "contentType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            if docx
+            else "application/pdf",
+        }
+        data = {"metadata": meta, "markdown": document(key)}
+        if key == "w3c-dummy-pdf" and self.observed:
+            # 0.1.1 reports a scan despite extracting the entire short heading.
+            meta["numPages"] = 1
+            data.update(
+                markdown="## Dummy PDF file\n", warning="1 page(s) of this PDF are scanned images"
+            )
+        return Answer(200, json.dumps({"success": True, "data": data}).encode())
+
+
+def listing(url: str) -> EngineReply:
+    entries = "".join(
+        f"<entry><id>t3_abc{n}</id><title>Build log {n}</title>"
+        f"<author><name>/u/reader{n}</name></author><published>2026-01-01T10:00:00Z</published>"
+        f'<link href="https://www.reddit.com/r/selfhosted/comments/abc{n}/build/"/></entry>'
+        for n in range(25)
+    )
+    feed = f'<feed xmlns="http://www.w3.org/2005/Atom">{entries}</feed>'
+    return EngineReply("ok", 200, url, "application/atom+xml", raw=feed.encode())
+
+
+def producers(key: str) -> tuple[FakeFetcher, FakeBrowser]:
+    url = CASES[key]["url"]
+    browser = FakeBrowser("patchright-stealth")
+    if key.startswith("aliexpress-"):
+        pid = aliexpress.item_id(url)
+        assert pid
+        return Desc(pid), Browser(page(pdp_capture(pid), final=url))
+    if key == "reddit-listing":
+        return FakeFetcher("http", reply=listing), browser
+    if key == "arxiv-pdf-no-ext":
+        reply = EngineReply("ok", 200, url, "application/pdf", raw=b"%PDF-1.5\n% synthetic")
+        return FakeFetcher("http", reply=reply), browser
+    replay = Replay(key)
+    if key == "example-domain":
+        # A visible heading in this variant. The title-only recording is a negative control.
+        html = (
+            "<html><body><h1>Example Domain</h1>"
+            "<p>A short page for documentation examples.</p></body></html>"
+        )
+        return FakeFetcher(
+            "http", reply=EngineReply("ok", 200, url, "text/html", html=html)
+        ), browser
+    if key.endswith("-login-wall"):
+        destination = replay.exchanges[url]["headers"]["location"]
+        reply = EngineReply(
+            "ok", 200, destination, "text/html", html="<h1>Sign in to continue</h1>"
+        )
+        return FakeFetcher("http", reply=reply), browser
+    if key == "thingiverse-benchy":
+        browser = thing_browser(key)
+    elif key.startswith("quotes-js"):
+        rendered = asyncio.run(
+            Replay("quotes-static").fetch(CASES["quotes-static"]["url"], FetchOpts())
+        )
+        rendered.final_url = url
+        browser.reply = rendered
+    return replay, browser
+
+
+@pytest.mark.parametrize("observed", [True, False])
+def test_all_cases_through_both_producers(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch, observed: bool
+) -> None:
+    monkeypatch.setattr(amazon, "_uniform", lambda *_: 0)
+    stop = threading.Event()
+    monkeypatch.setattr(stop, "wait", lambda _: False)
+    seen = []
+    reads = []
+
+    def fetch(body: dict) -> tuple[int, dict]:
+        key = body["id"]
+        seen.append((key, body["generation"]))
+        http, browser = producers(key)
+        if observed and key == "example-domain":
+            http = Replay(key)
+        core = reader(paths, http)
+        core.generation = body["generation"]
+        docs = LocalDocs(EngineContext("firecrawl-local", "0.1.1", {"run": {"port": 1234}}))
+        docs.observed = observed
+        for engine in (docs, browser):
+            core.slots[engine.id] = chains.Slot(engine, "free")
+        core.tokens.set(b"synthetic")
+
+        def read(ref: str) -> bytes:
+            reads.append(key)
+            return jar("fake-login")
+
+        monkeypatch.setattr(core.tokens, "read", read)
+        core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
+        result = asyncio.run(probe(core, CASES[key], stats.Call("crawl"), []))
+        if isinstance(http, Replay):
+            assert not http.unknown, key
+        return 200, result
+
+    report: dict = {"candidate": "new", "live": "old", "cases": []}
+    runner.compare(CORPUS, report, fetch, fetch, stop)
+    assert len(CASES) == 37
+    assert seen == [(k, g) for k in CASES for g in ("new", "old")], report.get("error")
+    assert reads == ["aliexpress-item-a"] * 2 + ["aliexpress-item-b"] * 2
+    failed = {
+        r["id"]: r["candidate"]["failed"] for r in report["cases"] if r["candidate"]["failed"]
+    }
+    assert report["complete"] and report["ok"]
+    if observed:
+        assert set(failed) == {"example-domain"}
+        assert "must_contain" in failed["example-domain"]
+        short = next(row for row in report["cases"] if row["id"] == "w3c-dummy-pdf")
+        for side in ("candidate", "live"):
+            assert short[side]["status"] == "ok" and not short[side]["failed"]
+        assert not report["parity_ok"]
+    else:
+        assert failed == {} and report["parity_ok"]
+
+
+@pytest.mark.parametrize("key", DOCUMENTS)
+def test_missing_document_engine_fails_assertions(paths: Paths, key: str) -> None:
+    http, _ = producers(key)
+    result = asyncio.run(probe(reader(paths, http), CASES[key], stats.Call("crawl"), []))
+    assert {"status", "parsed-locally", "winners"} <= set(result["failed"])
+
+
+def test_product_price_scope() -> None:
+    price = '<p class="price_color">£8.99</p>'
+    panel = f'<div class="product_main"><h1>Book</h1>{price}</div>'
+    item = detail_price(f"<main>{panel}{price}</main>")
+    assert item and item.price and item.price.amount == 8.99 and item.price.currency == "GBP"
+    assert detail_price(panel + panel) is None
+    assert detail_price(panel.replace(price, price + price)) is None
+    assert detail_price(panel.replace("£", "")) is None
+
+
+def test_markdown_table_scope() -> None:
+    table = "Name | Notes\n---|---\nOne | first\n"
+    reply = EngineReply("ok", 200, "", markdown="~~~\n" + table + "~~~\n\n" + table)
+    blocks = chains.convert_blocks(reply, None)[3]
+    assert blocks == [Table(columns=["Name", "Notes"], rows=[["One", "first"]])]
+    reply.markdown = "~~~\n" + table + "~~~\n"
+    assert not chains.convert_blocks(reply, None)[3]
+    reply.markdown = document("govuk-docx")
+    (table_block,) = chains.convert_blocks(reply, None)[3]
+    assert isinstance(table_block, Table) and table_block.columns == [""] * 9
+    assert len(table_block.rows) == 1 and len(table_block.rows[0]) == 9
+    assert not table_block.rows[0][2]
+
+
+@pytest.mark.parametrize(
+    "suffix,raw",
+    [("txt", b"text" * 10000 + b"\xff"), ("txt", b"text" * 10000 + b"\0"), ("bin", b"example")],
+)
+def test_no_mime_promotion(suffix: str, raw: bytes) -> None:
+    reply = EngineReply(
+        "ok", 200, "https://example.org/file." + suffix, "binary/octet-stream", raw=raw
+    )
+    assert chains._conversion_page(reply, None).content_type == "binary/octet-stream"

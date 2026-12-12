@@ -40,6 +40,7 @@ FROM base
 COPY --from=build /dist/ /usr/share/frankenweb/dist/
 COPY pyproject.toml uv.lock engines.toml engines.lock chains.toml README.md LICENSE /usr/share/frankenweb/
 COPY engines/ /usr/share/frankenweb/engines/
+COPY corpus/corpus.toml /usr/share/frankenweb/corpus/
 RUN uv pip install --python /opt/fw/bin/python --no-deps /usr/share/frankenweb/dist/*.whl \
  && ln -s /opt/fw/bin/fw /usr/local/bin/fw \
  && ln -s /opt/fw/bin/fw-launcher /usr/local/bin/fw-launcher \

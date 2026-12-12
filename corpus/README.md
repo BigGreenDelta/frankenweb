@@ -46,6 +46,52 @@ Live runs follow `[run]` in `corpus.toml`: free steps only, at most 2 runs a
 day, the per-host pacing in `pace_s`, and an AliExpress slider or an Amazon
 soft block stops the run at once. The corpus never retries a blocked page.
 
+## Running the comparison
+
+The launcher reads the bundled case file and syncs the lock selected by the
+normal repo and local configuration. It never activates that generation.
+Both cores need the private case endpoint and the same case file. The
+candidate has a temporary run directory and a loopback port that accepts
+only case requests authenticated with a per-run key. The live core takes
+those requests on its Unix socket. Neither takes a URL from the caller.
+
+* The settings client calls `POST /v0/corpus/run` with an empty object on
+  the admin socket. The response is the report. A concurrent request gets
+  HTTP 409 and an exhausted daily allowance gets HTTP 429.
+* A weekly caller runs `fw corpus run` once for the entire batch. It prints
+  JSON and exits zero only on green.
+* A host caller can use `fw corpus run --report report.json --commit <full-sha>`.
+  The CLI writes the report atomically and includes a `commit_status` payload.
+  The caller owns the association between the tested lock and the commit,
+  and any publication. The launcher has no repository credentials.
+
+All callers share two starts per UTC day. A start counts once the live
+preflight passes, including a failed sync or candidate startup. Each pair
+runs candidate first, then live, with a shared per-domain wait between
+calls and each core's normal pacing inside them. A session lock or token
+change cancels the run. A case with no session always runs logged out.
+Both the generation record and current configuration must identify each
+engine as free. A config change during a fetch or reported credits abort the
+run. The guard denies the paid step even for a free engine. Signed probes
+use a separate session store and release it after each case. Pagination
+uses a temporary cache for the public case. No probe writes to the live
+page cache.
+
+The report identifies cases by their IDs in this file's sibling
+`corpus.toml`. It records both generation IDs, the corpus digest, statuses,
+wall times, failed assertions and regressions. It excludes response bodies,
+warnings and exception text. Repeated text and block requirements use
+zero-based indices in failure codes. A complete run sets `complete` to true.
+
+The update verdict `ok` drives the CLI exit code and proposed commit status.
+It requires a complete comparison, no new failed requirements, no status
+downgrade and a candidate within the time budget. The default is 120 seconds
+per case, with `max_wall_s` for tighter limits. Shared failures stay visible.
+The stricter `parity_ok` also requires every assertion to pass on both sides.
+For example, a missing document parser on both sides prevents parity even
+when the update introduces no regressions. A stopped, unsafe, failed or
+incomplete run leaves both verdicts false.
+
 ## A case
 
 ```toml

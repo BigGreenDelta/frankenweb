@@ -529,9 +529,20 @@ class RedditRoute:
     name = NAME
     needs: frozenset[Need] = frozenset({"fetcher"})
 
-    def __init__(self, sleep: Sleep = asyncio.sleep, env: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        sleep: Sleep = asyncio.sleep,
+        env: dict[str, str] | None = None,
+        *,
+        comment_limit: int = 200,
+        max_depth: int = 6,
+        limit: int = 25,
+    ) -> None:
         self.sleep = sleep
         self.env = env
+        self.comment_limit = comment_limit
+        self.max_depth = max_depth
+        self.limit = limit
 
     def target(self, url: str) -> str | None:
         found = classify(url)
@@ -555,11 +566,20 @@ class RedditRoute:
         base = arctic_base(self.env)
         try:
             if kind == "thread":
-                t = await thread(get, ref, base=base, sleep=self.sleep)
+                t = await thread(
+                    get,
+                    ref,
+                    base=base,
+                    sleep=self.sleep,
+                    comment_limit=self.comment_limit,
+                    max_depth=self.max_depth,
+                )
                 title, md, links, warnings = t.title, t.markdown, t.links, t.warnings
             else:
                 sub, sort = ref.split("/")
-                lst = await posts(get, sub, sort=sort, base=base, sleep=self.sleep)
+                lst = await posts(
+                    get, sub, sort=sort, base=base, sleep=self.sleep, limit=self.limit
+                )
                 title, md, links, warnings = lst.title, lst.markdown, lst.links, lst.warnings
         except RedditError as exc:
             return RouteResult("failed", ctx.fetcher_id, reason=str(exc))

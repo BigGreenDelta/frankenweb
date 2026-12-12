@@ -168,7 +168,14 @@ async def read_images(
             return
         texts[url] = clean([ln.strip() for ln in reply.markdown.splitlines() if ln.strip()])
 
-    await asyncio.gather(*(one(i, u) for i, u in enumerate(batch)))
+    tasks = [asyncio.create_task(one(i, u)) for i, u in enumerate(batch)]
+    try:
+        await asyncio.gather(*tasks)
+    finally:
+        # A probe can stop the entire batch on an unsafe reply.
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
     for url in urls[limits.max_images :]:
         skipped[url] = f"over the {limits.max_images}-image safety cap"
     result = OcrResult(seconds=clock() - start)

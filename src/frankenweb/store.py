@@ -258,7 +258,7 @@ def _group_project(paths: Paths, lk: lock_mod.Lock, group: str) -> Path:
     return project
 
 
-def sync(paths: Paths, activate: str = "if-none") -> SyncResult:
+def sync(paths: Paths, activate: str = "if-none", *, stage_live: str | None = None) -> SyncResult:
     """fw engines sync --locked: fill the store for the chosen lock, refuse any mismatch.
 
     activate: "yes" flips current to the new generation, "no" never, "if-none" only
@@ -269,10 +269,19 @@ def sync(paths: Paths, activate: str = "if-none") -> SyncResult:
     (`fw engines sync --locked --activate`).
     """
     with locked(paths):
-        return _sync(paths, activate)
+        protected = None
+        if stage_live is not None:
+            if (
+                activate != "no"
+                or read_pointer(paths, "current") != stage_live
+                or verify(paths, stage_live)
+            ):
+                raise StoreError("staging requires an unchanged, verified live generation")
+            protected = resolved(paths, stage_live)
+        return _sync(paths, activate, protected)
 
 
-def _sync(paths: Paths, activate: str) -> SyncResult:
+def _sync(paths: Paths, activate: str, protected: dict | None = None) -> SyncResult:
     check_dirs(paths)
     clean_stale_tmp(paths)
     cfg, lk = lock_mod.choose(paths)
@@ -293,7 +302,9 @@ def _sync(paths: Paths, activate: str) -> SyncResult:
         # New, or in the store but changed: the build rehashes every tree and
         # rebuilds what changed.
         created = True
-        doc = _build(paths, cfg, lk, wheel, genid)
+        if protected and protected["genid"] == genid:
+            raise StoreError("cannot rebuild the live generation in staging")
+        doc = _build(paths, cfg, lk, wheel, genid, protected)
         tmp = paths.gen_dir / f".{genid}.tmp-{os.getpid()}"
         if tmp.exists():
             shutil.rmtree(tmp)
@@ -385,9 +396,28 @@ def _mise_dir(paths: Paths, lk: lock_mod.Lock) -> Path:
     )
 
 
-def _build(paths: Paths, cfg: Config, lk: lock_mod.Lock, wheel: Path, genid: str) -> dict:
+def _build(
+    paths: Paths,
+    cfg: Config,
+    lk: lock_mod.Lock,
+    wheel: Path,
+    genid: str,
+    protected: dict | None = None,
+) -> dict:
     enabled = cfg.enabled()
-    py = pypi.python_dir(paths.store)
+    if protected:
+        # python_dir may purge caches or reinstall Python. Staging can only use
+        # the verified interpreter as is, including when building new venvs.
+        record = protected["python"]
+        py = Path(record["path"])
+        if (
+            record["version"] != pypi.PYTHON
+            or pypi.python_marker(py).read_text().strip() != record["tree_sha256"]
+            or any(py.rglob("__pycache__"))
+        ):
+            raise StoreError("the shared interpreter needs maintenance")
+    else:
+        py = pypi.python_dir(paths.store)
     doc: dict[str, Any] = {
         "python": {"version": pypi.PYTHON, "path": str(py), "tree_sha256": pypi.python_tree(py)},
         "genid": genid,
@@ -404,13 +434,22 @@ def _build(paths: Paths, cfg: Config, lk: lock_mod.Lock, wheel: Path, genid: str
             raise StoreError(f"group {group} is not in {lk.path.name}")
         project = _group_project(paths, lk, group)
         venv, tree = pypi.sync_group(
-            paths.store, group, project, wheel if group == "core" else None
+            paths.store,
+            group,
+            project,
+            wheel if group == "core" else None,
+            verified_python=py if protected else None,
         )
         doc["groups"][group] = {"venv": str(venv), "tree_sha256": tree}
     browser_specs = [s for s in enabled if s.kind in BROWSER_PACKAGES]
     if browser_specs:
         entries = {s.id: lk.data["browsers"][s.id] for s in browser_specs}
         core_python = Path(doc["groups"]["core"]["venv"]) / "bin" / "python"
+        if protected:
+            key = browsers.registry_key(entries)
+            registry = paths.store / "browsers" / key
+            if registry.exists() and browsers.verify_registry(registry, browsers.wanted(entries)):
+                raise StoreError("the browser registry needs maintenance")
         registry, key = browsers.sync(
             paths.store, browser_specs, entries, core_python, pypi.store_tmp(paths.store)
         )
@@ -424,6 +463,9 @@ def _build(paths: Paths, cfg: Config, lk: lock_mod.Lock, wheel: Path, genid: str
             },
         }
     mise_dir = _mise_dir(paths, lk)
+    shared_installs = {
+        e["path"]: e for e in (protected or {}).get("engines", {}).values() if "path" in e
+    }
     for s in [s for s in enabled if s.kind not in BROWSER_PACKAGES]:
         locked = lk.data["engines"].get(s.id)
         if locked is None:
@@ -439,7 +481,13 @@ def _build(paths: Paths, cfg: Config, lk: lock_mod.Lock, wheel: Path, genid: str
         if s.kind == "pypi":
             entry["group"] = s.group
         elif s.kind == "github-release":
-            install, tree = github_release.sync(s, mise_dir, paths.store)
+            shared = shared_installs.get(str(github_release.install_path(s, paths.store)))
+            if shared:
+                if shared.get("asset_sha256") != locked["asset_sha256"]:
+                    raise StoreError("the release would overwrite a live install")
+                install, tree = Path(shared["path"]), shared["tree_sha256"]
+            else:
+                install, tree = github_release.sync(s, mise_dir, paths.store)
             entry.update(path=str(install), tree_sha256=tree, asset_sha256=locked["asset_sha256"])
         elif s.kind == "remote":
             entry["base_url"] = locked["resolved"]

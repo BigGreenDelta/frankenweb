@@ -121,10 +121,17 @@ class Core:
     sessions: OpSessionStore | None = None
     pacer: Pacer | None = None
     _shutdown: AsyncExitStack = field(default_factory=AsyncExitStack, init=False)
+    generation_free: frozenset[str] = frozenset()
 
     @classmethod
     def load(
-        cls, paths: Paths, generation: str, tokens: TokenHolder, recorder: Recorder | None
+        cls,
+        paths: Paths,
+        generation: str,
+        tokens: TokenHolder,
+        recorder: Recorder | None,
+        *,
+        staging: bool = False,
     ) -> Core:
         core = cls(paths, generation, tokens, recorder)
         doc = store.resolved(paths, generation)
@@ -134,13 +141,17 @@ class Core:
         core.browser_problem = browsers.prepare_environ(doc)
         if core.browser_problem:
             LOG.warning("browser engines off: %s", core.browser_problem)
-        # The cost class is not in resolved.json yet: read it from the config. An
-        # engine the config does not know counts as paid, so only the guard runs it.
+        # A rollback can pair an older generation with a different current config.
+        core.generation_free = frozenset(
+            eid for eid, e in doc["engines"].items() if e.get("cost") == "free"
+        )
         cfg = config.load(paths)
         costs = {s.id: config.effective_cost(cfg.merged, s.id) or "paid" for s in cfg.specs()}
         mains: dict[str, Any] = {}
         converters: dict[str, Any] = {}
         for eid, e in sorted(doc["engines"].items()):
+            if staging and (costs.get(eid) != "free" or eid not in core.generation_free):
+                continue
             if e.get("run_mode") != "inproc" or not e.get("entry"):
                 continue
             if eid == cargo.NAME or e.get("kind") == "cargo":
@@ -204,7 +215,8 @@ class Core:
         )
         if core.main_content is not None and core.converter is None:
             LOG.warning("no converter loaded: pages are served as selected HTML")
-        core.guard = guard_mod.make_guard(core.chains.guard, paths.data / "spend.sqlite")
+        if not staging:
+            core.guard = guard_mod.make_guard(core.chains.guard, paths.data / "spend.sqlite")
         try:
             core.cache = cache_mod.Cache(paths.cache, core.chains)
         except Exception as exc:  # noqa: BLE001 - no cache is slower, not broken
@@ -592,6 +604,9 @@ def make_app(core: Core, admin: bool):
     routes = [Route("/health", health), Route("/v0/fetch", fetch, methods=["POST"])]
 
     if admin:
+        from .corpus.probe import case_route
+
+        routes.append(case_route(core))
 
         async def status(_req: Request) -> JSONResponse:
             return JSONResponse(
