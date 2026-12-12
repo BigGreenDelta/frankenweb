@@ -60,8 +60,11 @@ jobs:
       - name: build
         run: podman build -t "$FW_TEST_IMAGE" -f deploy/Containerfile .
       - name: container tests
+        # test_container_admin.py needs `podman compose`, which the runner lacks:
+        # scripts/host-check.sh runs it.
         run: |
-          uv run pytest -m container -n auto --dist loadfile tests/test_container*.py -v -rs -s \
+          uv run pytest -m container -n auto --dist loadfile -v -rs -s \
+            tests/test_container.py tests/test_container_opuid.py tests/test_container_browsers.py \
             -p no:cacheprovider | tee "$RUNNER_TEMP/container-tests.txt"
           if grep -q "SKIPPED" "$RUNNER_TEMP/container-tests.txt"; then exit 1; fi
           echo "container tests: $(tail -1 "$RUNNER_TEMP/container-tests.txt")" >> "$GITHUB_STEP_SUMMARY"

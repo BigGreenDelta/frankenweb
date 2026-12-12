@@ -165,8 +165,9 @@ def test_core_and_browser_uids_cannot_read_ops_environment_during_a_call(stack):
     opreap_env = stack.exec("cat", f"/proc/{res['opreap']}/environ", opts=("--privileged",)).stdout
     assert opreap_env and canary.encode() not in opreap_env
     # An engine process started the S2 way (engine_drop_argv, as root): not privileged,
-    # cannot become fwop, cannot read op's environment. Control: a root process with
-    # the core's capabilities can do both (why no engine may run as root).
+    # cannot become fwop, cannot read op's environment. Controls: a root exec is
+    # privileged, and a root process that switches to fwop (setpriv, then exec) reads
+    # the token: why no engine may run as root.
     engine = (
         "import os, sys\n"
         "from frankenweb import secrets\n"
@@ -185,8 +186,15 @@ def test_core_and_browser_uids_cannot_read_ops_environment_during_a_call(stack):
     argv = ["/opt/fw/bin/python", "-I", "-c", engine, str(child), str(FWOP_UID), canary]
     dropped = stack.exec(*secrets_mod.engine_drop_argv(), *argv).stdout.decode().splitlines()
     assert dropped == ["None", "PermissionError PermissionError"], dropped
-    as_root = stack.exec(*argv).stdout.decode().splitlines()
-    assert as_root == ["runs as root", "setuid read True"], as_root
+    privileged = "from frankenweb import secrets; print(secrets.privilege_problem())"
+    as_root = stack.exec("/opt/fw/bin/python", "-I", "-c", privileged).stdout.decode()
+    assert as_root.strip() == "runs as root", as_root
+    reader = "import sys; print(sys.argv[2].encode() in open(sys.argv[1], 'rb').read())"
+    to_fwop = ["setpriv", f"--reuid={FWOP_UID}", f"--regid={FWOP_UID}", "--clear-groups"]
+    became = stack.exec(
+        *to_fwop, "/opt/fw/bin/python", "-I", "-c", reader, f"/proc/{child}/environ", canary
+    ).stdout.decode()
+    assert became.strip() == "True", became
 
 
 def test_without_the_uid_switch_the_probe_reads_the_token(stack):
