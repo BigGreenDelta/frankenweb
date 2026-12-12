@@ -1,5 +1,6 @@
 """The launcher's internal admin API (S3.1)."""
 
+import asyncio
 import http.client
 import json
 import os
@@ -14,11 +15,15 @@ from typing import Any
 
 import pytest
 
+from frankenweb import core, stats, store
 from frankenweb import launcher as launcher_mod
-from frankenweb import stats, store
 from frankenweb.admin import api as api_mod
 from frankenweb.admin import statsview
+from frankenweb.engines.base import EngineContext
+from frankenweb.engines.scrapling import HttpEngine
+from frankenweb.engines.trafilatura import MainContent
 from frankenweb.launcher import Launcher
+from frankenweb.secrets import TokenHolder
 from frankenweb.settings import server as srv
 
 
@@ -209,6 +214,42 @@ def test_the_socket_directory_must_be_ours_and_closed(tmp_path):
     api_mod.secure_socket_dir(tmp_path / "fresh" / "dir")
 
 
+def test_the_socket_directory_must_not_belong_to_another_user(tmp_path, monkeypatch):
+    # We cannot chown as a normal user, so pose as another uid: the directory is then
+    # neither ours nor root's.
+    real = os.getuid()
+    monkeypatch.setattr(api_mod.os, "getuid", lambda: real + 1)
+    with pytest.raises(OSError, match="owned by uid"):
+        api_mod.secure_socket_dir(tmp_path)
+
+
+def test_a_failed_peer_lookup_is_refused(paths, monkeypatch):
+    def no_creds(conn):
+        raise OSError("no SO_PEERCRED")
+
+    monkeypatch.setattr(api_mod, "peer_uid", no_creds)
+    a = api_mod.AdminAPI(View(paths), sock_of(paths))
+    a.start()
+    try:
+        assert raw_exchange(sock_of(paths), b"GET /v0/status HTTP/1.0\r\n\r\n") == b""
+    finally:
+        a.stop()
+
+
+def test_a_stale_socket_file_is_replaced(paths):
+    """A launcher that died leaves admin.sock behind; the next start must not fail."""
+    sock_of(paths).parent.mkdir(parents=True, exist_ok=True)
+    stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    stale.bind(str(sock_of(paths)))
+    stale.close()  # the file stays, nothing listens
+    a = api_mod.AdminAPI(View(paths), sock_of(paths))
+    a.start()
+    try:
+        assert ask(sock_of(paths), "GET", "/v0/health")[0] == 200
+    finally:
+        a.stop()
+
+
 def test_browser_requests_are_refused(api, paths):
     for hdrs in (
         {"Origin": "http://evil.example"},
@@ -220,6 +261,8 @@ def test_browser_requests_are_refused(api, paths):
         assert code == 403, hdrs
         assert body["error"] == "browser requests refused"
         assert ask(sock_of(paths), "GET", "/v0/status", headers=hdrs)[0] == 403
+        for method in ("PUT", "DELETE", "OPTIONS"):  # refused as a browser, not as a 405
+            assert ask(sock_of(paths), method, "/v0/use", headers=hdrs)[0] == 403, method
 
 
 def test_write_calls_are_refused_and_touch_nothing(paths, monkeypatch):
@@ -437,3 +480,32 @@ def test_malformed_engines_tried_does_not_break_the_summary(api, paths):
     assert (
         ask(sock_of(paths), "GET", "/v0/stats/recent")[1]["calls"][0]["engines_tried"] == "not json"
     )
+
+
+def test_the_routers_own_fetcher_cannot_reach_the_admin_api(paths, monkeypatch):
+    """The review's PoC, replayed: the router's HTTP engine, in the launcher's process
+    and uid (as in the web container), aimed at the admin API. It has no TCP address
+    to aim at, and the socket refuses this uid even when found."""
+    monkeypatch.setattr(api_mod.os, "chown", lambda p, u, g: None)  # not root here
+    before = tcp_listeners()
+    a = api_mod.AdminAPI(View(paths), sock_of(paths), allowed_uid=os.getuid() + 1)
+    a.start()
+    try:
+        assert tcp_listeners() == before  # nothing new for a URL to point at
+        c = core.Core(
+            paths=paths,
+            generation="g",
+            tokens=TokenHolder(),
+            recorder=None,
+            fetchers=[HttpEngine(EngineContext("http", "x"))],
+            main_content=MainContent(EngineContext("trafilatura", "x")),
+        )
+        for url in ("http://127.0.0.1:9556/v0/status", "http://localhost:9556/v0/status"):
+            env = asyncio.run(c.fetch(url, 5))
+            assert env["status"] != "ok", env
+            assert "g1" not in json.dumps(env)
+        # The socket itself, from this uid (the core's and the engines'): refused.
+        assert raw_exchange(sock_of(paths), b"GET /v0/status HTTP/1.0\r\n\r\n") == b""
+        assert a.server.refused == 1
+    finally:
+        a.stop()

@@ -239,6 +239,8 @@ def test_a_bad_origin_fails_startup_before_binding(monkeypatch):
         "http://1.2.3",
         "http://[::g]",
         "http://[::1",
+        "http://[1:2:3]",  # brackets of a shape the pattern takes, not an IPv6 address
+        "http://[:::1]:9561",
         "http://x.example:80",
         "https://x.example:443",
     ],
@@ -751,3 +753,20 @@ def test_attempt_labels():
     assert pages.attempt({"step": "s", "engine": "", "outcome": "x", "wall_s": None}) == "s: x"
     assert pages.attempt({"outcome": "x", "wall_s": True}) == "?: x"
     assert pages.seconds("1") == "" and pages.seconds(None) == ""
+
+
+def test_proxy_variables_set_before_the_client_change_nothing(paths, monkeypatch):
+    """The review's T1: the client is built after the proxy variables are set, so a
+    client that read them would go to the dead proxy and fail."""
+    for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    admin = api_mod.AdminAPI(View(paths), paths.run / "admin.sock")
+    admin.start()
+    try:
+        client = srv.AdminClient(paths.run / "admin.sock")
+        body, err = client.get("/v0/status")
+        assert err is None and body is not None and body["generation"] == "g1"
+    finally:
+        admin.stop()
