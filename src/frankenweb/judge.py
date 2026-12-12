@@ -33,7 +33,7 @@ type Kind = Literal["ok", "thin", "shell", "challenge", "not_found", "document",
 type DocKind = Literal["pdf", "office"]
 # What one engine call came to, as tiers_tried and the stats name it (plan 16).
 type Outcome = Literal[
-    "ok", "thin", "shell", "blocked", "error", "skipped", "down", "not_found", "document"
+    "ok", "partial", "thin", "shell", "blocked", "error", "skipped", "down", "not_found", "document"
 ]
 _OUTCOME: dict[str, Outcome] = {
     "ok": "ok",

@@ -1,0 +1,312 @@
+"""A BrowserProvider on a Playwright-API driver: Playwright or Patchright, in-process.
+
+The browsers come from the generation's store (PR 14: frankenweb.kinds.browsers).
+The core calls browsers.prepare_environ before any engine starts, which points
+PLAYWRIGHT_BROWSERS_PATH at the generation's browsers and, as root, routes the
+driver through browser-node so the driver and every browser run as fw with no
+capabilities. Where op shares our uid it points the driver at a path that does not
+exist, so a launch fails closed. This adapter therefore never passes an executable
+path, never installs a browser, and never launches one before the first page.
+
+Every page gets its own off-the-record context (launch() plus new_context()):
+cookies a route passes stay in memory and never reach a profile on disk, and the
+context is closed on every path. networkidle is never used (some browsers never
+reach it); the settle rule is the load event, bounded, then the caller's PageWait.
+"""
+
+import asyncio
+import importlib
+import time
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+from .base import (
+    BrowserOpts,
+    Captured,
+    EngineContext,
+    EngineReply,
+    Health,
+    PageAction,
+    PageWait,
+    ReplyStatus,
+    ResponseMatch,
+    live_cookie,
+)
+
+LOAD_SETTLE_S = 5.0  # the load event, at most this long after domcontentloaded
+POLL_S = 0.1
+# Page-wide limits in addition to the per-body limit. Both drivers buffer
+# response.body() and page.content() before returning them. These limits bound
+# retained bodies and pending reads, not the browser's own network buffers.
+MAX_CAPTURES = 32
+MAX_CAPTURE_BYTES = 20_000_000
+COOKIE_KEYS = ("name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite")
+UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/{major}.0.0.0 Safari/537.36"
+)
+
+
+def proxy_settings(proxy: str | None) -> dict[str, str] | None:
+    """Playwright's proxy dict for a proxy URL that may carry user:pass."""
+    if not proxy:
+        return None
+    parts = urlsplit(proxy)
+    server = f"{parts.scheme or 'http'}://{parts.hostname}" + (
+        f":{parts.port}" if parts.port else ""
+    )
+    out = {"server": server}
+    if parts.username:
+        out["username"] = unquote(parts.username)
+        out["password"] = unquote(parts.password or "")
+    return out
+
+
+def cookie_list(cookies: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Cookies in the shape add_cookies takes; a cookie without a domain is dropped."""
+    out = []
+    for c in cookies or []:
+        if not c.get("name") or not c.get("domain") or not live_cookie(c):
+            continue
+        item = {k: c[k] for k in COOKIE_KEYS if k in c and c[k] is not None}
+        item.setdefault("path", "/")
+        if item.get("sameSite") not in (None, "Strict", "Lax", "None"):
+            item.pop("sameSite")
+        if isinstance(item.get("expires"), int | float) and item["expires"] < 0:
+            item.pop("expires")
+        out.append(item)
+    return out
+
+
+def matches(m: ResponseMatch, url: str, content_type: str) -> bool:
+    return m.url_contains in url and (not m.content_type or m.content_type in content_type.lower())
+
+
+def reply_status(code: int | None) -> ReplyStatus:
+    if code in (404, 410):
+        return "not_found"
+    if code in (401, 403, 429, 503):
+        return "blocked"
+    if code is None or code >= 400:
+        return "failed"
+    return "ok"
+
+
+def _left_ms(deadline: float) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError
+    # Both drivers interpret zero as disabling their timeout.
+    return max(1.0, left * 1000)
+
+
+class PageBrowser:
+    """Base class: subclasses set module ("playwright" or "patchright") and caps."""
+
+    module = "playwright"
+    caps: frozenset[str] = frozenset({"js_render", "browser_session", "response_capture"})
+
+    def __init__(self, ctx: EngineContext) -> None:
+        self.id = ctx.engine_id
+        self.version = ctx.version
+        self._driver: Any = None
+        self._browser: Any = None
+        self._lock = asyncio.Lock()
+        self._last_error = ""
+
+    def _api(self) -> Any:
+        return importlib.import_module(f"{self.module}.async_api")
+
+    async def start(self) -> None:
+        self._api()  # fail early if the package is missing; no browser starts here
+
+    async def stop(self) -> None:
+        async with self._lock:
+            browser, driver = self._browser, self._driver
+            self._browser = self._driver = None
+        try:
+            if browser is not None:
+                await browser.close()
+        finally:
+            if driver is not None:
+                await driver.stop()
+
+    async def health(self) -> Health:
+        if self._last_error:
+            return Health(False, self._last_error)
+        return Health(True, "running" if self._browser is not None else "starts on first page")
+
+    async def _ensure(self) -> Any:
+        async with self._lock:
+            if self._browser is not None and self._browser.is_connected():
+                return self._browser
+            try:
+                if self._driver is None:
+                    self._driver = await self._api().async_playwright().start()
+                self._browser = await self._driver.chromium.launch(headless=True)
+            except Exception as exc:
+                self._last_error = f"launch failed: {type(exc).__name__}"
+                raise
+            self._last_error = ""
+            return self._browser
+
+    async def _settle(self, page: Any, wait: PageWait | None, deadline: float) -> None:
+        timeout = min(LOAD_SETTLE_S * 1000, _left_ms(deadline))
+        try:
+            await page.wait_for_load_state("load", timeout=timeout)
+        except Exception:  # noqa: BLE001, S110 - a page that never fires load is still read
+            pass
+        _left_ms(deadline)
+        if wait is None:
+            return
+        if wait.selector:
+            await page.wait_for_selector(wait.selector, timeout=_left_ms(deadline))
+        if wait.text:
+            await page.wait_for_function(
+                "t => document.body && document.body.innerText.includes(t)",
+                arg=wait.text,
+                timeout=_left_ms(deadline),
+            )
+        if wait.ms:
+            await page.wait_for_timeout(min(float(wait.ms), _left_ms(deadline)))
+
+    async def run_page(
+        self, url: str, opts: BrowserOpts, action: PageAction | None = None
+    ) -> EngineReply:
+        start = time.monotonic()
+        try:
+            async with asyncio.timeout(opts.timeout_s):
+                return await self._run_page(url, opts, action, start)
+        except TimeoutError:
+            return EngineReply(
+                "failed", None, url, error="TimeoutError", wall_s=time.monotonic() - start
+            )
+
+    async def _run_page(
+        self, url: str, opts: BrowserOpts, action: PageAction | None, start: float
+    ) -> EngineReply:
+        deadline = start + opts.timeout_s
+        browser = await self._ensure()
+        major = str(getattr(browser, "version", "") or "140").split(".")[0]
+        context = await browser.new_context(
+            user_agent=UA.format(major=major),
+            locale="en-US",
+            viewport={"width": 1366, "height": 768},
+            proxy=proxy_settings(opts.proxy),
+        )
+        captured: list[Captured] = []
+        reads: list[asyncio.Task] = []
+        hit: set[int] = set()
+        remaining = MAX_CAPTURE_BYTES
+        reading = asyncio.Lock()
+        listening = True
+
+        def exhausted() -> bool:
+            return len(reads) >= MAX_CAPTURES or remaining <= 0
+
+        try:
+            cookies = cookie_list(opts.cookies)
+            if cookies:
+                await context.add_cookies(cookies)
+            if opts.skip_resources:
+                skip = opts.skip_resources
+
+                async def gate(route: Any) -> None:
+                    if route.request.resource_type in skip:
+                        await route.abort()
+                    else:
+                        await route.continue_()
+
+                await context.route("**/*", gate)
+            page = await context.new_page()
+
+            # Response hook and task registration follow the maintainer's
+            # crawler/site_routes.py changes in fork commit 7ec3d32.
+            def on_response(response: Any) -> None:
+                if not listening or exhausted():
+                    return
+                ctype = str((response.headers or {}).get("content-type", ""))
+                which = [i for i, m in enumerate(opts.capture) if matches(m, response.url, ctype)]
+                if not which:
+                    return
+
+                async def read() -> None:
+                    nonlocal remaining
+                    # Check the budget in arrival order and never ask the
+                    # driver for several potentially large bodies at once.
+                    async with reading:
+                        if remaining <= 0:
+                            return
+                        length = (response.headers or {}).get("content-length")
+                        if length is not None:
+                            try:
+                                if int(length) > remaining:
+                                    return
+                            except ValueError:
+                                return
+                        try:
+                            body = await response.body()
+                        except Exception:  # noqa: BLE001 - redirects can have no body
+                            body = b""
+                        if len(body) > remaining:
+                            remaining = 0
+                            return
+                        remaining -= len(body)
+                        captured.append(
+                            Captured(response.url, response.status, ctype, body[: opts.max_bytes])
+                        )
+                        hit.update(which)
+
+                reads.append(asyncio.ensure_future(read()))
+
+            if opts.capture:
+                page.on("response", on_response)
+            resp = await page.goto(url, wait_until="domcontentloaded", timeout=_left_ms(deadline))
+            await self._settle(page, opts.wait, deadline)
+            if opts.capture and opts.capture_ms:
+                until = min(deadline, time.monotonic() + opts.capture_ms / 1000)
+                want = set(range(len(opts.capture)))
+                while time.monotonic() < until:
+                    done = all(r.done() for r in reads)
+                    if done and (exhausted() or (hit if opts.capture_any else want <= hit)):
+                        break
+                    await asyncio.sleep(min(POLL_S, max(0, until - time.monotonic())))
+            if action is not None:
+                await action(page)
+            listening = False
+            if reads:
+                await asyncio.wait(reads, timeout=_left_ms(deadline) / 1000)
+            _left_ms(deadline)
+            html = await page.content()
+            code = resp.status if resp is not None else None
+            headers = (resp.headers or {}) if resp is not None else {}
+            return EngineReply(
+                reply_status(code),
+                code,
+                page.url or url,
+                str(headers.get("content-type", "text/html")),
+                html=html[: opts.max_bytes],
+                captured=list(captured),
+                wall_s=time.monotonic() - start,
+            )
+        except Exception as exc:  # noqa: BLE001 - the type only: messages may hold URLs
+            return EngineReply(
+                "failed",
+                None,
+                url,
+                error=type(exc).__name__,
+                captured=list(captured),
+                wall_s=time.monotonic() - start,
+            )
+        finally:
+            listening = False
+            for r in reads:
+                if not r.done():
+                    r.cancel()
+            try:
+                # The outer cancellation can already have fired during navigation.
+                # Start closing even then, without waiting forever on a dead driver.
+                async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+                    await context.close()
+            except Exception:  # noqa: BLE001, S110 - the browser may already be gone
+                pass

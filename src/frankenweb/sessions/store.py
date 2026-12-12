@@ -85,6 +85,10 @@ class SessionStore(Protocol):
         """The session's cookies when url is on the site's own domains, else None."""
         ...
 
+    def current(self, session: Session) -> bool:
+        """Whether the token, reference and cookies still authorize this read."""
+        ...
+
 
 class SecretWatch(Protocol):
     """Told which secret values are in memory, so logs can scrub them (logs.Redactor)."""

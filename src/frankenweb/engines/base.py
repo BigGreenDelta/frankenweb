@@ -15,15 +15,42 @@ Roles (plan section 7). One engine may play several; the core registers it once 
 Engines know nothing about sites, budgets, sessions, the envelope or MCP.
 """
 
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 ReplyStatus = Literal["ok", "blocked", "failed", "not_found"]
 
 # Cookies as Playwright's storage_state lists them. In memory only, never logged:
 # every field that holds them has repr=False.
 type Cookies = list[dict[str, Any]]
+
+
+def live_cookie(cookie: dict[str, Any]) -> bool:
+    """Playwright marks session cookies with -1 or no expiry."""
+    expires = cookie.get("expires", -1)
+    return isinstance(expires, int | float) and (expires == -1 or expires > time.time())
+
+
+def request_cookies(url: str, cookies: Cookies | None) -> Cookies:
+    """Only cookies valid for this request, including its path and transport."""
+    parts = urlsplit(url)
+    host, path = parts.hostname or "", parts.path or "/"
+    out = []
+    for c in cookies or []:
+        if not c.get("name") or not live_cookie(c) or (c.get("secure") and parts.scheme != "https"):
+            continue
+        raw = str(c.get("domain") or "").lower()
+        domain = raw.removeprefix(".")
+        if not domain or not (host == domain or (raw.startswith(".") and host.endswith(raw))):
+            continue
+        scope = str(c.get("path") or "/")
+        if path == scope or path.startswith(scope if scope.endswith("/") else scope + "/"):
+            out.append(c)
+    return out
+
 
 # A Playwright Page (or a compatible object) handed to a route's action. Opaque to
 # the core on purpose: no browser library is imported here.
@@ -54,7 +81,7 @@ class ResponseMatch:
     """A network answer a route wants kept, matched on URL substring and content type."""
 
     url_contains: str
-    content_type: str = "json"
+    content_type: str = "json"  # a substring of the answer's content type; "" for any
 
 
 @dataclass(frozen=True)
@@ -73,6 +100,7 @@ class FetchOpts:
     wait: PageWait | None = None
     cookies: Cookies | None = field(default=None, repr=False)
     want: frozenset[str] = frozenset({"html"})  # html, markdown, raw
+    follow_redirects: bool = True
 
 
 @dataclass(frozen=True)
@@ -83,6 +111,14 @@ class BrowserOpts:
     wait: PageWait | None = None
     cookies: Cookies | None = field(default=None, repr=False)
     capture: tuple[ResponseMatch, ...] = ()
+    # Routes (S2.2). The engine listens for capture before it navigates. After the
+    # page loaded it waits up to capture_ms until every match (capture_any: any
+    # match) has an answer, then runs the action. 0: no wait for captures.
+    capture_ms: int = 0
+    capture_any: bool = False
+    # Resource types the page may not load (Playwright resource types: image, media,
+    # font, stylesheet). The engine aborts those requests.
+    skip_resources: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)

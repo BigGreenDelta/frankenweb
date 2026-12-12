@@ -10,7 +10,7 @@ schema = 1
 [steps]
 http = "scrapling-http"
 browser = []  # S2.2: crawl4ai or searxncrawl, the corpus decides
-stealth = []  # S2.2: scrapling-stealth
+stealth = "patchright-stealth"  # off where the browser gate says so (see core.py)
 # Through a VPN exit, only after a step was blocked; skipped while the proxy is unset.
 vpn = { engines = ["scrapling-http"], proxy = "env:FETCH_VPN_PROXY", when = "blocked_seen" }
 docs = "firecrawl-local"  # loopback server; skipped until a supervisor starts it
@@ -73,5 +73,92 @@ gap_s = [0.5, 3.0]
 # 1Password, read in memory only. [session.<name>] ref = "op://<vault>/<item>/<field>";
 # a [[site]] rule's session names it. Set in chains.local.toml.
 
-# Site rules ([[site]]: match, chain, route, browser, session) come with the
-# routes in S2.2. First match wins; chains.local.toml entries go first.
+# Site rules: first match wins; chains.local.toml entries go first. match is a glob
+# over host and path. route names a module in src/frankenweb/routes/ that runs
+# before the chain; when it fails the chain runs as usual. browser names the
+# [engines] id that plays the browser step (and the route's browser) on the site.
+# session names the site session a route uses (S2.3 holds them, in memory).
+
+[[site]]
+match = "www.amazon.co.uk/dp/*"
+route = "amazon-variants"
+chain = ["http", "stealth", "paid"]
+session = "amazon"
+
+# AliExpress item pages are read by the route only (chain = []): any other step
+# would return the logged-out page, whose sale prices are new-shopper prices, with
+# no line saying whose prices they are. Hosts are spelled out (bare and sub-domain)
+# so a look-alike host such as notaliexpress.com is not caught by the rule.
+[[site]]
+match = "aliexpress.com/item/*"
+route = "aliexpress-item"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "aliexpress.com/i/*"
+route = "aliexpress-item"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "*.aliexpress.com/item/*"
+route = "aliexpress-item"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "*.aliexpress.com/i/*"
+route = "aliexpress-item"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "aliexpress.us/item/*"
+route = "aliexpress-item"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "aliexpress.us/i/*"
+route = "aliexpress-item"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "*.aliexpress.us/item/*"
+route = "aliexpress-item"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "*.aliexpress.us/i/*"
+route = "aliexpress-item"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "thingiverse.com/thing:*"
+route = "thingiverse"
+browser = "patchright-stealth"
+
+[[site]]
+match = "*.thingiverse.com/thing:*"
+route = "thingiverse"
+browser = "patchright-stealth"
+
+[[site]]
+match = "reddit.com/*"
+route = "reddit-json"
+
+[[site]]
+match = "*.reddit.com/*"
+route = "reddit-json"

@@ -900,10 +900,13 @@ def test_route_fallback_reuse_veto_and_signed_in_recovery(
     client = TestClient(core.make_app(c, admin=False))
     try:
         post(client, url=ITEM)
-        assert post(client, url=ITEM)["from_cache"] and len(http.calls) == 1
-        assert http.opts[0].cookies
+        # A missing configured route falls back without the session and vetoes reuse.
+        assert not post(client, url=ITEM)["from_cache"] and len(http.calls) == 2
+        assert all(opts.cookies is None for opts in http.opts)
+        assert c.cache.size() == 0
         replies = iter(
             [
+                chains.ChainResult("ok", markdown="reusable fallback"),
                 chains.ChainResult(
                     "ok",
                     markdown="sheet",
@@ -922,6 +925,8 @@ def test_route_fallback_reuse_veto_and_signed_in_recovery(
             return next(replies)
 
         monkeypatch.setattr(chains.Runner, "run", route)
+        assert post(client, url=ITEM)["markdown"] == "reusable fallback"
+        assert post(client, url=ITEM)["from_cache"]
         assert post(client, url=ITEM, fresh=True)["markdown"] == "sheet"
         hit = post(client, url=ITEM)
         assert hit["from_cache"] and hit["markdown"] == "sheet"

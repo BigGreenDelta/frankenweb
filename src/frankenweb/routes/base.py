@@ -1,0 +1,181 @@
+"""The site route interface: what a route gets from the core and what it gives back.
+
+A route reads one kind of page that the generic chain cannot read in full (plan
+section 9, [[site]] route = "..."). It runs before the chain for the URLs its site
+rule matches. When it fails, the chain runs as usual, so a route only adds content
+and never loses a page; a route may also stop the chain (an AliExpress slider:
+the other steps would meet the same check).
+
+Routes talk to engines through roles only (Fetcher, BrowserProvider, DocParser),
+never to a library. A browser route's action uses nothing but the Playwright Page
+API, so any BrowserProvider that passes a Page can play it.
+
+Sessions are reached through the shared SessionStore protocol. Cookies
+stay in memory, never in a log, a reply, a reason or the cache.
+"""
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
+
+from ..engines.base import (
+    BrowserOpts,
+    BrowserProvider,
+    Cookies,
+    DocParser,
+    EngineReply,
+    Fetcher,
+    FetchOpts,
+    PageAction,
+)
+from ..envelope.types import Block
+from ..judge import Thresholds
+from ..sessions import Session as Session
+from ..sessions import SessionError as SessionError
+from ..sessions import SessionStore as SessionStore
+
+if TYPE_CHECKING:
+    from ..chains import Pacer, RequestOpts
+
+# What a route needs from the core: a fetcher (the http step's free engine), a
+# browser (the site rule's browser engine), an OCR parser (a DocParser with the
+# "ocr" cap). A route whose needs are not met is skipped and the chain runs.
+type Need = Literal["fetcher", "browser"]
+
+# ok or partial: the route's page is the answer. failed: the chain runs as usual.
+# blocked: the site turned the route away; the chain runs, and the vpn step may.
+# final: stop here; the result is blocked (block=True) or an error.
+type RouteStatus = Literal["ok", "partial", "failed", "blocked", "final"]
+
+
+# ---------------------------------------------------------------- context and result
+
+
+@dataclass
+class RouteContext:
+    """What one route call gets. Engines are free ones only: a paid or metered engine
+    is never handed to a route (the guard is asked about chain steps only)."""
+
+    url: str  # the route's canonical URL for the page
+    timeout_s: float
+    opts: RequestOpts
+    fetcher: Fetcher | None = None
+    fetcher_id: str = ""
+    browser: BrowserProvider | None = None
+    browser_id: str = ""
+    ocr: DocParser | None = None
+    ocr_id: str = ""
+    sessions: SessionStore | None = None
+    session: str = ""  # the session name for this request: RequestOpts.session or the site's
+    # html, url -> (title, Markdown): the core's main-content conversion.
+    convert: Callable[[str, str], tuple[str, str]] | None = None
+
+    thresholds: Thresholds = field(default_factory=Thresholds)
+    pacer: Pacer | None = None
+    resolved: Session | SessionError | None = field(default=None, repr=False)
+
+    def _check_session(self) -> None:
+        if isinstance(self.resolved, Session) and (
+            self.resolved.name != self.session
+            or not self.sessions
+            or not self.sessions.current(self.resolved)
+        ):
+            raise SessionError("session changed during the request")
+
+    async def load_session(self) -> Session | None:
+        """Use the same read as Core's cache lookup, even when that read failed."""
+        if isinstance(self.resolved, SessionError):
+            raise self.resolved
+        if self.resolved is not None:
+            self._check_session()
+            return self.resolved
+        return await self.sessions.get(self.session) if self.sessions else None
+
+    async def run_page(
+        self, opts: BrowserOpts, action: PageAction | None = None, *, authenticated: bool = False
+    ) -> EngineReply:
+        if self.browser is None:
+            raise RuntimeError("no browser")
+        if self.pacer:
+            await self.pacer.wait(self.url)
+        # A token can change while waiting for this host. Region defaults
+        # alone are public and may still be sent after a failed session read.
+        if authenticated:
+            self._check_session()
+        return await self.browser.run_page(self.url, opts, action)
+
+    async def get(
+        self,
+        url: str,
+        *,
+        raw: bool = False,
+        follow_redirects: bool = True,
+        cookies: Cookies | None = None,
+        max_bytes: int = 20_000_000,
+        timeout_s: float | None = None,
+    ) -> EngineReply:
+        """One request through the fetcher. Raises RuntimeError without one."""
+        if self.fetcher is None:
+            raise RuntimeError("no fetcher")
+        if self.pacer:
+            await self.pacer.wait(url)
+        if cookies:
+            self._check_session()
+        opts = FetchOpts(
+            timeout_s=timeout_s or self.timeout_s,
+            max_bytes=max_bytes,
+            follow_redirects=follow_redirects,
+            cookies=cookies,
+            want=frozenset({"raw"}) if raw else frozenset({"html"}),
+        )
+        return await self.fetcher.fetch(url, opts)
+
+
+@dataclass
+class RouteResult:
+    status: RouteStatus
+    engine_id: str = ""  # the engine that did the main work (EngineRef.id)
+    title: str = ""
+    markdown: str = ""
+    blocks: list[Block] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    final_url: str = ""
+    content_type: str = "text/markdown"
+    # A short reason for tiers_tried and the stats: codes, counts and type names
+    # only, never a URL, a cookie or page text.
+    reason: str = ""
+    block: bool = False  # with status final: the result is blocked, not error
+    # Steps the route already ran in effect (Amazon fetched the page with the http
+    # engine): the chain skips them instead of asking the site again.
+    tried: frozenset[str] = frozenset()
+    # The page must not be cached (a logged-out sheet while a session is configured,
+    # so the next fetch after a login is not served from the cache). For S2.3's cache.
+    no_cache: bool = False
+    # The cache key variant ("session" for logged-in sheets). For S2.3's cache.
+    cache_variant: str = ""
+
+
+@runtime_checkable
+class Route(Protocol):
+    name: str
+    needs: frozenset[Need]
+
+    def target(self, url: str) -> str | None:
+        """The canonical URL this route loads for url, or None when it does not apply."""
+        ...
+
+    async def run(self, ctx: RouteContext) -> RouteResult: ...
+
+
+@runtime_checkable
+class Enricher(Protocol):
+    """A route that also adds to a page the chain found (Amazon: variants priced from
+    whatever step returned the product page)."""
+
+    async def enrich(self, ctx: RouteContext, html: str, final_url: str) -> RouteResult | None:
+        """Blocks and Markdown to add, or None. Never raises for a bad page."""
+        ...
+
+
+type RouteFactory = Callable[[], Route]
+type Sleep = Callable[[float], Awaitable[None]]
