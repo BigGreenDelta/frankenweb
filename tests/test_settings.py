@@ -3,6 +3,7 @@
 import http.client
 import re
 import socket
+import threading
 import time
 from typing import Any
 
@@ -770,3 +771,68 @@ def test_proxy_variables_set_before_the_client_change_nothing(paths, monkeypatch
         assert err is None and body is not None and body["generation"] == "g1"
     finally:
         admin.stop()
+
+
+def test_a_dribbling_client_is_cut_off_at_the_request_deadline(paths):
+    site = srv.SettingsSite(
+        srv.AdminClient(paths.run / "none.sock"), port=0, handler_timeout=1, request_deadline=2
+    )
+    site.start()
+    try:
+        s = socket.create_connection(("127.0.0.1", site.port))
+        s.settimeout(0.05)
+        start = time.monotonic()
+        s.sendall(b"GET / HTTP/1.0\r\n")
+        closed = False
+        while time.monotonic() - start < 8:
+            time.sleep(0.4)
+            try:
+                s.sendall(b"X-Slow: 1\r\n")
+                if s.recv(4096) == b"":
+                    closed = True
+                    break
+            except TimeoutError:
+                continue
+            except ConnectionResetError, BrokenPipeError:
+                closed = True
+                break
+        s.close()
+        took = time.monotonic() - start
+        assert closed and 1.5 < took < 5, took
+    finally:
+        site.stop()
+
+
+def test_an_admin_answer_that_is_not_an_object_is_a_banner(paths):
+    """A list (or any non-object) from the admin API must not reach the pages, which
+    read it with .get(): that would be a 500 instead of the banner."""
+    path = paths.run / "odd.sock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    srv_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv_sock.bind(str(path))
+    srv_sock.listen(8)
+    stop = False
+
+    def serve():
+        while not stop:
+            try:
+                c, _ = srv_sock.accept()
+            except OSError:
+                return
+            with c:
+                c.recv(65536)
+                c.sendall(b"HTTP/1.0 200 OK\r\ncontent-type: application/json\r\n\r\n[]")
+
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    site = srv.SettingsSite(srv.AdminClient(path), "127.0.0.1", 0)
+    site.start()
+    try:
+        for page in ("/", "/engines", "/usage", "/calls"):
+            code, _h, body = req(site, "GET", page)
+            assert code == 200, page
+            assert "did not answer" in body and "not a JSON object" in body, page
+    finally:
+        stop = True
+        site.stop()
+        srv_sock.close()
