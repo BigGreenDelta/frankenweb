@@ -79,7 +79,7 @@ def test_fetch_markdown_and_json_and_stats(paths):
     r2 = client.post("/v0/fetch", json={"url": "https://x.test/p", "format": ["markdown", "json"]})
     md, js = r2.json()["blocks"]
     env = json.loads(js)
-    assert env["engine"] == {"id": "http", "version": "1.0", "generation": "gen1"}
+    assert env["engine"] == {"id": "http", "version": "1.0", "generation": "gen1", "step": "http"}
     assert env["status"] == "ok" and env["chars"] == len(env["markdown"]) > 400
     assert client.post("/v0/fetch", json={"url": "https://x.test/"}).status_code == 422
     rec.close()
@@ -100,7 +100,8 @@ def test_falls_through_to_next_engine(paths):
         .json()["blocks"][0]
     )
     rec.close()
-    assert env["tiers_tried"] == ["a: blocked", "b: ok"] and env["engine"]["id"] == "b"
+    assert env["tiers_tried"] == ["http: blocked (HTTP 403)", "http: ok"]
+    assert env["engine"]["id"] == "b" and env["engine"]["step"] == "http"
 
 
 def test_admin_routes_only_on_admin_app(paths):
@@ -176,7 +177,8 @@ def test_engine_exception_is_a_failed_tier_with_a_row(paths):
     )
     assert r.status_code == 200
     env = json.loads(r.json()["blocks"][0])
-    assert env["tiers_tried"] == ["a: error", "b: ok"] and "a: RuntimeError" in env["warnings"]
+    assert env["tiers_tried"] == ["http: error (RuntimeError)", "http: ok"]
+    assert "a: RuntimeError" in env["warnings"]
     rec.close()
     assert len(stats.recent(paths.stats_db, 10)) == 1
 

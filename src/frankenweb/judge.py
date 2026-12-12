@@ -31,6 +31,20 @@ from .engines.base import EngineReply
 
 type Kind = Literal["ok", "thin", "shell", "challenge", "not_found", "document", "binary", "failed"]
 type DocKind = Literal["pdf", "office"]
+# What one engine call came to, as tiers_tried and the stats name it (plan 16).
+type Outcome = Literal[
+    "ok", "thin", "shell", "blocked", "error", "skipped", "down", "not_found", "document"
+]
+_OUTCOME: dict[str, Outcome] = {
+    "ok": "ok",
+    "thin": "thin",
+    "shell": "shell",
+    "challenge": "blocked",
+    "not_found": "not_found",
+    "document": "document",
+    "binary": "error",
+    "failed": "error",
+}
 
 DEFAULT_MIN_CHARS = 400
 DEFAULT_SHELL_RATIO = 0.01
@@ -182,11 +196,9 @@ class Verdict:
         return self.kind == "ok"
 
     @property
-    def outcome(self) -> str:
+    def outcome(self) -> Outcome:
         """The stats outcome word (plan 16)."""
-        return {"challenge": "blocked", "failed": "error", "binary": "error"}.get(
-            self.kind, self.kind
-        )
+        return _OUTCOME[self.kind]
 
 
 # ---------------------------------------------------------------- text of an HTML page
@@ -399,7 +411,7 @@ def document_url(url: str) -> DocKind | None:
 
 # ---------------------------------------------------------------- the verdict
 
-type StepShape = Literal["http", "rendered", "document"]
+type StepShape = Literal["http", "rendered", "document", "final"]
 
 
 def judge(reply: EngineReply, markdown: str, html: str, shape: StepShape, t: Thresholds) -> Verdict:
@@ -407,7 +419,8 @@ def judge(reply: EngineReply, markdown: str, html: str, shape: StepShape, t: Thr
 
     shape: "http" for a plain fetch (may still need a browser), "rendered" for a
     browser, "document" for a document reader (no length minimum: a one-page form
-    is all there is). markdown is what the core made of the reply.
+    is all there is), "final" for a last step that nothing comes after (the paid
+    step): blocks and length only. markdown is what the core made of the reply.
     """
     if reply.http_status in FINAL_STATUSES or reply.status == "not_found":
         return Verdict("not_found", f"HTTP {reply.http_status or 404}")
@@ -434,6 +447,6 @@ def judge(reply: EngineReply, markdown: str, html: str, shape: StepShape, t: Thr
     if shape == "http":
         if reason := needs_browser(markdown, html, t):
             return Verdict("shell", reason)
-    elif reason := rendered_shell(markdown, html):
+    elif shape == "rendered" and (reason := rendered_shell(markdown, html)):
         return Verdict("shell", reason)
     return Verdict("ok")

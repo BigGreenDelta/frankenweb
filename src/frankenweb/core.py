@@ -22,11 +22,13 @@ import secrets as secrets_mod
 import sys
 import time
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from . import hardening, store
-from .engines.base import EngineContext, EngineReply, Fetcher, FetchOpts, MainContent
+from . import chains as chains_mod
+from . import config, hardening, judge, store
+from .engines.base import EngineContext, roles_of
+from .envelope.types import Cost, EngineRef, Envelope
 from .paths import Paths, resolve
 from .secrets import OpError, SessionLocked, TokenHolder
 from .stats import Call, Recorder, domain_of, tokens_est
@@ -111,6 +113,11 @@ class Core:
     fetchers: list[Any] = field(default_factory=list)
     main_content: Any = None
     health: dict[str, dict] = field(default_factory=dict)
+    chains: chains_mod.Chains | None = None
+    # Every loaded engine by id, with its cost class; one engine may play several roles.
+    slots: dict[str, chains_mod.Slot] = field(default_factory=dict)
+    guard: chains_mod.Guard = field(default_factory=chains_mod.DenyAll)
+    thresholds: judge.Thresholds = field(default_factory=judge.Thresholds)
 
     @classmethod
     def load(
@@ -118,6 +125,11 @@ class Core:
     ) -> Core:
         core = cls(paths, generation, tokens, recorder)
         doc = store.resolved(paths, generation)
+        # The cost class is not in resolved.json yet: read it from the config. An
+        # engine the config does not know counts as paid, so only the guard runs it.
+        cfg = config.load(paths)
+        costs = {s.id: str(s.get("cost", "paid")) for s in cfg.specs()}
+        mains: dict[str, Any] = {}
         for eid, e in sorted(doc["engines"].items()):
             if e.get("run_mode") != "inproc" or not e.get("entry"):
                 continue
@@ -125,21 +137,32 @@ class Core:
             engine_cls = getattr(importlib.import_module(mod_name), cls_name)
             version = e["resolved"].split("==")[-1]
             engine = engine_cls(EngineContext(eid, version, e))
-            if isinstance(engine, Fetcher):
+            roles = roles_of(engine)
+            if "main_content" in roles:
+                mains[eid] = engine
+            if set(roles) - {"main_content"}:
+                core.slots[eid] = chains_mod.Slot(engine, costs.get(eid, "paid"))
+            if "fetcher" in roles:
                 core.fetchers.append(engine)
-            elif isinstance(engine, MainContent) and core.main_content is None:
-                core.main_content = engine
+        core.chains = chains_mod.load(paths, engine_ids=set(costs))
+        core.thresholds = judge.Thresholds.from_env()
+        wanted = core.chains.main_content
+        core.main_content = mains.get(wanted) or next(iter(mains.values()), None)
         return core
 
-    async def start(self) -> None:
+    def engines(self) -> list[Any]:
+        seen = {id(e.engine): e.engine for e in self.slots.values()}
         for e in [*self.fetchers, self.main_content]:
             if e is not None:
-                await e.start()
+                seen.setdefault(id(e), e)
+        return list(seen.values())
+
+    async def start(self) -> None:
+        for e in self.engines():
+            await e.start()
 
     async def check_health(self) -> None:
-        for e in [*self.fetchers, self.main_content]:
-            if e is None:
-                continue
+        for e in self.engines():
             try:
                 h = await e.health()
                 self.health[e.id] = {"ok": h.ok, "detail": h.detail, "at": time.time()}
@@ -152,77 +175,40 @@ class Core:
             await self.check_health()
             await asyncio.sleep(every_s)
 
-    async def fetch(self, url: str, timeout_s: float = 15.0) -> dict[str, Any]:
+    def runner(self) -> chains_mod.Runner:
+        slots = dict(self.slots)
+        for f in self.fetchers:
+            slots.setdefault(f.id, chains_mod.Slot(f))
+        plan = self.chains or chains_mod.http_only([f.id for f in self.fetchers])
+        return chains_mod.Runner(
+            plan, slots, self.main_content, self.guard, self.health, self.thresholds
+        )
+
+    async def fetch(self, url: str, timeout_s: float = 15.0) -> tuple[dict[str, Any], Any]:
+        """(envelope as a JSON dict, the chain result) for one URL."""
         started = time.monotonic()
-        tried: list[dict[str, Any]] = []
-        reply: EngineReply | None = None
-        winner = None
-        warnings: list[str] = []
-        # Engines marked down by the last health check go last, not never.
-        up = [e for e in self.fetchers if self.health.get(e.id, {}).get("ok") is not False]
-        down = [e for e in self.fetchers if e not in up]
-        for eng in [*up, *down]:
-            try:
-                r = await eng.fetch(url, FetchOpts(timeout_s=timeout_s))
-            except Exception as exc:  # noqa: BLE001 - one engine's bug is that engine's failure
-                tried.append({"engine": eng.id, "outcome": "error", "wall_s": 0})
-                warnings.append(f"{eng.id}: {type(exc).__name__}")
-                continue
-            if eng in down and r.status in ("ok", "not_found"):
-                self.health[eng.id] = {"ok": True, "detail": "answered a fetch", "at": time.time()}
-            tried.append(
-                {
-                    "engine": eng.id,
-                    "outcome": r.status if r.status != "failed" else "error",
-                    "wall_s": round(r.wall_s, 3),
-                }
-            )
-            reply = r
-            if r.status in ("ok", "not_found"):
-                winner = eng
-                break
-        envelope: dict[str, Any] = {
-            "url": url,
-            "final_url": reply.final_url if reply else url,
-            "title": "",
-            "status": "error",
-            "engine": None,
-            "content_type": reply.content_type if reply else "",
-            "fetched_at": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "from_cache": False,
-            "chars": 0,
-            "chars_total": 0,
-            "truncated": False,
-            "next_cursor": None,
-            "cost": {"class": "free", "wall_s": 0.0, "credits": 0},
-            "tiers_tried": [f"{t['engine']}: {t['outcome']}" for t in tried],
-            "warnings": warnings + ([] if self.tokens.loaded else ["session locked"]),
-            "markdown": "",
-            "blocks": [],
+        res = await self.runner().run(url, timeout_s)
+        env = Envelope(
+            url=url,
+            final_url=res.final_url or url,
+            status=res.status,
+            title=res.title,
+            content_type=res.content_type,
+            fetched_at=dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            tiers_tried=res.tiers_tried,
+            warnings=res.warnings + ([] if self.tokens.loaded else ["session locked"]),
+            markdown=res.markdown,
+            cost=Cost(res.cost_class, round(time.monotonic() - started, 3), res.credits),
+        )
+        if res.engine_id:
+            env.engine = EngineRef(res.engine_id, res.engine_version, self.generation, res.step)
+        env.chars_total = env.chars = len(env.markdown)
+        out = asdict(env)
+        out["cost"] = {
+            "class": env.cost.cost_class,
+            **{k: v for k, v in out["cost"].items() if k != "cost_class"},
         }
-        if reply is not None and winner is not None:
-            envelope["engine"] = {
-                "id": winner.id,
-                "version": winner.version,
-                "generation": self.generation,
-            }
-            if reply.html and self.main_content is not None:
-                title, md = self.main_content.to_markdown(reply.html, reply.final_url)
-                envelope.update(title=title, markdown=md)
-            elif reply.markdown:
-                envelope["markdown"] = reply.markdown
-            elif reply.raw is not None:
-                envelope["warnings"].append("binary content: no document parser yet")
-            envelope["status"] = "ok" if reply.status == "ok" else "error"
-            if envelope["status"] == "ok" and len(envelope["markdown"]) < 400:
-                envelope["warnings"].append("short page")
-        elif reply is not None:
-            envelope["status"] = "blocked" if reply.status == "blocked" else "error"
-            if reply.error:
-                envelope["warnings"].append(reply.error)
-        envelope["cost"]["wall_s"] = round(time.monotonic() - started, 3)
-        envelope["chars_total"] = envelope["chars"] = len(envelope["markdown"])
-        return envelope
+        return out, res
 
 
 def make_app(core: Core, admin: bool):
@@ -285,16 +271,16 @@ def make_app(core: Core, admin: bool):
     async def _fetch_and_render(
         url: str, timeout: float, max_chars: int | None, formats: list[str], call: Call
     ) -> JSONResponse:
-        env = await core.fetch(url, timeout)
-        env["markdown"], env["truncated"] = cut(env["markdown"], max_chars)
-        env["chars"] = len(env["markdown"])
-        blocks = render(env, formats)
-        call.engines_tried = [
-            {"engine": t.split(": ")[0], "outcome": t.split(": ")[1]} for t in env["tiers_tried"]
-        ]
+        env, res = await core.fetch(url, timeout)
+        # Structured attempts, never parsed from the labels: no reason text reaches the DB.
+        call.engines_tried = [a.stats() for a in res.attempts]
+        call.cost_class, call.credits = res.cost_class, res.credits
         if env["engine"]:
             call.winner, call.winner_version = env["engine"]["id"], env["engine"]["version"]
         call.status = env["status"]
+        env["markdown"], env["truncated"] = cut(env["markdown"], max_chars)
+        env["chars"] = len(env["markdown"])
+        blocks = render(env, formats)
         call.chars = sum(len(b) for b in blocks)
         call.tokens_est = sum(tokens_est(len(b), f) for b, f in zip(blocks, formats, strict=True))
         call.wall_s = env["cost"]["wall_s"]
@@ -309,6 +295,7 @@ def make_app(core: Core, admin: bool):
                 {
                     "generation": core.generation,
                     "fetchers": [e.id for e in core.fetchers],
+                    "engines": {eid: roles_of(s.engine) for eid, s in core.slots.items()},
                     "main_content": core.main_content.id if core.main_content else None,
                     "health": core.health,
                     "sessions": "unlocked" if core.tokens.loaded else "locked",

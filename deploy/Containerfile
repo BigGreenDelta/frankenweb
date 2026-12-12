@@ -38,7 +38,7 @@ RUN uv build --wheel --out-dir /dist /src
 
 FROM base
 COPY --from=build /dist/ /usr/share/frankenweb/dist/
-COPY pyproject.toml uv.lock engines.toml engines.lock README.md LICENSE /usr/share/frankenweb/
+COPY pyproject.toml uv.lock engines.toml engines.lock chains.toml README.md LICENSE /usr/share/frankenweb/
 COPY engines/ /usr/share/frankenweb/engines/
 RUN uv pip install --python /opt/fw/bin/python --no-deps /usr/share/frankenweb/dist/*.whl \
  && ln -s /opt/fw/bin/fw /usr/local/bin/fw \

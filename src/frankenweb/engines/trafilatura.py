@@ -35,10 +35,12 @@ class MainContent:
 
         import trafilatura
 
+        # No url= here: trafilatura resolves links against the host root, so
+        # "#part" and "../x.html" lose the page path (B2). The core resolves them
+        # against the page URL (chains.absolute_links).
         md = (
             trafilatura.extract(
                 html,
-                url=url,
                 output_format="markdown",
                 include_links=True,
                 include_tables=True,
