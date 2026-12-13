@@ -1669,8 +1669,8 @@ class Runner:
             )
             return finish("partial", shell)
         if best is not None:
-            if root := best.verdict.empty_rendered_root:
-                warnings.append(f"Incomplete page: empty mount {root} in the rendered page")
+            if reason := best.verdict.incomplete_render:
+                warnings.append(f"Incomplete page: {reason} in the rendered page")
                 return finish("partial", best)
             if best is partial and best.verdict.kind == "shell":
                 note = f"; paid step not allowed: {declined}" if declined else ""

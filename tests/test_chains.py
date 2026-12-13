@@ -972,26 +972,87 @@ def test_readable_widget_keeps_render_ties_and_free_recovery(recover: bool) -> N
         assert res.step == "browser" and "north desk" in res.markdown
 
 
-@pytest.mark.parametrize("recover", [False, True])
-@pytest.mark.parametrize(
-    "evidence",
-    [
-        "<div id=react-root></div><script src=/bundle.js></script>",
-        "<script>" + "x();" * 420 + "</script>",
-    ],
-    ids=["weak", "inline"],
+LOADING_MESSAGE = "Loading your order... Please wait while we retrieve the latest delivery details."
+LONG_LOADING_MESSAGE = (
+    "Loading your order... Please wait while we retrieve all the delivery information "
+    "before displaying the complete shipment details for your order."
 )
+WEAK_MOUNT = "<div id=react-root></div><script src=/bundle.js></script>"
+INLINE_CODE = "<script>" + "x();" * 420 + "</script>"
+
+
+def loading_page(message: str, evidence: str) -> str:
+    return f"<html><body><p>{message}</p>{evidence}</body></html>"
+
+
+@pytest.mark.parametrize("recover", [False, True])
+@pytest.mark.parametrize("evidence", [WEAK_MOUNT, INLINE_CODE], ids=["weak", "inline"])
 def test_single_loading_message_is_not_readable_prose(evidence: str, recover: bool) -> None:
-    message = "Loading your order... Please wait while we retrieve the latest delivery details."
-    assert judge.loading_shell(message) is None
-    html = f"<html><body><p>{message}</p>{evidence}</body></html>"
+    assert judge.loading_shell(LOADING_MESSAGE) is None
+    html = loading_page(LOADING_MESSAGE, evidence)
     http, stealth = FakeFetcher("h", reply=ok(html)), FakeBrowser("s", reply=ok())
     res = run(full(http=["h"], stealth=["s"] if recover else []), slots(http, stealth))
     assert res.attempts[0].outcome == "shell"
     if recover:
         assert res.status == "ok" and res.step == "stealth" and "Part 3" in res.markdown
     else:
-        assert res.status == "partial" and res.step == "http" and message in res.markdown
+        assert res.status == "partial" and res.step == "http" and LOADING_MESSAGE in res.markdown
+
+
+@pytest.mark.parametrize("key", ["widget", "j3", "j8"])
+@pytest.mark.parametrize("step", ["browser", "stealth"])
+@pytest.mark.parametrize("evidence", [WEAK_MOUNT, INLINE_CODE], ids=["weak", "inline"])
+def test_winning_loading_render_stays_partial(key: str, step: str, evidence: str) -> None:
+    pages = REPO / "tests" / "fixtures" / "script-app"
+    source = WIDGET_PAGE if key == "widget" else (pages / f"{key}.html").read_text()
+    message = LOADING_MESSAGE if key == "widget" else LONG_LOADING_MESSAGE
+    http = FakeFetcher("h", reply=ok(source))
+    renderer = FakeBrowser("b", reply=ok(loading_page(message, evidence)))
+    paid = FakeFetcher("p", reply=ok())
+    guard = Ledger()
+    res = run(
+        full(http=["h"], paid=["p"], **{step: ["b"]}),
+        {**slots(http, renderer), **slots(paid, cost="paid")},
+        guard=guard,
+    )
+    assert res.step == step and res.markdown.strip() == message
+    assert not guard.asked and not guard.spends and not paid.calls
+    assert res.status == "partial" and "loading placeholder" in res.warnings[-1]
+
+
+@pytest.mark.parametrize(
+    ("render", "winner", "status"),
+    [
+        (loading_page("Loading...", WEAK_MOUNT), "http", "ok"),
+        (loading_page(LOADING_MESSAGE, ""), "browser", "ok"),
+        (loading_page(LOADING_MESSAGE, "<script src=/tag.js></script>"), "browser", "ok"),
+        (
+            loading_page(LOADING_MESSAGE, "<p>Delivery date confirmed.</p>" + INLINE_CODE),
+            "browser",
+            "ok",
+        ),
+        (
+            loading_page(LOADING_MESSAGE, "<div id=root>Map</div><script src=/b.js></script>"),
+            "browser",
+            "ok",
+        ),
+        (loading_page("Loading...", "<p>Please wait</p>"), "http", "partial"),
+    ],
+    ids=["shorter", "alone", "external", "other-text", "filled", "two-markers"],
+)
+def test_loading_render_controls(render: str, winner: str, status: str) -> None:
+    http = FakeFetcher("h", reply=ok(WIDGET_PAGE))
+    browser = FakeBrowser("b", reply=ok(render))
+    res = run(full(http=["h"], browser=["b"]), slots(http, browser))
+    assert res.step == winner and res.status == status, res.tiers_tried
+
+
+def test_loading_render_allows_later_full_recovery() -> None:
+    http = FakeFetcher("h", reply=ok(WIDGET_PAGE))
+    browser = FakeBrowser("b", reply=ok(loading_page(LOADING_MESSAGE, WEAK_MOUNT)))
+    stealth = FakeBrowser("s", reply=ok())
+    res = run(full(http=["h"], browser=["b"], stealth=["s"]), slots(http, browser, stealth))
+    assert res.step == "stealth" and res.status == "ok" and "Part 3" in res.markdown
 
 
 @pytest.mark.parametrize("key", ["j3", "j8"])

@@ -232,7 +232,7 @@ class Verdict:
     redirect: bool = False
     inline_only: bool = False
     readable_widget: bool = False
-    empty_rendered_root: str = ""
+    incomplete_render: str = ""
 
     @property
     def free_only(self) -> bool:
@@ -713,11 +713,18 @@ def judge(reply: EngineReply, markdown: str, html: str, shape: StepShape, t: Thr
         # A short script app is a shell too: only a browser shows its content.
         if shape == "http" and scripts and (app := _script_verdict(scripts, html, text)):
             return app
-        # Keep render selection and ties intact. An empty strong root makes
-        # this snapshot incomplete if it wins, even after a readable HTTP page.
-        if shape == "rendered" and scripts and scripts.strong and not scripts.strong_filled:
-            return Verdict("thin", f"thin page ({text} chars)", empty_rendered_root=scripts.strong)
-        return Verdict("thin", f"thin page ({text} chars)")
+        # Preserve selection and ties. Only the winning render carries this
+        # warning. A lone placeholder needs independent script-app evidence.
+        incomplete = ""
+        if shape == "rendered" and scripts:
+            lines = markdown.strip().splitlines()
+            if scripts.strong and not scripts.strong_filled:
+                incomplete = f"empty mount {scripts.strong}"
+            elif len(lines) == 1 and _placeholder(lines[0]):
+                app = _script_verdict(scripts, html, text)
+                if app and app.kind == "shell":
+                    incomplete = "loading placeholder"
+        return Verdict("thin", f"thin page ({text} chars)", incomplete_render=incomplete)
     if shape == "http":
         if reason := needs_browser(markdown, html, t):
             return Verdict("shell", reason)
