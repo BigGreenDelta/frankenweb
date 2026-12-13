@@ -4,9 +4,12 @@ import os
 import re
 import resource
 import sys
+import unicodedata
+from collections.abc import Sequence
 from importlib import import_module
 from importlib.metadata import version
 from io import BytesIO
+from itertools import islice
 from typing import Any
 from zipfile import BadZipFile, ZipFile
 
@@ -17,6 +20,9 @@ from ..workers.host import check_privileges
 MAX_PAGES = 250
 MAX_EXPANDED = 100_000_000
 MAX_MEMORY = 2 * 1024**3
+MAX_OUTLINE = 2000
+MAX_OUTLINE_DEPTH = 6
+HEADING_LINES = 3  # a bookmarked title may wrap
 
 
 class TooLarge(Exception):
@@ -50,21 +56,86 @@ def _table(data: Any) -> str:
     )
 
 
-def _word(document: Any) -> str:
-    from docling_core.types.doc import TableItem, TextItem
+def _flat(text: str) -> str:
+    return " ".join(text.split())
 
-    parts = []
-    table_level = None
-    for item, level in document.iterate_items():
-        if table_level is not None and level > table_level:
+
+def _word(document: Any) -> str:
+    """Docling's own labels: title, section header level, list nesting and marker.
+
+    Tables keep the grid form of _table. Runs of one paragraph (an inline group)
+    stay one paragraph.
+    """
+    from docling_core.types.doc import (
+        InlineGroup,
+        ListGroup,
+        ListItem,
+        SectionHeaderItem,
+        TableItem,
+        TextItem,
+        TitleItem,
+    )
+
+    def runs(group: Any) -> str:
+        return "".join(
+            node.text
+            for node, _ in document.iterate_items(root=group)
+            if isinstance(node, TextItem)
+        )
+
+    parts: list[tuple[str, int]] = []  # (block, list run or 0)
+    skip_level = None
+    lists: list[list[Any]] = []  # open list groups: [level, item indent, content indent]
+    run = 0
+    read: set[str] = set()  # inline groups already used as a list item's text
+    for item, level in document.iterate_items(with_groups=True):
+        if skip_level is not None and level > skip_level:
             continue
-        table_level = None
-        if isinstance(item, TableItem):
-            table_level = level
-            parts.append(_table(item.data))
+        skip_level = None
+        while lists and lists[-1][0] >= level:
+            lists.pop()
+        if isinstance(item, ListGroup):
+            if not lists:
+                run += 1
+            lists.append([level, lists[-1][2] if lists else "", ""])
+        elif isinstance(item, TableItem):
+            skip_level = level
+            parts.append((_table(item.data), 0))
+        elif isinstance(item, InlineGroup):
+            skip_level = level
+            if item.self_ref not in read:
+                parts.append((_flat(runs(item)), 0))
+        elif isinstance(item, ListItem):
+            text = item.text
+            if not text.strip():
+                # Mixed formatting puts the item's words in an inline group child.
+                inline = [c.resolve(document) for c in item.children]
+                inline = [c for c in inline if isinstance(c, InlineGroup)]
+                text = "".join(map(runs, inline))
+                read.update(c.self_ref for c in inline)
+            marker = item.marker.strip() if item.enumerated and item.marker.strip() else "-"
+            indent = lists[-1][1] if lists else ""
+            if lists:
+                lists[-1][2] = indent + " " * (len(marker) + 1)
+            if text := _flat(text):
+                parts.append((f"{indent}{marker} {text}", run if lists else 0))
+        elif isinstance(item, TitleItem):
+            parts.append((f"# {_flat(item.text)}" if item.text.strip() else "", 0))
+        elif isinstance(item, SectionHeaderItem):
+            mark = "#" * min(6, max(1, item.level) + 1)
+            parts.append((f"{mark} {_flat(item.text)}" if item.text.strip() else "", 0))
         elif isinstance(item, TextItem):
-            parts.append(item.text.strip())
-    return "\n\n".join(filter(None, parts))
+            parts.append((item.text.strip(), 0))
+    text = ""
+    previous = 0
+    for block, list_run in parts:
+        if not block:
+            continue
+        if text:
+            text += "\n" if list_run and list_run == previous else "\n\n"
+        text += block
+        previous = list_run
+    return text
 
 
 def _read_scan(raw: bytes, missing: list[int], pages: dict[int, list[str]]) -> None:
@@ -88,7 +159,64 @@ def _read_scan(raw: bytes, missing: list[int], pages: dict[int, list[str]]) -> N
             pages[number] = engine.recognise(buffer.getvalue(), None)
 
 
-def _pdf(document: Any, raw: bytes, ocr: bool) -> str:
+def _outline(pdf: Any) -> list[tuple[int, str, int]]:
+    """(level, title, page number) of the document's own bookmarks."""
+    entries = []
+    try:
+        for mark in islice(pdf.get_toc(max_depth=MAX_OUTLINE_DEPTH), MAX_OUTLINE):
+            dest = mark.get_dest()
+            index = dest.get_index() if dest is not None else None
+            if index is not None and (title := _flat(mark.get_title())):
+                entries.append((mark.level, title, index + 1))
+    except Exception:  # A damaged outline only costs headings, never the text.
+        return []
+    return entries
+
+
+# A bookmark title may use typographic quotes where the page text has plain ones.
+_QUOTES = str.maketrans("‘’‚‛“”„‟", "''''" + '""""')
+
+
+def _key(text: str) -> str:
+    return _flat(unicodedata.normalize("NFKC", text).translate(_QUOTES)).casefold()
+
+
+def _page_blocks(lines: list[str], outline: list[tuple[int, str]]) -> list[str]:
+    """Promote whole lines that match one outline title exactly and once."""
+    keys = [_key(line) for line in lines]
+    found: dict[int, tuple[int, int]] = {}  # first line: (line count, level)
+    for level, title in outline:
+        want = _key(title)
+        spots = [
+            (start, size)
+            for size in range(1, HEADING_LINES + 1)
+            for start in range(len(lines) - size + 1)
+            if " ".join(keys[start : start + size]) == want
+        ]
+        if len(spots) == 1 and [_key(t) for _, t in outline].count(want) == 1:
+            start, size = spots[0]
+            taken = {i for s, (n, _) in found.items() for i in range(s, s + n)}
+            if taken.isdisjoint(range(start, start + size)):
+                found[start] = (size, level)
+    blocks: list[str] = []
+    text: list[str] = []
+    index = 0
+    while index < len(lines):
+        if index in found:
+            size, level = found[index]
+            blocks.append(" ".join(text))
+            text = []
+            heading = " ".join(lines[index : index + size])
+            blocks.append("#" * min(6, level + 1) + " " + _flat(heading))
+            index += size
+        else:
+            text.append(lines[index])
+            index += 1
+    blocks.append(" ".join(text))
+    return [block for block in blocks if block.strip()]
+
+
+def _pdf(document: Any, raw: bytes, ocr: bool, outline: Sequence[tuple[int, str, int]] = ()) -> str:
     pages: dict[int, list[str]] = {number: [] for number in document.pages}
     for item in document.texts:
         if item.prov:
@@ -103,7 +231,14 @@ def _pdf(document: Any, raw: bytes, ocr: bool) -> str:
         _read_scan(raw, missing, pages)
     if not pages or any(sparse(lines) for lines in pages.values()):
         return ""
-    return "\n\n".join(" ".join(pages[n]) for n in sorted(pages))
+    marks: dict[int, list[tuple[int, str]]] = {}
+    for level, title, number in outline:
+        if number in pages and number not in missing:  # OCR lines are not matched.
+            marks.setdefault(number, []).append((level, title))
+    return "\n\n".join(
+        "\n\n".join(_page_blocks(pages[n], marks[n])) if n in marks else " ".join(pages[n])
+        for n in sorted(pages)
+    )
 
 
 def convert(raw: bytes, mode: str) -> str:
@@ -142,6 +277,7 @@ def convert(raw: bytes, mode: str) -> str:
             count = len(source)
             if count > MAX_PAGES:
                 raise TooLarge
+            outline = _outline(source)
     suffix = "docx" if mode == "docx" else "pdf"
     result = converter.convert(
         DocumentStream(name="input." + suffix, stream=BytesIO(raw)),
@@ -154,7 +290,7 @@ def convert(raw: bytes, mode: str) -> str:
         return _word(result.document)
     if len(result.document.pages) != count:
         return ""
-    return _pdf(result.document, raw, mode == "ocr")
+    return _pdf(result.document, raw, mode == "ocr", outline)
 
 
 def _offline(event: str, _args: tuple[Any, ...]) -> None:
