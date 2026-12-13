@@ -104,7 +104,7 @@ def outlined_pdf(pages: list[list[str]], marks: list[Mark], *, loop: bool = Fals
 
 
 PAGES = [
-    ["Field Report", "1 Introduction", "Why this study.", "Note", "Note"],
+    ["Field Report", "1 Introduction", "Why this study.", "Note", "Note", "Scope"],
     ["2 Methods", "Wrapped Long", "Heading Tail", "How it ran."],
 ]
 MARKS: list[Mark] = [
@@ -113,18 +113,20 @@ MARKS: list[Mark] = [
     ("Note", 0, []),  # twice on its page: ambiguous
     ("Field Report", 1, []),  # on another page than its destination
     ("Absent Title", 0, []),  # nowhere in the text
+    ("Scope", 0, []),  # two bookmarks for one line: ambiguous
+    ("Scope", 0, []),
 ]
 
 
 def test_pdf_bookmarks_mark_whole_lines_only() -> None:
     plain = parse(outlined_pdf(PAGES, []), PDF)
     assert plain == (
-        "Field Report 1 Introduction Why this study. Note Note\n\n"
+        "Field Report 1 Introduction Why this study. Note Note Scope\n\n"
         "2 Methods Wrapped Long Heading Tail How it ran."
     )
     marked = parse(outlined_pdf(PAGES, MARKS), PDF)
     assert marked == (
-        "Field Report\n\n# 1 Introduction\n\nWhy this study. Note Note\n\n"
+        "Field Report\n\n# 1 Introduction\n\nWhy this study. Note Note Scope\n\n"
         "# 2 Methods\n\n## Wrapped Long Heading Tail\n\nHow it ran."
     )
     assert words(marked) == words(plain)  # markup only, no text added or lost
@@ -133,7 +135,8 @@ def test_pdf_bookmarks_mark_whole_lines_only() -> None:
         (1, "2 Methods"),
         (2, "Wrapped Long Heading Tail"),
     ]
-    assert select(marked, ("introduction",))[0] == "# 1 Introduction\n\nWhy this study. Note Note\n"
+    intro = "# 1 Introduction\n\nWhy this study. Note Note Scope\n"
+    assert select(marked, ("introduction",))[0] == intro
     assert select(marked, ("methods",))[0].endswith("How it ran.\n")
 
 

@@ -5,6 +5,7 @@ import re
 import resource
 import sys
 import unicodedata
+from collections import Counter
 from collections.abc import Sequence
 from importlib import import_module
 from importlib.metadata import version
@@ -184,20 +185,21 @@ def _key(text: str) -> str:
 def _page_blocks(lines: list[str], outline: list[tuple[int, str]]) -> list[str]:
     """Promote whole lines that match one outline title exactly and once."""
     keys = [_key(line) for line in lines]
+    windows: dict[str, list[tuple[int, int]]] = {}  # text: (first line, line count)
+    for size in range(1, HEADING_LINES + 1):
+        for start in range(len(lines) - size + 1):
+            windows.setdefault(" ".join(keys[start : start + size]), []).append((start, size))
+    titles = Counter(_key(title) for _, title in outline)
     found: dict[int, tuple[int, int]] = {}  # first line: (line count, level)
+    taken: set[int] = set()
     for level, title in outline:
         want = _key(title)
-        spots = [
-            (start, size)
-            for size in range(1, HEADING_LINES + 1)
-            for start in range(len(lines) - size + 1)
-            if " ".join(keys[start : start + size]) == want
-        ]
-        if len(spots) == 1 and [_key(t) for _, t in outline].count(want) == 1:
+        spots = windows.get(want, [])
+        if len(spots) == 1 and titles[want] == 1:
             start, size = spots[0]
-            taken = {i for s, (n, _) in found.items() for i in range(s, s + n)}
             if taken.isdisjoint(range(start, start + size)):
                 found[start] = (size, level)
+                taken.update(range(start, start + size))
     blocks: list[str] = []
     text: list[str] = []
     index = 0
