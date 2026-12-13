@@ -68,6 +68,12 @@ def engine(monkeypatch: pytest.MonkeyPatch, workers: int) -> Docling:
     return parser
 
 
+def peak(parser: Docling) -> int:
+    children = parser._children
+    assert isinstance(children, Peak)
+    return children.peak
+
+
 async def alive(parser: Docling, count: int) -> None:
     async with asyncio.timeout(10):
         while len(parser._children) < count:
@@ -103,11 +109,11 @@ def test_conversions_overlap_up_to_the_cap(
         assert len(parser._children) == 3 and stub.launched.count("pdf") == 3
         # A fresh probe runs beside the conversions and does not take a slot.
         assert (await asyncio.wait_for(parser.health(), 5)).ok
-        assert stub.launched.count("check") == 1 and parser._children.peak == 4
+        assert stub.launched.count("check") == 1 and peak(parser) == 4
         stub.release()
         replies = await asyncio.gather(*tasks)
         assert [r.status for r in replies] == ["ok"] * reads
-        assert stub.launched.count("pdf") == reads and parser._children.peak == 4
+        assert stub.launched.count("pdf") == reads and peak(parser) == 4
         assert not parser._children and not parser._running
 
     asyncio.run(check())
@@ -139,7 +145,6 @@ def test_failed_pipeline_is_reported_during_a_conversion(
 
 def test_probes_never_take_more_than_one_slot(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> None:
     parser = engine(monkeypatch, 2)
-    stub.probe = "slow"
     monkeypatch.setattr(
         docling,
         "_command",
@@ -148,7 +153,7 @@ def test_probes_never_take_more_than_one_slot(stub: Stub, monkeypatch: pytest.Mo
 
     async def check() -> None:
         results = await asyncio.gather(*(parser.health() for _ in range(4)))
-        assert not any(h.ok for h in results) and parser._children.peak == 1
+        assert not any(h.ok for h in results) and peak(parser) == 1
 
     asyncio.run(check())
 
