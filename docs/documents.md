@@ -36,7 +36,11 @@ cookies go to the child. It runs once per document with an isolated
 interpreter, a small explicit environment and no model downloads. In
 the container it drops to the worker identity. Non-root development
 requires the same explicit `FW_UNSAFE_SAME_UID_OP=1` opt-in as other
-workers. One conversion at a time per parser limits peak memory.
+workers. Conversions share a bounded pool: `DOCLING_WORKERS` (1 to 16),
+else one per 8 logical CPUs, 1 to 3. The readiness probe starts a fresh
+child in a slot of its own, so it never waits for a conversion and a
+conversion never waits for it. At most the pool plus one child run at
+once, each under the 2 GiB limit below.
 The document deadline is the request's `timeout`, counted from the
 start of the URL's chain. For a URL that names a document, it covers
 pacing, download, queueing, conversion and any local retry. A URL
@@ -61,7 +65,7 @@ read. With that evidence the request ends there, with no second fetch.
 Without it the route has timed out as before and the chain runs. The
 cut bytes are never parsed, and no other step, paid step or spending
 guard is asked.
-Cancellation stops and reaps the child.
+Cancellation stops and reaps every child.
 
 Timeout scope by tool:
 
