@@ -55,6 +55,33 @@ def test_description_challenge_and_spend(paths: Paths, credits: int) -> None:
         assert result["stop"] == "aliexpress-slider"
 
 
+@pytest.mark.parametrize("key", ["aliexpress-item-a", "aliexpress-item-b"])
+def test_signed_case_cannot_pass_as_guest(paths: Paths, key: str) -> None:
+    http, browser = producers(key)
+    core = reader(paths, http)
+    core.slots[browser.id] = chains.Slot(browser, "free")
+    case = CASES[key]
+    # An ordinary read still falls back. Even a page satisfying the content
+    # checks cannot stand in for a signed operation.
+    ordinary, _ = asyncio.run(core.fetch_envelope(case["url"]))
+    assert ordinary.status == "ok" and "new-shopper" in ordinary.markdown
+    result = asyncio.run(probe(core, case, stats.Call("crawl"), []))
+    assert result["status"] == "error" and "profile" in result["failed"], result
+
+
+def test_unobserved_browser_cannot_pass(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    key = "aliexpress-item-a"
+    http, browser = producers(key)
+    core = reader(paths, http)
+    core.slots[browser.id] = chains.Slot(browser, "free")
+    core.tokens.set(b"synthetic")
+    core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
+    monkeypatch.setattr(core.tokens, "read", lambda _: jar("fake-login"))
+    # This browser ignores the input jar but supplies plausible post-load state.
+    result = asyncio.run(probe(core, CASES[key], stats.Call("crawl"), []))
+    assert result["failed"] == ["profile"]
+
+
 DOCUMENTS = {
     "govuk-pdf": "Motor Vehicle Block Exemption report",
     "arxiv-pdf-no-ext": "Attention Is All You Need",
