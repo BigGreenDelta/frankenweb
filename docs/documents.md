@@ -1,0 +1,68 @@
+# Local documents
+
+The default documents chain contains only `docs`. The first engine for a
+PDF or DOCX is `docling`. The optional second engine is `firecrawl-local`.
+Other Office formats still use the local URL reader.
+
+## Install and verify
+
+1. Use the repository's locked sync. The core group installs
+   `docling-slim[format-pdf,format-docx]` and the locked PDF and Word
+   dependencies in the generation environment. The package provides
+   Docling's DocumentConverter. It needs no separate Python, GPU, model
+   cache or conversion service.
+2. To include the fallback, [prepare the locked local build](../engines/firecrawl-local/README.md#using-it-in-the-stack)
+   before sync. Its binary digest remains part of the generation identity.
+3. Check `fw engines status`. Require the expected current generation,
+   `live_verify.ok` and `health.docling.ok`. The parser probe starts the
+   same isolated interpreter as a conversion, checks the installed version
+   and initializes both pipelines. Check `health.firecrawl-local.ok`
+   independently when that build is installed. A healthy router or a
+   successful fallback alone does not verify the primary.
+4. For a functional check, request fresh reads of a known PDF and DOCX.
+   Check the result's `engine.id` is `docling`, `engine.step` is `docs`,
+   the expected text and table cells are present and credits are zero.
+   A cached answer may name a previous reader.
+
+## Execution
+
+The router reuses document bytes discovered by the HTTP step, including
+extensionless PDFs. Otherwise it asks a free local HTTP engine for the
+bytes. Only the input bytes and a format reach the converter. No URL or
+cookies go to the child. It runs once per document with an isolated
+interpreter, a small explicit environment and no model downloads. In
+the container it drops to the worker identity. One conversion at a time
+per parser limits peak memory. A deadline includes queueing, download,
+conversion and any local retry. Cancellation stops and reaps the child.
+
+An unreadable or incomplete conversion may use Firecrawl Local once.
+Its local API fetches the original URL again. A good conversion ends
+the chain immediately. A blocked download, missing file, size refusal,
+private session, timeout or cancellation cannot earn a URL retry.
+The returned engine and version identify the reader that succeeded.
+The usage record lists the attempted engines.
+
+## Limits
+
+- Input and output each have a 20,000,000 byte limit. The child has a
+  2 GiB address-space limit and accepts PDFs up to 250 pages. DOCX
+  packages have limits of 5,000 entries, 100,000,000 expanded bytes and
+  100,000 grid positions per table.
+- Native PDF extraction uses the document's text layer in parser order.
+  It does not infer headings, multi-column reading order or PDF tables.
+  A short page can be valid. Empty and page-number-only pages need
+  recovery. With `ocr=true`, RapidOCR reads those pages using CPU models
+  shipped in the pinned wheel. Without OCR, a missing page prevents a
+  successful primary result. Partial text on a scan may be ambiguous.
+- Word conversion preserves table positions. A merged cell contributes
+  text at its origin. Single populated rows get blank column headings.
+  Empty template rows, merge formatting, fonts and editable fields are
+  outside the text and table contract.
+
+## Offline tests
+
+Run `uv run pytest -n auto tests/test_docling.py tests/test_document_order.py tests/engines/test_firecrawl_local_runtime.py`.
+Set `FIRECRAWL_LOCAL_TEST_BIN` to a trusted local binary to include the
+two-reader comparison. The tests serve the recorded inputs on loopback.
+Only the fixture server tests allow private targets. The larger live-only
+paper has no recorded body.

@@ -149,6 +149,24 @@ def stack():
         s.down()
 
 
+def test_docling_in_synced_generation(stack: Stack) -> None:
+    """The launcher's stdlib environment is separate from the installed parser."""
+    probe = """
+import time
+from frankenweb import control, paths
+sock = paths.resolve().core_sock
+for _ in range(60):
+    code, body = control.core_request(sock, "GET", "/v0/status", timeout=2)
+    assert code == 200 and "doc_parser" in body["engines"]["docling"]
+    if body["health"]["docling"]["ok"]:
+        break
+    time.sleep(0.5)
+else:
+    raise SystemExit("Docling did not become ready")
+"""
+    stack.exec("/opt/fw/bin/python", "-c", probe)
+
+
 def test_private_readiness_command(stack):
     args = ("fw", "mcp-check", "--server", "http://127.0.0.1:9555/mcp")
     assert stack.exec(*args, stdin=b"wrong", check=False).returncode != 0

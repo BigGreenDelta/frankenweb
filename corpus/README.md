@@ -37,7 +37,8 @@ rest of `tests/`.
    URL and nothing else.
 2. **Live, on the host (S5.2).** The launcher starts the candidate core on a
    staging port and runs every case through it, then against the live generation.
-   Both sides allow free in-process steps and the pinned local document server.
+   Both sides allow free in-process steps, including the Docling adapter,
+   and the pinned local document server as a fallback.
    Both exclude worker and remote engines. Green means no case regresses on
    status, required text or blocks, and time stays within budget.
 3. **After a flip (plan 11.4).** Deploy runs the cases marked `smoke = true`
