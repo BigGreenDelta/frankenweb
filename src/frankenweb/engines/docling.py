@@ -78,10 +78,19 @@ async def _settle[T](task: asyncio.Future[T]) -> asyncio.CancelledError | None:
     Stored exceptions are released on the way out, since their tracebacks reference
     this frame. The shield covers a plain completion future, not the task: some
     CPython 3.14 releases report the task's exception to the loop's exception
-    handler once a shield of it is cancelled, though the caller reads it."""
+    handler once a shield of it is cancelled, though the caller reads it. Like a
+    shield, it marks the task's exception as read, so a caller that raises its own
+    cancellation instead leaves no unread exception behind."""
     cancels: list[asyncio.CancelledError] = []
     finished = task.get_loop().create_future()
-    task.add_done_callback(lambda _: finished.done() or finished.set_result(None))
+
+    def done(fut: asyncio.Future[T]) -> None:
+        if not fut.cancelled():
+            fut.exception()
+        if not finished.done():
+            finished.set_result(None)
+
+    task.add_done_callback(done)
     while not task.done():
         try:
             await asyncio.shield(finished)

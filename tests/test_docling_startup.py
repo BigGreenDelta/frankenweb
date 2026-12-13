@@ -485,9 +485,9 @@ def test_launch_task_names_its_loop(
 ) -> None:
     """The launch task is built on the running loop, which it names, and starts eagerly.
 
-    CPython 3.14.4 fails an eager Task built without its loop, while later 3.14
-    releases find the running loop. The stand-in fails the same way on every
-    interpreter, so the check does not depend on which release runs it.
+    CPython 3.14.4 fails an eager Task built without its loop, while 3.14.10 finds
+    the running loop. The stand-in fails the same way on every interpreter, so the
+    check does not depend on which release runs it.
     """
     made: list[tuple[asyncio.AbstractEventLoop | None, bool]] = []
 
@@ -558,6 +558,39 @@ def test_settle_leaves_a_late_failure_to_the_caller(monkeypatch: pytest.MonkeyPa
         assert got is not None and got.args == ("request cancelled",)
         assert isinstance(pending.exception(), OSError)
         del got
+        for _ in range(3):
+            await asyncio.sleep(0)
+
+    asyncio.run(main())
+    gc.collect()
+    assert not errors, errors
+
+
+def test_settle_marks_a_late_failure_read() -> None:
+    """A task that fails after the caller is cancelled leaves no unread exception.
+
+    The caller raises its own cancellation and may never read the task, as the
+    reaper does with its drain. A shield of the task marked the exception read;
+    settling must do the same.
+    """
+    errors: list[dict[str, Any]] = []
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda _loop, ctx: errors.append(ctx))
+
+        async def fail() -> None:
+            await asyncio.sleep(0.01)
+            raise OSError("drain failed")
+
+        task = asyncio.ensure_future(fail())
+        waiter = asyncio.create_task(docling._settle(task))
+        await asyncio.sleep(0)
+        waiter.cancel("request cancelled")
+        got = await waiter
+        assert got is not None and got.args == ("request cancelled",)
+        del got, task, waiter
+        gc.collect()
         for _ in range(3):
             await asyncio.sleep(0)
 
