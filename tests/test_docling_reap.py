@@ -10,6 +10,7 @@ import asyncio
 import sys
 import tomllib
 from collections.abc import Callable, Iterator
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 
@@ -260,6 +261,37 @@ def test_cancel_during_the_drain_keeps_its_reason(stub: Stub, method: Method) ->
                 ("request cancelled 1",),
             ]
             assert not parser._children and not parser._running
+        finally:
+            stub.release()
+            await parser.stop()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("method", ["parse", "health"])
+def test_incomparable_reasons_during_the_drain_keep_the_child(stub: Stub, method: Method) -> None:
+    """Comparing these two reasons raises, so the drain must not compare them."""
+    parser = engine()
+    payloads = Decimal(1), Decimal("sNaN")
+
+    async def check() -> None:
+        try:
+            first = asyncio.create_task(call(parser, method))
+            proc = await running(parser, stub)
+            first.cancel("request cancelled")
+            await in_drain(proc, first)
+            for payload in payloads:
+                first.cancel(payload)  # lands in the cleanup drain
+                await asyncio.sleep(0)
+            stopping = asyncio.create_task(parser.stop())
+            await asyncio.sleep(0.2)
+            assert not first.done() and not stopping.done() and proc in parser._children
+            stub.release()
+            await asyncio.wait_for(stopping, 10)
+            assert not parser._children and not parser._running
+            with pytest.raises(asyncio.CancelledError) as raised:
+                await first
+            assert len(raised.value.args) == 1 and raised.value.args[0] is payloads[-1]
         finally:
             stub.release()
             await parser.stop()

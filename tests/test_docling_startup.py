@@ -18,6 +18,7 @@ import gc
 import os
 import sys
 from collections.abc import Callable, Coroutine, Iterator
+from decimal import Decimal
 from typing import Any, Literal
 
 import anyio
@@ -366,3 +367,113 @@ def test_cancelled_read_leaves_no_reference_cycle(
     finally:
         gc.enable()
     assert found == [0], "cancelled reads left cyclic garbage"
+
+
+class Opaque:
+    """A cancellation payload whose comparison, hashing and formatting all fail."""
+
+    def __eq__(self, other: object) -> bool:
+        raise AssertionError("compared an opaque cancellation payload")
+
+    def __ne__(self, other: object) -> bool:
+        raise AssertionError("compared an opaque cancellation payload")
+
+    def __hash__(self) -> int:
+        raise AssertionError("hashed an opaque cancellation payload")
+
+    def __repr__(self) -> str:
+        raise AssertionError("formatted an opaque cancellation payload")
+
+    def __bool__(self) -> bool:
+        raise AssertionError("tested an opaque cancellation payload")
+
+
+DELIVERIES: dict[str, Callable[[], tuple[object, ...]]] = {
+    "opaque": lambda: (Opaque(), Opaque()),
+    "decimal": lambda: (Decimal(1), Decimal("sNaN")),  # comparing them raises
+    "recurring": lambda: ("a", "b", "a"),
+}
+
+
+def carries(exc: BaseException | None, payload: object) -> bool:
+    return isinstance(exc, asyncio.CancelledError) and (
+        len(exc.args) == 1 and exc.args[0] is payload
+    )
+
+
+@pytest.mark.parametrize("method", ["parse", "health"])
+@pytest.mark.parametrize("kind", sorted(DELIVERIES))
+def test_cancel_reasons_during_creation_run_no_caller_code(
+    launch: Launch, method: Method, kind: str
+) -> None:
+    """Reasons are told apart without comparing payloads, and a reason that comes
+    back is the latest one, so stop() still waits for the child."""
+    parser = Docling(EngineContext("docling", VERSION))
+    payloads = DELIVERIES[kind]()
+
+    async def check() -> None:
+        first = read(parser, method)
+        await parked(launch)
+        for payload in payloads:
+            first.cancel(payload)
+            await asyncio.sleep(0)  # each one arrives on its own loop turn
+        stopping = asyncio.create_task(parser.stop())
+        await asyncio.sleep(0.2)
+        (proc,) = launch.procs
+        assert not first.done() and not stopping.done()
+        assert len(parser._running) == 1 and not reaped(proc)
+        launch.release()
+        await asyncio.wait_for(stopping, 10)
+        assert reaped(proc) and not parser._children and not parser._running
+        with pytest.raises(asyncio.CancelledError) as raised:
+            await first
+        top = raised.value
+        assert carries(top, payloads[-1]) and carries(top.__context__, payloads[-2])
+        assert top.__context__ is not None
+        assert not isinstance(top.__context__.__context__, asyncio.CancelledError)
+        assert only_this_task()
+
+    run(launch, check)
+
+
+def test_settle_keeps_one_link_per_reason() -> None:
+    """A reason that arrives again replaces its earlier arrival, so storage stays
+    bounded by the distinct reasons and their order follows the latest arrivals."""
+    found: list[int] = []
+
+    async def main() -> None:
+        pending = asyncio.get_running_loop().create_future()
+        waiter = asyncio.create_task(docling._settle(pending))
+        await asyncio.sleep(0)
+        # Equal strings, each a new object, as an AnyIO scope might send them.
+        scopes = ["".join(["scope ", str(i % 2)]) for i in range(100)]
+        opaque = Opaque()
+        for reason in [*scopes, opaque, scopes[0]]:
+            waiter.cancel(reason)
+            await asyncio.sleep(0)
+        pending.set_result(None)
+        top = await waiter
+        assert top is not None and carries(top, scopes[0])
+        middle = top.__context__
+        assert middle is not None and carries(middle, opaque)
+        bottom = middle.__context__
+        assert bottom is not None and carries(bottom, scopes[-1]) and bottom.__context__ is None
+        del top, middle, bottom
+        found.append(gc.collect())
+
+        with anyio.CancelScope() as scope:
+            scope.cancel()
+            pending = asyncio.get_running_loop().create_future()
+            asyncio.get_running_loop().call_later(0.1, pending.set_result, None)
+            got = await docling._settle(pending)  # the scope cancels on every loop turn
+            assert got is not None and got.__context__ is None
+            raise got
+        assert scope.cancelled_caught
+
+    gc.collect()
+    gc.disable()
+    try:
+        asyncio.run(main())
+    finally:
+        gc.enable()
+    assert found == [0], "settling left cyclic garbage"

@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import itertools
 import os
 import sys
 from collections.abc import Mapping
@@ -49,28 +50,44 @@ def _command(mode: str, version: str) -> list[str]:
     ]
 
 
+def _same_reason(one: BaseException, other: BaseException) -> bool:
+    """Whether two cancellations carry the same reason. Exact built-in strings
+    compare by value and any other payload by identity, so no caller code runs."""
+    return len(one.args) == len(other.args) and all(
+        mine is theirs or (type(mine) is str and type(theirs) is str and mine == theirs)
+        for mine, theirs in zip(one.args, other.args, strict=True)
+    )
+
+
+def _link(cancels: list[asyncio.CancelledError]) -> None:
+    """Chain the cancellations in order of arrival. A loop of its own keeps them
+    out of the settling frame, which their tracebacks reference."""
+    for earlier, later in itertools.pairwise(cancels):
+        later.__context__ = earlier
+
+
 async def _settle[T](task: asyncio.Future[T]) -> asyncio.CancelledError | None:
     """Wait until the task is done, however often the caller is cancelled meanwhile.
 
     Returns the caller's cancellation, or None, so the caller can clean up first and
     raise it afterwards. That is the exception that arrived, with its reason, so
     asyncio and AnyIO deadlines and scopes still recognise it. Each distinct reason
-    is kept once, chained in order of arrival, and the latest is returned: an AnyIO
-    scope that cancels again on every loop turn adds one link, not one per turn.
-    The task's own outcome is left for the caller to read. Stored exceptions are
-    released on the way out, since their tracebacks reference this frame."""
+    is kept once, at its latest arrival, chained in order of arrival, and the latest
+    is returned: an AnyIO scope that cancels again on every loop turn keeps one
+    link, not one per turn. The task's own outcome is left for the caller to read.
+    Stored exceptions are released on the way out, since their tracebacks reference
+    this frame."""
     cancels: list[asyncio.CancelledError] = []
     while not task.done():
         try:
             await asyncio.shield(task)
         except asyncio.CancelledError as exc:
-            if all(exc.args != seen.args for seen in cancels):
-                if cancels:
-                    exc.__context__ = cancels[-1]
-                cancels.append(exc)
+            cancels[:] = [seen for seen in cancels if not _same_reason(exc, seen)]
+            cancels.append(exc)
         except Exception:
             break
     try:
+        _link(cancels)
         return cancels[-1] if cancels else None
     finally:
         cancels.clear()
