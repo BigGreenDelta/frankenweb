@@ -43,6 +43,7 @@ from . import chains as chains_mod
 from . import config, documents, hardening, judge, logs, store
 from . import guard as guard_mod
 from . import routes as routes_mod
+from .corpus import proof
 from .engines.base import EngineContext, PageWait, roles_of
 from .envelope import cursor as cursor_mod
 from .envelope.render import InputError, RenderOpts, parse_options, render, restore_cursor, to_json
@@ -523,7 +524,9 @@ class Core:
         return env, res
 
 
-def make_app(core: Core, admin: bool, *, bearer: AccessKey | None = None):
+def make_app(
+    core: Core, admin: bool, *, bearer: AccessKey | None = None, instance: bytes | None = None
+):
     from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import JSONResponse
@@ -649,7 +652,7 @@ def make_app(core: Core, admin: bool, *, bearer: AccessKey | None = None):
     if admin:
         from .corpus.probe import case_route
 
-        routes.append(case_route(core))
+        routes.append(case_route(core, instance=instance))
 
         async def status(_req: Request) -> JSONResponse:
             return JSONResponse(
@@ -783,6 +786,7 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
         def capture_signals(self) -> Generator[None]:
             yield
 
+    instance = proof.receive()
     bearer = AccessKey.receive()
 
     tokens = TokenHolder()
@@ -812,7 +816,7 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
         )
         admin = Listener(
             uvicorn.Config(
-                make_app(core, admin=True),
+                make_app(core, admin=True, instance=instance),
                 uds=str(paths.core_sock),
                 log_level="warning",
                 access_log=False,

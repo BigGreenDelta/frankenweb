@@ -22,6 +22,17 @@ from frankenweb.mcp.access import FD, verifier
 from frankenweb.paths import Paths
 from frankenweb.settings.server import AdminClient
 
+
+def endpoint(fetch: runner.Fetch, corpus: Corpus | None = None) -> runner.Endpoint:
+    def reply(body: dict) -> tuple[int, dict]:
+        code, out = fetch(body)
+        session = corpus.cases[body["id"]].get("session", "none") if corpus else "none"
+        free = "cost" not in out["failed"]
+        return code, runner.Challenge(bytes(32), body).seal(out, session if free else None, free)
+
+    return runner.Endpoint(reply, bytes(32))
+
+
 LIVE = "1" * 16
 CANDIDATE = "2" * 16
 POLICY = """
@@ -82,7 +93,61 @@ def launcher(paths: Paths, monkeypatch: pytest.MonkeyPatch, make_gen: Callable) 
     monkeypatch.setattr(
         store, "verify", lambda p, g: [] if g == CANDIDATE else ["wrong generation"]
     )
+    app.corpus._instance = bytes(32)
     return app
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "nonce",
+        "id",
+        "generation",
+        "digest",
+        "profile",
+        "instance",
+        "cost",
+        "status",
+        "failed",
+        "wall_s",
+        "stop",
+        "missing",
+        "expired",
+    ],
+)
+def test_reject_substitution(monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    instance = bytes(32)
+    if fault == "expired":
+        clock = iter([0, runner.TIMEOUT + 1])
+        monkeypatch.setattr(runner, "time", type("Clock", (), {"monotonic": lambda: next(clock)}))
+
+    def fetch(body: dict) -> tuple[int, dict]:
+        summary = {
+            "generation": body["generation"],
+            "id": body["id"],
+            "status": "ok",
+            "wall_s": 1,
+            "failed": [],
+            "stop": None,
+        }
+        if fault in body:
+            body[fault] = "different"
+        key = b"x" * 32 if fault == "instance" else instance
+        session = "none" if fault == "profile" else "aliexpress"
+        reply = runner.Challenge(key, body).seal(summary, session, fault != "cost")
+        if fault == "missing":
+            reply.pop("proof")
+        if fault in ("status", "failed", "wall_s", "stop"):
+            reply[fault] = {
+                "status": "partial",
+                "failed": ["blocks"],
+                "wall_s": 2,
+                "stop": "aliexpress-slider",
+            }[fault]
+        return 200, reply
+
+    with pytest.raises(ValueError, match="invalid corpus reply"):
+        runner.checked(runner.Endpoint(fetch, instance), LIVE, "digest", "item", "aliexpress")
 
 
 def test_health_uses_internal_socket(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -117,7 +182,7 @@ def test_real_stage(launcher: Launcher, monkeypatch: pytest.MonkeyPatch, fail: b
             "stop": None,
         }
 
-    monkeypatch.setattr(launcher.corpus, "live", live)
+    monkeypatch.setattr(launcher.corpus, "live", endpoint(live).fetch)
     report = launcher.corpus.run()
     assert len(seen) == 1, report
     assert seen[0].poll() is not None and launcher.corpus.child is None
@@ -217,7 +282,7 @@ def test_unclean_shutdown_invalidates_comparison(
         }
 
     monkeypatch.setattr(runner.supervisor, "kill_group", force_exit)
-    monkeypatch.setattr(launcher.corpus, "live", live)
+    monkeypatch.setattr(launcher.corpus, "live", endpoint(live).fetch)
     report = launcher.corpus.run()
     assert report["cases"][0]["regressions"] == []
     assert not report["ok"] and not report["complete"] and not report["parity_ok"]
@@ -251,6 +316,7 @@ def test_verify_failure_and_cap(launcher: Launcher, monkeypatch: pytest.MonkeyPa
     assert launcher.corpus.run()["error"] == "startup"
     assert launcher.corpus.child is None and not list(launcher.paths.run.iterdir())
     restarted = Launcher(launcher.paths, "127.0.0.1", 0)
+    restarted.corpus._instance = bytes(32)
     assert restarted.corpus.run()["error"] == "daily-limit"
 
 
@@ -312,7 +378,7 @@ def test_pace_and_stop(stop_at: int, monkeypatch: pytest.MonkeyPatch) -> None:
             "stop": "aliexpress-slider" if len(waits) == stop_at else None,
         }
 
-    runner.compare(subset, report, fetch, fetch, stop)
+    runner.compare(subset, report, endpoint(fetch, subset), endpoint(fetch, subset), stop)
     assert report["ok"] is False
     if stop_at:
         assert report["error"] == "aliexpress-slider" and len(waits) == stop_at
@@ -380,11 +446,12 @@ def test_malformed_summary(changes: dict) -> None:
             "wall_s": 1,
             "failed": [],
             "stop": None,
+            "proof": "invalid",
             **changes,
         }
 
     with pytest.raises(ValueError, match="invalid corpus reply"):
-        runner.checked(fetch, CANDIDATE, "digest", "empty")
+        runner.checked(runner.Endpoint(fetch, bytes(32)), CANDIDATE, "digest", "empty")
 
 
 @pytest.mark.parametrize(
@@ -415,7 +482,7 @@ def test_update_and_parity(
             "stop": None,
         }
 
-    runner.compare(corpus, report, fetch, fetch, threading.Event())
+    runner.compare(corpus, report, endpoint(fetch), endpoint(fetch), threading.Event())
     assert report["ok"] is ok and report["complete"] is complete and not report["parity_ok"]
     assert seen == ([CANDIDATE, LIVE] if complete else [CANDIDATE])
     assert report["cases"][0]["candidate"]["failed"] == shared + extra
@@ -437,5 +504,5 @@ def test_status_and_time_regressions(launcher: Launcher) -> None:
             "stop": None,
         }
 
-    runner.compare(corpus, report, fetch, fetch, threading.Event())
+    runner.compare(corpus, report, endpoint(fetch), endpoint(fetch), threading.Event())
     assert report["ok"] is False and report["cases"][0]["regressions"] == ["max_wall_s", "status"]

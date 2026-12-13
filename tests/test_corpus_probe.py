@@ -117,9 +117,9 @@ def test_free_only_and_private(paths: Paths) -> None:
     view = isolated(core, CASES[key])
     assert meter.id not in view.slots and last.id in view.slots
     core.recorder = stats.Recorder(paths.stats_db)
-    request = {"id": key, "digest": CORPUS.digest, "generation": "gen"}
+    request = {"id": key, "digest": CORPUS.digest, "generation": "gen", "nonce": "a" * 64}
     public = TestClient(make_app(core, False, bearer=AccessKey(verifier(b"synthetic"))))
-    private = TestClient(make_app(core, True))
+    private = TestClient(make_app(core, True, instance=bytes(32)))
     stage = TestClient(Starlette(routes=[case_route(core, b"one-run")]))
     assert public.post(PATH, json=request).status_code == 401
     auth = {"Authorization": "Bearer synthetic"}

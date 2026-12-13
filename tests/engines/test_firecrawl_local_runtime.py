@@ -310,14 +310,18 @@ def test_real_documents_through_core(
         def fetch(body: dict) -> tuple[int, dict]:
             reader = candidate if body["generation"] == candidate.generation else core
             assert body["generation"] == reader.generation and body["digest"] == original.digest
-            job = probe(reader, subset[body["id"]], stats.Call("crawl"), [])
+            challenge = runner.Challenge(bytes(32), body)
+            job = probe(reader, subset[body["id"]], stats.Call("crawl"), [], challenge)
             return 200, asyncio.run_coroutine_threadsafe(job, loop).result(timeout=45)
 
         try:
             await candidate.start()
             other = candidate.slots[cargo.NAME].engine
             assert other.client and server.client and other.client.base != server.client.base
-            await asyncio.to_thread(runner.compare, replay, report, fetch, fetch, threading.Event())
+            endpoint = runner.Endpoint(fetch, bytes(32))
+            await asyncio.to_thread(
+                runner.compare, replay, report, endpoint, endpoint, threading.Event()
+            )
             assert len(report["cases"]) == 4
             for side in ("candidate", "live"):
                 assert all(row[side]["status"] == "ok" for row in report["cases"])

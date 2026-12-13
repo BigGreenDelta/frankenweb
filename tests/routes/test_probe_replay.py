@@ -7,6 +7,7 @@ from dataclasses import replace
 
 import pytest
 from routefakes import Replay
+from starlette.testclient import TestClient
 from test_browser_adapter import Api, Context, Response
 from test_browser_adapter import engine as browser_engine
 from test_corpus_probe import CASES, CORPUS, jar, reader
@@ -14,6 +15,7 @@ from test_route_aliexpress import FIX, A, Browser, Desc, page, pdp_capture
 from test_route_corpus import thing_browser
 
 from frankenweb import chains, stats
+from frankenweb.core import make_app
 from frankenweb.corpus import runner
 from frankenweb.corpus.probe import probe
 from frankenweb.engines._browser import PageBrowser
@@ -166,6 +168,51 @@ def test_guest_context_isolated(paths: Paths, monkeypatch: pytest.MonkeyPatch) -
     assert first.jar == last.jar and first.jar != public.jar
 
 
+@pytest.mark.parametrize("mode", ["signed", "missing", "lost", "guest"])
+def test_private_operation(paths: Paths, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    key = "aliexpress-item-a" + ("-logged-out" if mode == "guest" else "")
+    case = CASES[key]
+    http, browser = item_browser(key)
+    core = reader(paths, http)
+    core.slots[browser.id] = chains.Slot(browser, "free")
+    if mode != "missing":
+        core.tokens.set(b"synthetic")
+        core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
+        monkeypatch.setattr(core.tokens, "read", lambda _: jar("fake-login"))
+    if mode == "lost":
+
+        async def lose(context: Context, url: str | None = None) -> list[dict]:
+            return context.jar if url else []
+
+        monkeypatch.setattr(Context, "cookies", lose)
+    instance = bytes(32)
+    client = TestClient(make_app(core, True, instance=instance))
+    replies = []
+
+    def fetch(body: dict) -> tuple[int, dict]:
+        response = client.post(runner.CASE_PATH, json=body)
+        replies.append(response.json())
+        return response.status_code, response.json()
+
+    endpoint = runner.Endpoint(fetch, instance)
+    subset = replace(CORPUS, cases={key: case}, pace={"default": 0.001})
+    report: dict = {"candidate": "gen", "live": "gen", "cases": []}
+    runner.compare(subset, report, endpoint, endpoint, threading.Event())
+    assert "proof" not in str(report)
+    assert all("proof" in reply for reply in replies)
+    assert all(value not in str(replies) for value in ("fake-login", "_hvn_login", "op://"))
+    if mode in ("missing", "lost"):
+        assert len(replies) == 1 and report["error"] == "profile"
+        assert not report["complete"] and not report["ok"] and not report["parity_ok"]
+        assert ("profile" in replies[0]["failed"]) == (mode == "missing")
+    else:
+        assert report["complete"] and report["ok"] and report["parity_ok"]
+        assert len(replies) == 2 and replies[0]["proof"] != replies[1]["proof"]
+        replay = runner.Endpoint(lambda _: (200, replies[0]), instance)
+        with pytest.raises(ValueError, match="invalid corpus reply"):
+            runner.checked(replay, "gen", CORPUS.digest, key, case["session"])
+
+
 DOCUMENTS = {
     "govuk-pdf": "Motor Vehicle Block Exemption report",
     "arxiv-pdf-no-ext": "Attention Is All You Need",
@@ -306,13 +353,16 @@ def test_all_cases_through_both_producers(
 
         monkeypatch.setattr(core.tokens, "read", read)
         core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
-        result = asyncio.run(probe(core, CASES[key], stats.Call("crawl"), []))
+        challenge = runner.Challenge(body["generation"].encode().ljust(32), body)
+        result = asyncio.run(probe(core, CASES[key], stats.Call("crawl"), [], challenge))
         if isinstance(http, Replay):
             assert not http.unknown, key
         return 200, result
 
     report: dict = {"candidate": "new", "live": "old", "cases": []}
-    runner.compare(CORPUS, report, fetch, fetch, stop)
+    candidate = runner.Endpoint(fetch, b"new".ljust(32))
+    live = runner.Endpoint(fetch, b"old".ljust(32))
+    runner.compare(CORPUS, report, candidate, live, stop)
     assert len(CASES) == 37
     assert seen == [(k, g) for k in CASES for g in ("new", "old")], report.get("error")
     assert reads == ["aliexpress-item-a"] * 2 + ["aliexpress-item-b"] * 2

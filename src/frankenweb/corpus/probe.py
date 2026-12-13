@@ -2,6 +2,7 @@
 
 import asyncio
 import hmac
+import re
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
@@ -21,6 +22,7 @@ from ..routes import reddit
 from ..stats import Call, domain_of, tokens_est
 from . import DEFAULT_BUDGET, Case, load
 from .profile import Profile
+from .proof import Challenge
 from .score import failures
 
 if TYPE_CHECKING:
@@ -124,7 +126,13 @@ def isolated(core: Core, case: Case, profile: Profile | None = None) -> Core:
     )
 
 
-async def probe(core: Core, case: Case, call: Call, attempts: list[chains.Attempt]) -> dict:
+async def probe(
+    core: Core,
+    case: Case,
+    call: Call,
+    attempts: list[chains.Attempt],
+    challenge: Challenge | None = None,
+) -> dict:
     url = case["url"]
     call.tool, call.domain = case.get("tool", "crawl"), domain_of(url)
     session = case.get("session", "none")
@@ -180,7 +188,7 @@ async def probe(core: Core, case: Case, call: Call, attempts: list[chains.Attemp
                         credits=spend.credits,
                     )
                 )
-                return {
+                denial = {
                     "generation": core.generation,
                     "id": case["id"],
                     "status": "error",
@@ -188,8 +196,10 @@ async def probe(core: Core, case: Case, call: Call, attempts: list[chains.Attemp
                     "failed": ["cost"],
                     "stop": None,
                 }
+                return challenge.seal(denial, None, False) if challenge else denial
             bad = await asyncio.to_thread(failures, case, env, attempts, res.cache_ref)
-            if profile and not profile.valid(core.generation, env, res, attempts):
+            verified = not profile or profile.valid(core.generation, env, res, attempts)
+            if not verified:
                 bad.append("profile")
             elif session != "none" and res.cache_variant != "session":
                 # The route may lose its login signal after a verified application.
@@ -213,7 +223,7 @@ async def probe(core: Core, case: Case, call: Call, attempts: list[chains.Attemp
             stop = "aliexpress-slider"
         elif case["kind"] != "login-only" or "/ap/signin" not in env.final_url:
             stop = "amazon-soft-block"
-    return {
+    result = {
         "generation": core.generation,
         "id": case["id"],
         "status": call.status,
@@ -221,9 +231,17 @@ async def probe(core: Core, case: Case, call: Call, attempts: list[chains.Attemp
         "failed": bad,
         "stop": stop,
     }
+    if not challenge:
+        return result
+    free = (
+        chains.total_cost(attempts) == ("free", 0)
+        and (env.cost.cost_class, env.cost.credits) == ("free", 0)
+        and "cost" not in bad
+    )
+    return challenge.seal(result, session if verified and free else None, free)
 
 
-def case_route(core: Core, key: bytes | None = None) -> Route:
+def case_route(core: Core, key: bytes | None = None, *, instance: bytes | None = None) -> Route:
     async def run(request: Request) -> JSONResponse:
         started = time.monotonic()
         call = Call(
@@ -243,14 +261,25 @@ def case_route(core: Core, key: bytes | None = None) -> Route:
             corpus = load(core.paths.defaults)
             if (
                 not isinstance(body, dict)
-                or set(body) != {"id", "digest", "generation"}
+                or set(body) != {"id", "digest", "generation", "nonce"}
+                or not isinstance(body["nonce"], str)
+                or not re.fullmatch("[0-9a-f]{64}", body["nonce"])
                 or body["digest"] != corpus.digest
                 or body["generation"] != core.generation
                 or body["id"] not in corpus.cases
             ):
                 return JSONResponse({}, 400)
             call.status = "error"
-            return JSONResponse(await probe(core, corpus.cases[body["id"]], call, attempts))
+            if not instance or len(instance) != 32:
+                return JSONResponse({}, 503)
+            challenge = Challenge(instance, body)
+            result = await probe(core, corpus.cases[body["id"]], call, attempts, challenge)
+            if (
+                core.generation != body["generation"]
+                or load(core.paths.defaults).digest != corpus.digest
+            ):
+                return JSONResponse({}, 409)
+            return JSONResponse(result)
         except Exception:  # noqa: BLE001 - never return an exception, URL or page
             return JSONResponse({}, 500 if call.status != "bad_request" else 400)
         finally:
