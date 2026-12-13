@@ -387,13 +387,26 @@ def test_fragment_parsing_is_linear_on_hostile_200kb(hostile: str) -> None:
 
     # All four calls are synchronous. Measure their CPU cost so time spent
     # waiting for a turn on a busy CI runner does not count against the budget.
-    started = time.thread_time()
+    wall_start = time.perf_counter()
+    cpu_start = time.thread_time()
     _html.to_markdown(hostile, "https://site.test", images=True)
+    after_markdown = time.thread_time()
     aliexpress.description_images(hostile)
+    after_images = time.thread_time()
     aliexpress.description_markdown(hostile, {"https://x": ["a"]}, {})
+    after_description = time.thread_time()
     reddit.html_to_text(hostile.replace("<", "[[link]]("))
+    cpu_end = time.thread_time()
+    elapsed = time.perf_counter() - wall_start
+    cpu = cpu_end - cpu_start
     # quadratic code took 8 to 36 s on 200 KB; linear code takes well under 1 s
-    assert time.thread_time() - started < 2.0
+    assert cpu < 2.0, (
+        f"total CPU={cpu:.3f}s elapsed={elapsed:.3f}s "
+        f"to_markdown CPU={after_markdown - cpu_start:.3f}s "
+        f"description_images CPU={after_images - after_markdown:.3f}s "
+        f"description_markdown CPU={after_description - after_images:.3f}s "
+        f"html_to_text CPU={cpu_end - after_description:.3f}s"
+    )
 
 
 def test_image_sources_and_the_after_image_hook():
