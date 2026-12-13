@@ -63,7 +63,7 @@ jobs:
         # test_container_admin.py needs `podman compose`, which the runner lacks:
         # scripts/host-check.sh runs it.
         run: |
-          uv run pytest -m container -n auto --dist loadfile -v -rs -s \
+          uv run pytest -m container -n auto --dist loadfile -v -rs -s --durations=0 --durations-min=0 \
             tests/test_container.py tests/test_container_opuid.py tests/test_container_browsers.py \
             -p no:cacheprovider | tee "$RUNNER_TEMP/container-tests.txt"
           if grep -q "SKIPPED" "$RUNNER_TEMP/container-tests.txt"; then exit 1; fi
