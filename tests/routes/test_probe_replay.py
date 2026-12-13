@@ -298,6 +298,14 @@ def document(key: str) -> str:
         "wrong version",
         "wrong pin",
         "conflicting result",
+        "error result",
+        "cached result",
+        "discovery after reader",
+        "blocked discovery",
+        "missing discovery",
+        "conflicting tiers",
+        "vpn discovery",
+        "http retry",
         "skipped",
         "duplicate attempt",
         "equivalent headings",
@@ -396,7 +404,32 @@ def test_sealed_primary_documents(
             docs.insert(0, chains.Attempt("docs", "other", "error"))
     env = Envelope(case["url"], case["url"], status="ok", engine=ref, markdown=text, blocks=blocks)
     attempts = [chains.Attempt("http", "scrapling-http", "document"), *docs]
+    match change:
+        case "discovery after reader":
+            attempts.reverse()
+        case "blocked discovery":
+            attempts[0].outcome = "blocked"
+        case "missing discovery":
+            attempts.pop(0)
+        case "http retry":
+            bad = []
+            attempts.insert(0, chains.Attempt("http", "other", "blocked"))
+        case "vpn discovery":
+            bad = []
+            attempts[0].outcome = "blocked"
+            attempts[1:1] = [
+                chains.Attempt("browser", "", "skipped"),
+                chains.Attempt("stealth", "", "skipped"),
+                chains.Attempt("vpn", "scrapling-http", "document"),
+            ]
     result = chains.ChainResult("ok", "docs", ref.id, ref.version, attempts=attempts)
+    env.tiers_tried = result.tiers_tried
+    if change == "conflicting tiers":
+        env.tiers_tried.insert(0, "docs: error")
+    if change == "cached result":
+        result.from_cache = True
+    if change == "error result":
+        result.status = "error"
     if change == "conflicting result":
         result.engine_id = "other"
     monkeypatch.setattr(Core, "fetch_envelope", AsyncMock(return_value=(env, result)))

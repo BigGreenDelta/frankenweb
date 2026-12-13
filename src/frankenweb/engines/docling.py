@@ -1,20 +1,22 @@
 """A CPU DocParser. A fresh interpreter bounds native memory and cancellation."""
 
 import asyncio
-import os
 import sys
 from urllib.parse import urlsplit
 
 from ..envelope.budget import MAX_BYTES
-from ..workers.client import SAME_UID_DROP, drop_argv
+from ..workers.client import drop_argv
 from .base import EngineContext, EngineReply, Health, ParseOpts
 
 PDF = "application/pdf"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+# Only an explicit conversion failure permits a URL retry. A launcher can
+# itself exit with status 1 before the interpreter starts.
+INCOMPLETE = 4
 
 
 def _command(mode: str, version: str) -> list[str]:
-    drop = drop_argv()[0] if os.geteuid() == 0 else SAME_UID_DROP
+    drop, user = drop_argv()
     return [
         *drop[:-1],
         "--pdeathsig=KILL",
@@ -25,6 +27,7 @@ def _command(mode: str, version: str) -> list[str]:
         "frankenweb.engines._docling",
         mode,
         version,
+        "dropped" if user is not None else "same-uid",
     ]
 
 
@@ -37,14 +40,12 @@ class Docling:
         self._lock = asyncio.Lock()
         self._stopped = False
         self._child: asyncio.subprocess.Process | None = None
-        self._ready = False
 
     async def start(self) -> None:
         self._stopped = False
 
     async def stop(self) -> None:
         self._stopped = True
-        self._ready = False
         child = self._child
         if child and child.returncode is None:
             child.kill()
@@ -85,13 +86,12 @@ class Docling:
     async def health(self) -> Health:
         if self._stopped:
             return Health(False, "stopped")
-        if not self._ready:
-            try:
-                code, data = await self._run("check", b"", 10)
-            except OSError:
-                return Health(False, "Docling probe unavailable")
-            self._ready = code == 0 and data == b"ready"
-        return Health(self._ready, "native PDF and DOCX" if self._ready else "Docling unavailable")
+        try:
+            code, data = await self._run("check", b"", 10)
+        except OSError:
+            return Health(False, "Docling probe unavailable")
+        ready = code == 0 and data == b"ready"
+        return Health(ready, "native PDF and DOCX" if ready else "Docling unavailable")
 
     async def parse(
         self, raw: bytes, mime: str, url: str, opts: ParseOpts | None = None
@@ -112,13 +112,11 @@ class Docling:
         except TimeoutError:
             raise
         except OSError:
-            self._ready = False
-            return EngineReply("failed", None, url, error="Docling unavailable")
+            return EngineReply("blocked", None, url, error="Docling launch refused")
         if code == 2 or len(data) > MAX_BYTES:
             return EngineReply("too_large", None, url)
-        if code or not data.strip():
-            if code == 3:
-                self._ready = False
+        if code not in (0, INCOMPLETE):
+            return EngineReply("blocked", None, url, error="Docling worker unavailable")
+        if code == INCOMPLETE or not data.strip():
             return EngineReply("failed", None, url, error="incomplete Docling conversion")
-        self._ready = True
         return EngineReply("ok", 200, url, content, markdown=data.decode())

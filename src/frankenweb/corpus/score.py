@@ -155,6 +155,41 @@ def risk_grid(blocks: list[Block]) -> bool:
     return populated == [labels]
 
 
+def _document_history(attempts: list[Attempt], reader: str) -> bool:
+    """One winning reader, immediately after successful byte acquisition."""
+    if not attempts:
+        return False
+    *before, last = attempts
+    if (last.step, last.engine, last.outcome) != ("docs", reader, "ok"):
+        return False
+    if reader == "firecrawl-local":
+        # The offline baseline can read a URL directly with Docling absent.
+        if before and (before[-1].step, before[-1].engine, before[-1].outcome) == (
+            "docs",
+            "docling",
+            "skipped",
+        ):
+            before.pop()
+        if not before:
+            return True
+    if not before:
+        return False
+    acquisition = before.pop()
+    if acquisition.outcome != "document" or not acquisition.engine:
+        return False
+    if acquisition.step == "http":
+        return all(
+            a.step == "http" and a.outcome in ("blocked", "error", "skipped") for a in before
+        )
+    if acquisition.step == "vpn":
+        return any(a.outcome in ("blocked", "error") for a in before) and all(
+            a.step in ("http", "browser", "stealth", "vpn")
+            and a.outcome in ("blocked", "error", "skipped")
+            for a in before
+        )
+    return False
+
+
 def failures(
     case: Case,
     env: Envelope,
@@ -198,17 +233,14 @@ def failures(
     if document_reader is not None and case.get("kind") in ("pdf", "arxiv-pdf", "docx"):
         # HTTP discovery can precede conversion. Neither a retry nor a
         # recovered primary failure proves that the first reader worked.
-        readers = [
-            (a.engine, a.outcome)
-            for a in attempts
-            if a.step == "docs" and (a.outcome != "skipped" or document_reader.id == "docling")
-        ]
         tests["winners"] = (
             tests["winners"]
+            and env.status == "ok"
             and not env.from_cache
             and bool(document_reader.version)
             and env.engine == document_reader
-            and readers == [(document_reader.id, "ok")]
+            and env.tiers_tried == [a.label() for a in attempts]
+            and _document_history(attempts, document_reader.id)
         )
     bad = [name for name, ok in tests.items() if not ok]
     return bad + [s["name"] for s in exp.get("checks", []) if not check(env, s, entry)]

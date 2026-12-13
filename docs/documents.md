@@ -16,7 +16,8 @@ Other Office formats still use the local URL reader.
 3. Check `fw engines status`. Require the expected current generation,
    `live_verify.ok` and `health.docling.ok`. The parser probe starts the
    same isolated interpreter as a conversion, checks the installed version
-   and initializes both pipelines. Check `health.firecrawl-local.ok`
+   and initializes both pipelines on every probe. A single successful
+   conversion cannot establish readiness. Check `health.firecrawl-local.ok`
    independently when that build is installed. A healthy router or a
    successful fallback alone does not verify the primary.
 4. For a functional check, request fresh reads of a known PDF and DOCX.
@@ -27,18 +28,24 @@ Other Office formats still use the local URL reader.
 ## Execution
 
 The router reuses document bytes discovered by the HTTP step, including
-extensionless PDFs. Otherwise it asks a free local HTTP engine for the
-bytes. Only the input bytes and a format reach the converter. No URL or
+extensionless PDFs labelled as text. A discovery without raw bytes
+stops the read. For a direct document URL, a free local HTTP engine
+downloads the bytes using the docs proxy if set, otherwise the HTTP
+proxy. Only the input bytes and a format reach the converter. No URL or
 cookies go to the child. It runs once per document with an isolated
 interpreter, a small explicit environment and no model downloads. In
-the container it drops to the worker identity. One conversion at a time
-per parser limits peak memory. A deadline includes queueing, download,
+the container it drops to the worker identity. Non-root development
+requires the same explicit `FW_UNSAFE_SAME_UID_OP=1` opt-in as other
+workers. One conversion at a time per parser limits peak memory.
+The deadline covers HTTP and VPN discovery, pacing, download, queueing,
 conversion and any local retry. Cancellation stops and reaps the child.
 
 An unreadable or incomplete conversion may use Firecrawl Local once.
 Its local API fetches the original URL again. A good conversion ends
 the chain immediately. A blocked download, missing file, size refusal,
-private session, timeout or cancellation cannot earn a URL retry.
+worker launch refusal, private session, timeout or cancellation stops
+recovery. A URL reader cannot replay a proxied request, including a
+document discovered over a VPN.
 The returned engine and version identify the reader that succeeded.
 The usage record lists the attempted engines.
 

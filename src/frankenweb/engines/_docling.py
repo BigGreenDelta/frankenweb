@@ -12,7 +12,7 @@ from zipfile import BadZipFile, ZipFile
 
 from ..envelope.budget import MAX_BYTES
 from ..hardening import no_dumps
-from .base import EngineContext
+from ..workers.host import check_privileges
 
 MAX_PAGES = 250
 MAX_EXPANDED = 100_000_000
@@ -70,6 +70,7 @@ def _word(document: Any) -> str:
 def _read_scan(raw: bytes, missing: list[int], pages: dict[int, list[str]]) -> None:
     import pypdfium2 as pdfium
 
+    from .base import EngineContext
     from .rapidocr import RapidOcr
 
     engine = RapidOcr(EngineContext("rapidocr", "local"))
@@ -162,11 +163,15 @@ def _offline(event: str, _args: tuple[Any, ...]) -> None:
 
 
 def main() -> int:
+    check_privileges("docling", sys.argv[3] if len(sys.argv) == 4 else "")
     no_dumps()
     _, hard = resource.getrlimit(resource.RLIMIT_AS)
     limit = MAX_MEMORY if hard == resource.RLIM_INFINITY else min(MAX_MEMORY, hard)
     resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
     sys.addaudithook(_offline)
+    from .docling import INCOMPLETE
+    from .rapidocr import ImageLimitError
+
     # Keep native diagnostics off the result pipe.
     with os.fdopen(os.dup(1), "wb") as output:
         os.dup2(2, 1)
@@ -176,13 +181,17 @@ def main() -> int:
             text = convert(sys.stdin.buffer.read(MAX_BYTES + 1), sys.argv[1])
             text = re.sub(r"<!--.*?-->", "", text, flags=re.S).strip()
             if not any(c.isalnum() for c in text):
-                return 1
+                return INCOMPLETE
             data = text.encode()
             if len(data) > MAX_BYTES:
                 return 2
             output.write(data)
-        except TooLarge, MemoryError:
+        except TooLarge, MemoryError, ImageLimitError:
             return 2
+        except PermissionError, TimeoutError:
+            return 126
+        except Exception:  # A malformed input can raise in any of the native readers.
+            return INCOMPLETE
     return 0
 
 

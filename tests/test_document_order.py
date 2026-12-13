@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from frankenweb import chains
-from frankenweb.engines.base import EngineReply
+from frankenweb.engines import docling
+from frankenweb.engines.base import EngineContext, EngineReply
 from frankenweb.engines.fakes import FakeDocParser, FakeFetcher
 
 URL = "https://example.invalid/file.pdf"
@@ -38,6 +39,76 @@ def test_primary_first_even_after_a_failed_probe(readers: Readers) -> None:
     assert result.status == "ok" and result.engine_id == primary.id
     assert primary.opts[0] and primary.opts[0].ocr
     assert not fallback.calls and http.calls == [URL]
+    assert runner.health[primary.id]["ok"] is False
+
+
+@pytest.mark.parametrize("refusal", [PermissionError(), OSError(), 126, 127, 1])
+def test_launch_refusal_stops_recovery(
+    readers: Readers, monkeypatch: pytest.MonkeyPatch, refusal: OSError | int
+) -> None:
+    runner, http, _, fallback = readers
+    parser = docling.Docling(EngineContext("docling", "2.150.1"))
+    runner.engines[parser.id] = chains.Slot(parser, "free")
+    if isinstance(refusal, int):
+        monkeypatch.setattr(parser, "_run", AsyncMock(return_value=(refusal, b"")))
+    else:
+        monkeypatch.setattr(parser, "_run", AsyncMock(side_effect=refusal))
+    result = asyncio.run(runner.run(URL))
+    assert result.status == "blocked"
+    assert http.calls == [URL] and not fallback.calls
+
+
+@pytest.mark.parametrize("route", ["direct", "discovered", "vpn", "override"])
+def test_acquisition_proxy_prevents_replay(readers: Readers, route: str) -> None:
+    runner, http, primary, fallback = readers
+    primary.markdown = ""
+    proxy = "http://example.invalid:8080"
+    steps = runner.chains.steps
+    url = URL if route in ("direct", "override") else URL.removesuffix(".pdf")
+    if route == "vpn":
+        runner.env = {"FETCH_VPN_PROXY": proxy}
+        http.reply = lambda _: PDF if http.opts[-1].proxy else EngineReply("blocked", 403, url)
+    else:
+        steps["http"] = chains.Step("http", (http.id,), proxy)
+    if route == "override":
+        proxy = "http://example.invalid:8081"
+        steps["docs"] = chains.Step("docs", steps["docs"].engines, proxy)
+    result = asyncio.run(runner.run(url))
+    assert http.opts[-1].proxy == proxy
+    assert primary.calls == [URL] and not fallback.calls and result.status == "error"
+
+
+def test_discovery_without_bytes_stops(readers: Readers) -> None:
+    runner, http, primary, fallback = readers
+    url = URL.removesuffix(".pdf")
+    http.reply = EngineReply("ok", 200, url, "application/pdf", html="Access denied")
+    assert asyncio.run(runner.run(url)).status == "error"
+    assert http.calls == [url] and not primary.calls and not fallback.calls
+
+
+@pytest.mark.parametrize("phase", ["pace", "discovery", "direct pace"])
+def test_acquisition_deadline(readers: Readers, phase: str) -> None:
+    runner, http, primary, fallback = readers
+    url = URL if phase == "direct pace" else URL.removesuffix(".pdf")
+
+    async def stall(*args: object) -> EngineReply:
+        await asyncio.sleep(30)
+        return PDF
+
+    if phase == "discovery":
+        http.fetch = AsyncMock(side_effect=stall)
+    else:
+        runner.pacer = AsyncMock()
+        runner.pacer.wait.side_effect = stall
+
+    async def check() -> None:
+        async with asyncio.timeout(2):
+            result = await runner.run(url, 0.05)
+            assert result.status == "error"
+            assert all(a.step == "http" for a in result.attempts)
+            assert not primary.calls and not fallback.calls
+
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize("status", ["failed", "empty", "exception"])

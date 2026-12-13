@@ -110,8 +110,10 @@ class HttpEngine:
             return EngineReply(outcome, status, final, ctype, wall_s=wall)
         # Raw bytes when asked for (a document reader needs them whatever the type),
         # or when the type is not text.
-        if "raw" in opts.want or (
-            ctype and not ctype.startswith(("text/", "application/xhtml", "application/xml"))
+        if (
+            "raw" in opts.want
+            or (isinstance(body, bytes) and body.lstrip().startswith(b"%PDF-"))
+            or (ctype and not ctype.startswith(("text/", "application/xhtml", "application/xml")))
         ):
             return EngineReply(
                 reply_status(status),

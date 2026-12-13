@@ -1,10 +1,13 @@
 """CPU-only conversions of the public corpus, with no URL access by the engine."""
 
 import asyncio
+import os
+import subprocess
 import sys
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -15,6 +18,52 @@ from frankenweb.envelope.blocks import markdown_tables
 
 FIXTURES = Path(__file__).parents[1] / "corpus" / "fixtures"
 VERSION = "2.150.1"
+
+
+@pytest.fixture(autouse=True)
+def local_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FW_UNSAFE_SAME_UID_OP", "1")
+
+
+def test_launch_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    assert docling._command("check", VERSION)[-1] == "same-uid"
+    monkeypatch.delenv("FW_UNSAFE_SAME_UID_OP")
+    with pytest.raises(OSError):
+        docling._command("check", VERSION)
+
+
+def test_child_checks_identity() -> None:
+    refused = subprocess.run(
+        [sys.executable, "-IB", "-m", "frankenweb.engines._docling", "check", VERSION, "invalid"],
+        input=b"",
+        capture_output=True,
+        check=False,
+    )
+    assert refused.returncode == 126 and not refused.stdout
+
+
+def test_health_is_fresh_after_probe_and_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
+    parser = Docling(EngineContext("docling", VERSION))
+    run = AsyncMock(side_effect=[(0, b"ready"), (3, b""), (0, b"text"), (3, b"")])
+    monkeypatch.setattr(parser, "_run", run)
+    assert asyncio.run(parser.health()).ok
+    assert not asyncio.run(parser.health()).ok
+    assert asyncio.run(parser.parse(b"%PDF-1.7", PDF, "")).status == "ok"
+    assert not asyncio.run(parser.health()).ok
+    assert [call.args[0] for call in run.await_args_list] == ["check", "check", "pdf", "check"]
+
+
+def test_slice_limit_is_terminal() -> None:
+    import pypdfium2 as pdfium
+
+    data = BytesIO()
+    with pdfium.PdfDocument.new() as pdf:
+        pdf.new_page(120, 10000).close()
+        pdf.save(data)
+    parser = Docling(EngineContext("docling", VERSION))
+    reply = asyncio.run(parser.parse(data.getvalue(), PDF, "", ParseOpts(ocr=True)))
+    assert reply.status == "too_large"
 
 
 def test_native_probe_and_version() -> None:

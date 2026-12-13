@@ -277,6 +277,7 @@ def test_local_override_cannot_change_the_server(runtime: Paths, override: str) 
     ("case", "path", "minimum", "phrase"),
     [
         ("w3c-dummy-pdf", "short.pdf", 1, "Dummy PDF file"),
+        ("w3c-dummy-pdf", "report", 1, "Dummy PDF file"),
         ("arxiv-pdf-small", "paper", 20_000, "VERY DEEP CONVOLUTIONAL NETWORKS"),
         ("govuk-pdf", "report.pdf", 100_000, "Block Exemption"),
         ("govuk-docx", "template.docx", 150, "Risk Assessment Template"),
@@ -289,6 +290,8 @@ def test_primary_without_fallback(
     mime = json.loads((fixture / "manifest.json").read_text())["exchanges"][0]["headers"][
         "content-type"
     ]
+    if path == "report":
+        mime = "text/plain"
     site = serve_routes({("GET", "/" + path): (200, mime, next(fixture.glob("00.*")).read_bytes())})
     core = load_core(runtime, primary=True)
     assert cargo.NAME not in core.slots

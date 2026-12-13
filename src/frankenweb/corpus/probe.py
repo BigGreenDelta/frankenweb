@@ -213,7 +213,9 @@ async def probe(
             )
             if case["kind"] in ("pdf", "arxiv-pdf", "docx") and "winners" not in bad:
                 if (
-                    res.engine_id != expected.id
+                    res.status != "ok"
+                    or res.from_cache
+                    or res.engine_id != expected.id
                     or res.engine_version != expected.version
                     or res.step != expected.step
                     or res.attempts != attempts

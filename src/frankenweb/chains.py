@@ -1051,6 +1051,7 @@ class Runner:
         doc_bytes: EngineReply | None,
         opts: RequestOpts | None = None,
         cookies: Cookies | None = None,
+        deadline: float | None = None,
     ) -> EngineReply:
         opts = opts or RequestOpts()
         wait = opts.wait
@@ -1065,6 +1066,10 @@ class Runner:
                 doc_bytes.raw, doc_bytes.content_type, doc_bytes.final_url, parse_opts
             )
         await self._pace(slot, url)
+        if deadline is not None:
+            timeout_s = deadline - time.monotonic()
+            if timeout_s <= 0:
+                raise TimeoutError
         jar = live_cookies(cookies) or None if cookies and slot.cost not in REMOTE_COSTS else None
         if step.name in RENDERED_STEPS and isinstance(eng, BrowserProvider):
             browser_opts = BrowserOpts(timeout_s=timeout_s, proxy=proxy, wait=wait, cookies=jar)
@@ -1080,7 +1085,7 @@ class Runner:
     async def _bytes(
         self,
         url: str,
-        timeout_s: float,
+        deadline: float,
         proxy: str | None,
         attempts: list[Attempt],
         opts: RequestOpts | None = None,
@@ -1103,6 +1108,9 @@ class Runner:
             started = time.monotonic()
             try:
                 await self._pace(slot, url)
+                timeout_s = deadline - time.monotonic()
+                if timeout_s <= 0:
+                    raise TimeoutError
                 fetch_opts = FetchOpts(
                     timeout_s=timeout_s,
                     proxy=proxy,
@@ -1418,6 +1426,7 @@ class Runner:
         spa_route = judge.hash_route(url)
         after_block = False  # the short page came after a step was blocked or failed
         doc_bytes: EngineReply | None = None  # a document's bytes, for a DocParser
+        discovery_proxy: str | None = None
         deadline = time.monotonic() + timeout_s
         local_docs = "docling" in self.chains.steps["docs"].engines
         blocked_seen = blocked
@@ -1466,6 +1475,10 @@ class Runner:
                 )
                 continue
             proxy = self._proxy(step)
+            if name == "docs" and local_docs:
+                # Never replay a proxied discovery directly. For a named
+                # document, a docs override takes precedence over HTTP.
+                proxy = discovery_proxy or proxy or self._proxy(self.chains.steps["http"])
             if step.when == "blocked_seen" and not blocked_seen:
                 attempts.append(Attempt(name, "", "skipped", reason="no step was blocked"))
                 continue
@@ -1510,7 +1523,7 @@ class Runner:
                     try:
                         async with asyncio.timeout(remaining):
                             doc_bytes = await self._bytes(
-                                url, remaining, proxy, attempts, opts, cookies
+                                url, deadline, proxy, attempts, opts, cookies
                             )
                     except TimeoutError:
                         return limited(name, eid, "document deadline")
@@ -1575,12 +1588,22 @@ class Runner:
                     attempt.cost_class = "metered" if slot.cost == "metered" else "paid"
                 credits: float | None = None
                 try:
-                    remaining = deadline - started if reading else timeout_s
-                    if reading and remaining <= 0:
+                    # HTTP and VPN can discover a document even without a suffix.
+                    bounded = local_docs and (reading or shape == "http")
+                    remaining = deadline - started if bounded else timeout_s
+                    if bounded and remaining <= 0:
                         raise TimeoutError
-                    async with asyncio.timeout(remaining if reading else None):
+                    async with asyncio.timeout(remaining if bounded else None):
                         reply = await self._call(
-                            step, slot, url, remaining, proxy, doc_bytes, opts, cookies
+                            step,
+                            slot,
+                            url,
+                            remaining,
+                            proxy,
+                            doc_bytes,
+                            opts,
+                            cookies,
+                            deadline=deadline if bounded else None,
                         )
                     credits = reply.credits
                 except asyncio.CancelledError:
@@ -1592,7 +1615,9 @@ class Runner:
                     if reading and isinstance(exc, PermissionError):
                         attempt.reason = "document refused"
                         return finish("blocked", None, step=name)
-                    if reading and isinstance(exc, TimeoutError):
+                    if isinstance(exc, TimeoutError) and (
+                        reading or (bounded and time.monotonic() >= deadline)
+                    ):
                         attempt.reason = "document deadline"
                         return limited(name, eid, attempt.reason)
                     attempt.reason = type(exc).__name__
@@ -1619,9 +1644,11 @@ class Runner:
                         attempt.reason = reason
                         warnings.append(reason)
                         return finish("error", None, step=name, no_cache=True)
-                if self.health.get(eid, {}).get("ok") is False and reply.status in (
-                    "ok",
-                    "not_found",
+                # A single conversion cannot establish readiness of both pipelines.
+                if (
+                    eid != "docling"
+                    and self.health.get(eid, {}).get("ok") is False
+                    and reply.status in ("ok", "not_found")
                 ):
                     self.health[eid] = {"ok": True, "detail": "answered a fetch", "at": time.time()}
                 if _oversized(reply):
@@ -1692,6 +1719,9 @@ class Runner:
                 if verdict.kind == "document":
                     # B1: never read a document as text. The documents chain takes over.
                     doc_kind = verdict.document
+                    if local_docs and reply.raw is None:
+                        return finish("error", None, step=name, engine_id=eid)
+                    discovery_proxy = proxy
                     doc_bytes = reply if reply.raw is not None else None
                     min_chars = self.chains.chains["documents"].min_chars
                     docs_chain = self.chains.plan(url, document=True)[0].steps
