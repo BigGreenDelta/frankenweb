@@ -648,7 +648,6 @@ class AmazonRoute:
                 "final",
                 ctx.fetcher_id,
                 reason="document",
-                no_cache=True,
                 cut_document=reply.cut_document,
             )
         if ctx.opts.stop_on_block and _challenge(reply):

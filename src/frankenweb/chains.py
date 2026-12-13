@@ -1216,7 +1216,6 @@ class Runner:
                 final_url=url,
                 attempts=attempts,
                 warnings=[*done.warnings, reason],
-                no_cache=True,
             )
         if done is not None and done.status in ("ok", "partial"):
             return self._route_result(route, done, url, attempts)

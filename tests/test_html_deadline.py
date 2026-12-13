@@ -510,7 +510,7 @@ def test_a_cut_product_page_ends_the_route_and_the_chain(monkeypatch: pytest.Mon
     parts.runner.routes = {AmazonRoute.name: AmazonRoute()}
     result = run(parts, PRODUCT)
     assert result.status == "error" and result.warnings == ["document timeout"]
-    assert result.step == "route:amazon-variants" and result.no_cache
+    assert result.step == "route:amazon-variants"
     assert steps(result) == [("route:amazon-variants", "h", "error", "document timeout")]
     assert parts.calls() == NONE_ELSE and not asked(parts)
 
@@ -531,6 +531,24 @@ def test_a_product_fetch_cut_at_the_route_limit_is_read_once_more(
         ("http", "h", "error", "document deadline"),
     ]
     assert parts.calls() == NONE_ELSE | dict(h=2) and not asked(parts)
+
+
+@pytest.mark.parametrize("url", [NAMED, PRODUCT])
+def test_cancellation_during_a_named_or_route_document_transfer(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    cut_transfer(monkeypatch, 200, "application/pdf", b"")
+    parts = stack(http=Wire("h"))
+    parts.runner.routes = {AmazonRoute.name: AmazonRoute()}
+    attempts: list[chains.Attempt] = []
+
+    async def cancelled() -> None:
+        async with asyncio.timeout(0.1):
+            await parts.runner.run(url, BUDGET, attempts)
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(cancelled())
+    assert attempts == [] and parts.calls() == NONE_ELSE and not asked(parts)
 
 
 class Enriching:
