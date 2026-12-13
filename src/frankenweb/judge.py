@@ -319,6 +319,10 @@ class _AppPage(HTMLParser):
         self.strong_filled = False
         self.weak_filled = False
         self.redirect = False
+        self.excluded_depth: int | None = None
+        self.paragraph: list[str] | None = None
+        self.prose = False
+        self.controls = False
 
     @classmethod
     def parse(cls, html: str) -> _AppPage:
@@ -354,6 +358,18 @@ class _AppPage(HTMLParser):
             self.body_depth = self.depth
         if tag not in VOID_TAGS:
             self.depth += 1
+        # A consent prompt can be a full paragraph too. Ignore navigation and
+        # hidden text when looking for prose, without hiding mounts there.
+        if self.body_depth is not None and self.excluded_depth is None:
+            if tag in {"button", "form", "input", "select", "dialog"}:
+                self.controls = True
+            if tag not in VOID_TAGS and (
+                tag in {"header", "footer", "nav", "aside"}
+                or any(k == "hidden" or (k == "aria-hidden" and v == "true") for k, v in attrs)
+            ):
+                self.excluded_depth = self.depth
+            elif tag == "p" and not self.prose:
+                self.paragraph = []
         if self.strong_filled:
             return
         # A strong div can be nested inside a weak div. Count their ends separately.
@@ -378,6 +394,13 @@ class _AppPage(HTMLParser):
             return
         if tag not in VOID_TAGS and self.depth:
             self.depth -= 1
+        if self.excluded_depth is not None and self.depth < self.excluded_depth:
+            self.excluded_depth = None
+        if tag == "p" and self.paragraph is not None:
+            text = " ".join("".join(self.paragraph).split())
+            # A single long token could be an identifier or a placeholder.
+            self.prose = len(text) >= APP_BARE_BODY_CHARS and " " in text
+            self.paragraph = None
         if tag == "body":
             self.body_depth = None
         for mounts in (self.strong_open, self.weak_open):
@@ -389,6 +412,8 @@ class _AppPage(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self.inside:
             self.code += len(data.strip())
+        if not self.skip and self.excluded_depth is None and self.paragraph is not None:
+            self.paragraph.append(data)
         if not self.skip and (self.strong_open or self.weak_open) and data.strip():
             # Rendered app content rules out empty widgets, never the reverse.
             self.strong_filled = bool(self.strong_open)
@@ -501,16 +526,18 @@ def script_app(html: str, *, include_redirects: bool = False) -> str | None:
     A short page is often the whole page (example.com). It is a script app when a
     script a browser runs carries it: a body that shows next to nothing, a mount
     element that shows no text, or a body under EMPTY_BODY_CHARS with much more inline
-    code than text. A browser gets a go and without one the page is partial.
+    code than text. A readable paragraph outweighs weak mounts and inline code alone.
     """
     scripts = _AppPage.parse(html)
     if include_redirects and scripts.redirect:
         return "meta refresh redirect"
     verdict = _script_verdict(scripts, html)
-    return verdict.reason if verdict else None
+    return verdict.reason if verdict and verdict.kind == "shell" else None
 
 
-def _script_verdict(scripts: _AppPage, html: str) -> Verdict | None:
+def _script_verdict(
+    scripts: _AppPage, html: str, markdown_chars: int | None = None
+) -> Verdict | None:
     if not scripts.count:
         return None
     visible, body = visible_text(html)
@@ -528,11 +555,16 @@ def _script_verdict(scripts: _AppPage, html: str) -> Verdict | None:
         )
     if shown >= EMPTY_BODY_CHARS:
         return None
-    if scripts.weak and not scripts.weak_filled:
+    # A readable paragraph can stand on its own beside a widget or a large
+    # theme or hydration script. An empty strong root still takes precedence.
+    readable = scripts.prose and not scripts.controls and markdown_chars != 0
+    if scripts.weak and not scripts.weak_filled and not readable:
         return Verdict(
             "shell", f"script app (empty mount {scripts.weak}, {shown} chars shown in <body>)"
         )
     if scripts.code >= APP_MIN_INLINE_CODE and scripts.code >= APP_CODE_RATIO * shown:
+        if readable:
+            return Verdict("thin", f"thin page ({markdown_chars or shown} chars)", inline_only=True)
         return Verdict(
             "shell",
             f"script app ({scripts.code} chars of inline script, {shown} chars shown in <body>)",
@@ -668,7 +700,7 @@ def judge(reply: EngineReply, markdown: str, html: str, shape: StepShape, t: Thr
         if reason := loading_shell(markdown):
             return Verdict("shell", reason)
         # A short script app is a shell too: only a browser shows its content.
-        if shape == "http" and scripts and (app := _script_verdict(scripts, html)):
+        if shape == "http" and scripts and (app := _script_verdict(scripts, html, text)):
             return app
         return Verdict("thin", f"thin page ({text} chars)")
     if shape == "http":

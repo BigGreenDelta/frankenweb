@@ -1399,7 +1399,8 @@ class Runner:
         min_chars = chain.min_chars
         warnings: list[str] = []
         best: _Got | None = None
-        partial: _Got | None = None  # http text that looked incomplete
+        partial: _Got | None = None  # HTTP fallback worth another render
+        http_shell_seen = False
         shell: _Got | None = None  # a browser rendered, content never came
         redirect: _Got | None = None  # only useful if no destination answered
         # A hash route is a script app by definition, like an http shell, whether or not
@@ -1616,14 +1617,18 @@ class Runner:
                     docs_chain = self.chains.plan(url, document=True)[0].steps
                     queue = paid_last([s for s in docs_chain if s not in ran])
                     break
-                if verdict.kind == "shell":
+                # Keep the same free recovery and cost restrictions for large
+                # inline scripts, even when the paragraph itself is readable.
+                if verdict.kind == "shell" or verdict.inline_only:
                     if verdict.redirect:
                         redirect = got
                     elif shape == "http":
+                        http_shell_seen |= verdict.kind == "shell"
                         if partial is None or len(md) > len(partial.markdown):
                             partial = got
                         if best is None or len(md) > len(best.markdown):
                             best = got
+                            after_block = blocked_seen
                     elif shell is None or len(md) > len(shell.markdown):
                         shell = got
                     break
@@ -1661,7 +1666,7 @@ class Runner:
             )
             return finish("partial", shell)
         if best is not None:
-            if best is partial:
+            if best is partial and best.verdict.kind == "shell":
                 note = f"; paid step not allowed: {declined}" if declined else ""
                 # Name only the rendering steps this chain has engines for (D2).
                 renderers = [
@@ -1682,7 +1687,7 @@ class Runner:
             # challenge markers miss. Those stay partial.
             warnings.append("short page: no step returned more than this")
             whole = (
-                partial is None
+                not http_shell_seen
                 and shell is None
                 and not spa_route
                 and not judge.hash_route(best.reply.final_url)
