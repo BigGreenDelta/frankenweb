@@ -37,8 +37,14 @@ interpreter, a small explicit environment and no model downloads. In
 the container it drops to the worker identity. Non-root development
 requires the same explicit `FW_UNSAFE_SAME_UID_OP=1` opt-in as other
 workers. One conversion at a time per parser limits peak memory.
-The deadline covers HTTP and VPN discovery, pacing, download, queueing,
-conversion and any local retry. Cancellation stops and reaps the child.
+For a URL that names a document, the deadline covers pacing, download,
+queueing, conversion and any local retry. A URL without a document
+suffix is an ordinary page until its reply: its HTTP or VPN step, pacing
+included, keeps the step timeout and falls through to the next step as
+for any page. When that reply turns out a document, the time already
+spent counts. A discovery that used up the deadline ends with "document
+deadline" before any parser starts, with no second download and no
+other reader. Cancellation stops and reaps the child.
 
 An unreadable or incomplete conversion may use Firecrawl Local once.
 Its local API fetches the original URL again. A good conversion ends

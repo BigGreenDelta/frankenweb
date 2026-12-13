@@ -88,15 +88,20 @@ def test_discovery_without_bytes_stops(readers: Readers) -> None:
 
 @pytest.mark.parametrize("phase", ["pace", "discovery", "direct pace"])
 def test_acquisition_deadline(readers: Readers, phase: str) -> None:
+    # A named document is bounded from the start, pacing included. An extensionless
+    # URL is an ordinary page until its reply: its stall runs out (here 0.3 s on a
+    # 0.05 s budget), then the elapsed time stops the read before any parser.
     runner, http, primary, fallback = readers
     url = URL if phase == "direct pace" else URL.removesuffix(".pdf")
+    stall_s = 30 if phase == "direct pace" else 0.3
 
     async def stall(*args: object) -> EngineReply:
-        await asyncio.sleep(30)
+        await asyncio.sleep(stall_s)
         return PDF
 
+    fetch = AsyncMock(side_effect=stall)
     if phase == "discovery":
-        http.fetch = AsyncMock(side_effect=stall)
+        http.fetch = fetch
     else:
         runner.pacer = AsyncMock()
         runner.pacer.wait.side_effect = stall
@@ -105,8 +110,14 @@ def test_acquisition_deadline(readers: Readers, phase: str) -> None:
         async with asyncio.timeout(2):
             result = await runner.run(url, 0.05)
             assert result.status == "error"
-            assert all(a.step == "http" for a in result.attempts)
             assert not primary.calls and not fallback.calls
+            if phase == "direct pace":
+                assert all(a.step == "http" for a in result.attempts)
+            else:
+                assert [a.step for a in result.attempts] == ["http", "docs"]
+                assert result.attempts[-1].reason == "document deadline"
+                downloads = fetch.await_count if phase == "discovery" else len(http.calls)
+                assert downloads == 1
 
     asyncio.run(check())
 

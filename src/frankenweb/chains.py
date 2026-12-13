@@ -1588,12 +1588,14 @@ class Runner:
                     attempt.cost_class = "metered" if slot.cost == "metered" else "paid"
                 credits: float | None = None
                 try:
-                    # HTTP and VPN can discover a document even without a suffix.
-                    bounded = local_docs and (reading or shape == "http")
-                    remaining = deadline - started if bounded else timeout_s
-                    if bounded and remaining <= 0:
+                    # Only a document read spends the common deadline. Before a
+                    # reply, an extensionless URL is an ordinary page: its HTTP or
+                    # VPN step, pacing included, keeps the step timeout. Time it
+                    # spent still counts once the reply turns out a document.
+                    remaining = deadline - started if reading else timeout_s
+                    if reading and remaining <= 0:
                         raise TimeoutError
-                    async with asyncio.timeout(remaining if bounded else None):
+                    async with asyncio.timeout(remaining if reading else None):
                         reply = await self._call(
                             step,
                             slot,
@@ -1603,7 +1605,7 @@ class Runner:
                             doc_bytes,
                             opts,
                             cookies,
-                            deadline=deadline if bounded else None,
+                            deadline=deadline if reading else None,
                         )
                     credits = reply.credits
                 except asyncio.CancelledError:
@@ -1615,9 +1617,7 @@ class Runner:
                     if reading and isinstance(exc, PermissionError):
                         attempt.reason = "document refused"
                         return finish("blocked", None, step=name)
-                    if isinstance(exc, TimeoutError) and (
-                        reading or (bounded and time.monotonic() >= deadline)
-                    ):
+                    if reading and isinstance(exc, TimeoutError):
                         attempt.reason = "document deadline"
                         return limited(name, eid, attempt.reason)
                     attempt.reason = type(exc).__name__
