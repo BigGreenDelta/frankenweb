@@ -11,7 +11,9 @@ import sys
 import tomllib
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any, Literal
 
+import anyio
 import pytest
 
 from frankenweb import chains
@@ -215,5 +217,89 @@ def test_runner_deadline_during_the_drain(stub: Stub, monkeypatch: pytest.Monkey
         assert not parser._children and not parser._running
         assert len(http.calls) == 1 and not fallback.calls and not paid.calls
         assert stub.launched == ["pdf"]
+
+    asyncio.run(check())
+
+
+type Method = Literal["parse", "health"]
+
+
+async def call(parser: Docling, method: Method) -> Any:
+    if method == "health":
+        return await parser.health()
+    return await parser.parse(b"%PDF-1.7", PDF, URL, ParseOpts(timeout_s=30))
+
+
+def reasons(exc: BaseException | None) -> list[tuple[Any, ...]]:
+    """The arguments of each cancellation in the chain, latest first."""
+    found = []
+    while isinstance(exc, asyncio.CancelledError):
+        found.append(exc.args)
+        exc = exc.__context__
+    return found
+
+
+@pytest.mark.parametrize("method", ["parse", "health"])
+def test_cancel_during_the_drain_keeps_its_reason(stub: Stub, method: Method) -> None:
+    parser = engine()
+
+    async def check() -> None:
+        try:
+            first = asyncio.create_task(call(parser, method))
+            proc = await running(parser, stub)
+            first.cancel("request cancelled 1")
+            await in_drain(proc, first)
+            first.cancel("request cancelled 2")  # lands in the cleanup drain
+            await asyncio.sleep(0.2)
+            assert not first.done() and proc in parser._children
+            stub.release()
+            with pytest.raises(asyncio.CancelledError) as raised:
+                await first
+            assert reasons(raised.value)[:2] == [
+                ("request cancelled 2",),
+                ("request cancelled 1",),
+            ]
+            assert not parser._children and not parser._running
+        finally:
+            stub.release()
+            await parser.stop()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("method", ["parse", "health"])
+@pytest.mark.parametrize("kind", ["cancel_scope", "fail_after"])
+def test_anyio_scope_during_the_drain_keeps_its_meaning(
+    stub: Stub, method: Method, kind: str
+) -> None:
+    parser = engine()
+    scopes: list[anyio.CancelScope] = []
+
+    async def scoped() -> bool:
+        with anyio.fail_after(0.5) if kind == "fail_after" else anyio.CancelScope() as scope:
+            scopes.append(scope)
+            await call(parser, method)
+        return scope.cancelled_caught
+
+    async def check() -> None:
+        try:
+            first = asyncio.create_task(scoped())
+            proc = await running(parser, stub)
+            if kind == "cancel_scope":
+                scopes[0].cancel()
+            await in_drain(proc, first)  # the scope killed the child and cancels again
+            await asyncio.sleep(0.2)
+            assert not first.done() and proc in parser._children
+            stub.release()
+            if kind == "fail_after":
+                with pytest.raises(TimeoutError):
+                    await first
+            else:
+                assert await first, "the scope did not recognise its own cancellation"
+            assert first.cancelling() == 0
+            assert not parser._children and not parser._running
+        finally:
+            stub.release()
+            await parser.stop()
 
     asyncio.run(check())

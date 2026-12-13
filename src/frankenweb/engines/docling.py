@@ -49,20 +49,27 @@ def _command(mode: str, version: str) -> list[str]:
     ]
 
 
-async def _settle[T](task: asyncio.Future[T]) -> bool:
+async def _settle[T](task: asyncio.Future[T]) -> asyncio.CancelledError | None:
     """Wait until the task is done, however often the caller is cancelled meanwhile.
 
-    Returns whether a cancellation arrived, so the caller can clean up first and
-    raise it afterwards. The task's own outcome is left for the caller to read."""
-    cancelled = False
+    Returns the caller's cancellation, or None, so the caller can clean up first and
+    raise it afterwards. That is the exception that arrived, with its reason, so
+    asyncio and AnyIO deadlines and scopes still recognise it. Each distinct reason
+    is kept once, chained in order of arrival, and the latest is returned: an AnyIO
+    scope that cancels again on every loop turn adds one link, not one per turn.
+    The task's own outcome is left for the caller to read."""
+    cancels: list[asyncio.CancelledError] = []
     while not task.done():
         try:
             await asyncio.shield(task)
-        except asyncio.CancelledError:
-            cancelled = True
+        except asyncio.CancelledError as exc:
+            if all(exc.args != seen.args for seen in cancels):
+                if cancels:
+                    exc.__context__ = cancels[-1]
+                cancels.append(exc)
         except Exception:
             break
-    return cancelled
+    return cancels[-1] if cancels else None
 
 
 async def _reap(proc: asyncio.subprocess.Process) -> None:
@@ -75,8 +82,9 @@ async def _reap(proc: asyncio.subprocess.Process) -> None:
     with contextlib.suppress(ProcessLookupError):
         proc.kill()
     drain = asyncio.ensure_future(proc.communicate())
-    if await _settle(drain):
-        raise asyncio.CancelledError
+    cancel = await _settle(drain)
+    if cancel is not None:
+        raise cancel
     drain.result()
 
 
@@ -142,13 +150,15 @@ class Docling:
             ),
             eager_start=True,
         )
-        cancelled = await _settle(launch)
-        if cancelled and (launch.cancelled() or launch.exception() is not None):
-            raise asyncio.CancelledError
+        cancel = await _settle(launch)
+        if cancel is not None and (launch.cancelled() or launch.exception() is not None):
+            raise cancel
         proc = launch.result()
         self._children.add(proc)
         try:
-            if cancelled or self._stopped:
+            if cancel is not None:
+                raise cancel
+            if self._stopped:
                 raise asyncio.CancelledError
             data, _ = await proc.communicate(raw)
             if self._stopped:

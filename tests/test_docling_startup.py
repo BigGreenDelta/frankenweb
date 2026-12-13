@@ -5,16 +5,22 @@ gate. Like CPython, the wrapper reacts to a cancellation by closing the half-sta
 child and waiting for it under one shield; here that wait lasts until the hold
 event is set. A second cancellation then interrupts the shielded wait. The engine
 must still hold its slot or probe lock and keep stop() waiting until the child is
-reaped, for conversions and readiness probes alike.
+reaped, for conversions and readiness probes alike. The caller's own cancellation,
+with its reason, comes out once the child is reaped, so asyncio and AnyIO deadlines
+and scopes keep their meaning.
+
+Every check opens the gates when it ends, so a failed assertion surfaces instead
+of leaving a cancelled launch waiting for a release that never comes.
 """
 
 import asyncio
 import gc
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from typing import Any, Literal
 
+import anyio
 import pytest
 
 from frankenweb.engines import docling
@@ -80,10 +86,30 @@ def launch(monkeypatch: pytest.MonkeyPatch) -> Iterator[Launch]:
     yield found
 
 
-def read(parser: Docling, method: Method, timeout: float = 30) -> asyncio.Task[Any]:
+def run(launch: Launch, check: Callable[[], Coroutine[Any, Any, None]]) -> None:
+    """Run the check, then always open the gates and finish every other task."""
+
+    async def main() -> None:
+        try:
+            await check()
+        finally:
+            launch.release()
+            others = asyncio.all_tasks() - {asyncio.current_task()}
+            for task in others:
+                task.cancel()
+            await asyncio.gather(*others, return_exceptions=True)
+
+    asyncio.run(main())
+
+
+async def call(parser: Docling, method: Method, timeout: float = 30) -> Any:
     if method == "health":
-        return asyncio.create_task(parser.health())
-    return asyncio.create_task(parser.parse(b"%PDF-1.7", PDF, URL, ParseOpts(timeout_s=timeout)))
+        return await parser.health()
+    return await parser.parse(b"%PDF-1.7", PDF, URL, ParseOpts(timeout_s=timeout))
+
+
+def read(parser: Docling, method: Method, timeout: float = 30) -> asyncio.Task[Any]:
+    return asyncio.create_task(call(parser, method, timeout))
 
 
 async def until(check: Any, seconds: float = 10) -> None:
@@ -108,10 +134,19 @@ def only_this_task() -> bool:
     return asyncio.all_tasks() == {asyncio.current_task()}
 
 
-async def cancel(task: asyncio.Task[Any], times: int) -> None:
-    for _ in range(times):
-        task.cancel()
+async def cancel(task: asyncio.Task[Any], times: int, reason: str | None = None) -> None:
+    for i in range(times):
+        task.cancel(reason and f"{reason} {i + 1}")
         await asyncio.sleep(0)  # the next one lands in the cleanup of the previous one
+
+
+def reasons(exc: BaseException | None) -> list[tuple[Any, ...]]:
+    """The arguments of each cancellation in the chain, latest first."""
+    found = []
+    while isinstance(exc, asyncio.CancelledError):
+        found.append(exc.args)
+        exc = exc.__context__
+    return found
 
 
 @pytest.mark.parametrize("method", ["parse", "health"])
@@ -141,7 +176,7 @@ def test_cancel_during_creation_keeps_the_gate(launch: Launch, method: Method, t
         assert len(launch.launched) == 2 and all(reaped(p) for p in launch.procs)
         assert not parser._children and not parser._running and only_this_task()
 
-    asyncio.run(check())
+    run(launch, check)
 
 
 @pytest.mark.parametrize("method", ["parse", "health"])
@@ -170,7 +205,7 @@ def test_stop_during_creation_waits_for_the_child(
         assert all(isinstance(r, asyncio.CancelledError) for r in results), results
         assert only_this_task()
 
-    asyncio.run(check())
+    run(launch, check)
 
 
 def test_deadlines_during_creation_stay_a_deadline(launch: Launch) -> None:
@@ -198,7 +233,7 @@ def test_deadlines_during_creation_stay_a_deadline(launch: Launch) -> None:
         assert result.markdown == "converted" and len(launch.launched) == 2
         assert not parser._children and not parser._running and only_this_task()
 
-    asyncio.run(check())
+    run(launch, check)
 
 
 @pytest.mark.parametrize("method", ["parse", "health"])
@@ -212,11 +247,15 @@ def test_failed_launch(launch: Launch, method: Method, times: int) -> None:
         asyncio.get_running_loop().set_exception_handler(lambda _loop, ctx: errors.append(ctx))
         first = read(parser, method)
         await parked(launch)
-        await cancel(first, times)
+        await cancel(first, times, "request cancelled")
         launch.release()
         if times:
-            with pytest.raises(asyncio.CancelledError):
+            with pytest.raises(asyncio.CancelledError) as raised:
                 await first
+            assert reasons(raised.value)[:2] == [
+                ("request cancelled 2",),
+                ("request cancelled 1",),
+            ]
         elif method == "health":
             assert await first == Health(False, "Docling probe unavailable")
         else:
@@ -226,6 +265,71 @@ def test_failed_launch(launch: Launch, method: Method, times: int) -> None:
         gc.collect()
         await asyncio.sleep(0)
 
-    asyncio.run(check())
+    run(launch, check)
     gc.collect()
     assert not errors, errors
+
+
+@pytest.mark.parametrize("method", ["parse", "health"])
+@pytest.mark.parametrize("times", [1, 2])
+def test_cancel_during_creation_keeps_its_reason(
+    launch: Launch, method: Method, times: int
+) -> None:
+    parser = Docling(EngineContext("docling", VERSION))
+
+    async def check() -> None:
+        first = read(parser, method)
+        await parked(launch)
+        queued = read(parser, method)
+        await cancel(first, times, "request cancelled")
+        await asyncio.sleep(0.2)
+        assert not first.done() and len(launch.launched) == 1
+        (proc,) = launch.procs
+        launch.release()
+        with pytest.raises(asyncio.CancelledError) as raised:
+            await first
+        assert reaped(proc)
+        # The latest reason comes out, chained to the earlier one.
+        expected = [(f"request cancelled {i}",) for i in range(times, 0, -1)]
+        assert reasons(raised.value)[:times] == expected
+        await asyncio.wait_for(queued, 10)
+        assert len(launch.launched) == 2 and only_this_task()
+
+    run(launch, check)
+
+
+@pytest.mark.parametrize("method", ["parse", "health"])
+@pytest.mark.parametrize("kind", ["cancel_scope", "fail_after"])
+def test_anyio_scope_during_creation_keeps_its_meaning(
+    launch: Launch, method: Method, kind: str
+) -> None:
+    parser = Docling(EngineContext("docling", VERSION))
+    scopes: list[anyio.CancelScope] = []
+
+    async def scoped() -> bool:
+        with anyio.fail_after(0.1) if kind == "fail_after" else anyio.CancelScope() as scope:
+            scopes.append(scope)
+            await call(parser, method)
+        return scope.cancelled_caught
+
+    async def check() -> None:
+        first = asyncio.create_task(scoped())
+        await parked(launch)
+        queued = read(parser, method)
+        if kind == "cancel_scope":
+            scopes[0].cancel()
+        await until(lambda: scopes[0].cancel_called)
+        await asyncio.sleep(0.2)  # the scope cancels again on every loop turn
+        assert not first.done() and len(launch.launched) == 1
+        (proc,) = launch.procs
+        launch.release()
+        if kind == "fail_after":
+            with pytest.raises(TimeoutError):
+                await first
+        else:
+            assert await first, "the scope did not recognise its own cancellation"
+        assert reaped(proc) and first.cancelling() == 0
+        await asyncio.wait_for(queued, 10)
+        assert len(launch.launched) == 2 and only_this_task()
+
+    run(launch, check)
