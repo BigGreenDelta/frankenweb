@@ -754,6 +754,7 @@ def test_a_short_document_from_the_paid_step_is_judged_as_a_document_m46():
     guard = AllowAll()
     custom = doc()
     custom["chain"]["documents"]["steps"] = ["docs", "paid"]
+    custom["steps"]["docs"] = []  # explicit paid-only test plan
     custom["steps"]["paid"] = ["p"]
     res = run(chains.parse(custom), slots(p, cost="paid"), url=pdf_url, guard=guard)
     assert guard.asked == [("paid", "p", "paid")] and len(p.calls) == 1

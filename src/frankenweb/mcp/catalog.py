@@ -72,7 +72,12 @@ register(
         **FETCH,
         urls=dict(**LIST, description="Supply 1 to 100 HTTP(S) URLs."),
         concurrency=number(3, "Concurrent fetches are limited to 1 to 16."),
-        timeout=number(15, "Seconds per URL, at least 1."),
+        timeout=number(
+            15,
+            "Seconds each fetch step of a URL may take, at least 1. Not a wall limit: "
+            "pacing and later steps add time. A document gets one deadline of this "
+            "length, counted from the start of the URL.",
+        ),
         wait_for=OPTIONAL,
         wait_ms=number(0, "Wait between 0 and 30000 milliseconds."),
         ocr=dict(type="boolean", default=True),
@@ -90,7 +95,11 @@ register(
         max_depth=number(2, "Depth is limited to 0 to 10."),
         max_pages=number(25, "Visit at least 1 page."),
         include_subdomains=FLAG,
-        timeout=number(120, "Seconds for the whole crawl, at least 1."),
+        timeout=number(
+            120,
+            "Seconds for the whole crawl, at least 1. Each page also takes it as its "
+            "step timeout. A cursor continuation reads one page with no crawl limit.",
+        ),
     ),
     "url",
 )

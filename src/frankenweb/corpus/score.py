@@ -6,9 +6,10 @@ import re
 from urllib.parse import urlsplit
 
 from ..chains import Attempt
+from ..envelope.blocks import markdown_tables
 from ..envelope.render import RenderOpts, render
 from ..envelope.sections import headings
-from ..envelope.types import Block, Envelope, Links, ProductFacts, Variants
+from ..envelope.types import Block, EngineRef, Envelope, Links, ProductFacts, Table, Variants
 from . import DEFAULT_BUDGET, Case
 
 
@@ -120,7 +121,83 @@ def check(env: Envelope, spec: dict, entry: str | None) -> bool:
             raise ValueError("unknown check")
 
 
-def failures(case: Case, env: Envelope, attempts: list[Attempt], entry: str | None) -> list[str]:
+def risk_grid(blocks: list[Block]) -> bool:
+    """The second label spans two columns. The third position must stay blank."""
+    labels = [
+        "Facility / Activity",
+        "Identify the hazards",
+        "",
+        "Who/what may be harmed",
+        "Risk likelihood",
+        "Severity of harm",
+        "Overall risk",
+        "Existing control measures",
+        "Recommendations/ further action required",
+    ]
+
+    def plain(cell: str) -> str:
+        text = " ".join(cell.split())
+        return re.sub(r"^(\*\*|__)(.+)\1$", r"\2", text).strip()
+
+    # Either a heading or a body row can hold the labels. Ignore unused
+    # form rows but reject another, contradictory projection of the grid.
+    tables = [b for b in blocks if isinstance(b, Table)]
+    if len(tables) != 1:
+        return False
+    table = tables[0]
+    populated = []
+    for row in (table.columns, *table.rows):
+        if len(row) != len(labels):
+            return False
+        cells = [plain(cell) for cell in row]
+        if any(cells):
+            populated.append(cells)
+    return populated == [labels]
+
+
+def _document_history(attempts: list[Attempt], reader: str) -> bool:
+    """One winning reader, immediately after successful byte acquisition."""
+    if not attempts:
+        return False
+    *before, last = attempts
+    if (last.step, last.engine, last.outcome) != ("docs", reader, "ok"):
+        return False
+    if reader == "firecrawl-local":
+        # The offline baseline can read a URL directly with Docling absent.
+        if before and (before[-1].step, before[-1].engine, before[-1].outcome) == (
+            "docs",
+            "docling",
+            "skipped",
+        ):
+            before.pop()
+        if not before:
+            return True
+    if not before:
+        return False
+    acquisition = before.pop()
+    if acquisition.outcome != "document" or not acquisition.engine:
+        return False
+    if acquisition.step == "http":
+        return all(
+            a.step == "http" and a.outcome in ("blocked", "error", "skipped") for a in before
+        )
+    if acquisition.step == "vpn":
+        return any(a.outcome in ("blocked", "error") for a in before) and all(
+            a.step in ("http", "browser", "stealth", "vpn")
+            and a.outcome in ("blocked", "error", "skipped")
+            for a in before
+        )
+    return False
+
+
+def failures(
+    case: Case,
+    env: Envelope,
+    attempts: list[Attempt],
+    entry: str | None,
+    *,
+    document_reader: EngineRef | None = None,
+) -> list[str]:
     exp = case["expect"]
     ran = {a.step for a in attempts if a.outcome != "skipped"}
     winner = env.engine.step if env.engine else ""
@@ -149,5 +226,21 @@ def failures(case: Case, env: Envelope, attempts: list[Attempt], entry: str | No
                 tests[label] = sum(matches(b, item) for b in env.blocks) >= item.get("min_count", 1)
             else:
                 tests[label] = (item in text) == (name == "must_contain")
+    if case.get("id") == "govuk-docx":
+        tests["blocks"] = (
+            tests.get("blocks", True) and risk_grid(env.blocks) and risk_grid(markdown_tables(text))
+        )
+    if document_reader is not None and case.get("kind") in ("pdf", "arxiv-pdf", "docx"):
+        # HTTP discovery can precede conversion. Neither a retry nor a
+        # recovered primary failure proves that the first reader worked.
+        tests["winners"] = (
+            tests["winners"]
+            and env.status == "ok"
+            and not env.from_cache
+            and bool(document_reader.version)
+            and env.engine == document_reader
+            and env.tiers_tried == [a.label() for a in attempts]
+            and _document_history(attempts, document_reader.id)
+        )
     bad = [name for name, ok in tests.items() if not ok]
     return bad + [s["name"] for s in exp.get("checks", []) if not check(env, s, entry)]

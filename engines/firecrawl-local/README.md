@@ -1,6 +1,7 @@
 # firecrawl-local engine
 
-Firecrawl Local 0.1.1 as a frankenweb engine for PDF and Office documents.
+Firecrawl Local 0.1.1 is the optional local fallback for PDF and DOCX after
+Docling. Other Office formats go directly to this reader.
 It is built from its crates.io crate with `cargo install --locked` and runs as a
 separate process on a loopback HTTP port.
 
@@ -124,8 +125,8 @@ FW_BINARY_OUT=deploy/local/firecrawl-local bash engines/firecrawl-local/build.sh
 ```
 
 For a development store put the same directory under `FW_LOCAL`. Use the
-usual locked sync and generation selection. An absent directory leaves the
-docs step unavailable. A partial build, changed checksum or stale recipe
+usual locked sync and generation selection. An absent directory leaves
+Docling available on its own. A partial build, changed checksum or stale recipe
 fails sync. The build directory is trusted like the local configuration.
 Checksums detect drift and do not authenticate an untrusted build.
 

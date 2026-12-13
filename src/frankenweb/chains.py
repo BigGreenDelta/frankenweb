@@ -109,6 +109,8 @@ PAID_COSTS = {"paid", "metered"}
 # Engines whose requests leave from someone else's servers: never paced, never given
 # a session's cookies.
 REMOTE_COSTS = {"paid", "metered", "free-remote"}
+# Warnings that end a request on an identified document: nothing is fetched after.
+DOCUMENT_STOPS = frozenset({"document deadline", "document timeout"})
 
 TOP_KEYS = {"schema", "steps", "convert", "chain", "site", "cache", "session", "guard", "pacing"}
 STEP_KEYS = {"engines", "proxy", "when"}
@@ -1019,6 +1021,9 @@ class Runner:
             ids = [site.browser]
         if not ids:
             return [], [Attempt(step.name, "", "skipped", reason="no engine plays this step")]
+        if step.name == "docs":
+            # Preserve parser order. Account for an absent fallback only if reached.
+            return ids, []
         loaded = [i for i in ids if i in self.engines]
         skipped = [
             Attempt(step.name, i, "skipped", reason="engine not loaded")
@@ -1048,6 +1053,7 @@ class Runner:
         doc_bytes: EngineReply | None,
         opts: RequestOpts | None = None,
         cookies: Cookies | None = None,
+        deadline: float | None = None,
     ) -> EngineReply:
         opts = opts or RequestOpts()
         wait = opts.wait
@@ -1062,6 +1068,10 @@ class Runner:
                 doc_bytes.raw, doc_bytes.content_type, doc_bytes.final_url, parse_opts
             )
         await self._pace(slot, url)
+        if deadline is not None:
+            timeout_s = deadline - time.monotonic()
+            if timeout_s <= 0:
+                raise TimeoutError
         jar = live_cookies(cookies) or None if cookies and slot.cost not in REMOTE_COSTS else None
         if step.name in RENDERED_STEPS and isinstance(eng, BrowserProvider):
             browser_opts = BrowserOpts(timeout_s=timeout_s, proxy=proxy, wait=wait, cookies=jar)
@@ -1077,7 +1087,7 @@ class Runner:
     async def _bytes(
         self,
         url: str,
-        timeout_s: float,
+        deadline: float,
         proxy: str | None,
         attempts: list[Attempt],
         opts: RequestOpts | None = None,
@@ -1087,16 +1097,23 @@ class Runner:
 
         Recorded as an http attempt, so the stats row lists the call. A paid or metered
         fetcher is never used for this: the guard is asked only for whole steps. A 404
-        or 410 is returned as it is (status not_found): the caller stops the chain.
+        or 410 is returned as it is (status not_found): the caller stops the chain. So
+        is a timed-out transfer that named a document (cut_document set).
         """
         wait = (opts or RequestOpts()).wait
+        local_only = "docling" in self.chains.steps["docs"].engines
         for eid in self.chains.steps["http"].engines:
             slot = self.engines.get(eid)
             if slot is None or slot.cost in PAID_COSTS or not isinstance(slot.engine, Fetcher):
                 continue
+            if local_only and slot.cost != "free":
+                continue
             started = time.monotonic()
             try:
                 await self._pace(slot, url)
+                timeout_s = deadline - time.monotonic()
+                if timeout_s <= 0:
+                    raise TimeoutError
                 fetch_opts = FetchOpts(
                     timeout_s=timeout_s,
                     proxy=proxy,
@@ -1113,8 +1130,17 @@ class Runner:
                 attempts.append(
                     Attempt("http", eid, "error", time.monotonic() - started, type(exc).__name__)
                 )
+                if local_only and isinstance(exc, (PermissionError, TimeoutError)):
+                    return None
                 continue
             wall = reply.wall_s or (time.monotonic() - started)
+            if reply.cut_document is not None:
+                # The transfer ran out after the document was identified: its cut
+                # bytes are never parsed, and no other fetcher downloads it again.
+                late = time.monotonic() >= deadline
+                reason = "document deadline" if late else "document timeout"
+                attempts.append(Attempt("http", eid, "error", wall, reason))
+                return reply
             if reply.status == "not_found" or reply.http_status in judge.FINAL_STATUSES:
                 code = reply.http_status or 404
                 attempts.append(Attempt("http", eid, "not_found", wall, f"HTTP {code}"))
@@ -1128,6 +1154,8 @@ class Runner:
             )
             reason = "bytes for the docs step" if ok else f"no bytes (HTTP {reply.http_status})"
             attempts.append(Attempt("http", eid, outcome, wall, reason))
+            if local_only and (reply.status == "blocked" or reply.http_status in (401, 403, 429)):
+                return replace(reply, status="blocked")
             if ok:
                 return reply
         return None
@@ -1147,6 +1175,7 @@ class Runner:
         they reach free engines on this machine, never a paid, metered or remote one."""
         opts = opts or RequestOpts()
         attempts = [] if attempts is None else attempts
+        started = time.monotonic()
         site = self.chains.site_for(url)
         if judge.document_url(url) and (site is None or site.chain != ()):
             site = None
@@ -1172,6 +1201,22 @@ class Runner:
             attempts.append(
                 Attempt(f"route:{route.name}", "", "skipped", reason="no free engine for the route")
             )
+        if done is not None and done.cut_document is not None:
+            # The route identified a document whose transfer ran out: the request
+            # ends here, like the same cut in the chain, before any fallback step.
+            late = time.monotonic() >= started + timeout_s
+            reason = "document deadline" if late else "document timeout"
+            attempts[-1].reason = reason
+            slot = self.engines.get(done.engine_id)
+            return ChainResult(
+                "error",
+                step=f"route:{route.name}",
+                engine_id=done.engine_id,
+                engine_version=getattr(slot.engine, "version", "") if slot else "",
+                final_url=url,
+                attempts=attempts,
+                warnings=[*done.warnings, reason],
+            )
         if done is not None and done.status in ("ok", "partial"):
             return self._route_result(route, done, url, attempts)
         if done is not None and done.status == "final":
@@ -1196,7 +1241,16 @@ class Runner:
             res.no_cache = res.no_cache or done.no_cache
         from .routes.base import Enricher
 
-        if ctx is not None and isinstance(route, Enricher) and res.html and res.status != "error":
+        # A document identified on a cut transfer ends the request: a partial page
+        # kept from an earlier step is returned as it is, with no further fetch.
+        identified = not DOCUMENT_STOPS.isdisjoint(res.warnings)
+        if (
+            ctx is not None
+            and isinstance(route, Enricher)
+            and res.html
+            and res.status != "error"
+            and not identified
+        ):
             try:
                 async with asyncio.timeout(ctx.timeout_s):
                     extra = await route.enrich(ctx, res.html, res.final_url)
@@ -1288,7 +1342,8 @@ class Runner:
             return None
         started = time.monotonic()
         try:
-            async with asyncio.timeout(ctx.timeout_s):
+            async with asyncio.timeout(ctx.timeout_s) as limit:
+                ctx.limit = limit
                 done = await route.run(ctx)
                 budget.check_size(done.markdown)
         except budget.LimitExceeded:
@@ -1311,6 +1366,8 @@ class Runner:
                 )
             )
             return None
+        finally:
+            ctx.limit = None
         if done.final_url and done.final_url != url:
             destination = self.chains.site_for(done.final_url)
             if destination and destination.chain == () and destination.route != route.name:
@@ -1408,6 +1465,9 @@ class Runner:
         spa_route = judge.hash_route(url)
         after_block = False  # the short page came after a step was blocked or failed
         doc_bytes: EngineReply | None = None  # a document's bytes, for a DocParser
+        discovery_proxy: str | None = None
+        deadline = time.monotonic() + timeout_s
+        local_docs = "docling" in self.chains.steps["docs"].engines
         blocked_seen = blocked
         challenge_url: str | None = None
         declined: str | None = None
@@ -1437,6 +1497,8 @@ class Runner:
 
         while queue:
             name = queue.pop(0)
+            if doc_kind and local_docs and name != "docs":
+                continue
             ran.add(name)
             step = self.chains.steps[name]
             if name in skip:
@@ -1452,6 +1514,10 @@ class Runner:
                 )
                 continue
             proxy = self._proxy(step)
+            if name == "docs" and local_docs:
+                # Never replay a proxied discovery directly. For a named
+                # document, a docs override takes precedence over HTTP.
+                proxy = discovery_proxy or proxy or self._proxy(self.chains.steps["http"])
             if step.when == "blocked_seen" and not blocked_seen:
                 attempts.append(Attempt(name, "", "skipped", reason="no step was blocked"))
                 continue
@@ -1471,11 +1537,40 @@ class Runner:
             ids, skipped = self._slots(step, site)
             attempts.extend(skipped)
             for eid in ids:
+                if eid not in self.engines:
+                    attempts.append(Attempt(name, eid, "skipped", reason="engine not loaded"))
+                    continue
                 slot = self.engines[eid]
+                reading = name == "docs" and local_docs
+                if reading and slot.cost != "free":
+                    attempts.append(Attempt(name, eid, "skipped", reason="local documents only"))
+                    continue
+                if reading and eid == "docling" and not isinstance(slot.engine, DocParser):
+                    return finish("error", None, step=name)
+                if reading and eid == "docling" and doc_kind == "office":
+                    mime = doc_bytes.content_type.lower() if doc_bytes else ""
+                    if not (
+                        urlsplit(url).path.lower().endswith(".docx") or "wordprocessingml" in mime
+                    ):
+                        continue
                 # The bytes come first, so the guard is asked only about a call that
                 # will happen (and a 404 document never reaches the guard).
                 if name == "docs" and isinstance(slot.engine, DocParser) and doc_bytes is None:
-                    doc_bytes = await self._bytes(url, timeout_s, proxy, attempts, opts, cookies)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return limited(name, eid, "document deadline")
+                    try:
+                        async with asyncio.timeout(remaining):
+                            doc_bytes = await self._bytes(
+                                url, deadline, proxy, attempts, opts, cookies
+                            )
+                    except TimeoutError:
+                        return limited(name, eid, "document deadline")
+                    if doc_bytes is not None and doc_bytes.cut_document is not None:
+                        return limited("http", attempts[-1].engine, attempts[-1].reason)
+                    if doc_bytes is not None and doc_bytes.status == "blocked":
+                        attempts.append(Attempt(name, eid, "error", reason="no document bytes"))
+                        return finish("blocked", None, step="http")
                     if doc_bytes is not None and doc_bytes.status == "too_large":
                         return limited("http", attempts[-1].engine, attempts[-1].reason)
                     if doc_bytes is not None and doc_bytes.status == "not_found":
@@ -1491,7 +1586,26 @@ class Runner:
                         )
                     if doc_bytes is None:
                         attempts.append(Attempt(name, eid, "error", reason="no document bytes"))
+                        if reading:
+                            return finish("error", None, step="http")
                         continue
+                if reading and doc_bytes is not None:
+                    destination = self.chains.site_for(doc_bytes.final_url)
+                    if destination and destination.chain == ():
+                        return finish("error", None, step="http", no_cache=True)
+                    if not doc_bytes.raw or doc_bytes.http_status not in (None, 200):
+                        return finish("error", None, step="http")
+                    if eid == "docling" and not doc_bytes.raw.lstrip().startswith(
+                        (b"%PDF-", b"PK\x03\x04")
+                    ):
+                        return finish("error", None, step="http")
+                # A URL reader cannot replay a private byte fetch.
+                if (
+                    reading
+                    and not isinstance(slot.engine, DocParser)
+                    and (cookies or proxy or opts.session)
+                ):
+                    return finish("error", None, step=name)
                 guarded: GuardRequest | None = None
                 if name == "paid" or slot.cost in PAID_COSTS:
                     if partial and partial.verdict.free_only:
@@ -1515,9 +1629,25 @@ class Runner:
                     attempt.cost_class = "metered" if slot.cost == "metered" else "paid"
                 credits: float | None = None
                 try:
-                    reply = await self._call(
-                        step, slot, url, timeout_s, proxy, doc_bytes, opts, cookies
-                    )
+                    # Only a document read spends the common deadline. Before a
+                    # reply, an extensionless URL is an ordinary page: its HTTP or
+                    # VPN step, pacing included, keeps the step timeout. Time it
+                    # spent still counts once the reply turns out a document.
+                    remaining = deadline - started if reading else timeout_s
+                    if reading and remaining <= 0:
+                        raise TimeoutError
+                    async with asyncio.timeout(remaining if reading else None):
+                        reply = await self._call(
+                            step,
+                            slot,
+                            url,
+                            remaining,
+                            proxy,
+                            doc_bytes,
+                            opts,
+                            cookies,
+                            deadline=deadline if reading else None,
+                        )
                     credits = reply.credits
                 except asyncio.CancelledError:
                     attempt.wall_s = time.monotonic() - started
@@ -1525,6 +1655,12 @@ class Runner:
                     raise
                 except Exception as exc:  # noqa: BLE001 - one engine's bug is that engine's failure
                     attempt.wall_s = time.monotonic() - started
+                    if reading and isinstance(exc, PermissionError):
+                        attempt.reason = "document refused"
+                        return finish("blocked", None, step=name)
+                    if reading and isinstance(exc, TimeoutError):
+                        attempt.reason = "document deadline"
+                        return limited(name, eid, attempt.reason)
                     attempt.reason = type(exc).__name__
                     warnings.append(f"{eid}: {type(exc).__name__}")
                     blocked_seen = True
@@ -1538,6 +1674,18 @@ class Runner:
                             attempt.credits = max(0.0, amount)
                 wall = reply.wall_s or (time.monotonic() - started)
                 attempt.wall_s = wall
+                if not reading and reply.cut_document is not None:
+                    # A successful final response named a document, then its transfer
+                    # ran out. Never read the cut bytes, fetch again or ask the guard:
+                    # the document is identified, and its time counts from the chain's
+                    # start.
+                    late = time.monotonic() >= deadline
+                    attempt.reason = "document deadline" if late else "document timeout"
+                    return limited(name, eid, attempt.reason)
+                if reading and reply.http_status in (401, 403, 429):
+                    attempt.outcome = "blocked"
+                    attempt.reason = f"HTTP {reply.http_status}"
+                    return finish("blocked", None, step=name)
                 if reply.final_url and reply.final_url != url:
                     destination = self.chains.site_for(reply.final_url)
                     if destination and destination.chain == ():
@@ -1545,9 +1693,11 @@ class Runner:
                         attempt.reason = reason
                         warnings.append(reason)
                         return finish("error", None, step=name, no_cache=True)
-                if self.health.get(eid, {}).get("ok") is False and reply.status in (
-                    "ok",
-                    "not_found",
+                # A single conversion cannot establish readiness of both pipelines.
+                if (
+                    eid != "docling"
+                    and self.health.get(eid, {}).get("ok") is False
+                    and reply.status in ("ok", "not_found")
                 ):
                     self.health[eid] = {"ok": True, "detail": "answered a fetch", "at": time.time()}
                 if _oversized(reply):
@@ -1571,8 +1721,11 @@ class Runner:
                             t,
                             opts.keep_duplicates,
                         )
+                        seconds = deadline - time.monotonic() if reading else timeout_s
+                        if reading and seconds <= 0:
+                            raise budget.LimitExceeded
                         title, md, blocks, notes, verdict = await asyncio.to_thread(
-                            budget.run, job, timeout_s
+                            budget.run, job, seconds
                         )
                         warnings.extend(notes)
                 except budget.LimitExceeded:
@@ -1588,7 +1741,7 @@ class Runner:
                     raise
                 got = _Got(name, eid, reply, title, md, verdict, blocks)
                 attempt.outcome, attempt.reason = verdict.outcome, verdict.reason
-                if opts.stop_on_block and verdict.kind == "challenge":
+                if (opts.stop_on_block or reading) and verdict.kind == "challenge":
                     return finish("blocked", None, final_url=reply.final_url or url)
                 if verdict.kind == "ok":
                     return finish("ok", got)
@@ -1615,6 +1768,9 @@ class Runner:
                 if verdict.kind == "document":
                     # B1: never read a document as text. The documents chain takes over.
                     doc_kind = verdict.document
+                    if local_docs and reply.raw is None:
+                        return finish("error", None, step=name, engine_id=eid)
+                    discovery_proxy = proxy
                     doc_bytes = reply if reply.raw is not None else None
                     min_chars = self.chains.chains["documents"].min_chars
                     docs_chain = self.chains.plan(url, document=True)[0].steps

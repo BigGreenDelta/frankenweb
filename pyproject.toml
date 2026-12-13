@@ -16,6 +16,7 @@ dependencies = [
     "patchright==1.64.4",
     "playwright==1.66.0",
     "rapidocr-onnxruntime==1.4.4",
+    "docling-slim[format-pdf,format-docx]==2.150.1",
     "lxml>=6.0",
     "starlette>=0.47",
     "uvicorn>=0.35",
@@ -40,6 +41,7 @@ html-to-markdown = "frankenweb.engines.html_to_markdown:Converter"
 patchright-stealth = "frankenweb.engines.patchright:PatchrightBrowser"
 playwright-page = "frankenweb.engines.playwright:PlaywrightBrowser"
 rapidocr = "frankenweb.engines.rapidocr:RapidOcr"
+docling = "frankenweb.engines.docling:Docling"
 
 [dependency-groups]
 dev = [

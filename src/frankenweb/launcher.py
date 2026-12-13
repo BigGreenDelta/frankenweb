@@ -35,6 +35,8 @@ CHILD_ENV_PASS = (
     "FETCH_VPN_PROXY",
     "PLAYWRIGHT_BROWSERS_PATH",
     "FW_STATS_RETENTION_DAYS",
+    # Docling runs inside the Core, live or staged, and reads its slot count there.
+    "DOCLING_WORKERS",
 )
 # Credentials never ride along with the FW_/UV_/MISE_ pass-through.
 SECRET_WORDS = ("PASSWORD", "TOKEN", "SECRET", "KEY", "AUTH", "CREDENTIAL", "BEARER")

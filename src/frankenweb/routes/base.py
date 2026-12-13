@@ -14,7 +14,8 @@ Sessions are reached through the shared SessionStore protocol. Cookies
 stay in memory, never in a log, a reply, a reason or the cache.
 """
 
-from collections.abc import Awaitable, Callable
+import asyncio
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
@@ -49,6 +50,12 @@ type Need = Literal["fetcher", "browser"]
 # final: stop here; the result is blocked (block=True) or an error.
 type RouteStatus = Literal["ok", "partial", "failed", "blocked", "final"]
 
+# The route's own page fetch may run to the route's limit. Its transfer timeout is
+# set to end half this grace after that limit, and the limit waits up to this grace
+# for it: curl reads a timed-out reply's headers and first bytes only on its own
+# timeout, never when the transfer is cancelled.
+PAGE_GRACE_S = 0.2
+
 
 # ---------------------------------------------------------------- context and result
 
@@ -77,6 +84,9 @@ class RouteContext:
     thresholds: Thresholds = field(default_factory=Thresholds)
     pacer: Pacer | None = None
     resolved: Session | SessionError | None = field(default=None, repr=False)
+    # The route's limit while route.run runs, set by the core. Only get(page=True)
+    # reads it.
+    limit: asyncio.Timeout | None = field(default=None, repr=False)
 
     def _check_session(self) -> None:
         if isinstance(self.resolved, Session) and (
@@ -117,22 +127,70 @@ class RouteContext:
         cookies: Cookies | None = None,
         max_bytes: int = 20_000_000,
         timeout_s: float | None = None,
+        page: bool = False,
     ) -> EngineReply:
-        """One request through the fetcher. Raises RuntimeError without one."""
+        """One request through the fetcher. Raises RuntimeError without one.
+
+        page: the route's own page fetch, whose reply can name a document. A
+        transfer still running at the route's limit ends on its own timeout, so
+        that evidence (EngineReply.cut_document) is kept, not cancelled with it.
+        """
         if self.fetcher is None:
             raise RuntimeError("no fetcher")
         if self.pacer:
             await self.pacer.wait(url)
         if cookies:
             self._check_session()
+        timeout = timeout_s or self.timeout_s
+        limit = self.limit if page else None
+        when = limit.when() if limit is not None else None
+        if when is not None:
+            left = when - asyncio.get_running_loop().time()
+            timeout = min(timeout, max(left, 0.0) + PAGE_GRACE_S / 2)
         opts = FetchOpts(
-            timeout_s=timeout_s or self.timeout_s,
+            timeout_s=timeout,
             max_bytes=max_bytes,
             follow_redirects=follow_redirects,
             cookies=cookies,
             want=frozenset({"raw"}) if raw else frozenset({"html"}),
         )
-        return _checked(await self.fetcher.fetch(url, opts))
+        if limit is None or when is None:
+            return _checked(await self.fetcher.fetch(url, opts))
+        return _checked(await _outlast(self.fetcher.fetch(url, opts), limit))
+
+
+async def _outlast(
+    fetch: Coroutine[object, object, EngineReply], limit: asyncio.Timeout
+) -> EngineReply:
+    """The reply of a transfer that may outlast the route's limit by its grace.
+
+    When the limit expires first, the transfer gets PAGE_GRACE_S to end on its own
+    timeout. A reply that names a document is returned, and the route ends on it.
+    Any other outcome is the route's timeout, as before, so ordinary recovery
+    stays the same. Any other cancellation, the caller's, cancels it at once.
+    """
+    task = asyncio.ensure_future(fetch)
+    me = asyncio.current_task()
+    before = me.cancelling() if me else 0
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError as exc:
+        # The limit's own expiry adds one cancel request; any more is the caller's.
+        if not limit.expired() or (me is not None and me.cancelling() > before + 1):
+            task.cancel()
+            raise
+        expired = exc
+    try:
+        await asyncio.wait({task}, timeout=PAGE_GRACE_S)
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    if task.done() and not task.cancelled() and task.exception() is None:
+        reply = task.result()
+        if reply.cut_document is not None:
+            return reply
+    task.cancel()
+    raise expired
 
 
 def _checked(reply: EngineReply) -> EngineReply:
@@ -167,6 +225,10 @@ class RouteResult:
     no_cache: bool = False
     # The cache key variant ("session" for logged-in sheets). For S2.3's cache.
     cache_variant: str = ""
+    # The route's own page fetch timed out after its media type or first bytes named
+    # a document (EngineReply.cut_document). The core ends the request there: no
+    # other step, no guard and no enrichment.
+    cut_document: Literal["pdf", "office"] | None = None
 
 
 @runtime_checkable

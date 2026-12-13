@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -18,6 +18,7 @@ from starlette.routing import Route
 
 from .. import cache, chains, config
 from ..engines.base import EngineReply
+from ..envelope.types import EngineRef
 from ..routes import reddit
 from ..stats import Call, domain_of, tokens_est
 from . import DEFAULT_BUDGET, Case, load
@@ -110,6 +111,7 @@ def isolated(core: Core, case: Case, profile: Profile | None = None) -> Core:
         and s.cost == "free"
         and s.engine.id == key
         and config.effective_cost(current, key) == "free"
+        and (key != "docling" or current["engines"][key]["version"] == f"=={s.engine.version}")
     }
     for engine in (core.main_content, core.converter):
         if engine and (engine.id not in slots or core.slots[engine.id].engine is not engine):
@@ -132,6 +134,8 @@ async def probe(
     call: Call,
     attempts: list[chains.Attempt],
     challenge: Challenge | None = None,
+    *,
+    document_reader: Literal["docling", "firecrawl-local"] = "docling",
 ) -> dict:
     url = case["url"]
     call.tool, call.domain = case.get("tool", "crawl"), domain_of(url)
@@ -197,7 +201,26 @@ async def probe(
                     "stop": None,
                 }
                 return challenge.seal(denial, None, False) if challenge else denial
-            bad = await asyncio.to_thread(failures, case, env, attempts, res.cache_ref)
+            # The endpoint always requires Docling. Only an in-process legacy
+            # replay may select the previous reader. Never infer the expected
+            # engine from the reply or downgrade it when a slot is missing.
+            slot = reader.slots.get(document_reader)
+            expected = EngineRef(
+                document_reader, slot.engine.version if slot else "", core.generation, "docs"
+            )
+            bad = await asyncio.to_thread(
+                failures, case, env, attempts, res.cache_ref, document_reader=expected
+            )
+            if case["kind"] in ("pdf", "arxiv-pdf", "docx") and "winners" not in bad:
+                if (
+                    res.status != "ok"
+                    or res.from_cache
+                    or res.engine_id != expected.id
+                    or res.engine_version != expected.version
+                    or res.step != expected.step
+                    or res.attempts != attempts
+                ):
+                    bad.append("winners")
             verified = not profile or profile.valid(core.generation, env, res, attempts)
             if not verified:
                 bad.append("profile")
