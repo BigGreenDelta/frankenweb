@@ -24,6 +24,7 @@ from frankenweb import chains, judge
 from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.engines.scrapling import HttpEngine, cut_document
+from frankenweb.routes import base as routes_base
 from frankenweb.routes.amazon import AmazonRoute
 from frankenweb.routes.base import PAGE_GRACE_S, RouteResult
 
@@ -746,16 +747,26 @@ def test_a_product_fetch_cut_at_the_route_limit_ends_on_its_own_evidence(
     # The transfer's own timeout, set after pacing, ends past the route's limit and
     # inside the first half of its grace. It is never longer than the step timeout.
     timeout, _, begun = log[0]
-    assert isinstance(timeout, float) and isinstance(begun, float) and timeout <= BUDGET
-    assert BUDGET <= begun + timeout - started < BUDGET + PAGE_GRACE_S / 2 + 0.05
+    assert isinstance(timeout, float) and isinstance(begun, float)
+    assert timeout <= min(BUDGET, BUDGET - pacing + PAGE_GRACE_S / 2)
+    assert begun + timeout - started >= BUDGET
 
 
+NO_EVIDENCE = {
+    "no response": (0, "", b""),
+    "html": (200, "text/html", b"<html><p>cut"),
+    "html naming an alias": (200, 'text/html; name="image/pdf"', b"<html><p>cut"),
+}
+
+
+@pytest.mark.parametrize("first", list(NO_EVIDENCE))
 def test_a_product_fetch_without_evidence_at_the_route_limit_recovers_as_before(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, first: str
 ) -> None:
-    # No response by the route's limit: still the route's own timeout, and the
-    # chain's http step reads the page as before.
-    log = transfers(monkeypatch, (0, "", b"", False), SECOND["a whole page"])
+    # Nothing by the route's limit names a document: still the route's own timeout,
+    # and the chain's http step reads the page as before. Only the first transfer's
+    # end differs from b96b1e8: its own timeout, not a cancel.
+    log = transfers(monkeypatch, (*NO_EVIDENCE[first], False), SECOND["a whole page"])
     parts = product_stack()
     result = run(parts, PRODUCT)
     assert result.status == "ok" and result.step == "http"
@@ -771,13 +782,15 @@ def test_a_caller_cancel_inside_the_route_limit_grace_stops_the_transfer_at_once
 ) -> None:
     # The route's limit has passed and its transfer has its grace. The caller's own
     # limit then ends the request: the transfer is cancelled, not waited for.
+    # A long grace, and pacing first: the limit expires at BUDGET, the caller's
+    # limit 0.15 s later, the transfer's own timeout 0.5 s after the limit.
+    monkeypatch.setattr(routes_base, "PAGE_GRACE_S", 1.0)
     log = transfers(monkeypatch, (200, "application/pdf", b"", False))
-    # Pacing first, so the transfer's own timeout ends half the grace past the limit.
-    parts = product_stack(BUDGET * 0.2)
+    parts = product_stack(BUDGET * 0.5)
     attempts: list[chains.Attempt] = []
 
     async def cancelled() -> None:
-        async with asyncio.timeout(BUDGET + PAGE_GRACE_S / 4):
+        async with asyncio.timeout(BUDGET + 0.15):
             await parts.runner.run(PRODUCT, BUDGET, attempts)
 
     with pytest.raises(TimeoutError):
