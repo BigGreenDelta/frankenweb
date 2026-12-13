@@ -69,7 +69,19 @@ caps = ["js_render", "browser_session", "response_capture"]
 cost = "free"
 update = "strict"
 
-# Text in images (AliExpress descriptions). Models ship inside the wheel.
+# Native PDF text and Word, with conversion isolated in a short-lived process.
+[engines.docling]
+kind = "pypi"
+group = "core"
+package = "docling-slim[format-pdf,format-docx]"
+version = "==2.150.1"
+entry = "frankenweb.engines.docling:Docling"
+licence = "MIT"
+caps = ["pdf", "docx"]
+cost = "free"
+update = "strict"
+
+# Text in images and opt-in PDF OCR. Models ship inside the wheel.
 [engines.rapidocr]
 kind = "pypi"
 group = "core"
