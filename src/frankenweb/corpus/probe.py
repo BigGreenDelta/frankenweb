@@ -20,6 +20,7 @@ from ..engines.base import EngineReply
 from ..routes import reddit
 from ..stats import Call, domain_of, tokens_est
 from . import DEFAULT_BUDGET, Case, load
+from .profile import Profile
 from .score import failures
 
 if TYPE_CHECKING:
@@ -34,7 +35,9 @@ class UnsafeCost(BaseException):
         self.credits = credits
 
 
-def checked_engine(engine: Any, unchanged: Callable[[], bool]) -> SimpleNamespace:
+def checked_engine(
+    engine: Any, unchanged: Callable[[], bool], profile: Profile | None = None
+) -> SimpleNamespace:
     """Expose just the engine's actual roles. Check each reply before any fallback."""
 
     async def require_policy() -> None:
@@ -46,15 +49,21 @@ def checked_engine(engine: Any, unchanged: Callable[[], bool]) -> SimpleNamespac
             raise UnsafeCost(engine.id)
 
     def checked(
+        name: str,
         method: Callable[..., Awaitable[EngineReply]],
     ) -> Callable[..., Awaitable[EngineReply]]:
         async def call(*args: Any, **kwargs: Any) -> EngineReply:
             await require_policy()
+            if profile and name == "run_page":
+                url, opts, *rest = args
+                args = (url, profile.watch(engine.id, url, opts), *rest)
             reply = await method(*args, **kwargs)
             if reply.credits != 0:
                 raise UnsafeCost(engine.id, reply.credits)
             # A response can take minutes. Recheck before helpers and conversion.
             await require_policy()
+            if profile and name == "run_page":
+                profile.returned(reply)
             return reply
 
         return call
@@ -69,11 +78,11 @@ def checked_engine(engine: Any, unchanged: Callable[[], bool]) -> SimpleNamespac
     )
     for name in ("fetch", "run_page", "parse", "parse_until"):
         if method := getattr(engine, name, None):
-            setattr(view, name, checked(method))
+            setattr(view, name, checked(name, method))
     return view
 
 
-def isolated(core: Core, case: Case) -> Core:
+def isolated(core: Core, case: Case, profile: Profile | None = None) -> Core:
     """Share engines and pacing, never a spending decision or a cache entry."""
     routes = dict(core.routes)
     args = case.get("args", {})
@@ -93,7 +102,7 @@ def isolated(core: Core, case: Case) -> Core:
         return config.load(core.paths).merged == current
 
     slots = {
-        key: chains.Slot(checked_engine(s.engine, unchanged), "free")
+        key: chains.Slot(checked_engine(s.engine, unchanged, profile), "free")
         for key, s in core.slots.items()
         if key in core.generation_free
         and s.cost == "free"
@@ -127,7 +136,10 @@ async def probe(core: Core, case: Case, call: Call, attempts: list[chains.Attemp
         fresh=True, session="" if session == "none" else session, stop_on_block=shop
     )
     started = time.monotonic()
-    reader = await asyncio.to_thread(isolated, core, case)
+    profile = (
+        Profile(session, url) if session != "none" or case["kind"] == "aliexpress-product" else None
+    )
+    reader = await asyncio.to_thread(isolated, core, case, profile)
     with ExitStack() as stack:
         if session != "none" and core.sessions:
             reader.sessions = core.sessions.isolated()
@@ -140,6 +152,8 @@ async def probe(core: Core, case: Case, call: Call, attempts: list[chains.Attemp
                     loop.call_soon_threadsafe(task.cancel)
 
                 stack.callback(core.tokens.on_change(invalidate))
+        if profile:
+            profile.store = reader.sessions
         if any(c["name"] == "paginates" for c in case["expect"].get("checks", [])):
             if not reader.chains or session != "none":
                 raise ValueError("pagination requires a public case")
@@ -148,7 +162,13 @@ async def probe(core: Core, case: Case, call: Call, attempts: list[chains.Attemp
             stack.callback(reader.cache.close)
         async with asyncio.timeout(DEFAULT_BUDGET):
             try:
-                env, res = await reader.fetch_envelope(url, DEFAULT_BUDGET, attempts, opts)
+                env, res = await reader.fetch_envelope(
+                    url,
+                    DEFAULT_BUDGET,
+                    attempts,
+                    opts,
+                    on_session=profile.resolved if profile else None,
+                )
             except UnsafeCost as spend:
                 call.status = "error"
                 attempts.append(
@@ -169,8 +189,14 @@ async def probe(core: Core, case: Case, call: Call, attempts: list[chains.Attemp
                     "stop": None,
                 }
             bad = await asyncio.to_thread(failures, case, env, attempts, res.cache_ref)
+            if profile and not profile.valid(core.generation, env, res, attempts):
+                bad.append("profile")
+            elif session != "none" and res.cache_variant != "session":
+                # The route may lose its login signal after a verified application.
+                if "whose-prices-line" not in bad:
+                    bad.append("whose-prices-line")
     call.status, call.chars, call.tokens_est = (
-        env.status,
+        "error" if "profile" in bad else env.status,
         len(env.markdown),
         tokens_est(len(env.markdown), "json"),
     )
@@ -190,7 +216,7 @@ async def probe(core: Core, case: Case, call: Call, attempts: list[chains.Attemp
     return {
         "generation": core.generation,
         "id": case["id"],
-        "status": env.status,
+        "status": call.status,
         "wall_s": env.cost.wall_s,
         "failed": bad,
         "stop": stop,

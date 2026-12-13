@@ -33,7 +33,7 @@ import signal
 import sys
 import time
 import traceback
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any
@@ -352,6 +352,7 @@ class Core:
         opts: chains_mod.RequestOpts | None = None,
         *,
         scopes: set[tuple[str, str]] | None = None,
+        on_session: Callable[[Session], None] | None = None,
     ) -> tuple[Envelope, chains_mod.ChainResult]:
         """(Envelope, the chain result): what the cache stores and render() reads."""
         started = time.monotonic()
@@ -381,6 +382,8 @@ class Core:
                         notes.append(f"session {wanted} expired: {session.why}")
                     cookies = self.sessions.cookies_for(session, url)
         applied = session.cache_scope if session and cookies else ""
+        if on_session and applied and session and opts.fresh and opts.cursor is None:
+            on_session(session)
         if applied and scopes is not None:
             scopes.add((wanted, applied))
         # Prefer a signed-in sheet. Only reuse a generic fallback within the

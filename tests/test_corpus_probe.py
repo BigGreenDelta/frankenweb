@@ -335,7 +335,7 @@ def test_probe_preserves_live_session(
     )
     core.slots[browser.id] = chains.Slot(browser, "free")
     asyncio.run(probe(core, CASES["aliexpress-item-a"], stats.Call("crawl"), []))
-    assert masks == [("<secret>", "probe-marker" if fail else "<secret>")]
+    assert masks == ([] if fail else [("<secret>", "<secret>")])
     assert store.current(live) and asyncio.run(store.get("aliexpress")) is live
     assert "live-marker" not in watch.scrub("live-marker")
     assert watch.scrub("probe-marker") == "probe-marker"

@@ -3,9 +3,12 @@
 import asyncio
 import json
 import threading
+from dataclasses import replace
 
 import pytest
 from routefakes import Replay
+from test_browser_adapter import Api, Context, Response
+from test_browser_adapter import engine as browser_engine
 from test_corpus_probe import CASES, CORPUS, jar, reader
 from test_route_aliexpress import FIX, A, Browser, Desc, page, pdp_capture
 from test_route_corpus import thing_browser
@@ -13,6 +16,7 @@ from test_route_corpus import thing_browser
 from frankenweb import chains, stats
 from frankenweb.corpus import runner
 from frankenweb.corpus.probe import probe
+from frankenweb.engines._browser import PageBrowser
 from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.engines.firecrawl_local import Answer, FirecrawlLocal
@@ -80,6 +84,86 @@ def test_unobserved_browser_cannot_pass(paths: Paths, monkeypatch: pytest.Monkey
     # This browser ignores the input jar but supplies plausible post-load state.
     result = asyncio.run(probe(core, CASES[key], stats.Call("crawl"), []))
     assert result["failed"] == ["profile"]
+
+
+@pytest.mark.parametrize(
+    "fault", ["expired", "path", "dropped", "substitute", "drift", "replaced", "changed", "lost"]
+)
+def test_operation_evidence(paths: Paths, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    case = CASES["aliexpress-item-a"]
+    http, browser = item_browser(case["id"])
+    core = reader(paths, http)
+    core.slots[browser.id] = chains.Slot(browser, "free")
+    core.tokens.set(b"synthetic")
+    core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
+    state = json.loads(jar("fake-login"))
+    if fault == "expired":
+        state["cookies"][0]["expires"] = 1
+    if fault == "path":
+        state["cookies"][0]["path"] = "/other"
+    monkeypatch.setattr(core.tokens, "read", lambda _: json.dumps(state).encode())
+
+    async def load(context: Context, cookies: list[dict]) -> None:
+        context.jar = [dict(c) for c in cookies]
+        if fault == "dropped":
+            context.jar.pop(0)
+        elif fault == "substitute":
+            context.jar[0]["value"] = "another"
+
+    async def readback(context: Context, url: str | None = None) -> list[dict]:
+        if url is None and fault == "lost":
+            return []
+        return context.jar
+
+    monkeypatch.setattr(Context, "add_cookies", load)
+    monkeypatch.setattr(Context, "cookies", readback)
+    isolated = core.sessions.isolated()
+    monkeypatch.setattr(core.sessions, "isolated", lambda: isolated)
+    original = browser.run_page
+
+    async def run(*args, **kwargs) -> EngineReply:
+        reply = await original(*args, **kwargs)
+        if fault == "drift":
+            isolated.forget()
+        if fault == "replaced":
+            return replace(reply)
+        if fault == "changed":
+            reply.html += "changed"
+        return reply
+
+    monkeypatch.setattr(browser, "run_page", run)
+    result = asyncio.run(probe(core, case, stats.Call("crawl"), []))
+    if fault == "lost":
+        assert "whose-prices-line" in result["failed"] and "profile" not in result["failed"]
+    else:
+        assert result["status"] == "error" and "profile" in result["failed"]
+    assert "fake-login" not in json.dumps(result) and "another" not in json.dumps(result)
+    assert len(core.tokens._on_change) == 1
+
+
+def test_guest_context_isolated(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    signed = CASES["aliexpress-item-a"]
+    guest = CASES["aliexpress-item-a-logged-out"]
+    http, browser = item_browser(signed["id"])
+    core = reader(paths, http)
+    core.slots[browser.id] = chains.Slot(browser, "free")
+    core.tokens.set(b"synthetic")
+    core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
+    reads = 0
+
+    def read(ref: str) -> bytes:
+        nonlocal reads
+        reads += 1
+        return jar("fake-login")
+
+    monkeypatch.setattr(core.tokens, "read", read)
+    for case in (signed, guest, signed):
+        assert not asyncio.run(probe(core, case, stats.Call("crawl"), []))["failed"]
+    assert reads == 2 and len(core.tokens._on_change) == 1
+    first, public, last = browser._browser.contexts
+    assert first.closed and public.closed and last.closed and first is not last
+    assert public.jar == aliexpress._with_region([])
+    assert first.jar == last.jar and first.jar != public.jar
 
 
 DOCUMENTS = {
@@ -156,6 +240,14 @@ def listing(url: str) -> EngineReply:
     return EngineReply("ok", 200, url, "application/atom+xml", raw=feed.encode())
 
 
+def item_browser(key: str) -> tuple[Desc, PageBrowser]:
+    pid = aliexpress.item_id(CASES[key]["url"])
+    assert pid
+    capture = pdp_capture(pid)
+    api = Api({"responses": [(0, Response(capture.url, body=capture.body))]})
+    return Desc(pid), browser_engine(api)
+
+
 def producers(key: str) -> tuple[FakeFetcher, FakeBrowser]:
     url = CASES[key]["url"]
     browser = FakeBrowser("patchright-stealth")
@@ -199,7 +291,7 @@ def test_all_cases_through_both_producers(
     def fetch(body: dict) -> tuple[int, dict]:
         key = body["id"]
         seen.append((key, body["generation"]))
-        http, browser = producers(key)
+        http, browser = item_browser(key) if key.startswith("aliexpress-") else producers(key)
         core = reader(paths, http)
         core.generation = body["generation"]
         docs = LocalDocs(EngineContext("firecrawl-local", "0.1.1", {"run": {"port": 1234}}))
