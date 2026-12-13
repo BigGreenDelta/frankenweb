@@ -76,16 +76,18 @@ async def _settle[T](task: asyncio.Future[T]) -> asyncio.CancelledError | None:
     is returned: an AnyIO scope that cancels again on every loop turn keeps one
     link, not one per turn. The task's own outcome is left for the caller to read.
     Stored exceptions are released on the way out, since their tracebacks reference
-    this frame."""
+    this frame. The shield covers a plain completion future, not the task: some
+    CPython 3.14 releases report the task's exception to the loop's exception
+    handler once a shield of it is cancelled, though the caller reads it."""
     cancels: list[asyncio.CancelledError] = []
+    finished = task.get_loop().create_future()
+    task.add_done_callback(lambda _: finished.done() or finished.set_result(None))
     while not task.done():
         try:
-            await asyncio.shield(task)
+            await asyncio.shield(finished)
         except asyncio.CancelledError as exc:
             cancels[:] = [seen for seen in cancels if not _same_reason(exc, seen)]
             cancels.append(exc)
-        except Exception:
-            break
     try:
         _link(cancels)
         return cancels[-1] if cancels else None
@@ -157,7 +159,8 @@ class Docling:
         # cancelled launch closes its half-started child and waits for it only
         # once, so a second cancellation would release the slot and stop() while
         # that child still runs. Eager start forks in this step, as a plain await
-        # would. A child that starts is tracked and reaped below.
+        # would. A child that starts is tracked and reaped below. The loop is named:
+        # some CPython 3.14 releases fail an eager Task built without one.
         launch = asyncio.Task(
             asyncio.create_subprocess_exec(
                 *_command(mode, self.version),
@@ -172,6 +175,7 @@ class Docling:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
             ),
+            loop=asyncio.get_running_loop(),
             eager_start=True,
         )
         cancel = await _settle(launch)

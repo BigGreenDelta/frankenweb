@@ -477,3 +477,90 @@ def test_settle_keeps_one_link_per_reason() -> None:
     finally:
         gc.enable()
     assert found == [0], "settling left cyclic garbage"
+
+
+@pytest.mark.parametrize("method", ["parse", "health"])
+def test_launch_task_names_its_loop(
+    launch: Launch, monkeypatch: pytest.MonkeyPatch, method: Method
+) -> None:
+    """The launch task is built on the running loop, which it names, and starts eagerly.
+
+    CPython 3.14.4 fails an eager Task built without its loop, while later 3.14
+    releases find the running loop. The stand-in fails the same way on every
+    interpreter, so the check does not depend on which release runs it.
+    """
+    made: list[tuple[asyncio.AbstractEventLoop | None, bool]] = []
+
+    class Strict(asyncio.Task[Any]):
+        def __init__(
+            self,
+            coro: Coroutine[Any, Any, Any],
+            *,
+            loop: asyncio.AbstractEventLoop | None = None,
+            eager_start: bool = False,
+            **kwargs: Any,
+        ) -> None:
+            made.append((loop, eager_start))
+            if eager_start and loop is None:
+                coro.close()
+                raise AttributeError("'NoneType' object has no attribute 'is_running'")
+            super().__init__(coro, loop=loop, eager_start=eager_start, **kwargs)
+
+    monkeypatch.setattr(asyncio, "Task", Strict)
+    parser = Docling(EngineContext("docling", VERSION))
+
+    async def check() -> None:
+        launch.release()
+        if method == "health":
+            assert await call(parser, method) == Health(True, "native PDF and DOCX")
+        else:
+            reply = await call(parser, method)
+            assert reply.status == "ok" and reply.markdown == "converted"
+        assert made == [(asyncio.get_running_loop(), True)]
+        assert launch.launched == ["check" if method == "health" else "pdf"]
+        assert not parser._running and not parser._children and only_this_task()
+
+    run(launch, check)
+
+
+def test_settle_leaves_a_late_failure_to_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A task that fails after the caller is cancelled reports nothing to the loop.
+
+    CPython 3.14.4 hands the exception of a shielded future to the loop's exception
+    handler once the shield is cancelled, though the caller reads it later. The
+    stand-in shield does the same on every interpreter.
+    """
+    real = asyncio.shield
+
+    def report(inner: asyncio.Future[Any]) -> None:
+        if not inner.cancelled() and (exc := inner.exception()) is not None:
+            context = {"message": "exception in shielded future", "exception": exc}
+            inner.get_loop().call_exception_handler(context)
+
+    def shield(inner: asyncio.Future[Any]) -> asyncio.Future[Any]:
+        outer = real(inner)
+        outer.add_done_callback(lambda done: done.cancelled() and inner.add_done_callback(report))
+        return outer
+
+    monkeypatch.setattr(asyncio, "shield", shield)
+    errors: list[dict[str, Any]] = []
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda _loop, ctx: errors.append(ctx))
+        pending = loop.create_future()
+        waiter = asyncio.create_task(docling._settle(pending))
+        await asyncio.sleep(0)
+        waiter.cancel("request cancelled")
+        await asyncio.sleep(0)
+        pending.set_exception(OSError("launch refused"))
+        got = await waiter
+        assert got is not None and got.args == ("request cancelled",)
+        assert isinstance(pending.exception(), OSError)
+        del got
+        for _ in range(3):
+            await asyncio.sleep(0)
+
+    asyncio.run(main())
+    gc.collect()
+    assert not errors, errors
