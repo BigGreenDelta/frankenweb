@@ -642,10 +642,12 @@ def body_kind(content_type: str, head: bytes, url: str) -> DocKind | Literal["bi
 # type alone, with no parameter and no substring match, or its first bytes. Either
 # one names the document on its own. Registered aliases (shared-mime-info) that
 # body_kind already names a document are listed by their exact name: image/pdf,
-# application/nappdf and application/x-msword. An alias body_kind does not accept
-# is left out, so a cut reply never stops where the whole reply would not.
+# application/nappdf and application/x-msword. text/pdf is not a registered alias,
+# but it is kept as an exact compatibility value: a whole reply has always been a
+# document under it, and a cut one stopped on it before. An alias body_kind does
+# not accept is left out, so a cut reply never stops where the whole reply would not.
 PDF_MEDIA_TYPES = frozenset(
-    {"application/pdf", "application/x-pdf", "application/nappdf", "image/pdf"}
+    {"application/pdf", "application/x-pdf", "application/nappdf", "image/pdf", "text/pdf"}
 )
 OFFICE_MEDIA_TYPES = frozenset(
     {

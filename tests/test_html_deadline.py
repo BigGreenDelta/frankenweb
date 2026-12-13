@@ -385,6 +385,7 @@ EVIDENCE = {
     "alias image/pdf alone": (200, "image/pdf", b""),
     "alias application/nappdf alone": (200, "application/nappdf", b""),
     "alias application/x-msword alone": (200, "application/x-msword", b""),
+    "compatibility text/pdf alone": (200, "text/pdf", b""),
 }
 
 
@@ -404,17 +405,59 @@ def test_a_timed_out_document_reply_stops_the_chain(
     assert not asked(parts)
 
 
+@pytest.mark.parametrize("mime", ["application/pdf", "text/pdf"])
 @pytest.mark.parametrize("via", ["http", "vpn"])
 def test_a_document_cut_before_the_deadline_is_still_final(
-    monkeypatch: pytest.MonkeyPatch, via: str
+    monkeypatch: pytest.MonkeyPatch, via: str, mime: str
 ) -> None:
     # A transport that stops early leaves budget, but the document is identified.
-    cut_transfer(monkeypatch, 200, "application/pdf", b"", late=False)
+    cut_transfer(monkeypatch, 200, mime, b"", late=False)
     parts = transport(via)
     result = run(parts)
     assert result.status == "error" and result.warnings == ["document timeout"]
     assert result.attempts[-1].reason == "document timeout"
     assert parts.calls() == reached(via) and not asked(parts)
+
+
+class CountingDenyAll(chains.DenyAll):
+    """The free-only guard, counting every question it is asked."""
+
+    def __init__(self) -> None:
+        self.asked: list[tuple[str, str, str]] = []
+
+    async def allow(self, req: chains.GuardRequest) -> chains.Decision:
+        self.asked.append((req.step, req.engine_id, req.cost))
+        return await super().allow(req)
+
+
+@pytest.mark.parametrize("late", [True, False], ids=["at-deadline", "early"])
+@pytest.mark.parametrize("paid", [True, False], ids=["paid-enabled", "free-only"])
+@pytest.mark.parametrize("via", ["http", "vpn"])
+def test_a_cut_text_pdf_reply_ends_on_its_first_identified_response(
+    monkeypatch: pytest.MonkeyPatch, via: str, paid: bool, late: bool
+) -> None:
+    # text/pdf with no bytes at all: the exact compatibility value names the PDF
+    # on its own (C7 B1). No parser, no retry, no other reader, no guard question
+    # and no paid step, whether paid steps are on or the request is free-only.
+    seen = cut_transfer(monkeypatch, 200, "text/pdf", b"", late=late)
+    parts = transport(via)
+    allowing, refusing = parts.runner.guard, CountingDenyAll()
+    assert isinstance(allowing, AllowAll)
+    if not paid:
+        del parts.runner.engines["p"]
+        parts.runner.guard = refusing
+    result = run(parts)
+    reason = "document deadline" if late else "document timeout"
+    assert result.status == "error" and result.warnings == [reason]
+    denied = [("http", "blocked", "HTTP 403"), ("browser", "blocked", "HTTP 403")]
+    denied += [("stealth", "blocked", "HTTP 403")]
+    before = denied if via == "vpn" else []
+    got = [(a.step, a.outcome, a.reason) for a in result.attempts]
+    assert got == [*before, (via, "error", reason)]
+    assert parts.calls() == reached(via) and len(seen) == 1
+    if late:
+        assert seen == [BUDGET]
+    assert allowing.asked == [] and refusing.asked == []
 
 
 GENERIC = {
@@ -428,6 +471,9 @@ GENERIC = {
     "a type that only mentions pdf": (200, "application/x-pdf-viewer+html", b"<html>"),
     "html naming an alias": (200, 'text/html; name="image/pdf"', b"<html>cut"),
     "a type that contains an alias": (200, "application/x-msword-viewer", b"<html>"),
+    "html naming text/pdf": (200, 'text/html; name="text/pdf"', b"<html>cut"),
+    "a close spelling of text/pdf": (200, "text/x-pdf", b"<html>"),
+    "a type that extends text/pdf": (200, "text/pdf-viewer", b"<html>"),
 }
 
 
@@ -569,9 +615,26 @@ def timed_out(status: int, mime: str) -> CurlTimeout:
     return CurlTimeout("cut", CurlECode.OPERATION_TIMEDOUT, resp)
 
 
-@pytest.mark.parametrize("mime", list(ALIASES))
+# Not a registered alias: an exact compatibility value that a whole reply already
+# names a document and that a cut reply named before C7 B1.
+COMPATIBLE = {"text/pdf": "pdf"}
+NOT_COMPATIBLE = [
+    "text/pdfx",
+    "text/pdf+xml",
+    "text/x-pdf",
+    "x-text/pdf",
+    "text/pdf-viewer",
+    "text/pd",
+    "text /pdf",
+    'text/html; name="text/pdf"',
+    "text/html; charset=text/pdf",
+    "text/html; type=text/pdf",
+]
+
+
+@pytest.mark.parametrize("mime", [*ALIASES, *COMPATIBLE])
 def test_an_exact_alias_names_a_cut_document_as_a_whole_reply_does(mime: str) -> None:
-    kind = ALIASES[mime]
+    kind = (ALIASES | COMPATIBLE)[mime]
     assert judge.body_kind(mime, b"", PAGE) == kind
     assert judge.media_kind(mime) == kind
     assert judge.media_kind(f" {mime.upper()} ; charset=binary") == kind
@@ -581,7 +644,7 @@ def test_an_exact_alias_names_a_cut_document_as_a_whole_reply_does(mime: str) ->
     assert cut_document(timed_out(302, mime), b"", PAGE) is None
 
 
-@pytest.mark.parametrize("mime", NOT_ALIASES)
+@pytest.mark.parametrize("mime", [*NOT_ALIASES, *NOT_COMPATIBLE])
 def test_an_alias_inside_another_type_or_a_parameter_names_nothing(mime: str) -> None:
     assert judge.media_kind(mime) is None
     assert cut_document(timed_out(200, mime), b"<html>", PAGE) is None

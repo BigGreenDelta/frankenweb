@@ -52,7 +52,8 @@ document. Either is enough. The media type is read without its
 parameters, so `text/html; name="viewer.pdf"` stays a page. A redirect,
 an error status or a 204 is a plain timeout. Exact registered aliases
 count as their type: `image/pdf`, `application/nappdf` and
-`application/x-msword`. A site route's own page fetch, such as the
+`application/x-msword`. So does `text/pdf`, an exact compatibility
+value that is not a registered alias. A site route's own page fetch, such as the
 product page of a shop route, that runs to the route's limit ends on
 its own transfer timeout up to 0.1 s past that limit, and the route
 waits at most 0.2 s for it, so its headers and first bytes are still
