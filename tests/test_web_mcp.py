@@ -4,6 +4,7 @@ of the eight tool signatures at the fork revision in docs/provenance.
 
 import asyncio
 import json
+import sqlite3
 import threading
 import time
 from collections.abc import Iterator
@@ -24,6 +25,7 @@ from frankenweb.envelope.schema import SCHEMA_URI
 from frankenweb.guard import Budget, BudgetGuard, Ledger
 from frankenweb.mcp.access import AccessKey, verifier
 from frankenweb.mcp.jobs import TASKS
+from frankenweb.mcp.tools import history
 from frankenweb.paths import Paths
 from frankenweb.secrets import TokenHolder
 
@@ -464,6 +466,30 @@ def test_search_content_stats_and_no_model_approval(web: TestClient, router: Cor
     rows = stats.recent(router.paths.stats_db)
     assert len(rows) == 8 and len([row for row in rows if row["status"] == "bad_request"]) == 4
     assert "needle" not in str(rows) and URL not in str(rows)
+
+
+def test_fetch_logs_before_the_schema_exists(paths: Paths) -> None:
+    # The recorder creates stats.sqlite on its own thread: the file can exist, WAL
+    # on, before the calls table does. A log read in that window is an empty log.
+    core = Core(paths, "test", TokenHolder(), None)
+    db = paths.stats_db
+    db.parent.mkdir(parents=True)
+    names = ("aliexpress_fetch_log", "firecrawl_local_log")
+    writer = sqlite3.connect(db)
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        assert db.is_file()
+        assert [history(core, name, 90) for name in names] == [{}, {}]
+    finally:
+        writer.close()
+    conn = stats.connect(db)
+    try:
+        tried = [{"step": "fetch", "engine": "firecrawl-local", "outcome": "ok", "wall_s": 0.1}]
+        stats.insert(conn, stats.Call("crawl", domain="aliexpress.com", status="ok"))
+        stats.insert(conn, stats.Call("crawl", engines_tried=tried, status="error"))
+    finally:
+        conn.close()
+    assert [history(core, name, 90) for name in names] == [{"ok": 1}, {"error": 1}]
 
 
 def test_fields_sections_and_free_only(web: TestClient, router: Core) -> None:
