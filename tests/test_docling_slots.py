@@ -85,15 +85,36 @@ def parse(parser: Docling, timeout: float = 30) -> asyncio.Task[EngineReply]:
     return asyncio.create_task(parser.parse(b"%PDF-1.7", PDF, URL, opts))
 
 
-def test_worker_count() -> None:
-    assert docling.workers({}, 4) == 1
-    assert docling.workers({}, 16) == 2
-    assert docling.workers({}, 32) == 3
-    assert docling.workers({}, 128) == 3
-    assert docling.workers({"DOCLING_WORKERS": "5"}, 4) == 5
-    assert docling.workers({"DOCLING_WORKERS": "99"}, 4) == docling.MAX_WORKERS
-    assert docling.workers({"DOCLING_WORKERS": "0"}, 32) == 3
-    assert docling.workers({"DOCLING_WORKERS": "many"}, 32) == 3
+@pytest.mark.parametrize("cpus", [1, 4, 8, 16, 32, 128, 512])
+@pytest.mark.parametrize(
+    ("setting", "expected"),
+    [
+        (None, 1),
+        ("", 1),
+        ("  ", 1),
+        ("0", 1),
+        ("-3", 1),
+        ("many", 1),
+        ("2.5", 1),
+        ("1", 1),
+        (" 3 ", 3),
+        ("3", 3),
+        ("16", 16),
+        ("99", docling.MAX_WORKERS),
+    ],
+)
+def test_worker_count(
+    monkeypatch: pytest.MonkeyPatch, cpus: int, setting: str | None, expected: int
+) -> None:
+    # One conversion unless explicitly raised: the CPU count never adds slots.
+    monkeypatch.setattr(docling.os, "process_cpu_count", lambda: cpus)
+    monkeypatch.setattr(docling.os, "cpu_count", lambda: cpus)
+    env = {} if setting is None else {"DOCLING_WORKERS": setting}
+    assert docling.workers(env) == expected
+    monkeypatch.delenv("DOCLING_WORKERS", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("DOCLING_WORKERS", setting)
+    assert Docling(EngineContext("docling", VERSION)).parallel == expected
 
 
 @pytest.mark.parametrize("reads", [3, 6])

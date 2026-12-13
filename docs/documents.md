@@ -36,8 +36,8 @@ cookies go to the child. It runs once per document with an isolated
 interpreter, a small explicit environment and no model downloads. In
 the container it drops to the worker identity. Non-root development
 requires the same explicit `FW_UNSAFE_SAME_UID_OP=1` opt-in as other
-workers. Conversions share a bounded pool: `DOCLING_WORKERS` (1 to 16),
-else one per 8 logical CPUs, 1 to 3. The readiness probe starts a fresh
+workers. Conversions share a bounded pool of `DOCLING_WORKERS` slots
+(1 to 16, default 1). The readiness probe starts a fresh
 child in a slot of its own, so it never waits for a conversion and a
 conversion never waits for it. At most the pool plus one child run at
 once, each under the 2 GiB limit below.
@@ -76,6 +76,15 @@ Timeout scope by tool:
   takes it as its step timeout. A cursor continuation reads one page
   with no crawl limit.
 - Caller cancellation is separate from both and stops the read at once.
+
+The default of one conversion fits a host whose free memory is not
+known. Raise it only after checking memory, CPU quota and PID headroom
+with representative PDF and OCR overlap, counting every active
+instance (a staged Core has its own pool and probe). The launcher
+passes `DOCLING_WORKERS` to the live and the staged Core. With Compose,
+set it in the `web` service `environment` of the gitignored
+`deploy/local/compose.override.yaml`, or in the shell that runs
+`compose up` (`DOCLING_WORKERS=3`).
 
 An unreadable or incomplete conversion may use Firecrawl Local once.
 Its local API fetches the original URL again. A good conversion ends

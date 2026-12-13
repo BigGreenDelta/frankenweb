@@ -19,19 +19,17 @@ INCOMPLETE = 4
 MAX_WORKERS = 16
 
 
-def workers(env: Mapping[str, str] | None = None, cpus: int | None = None) -> int:
-    """Concurrent conversions: DOCLING_WORKERS (1 to 16), else one per 8 logical
-    CPUs (1 to 3). A child parses with up to 4 threads under a 2 GiB address-space
-    limit, and the readiness probe has one more slot of its own."""
+def workers(env: Mapping[str, str] | None = None) -> int:
+    """Concurrent conversions: DOCLING_WORKERS (1 to 16), else 1. A child parses
+    with up to 4 threads under a 2 GiB address-space limit, and the readiness probe
+    has one more slot of its own. The CPU count says nothing about free memory or a
+    CPU quota, so more slots come only from an explicit setting."""
     env = os.environ if env is None else env
     try:
         found = int(env.get("DOCLING_WORKERS", "").strip() or 0)
     except ValueError:
         found = 0
-    if found >= 1:
-        return min(found, MAX_WORKERS)
-    cpus = cpus or os.process_cpu_count() or 1
-    return max(1, min(3, cpus // 8))
+    return min(found, MAX_WORKERS) if found >= 1 else 1
 
 
 def _command(mode: str, version: str) -> list[str]:
