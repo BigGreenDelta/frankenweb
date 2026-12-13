@@ -333,3 +333,36 @@ def test_anyio_scope_during_creation_keeps_its_meaning(
         assert len(launch.launched) == 2 and only_this_task()
 
     run(launch, check)
+
+
+@pytest.mark.parametrize("method", ["parse", "health"])
+@pytest.mark.parametrize("times", [1, 2])
+def test_cancelled_read_leaves_no_reference_cycle(
+    launch: Launch, method: Method, times: int
+) -> None:
+    """A stored cancellation whose traceback ties it to a frame that still holds it
+    keeps that frame, the document bytes and the child alive until cyclic gc."""
+    parser = Docling(EngineContext("docling", VERSION))
+    found: list[int] = []
+
+    async def check() -> None:
+        for _ in range(3):
+            launch.gate.clear()
+            launch.hold.clear()
+            launch.parked = 0
+            first = read(parser, method)
+            await parked(launch)
+            await cancel(first, times, "request cancelled")
+            launch.release()
+            await asyncio.wait({first})
+            assert first.cancelled()
+            del first
+        found.append(gc.collect())
+
+    gc.collect()
+    gc.disable()
+    try:
+        run(launch, check)
+    finally:
+        gc.enable()
+    assert found == [0], "cancelled reads left cyclic garbage"

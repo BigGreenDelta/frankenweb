@@ -57,7 +57,8 @@ async def _settle[T](task: asyncio.Future[T]) -> asyncio.CancelledError | None:
     asyncio and AnyIO deadlines and scopes still recognise it. Each distinct reason
     is kept once, chained in order of arrival, and the latest is returned: an AnyIO
     scope that cancels again on every loop turn adds one link, not one per turn.
-    The task's own outcome is left for the caller to read."""
+    The task's own outcome is left for the caller to read. Stored exceptions are
+    released on the way out, since their tracebacks reference this frame."""
     cancels: list[asyncio.CancelledError] = []
     while not task.done():
         try:
@@ -69,7 +70,10 @@ async def _settle[T](task: asyncio.Future[T]) -> asyncio.CancelledError | None:
                 cancels.append(exc)
         except Exception:
             break
-    return cancels[-1] if cancels else None
+    try:
+        return cancels[-1] if cancels else None
+    finally:
+        cancels.clear()
 
 
 async def _reap(proc: asyncio.subprocess.Process) -> None:
@@ -84,7 +88,10 @@ async def _reap(proc: asyncio.subprocess.Process) -> None:
     drain = asyncio.ensure_future(proc.communicate())
     cancel = await _settle(drain)
     if cancel is not None:
-        raise cancel
+        try:
+            raise cancel
+        finally:
+            cancel = None  # the traceback references this frame
     drain.result()
 
 
@@ -152,12 +159,18 @@ class Docling:
         )
         cancel = await _settle(launch)
         if cancel is not None and (launch.cancelled() or launch.exception() is not None):
-            raise cancel
+            try:
+                raise cancel
+            finally:
+                cancel = None  # the traceback references this frame
         proc = launch.result()
         self._children.add(proc)
         try:
             if cancel is not None:
-                raise cancel
+                try:
+                    raise cancel
+                finally:
+                    cancel = None
             if self._stopped:
                 raise asyncio.CancelledError
             data, _ = await proc.communicate(raw)
