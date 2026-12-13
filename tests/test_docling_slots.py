@@ -212,6 +212,9 @@ def test_every_child_is_reaped(stub: Stub, monkeypatch: pytest.MonkeyPatch, exit
             procs = list(parser._children)
             if exit_mode == "stop":
                 await parser.stop()
+                # stop() returns only once every child is reaped and every call ended.
+                assert all(p.returncode is not None for p in procs)
+                assert not parser._children and not parser._running
             results = await asyncio.gather(*tasks, return_exceptions=True)
             expected = asyncio.CancelledError if exit_mode == "stop" else TimeoutError
             assert all(isinstance(r, expected) for r in results), results
@@ -239,6 +242,10 @@ def test_runner_reads_overlap_and_a_queue_timeout_stays_local(
     runner = chains.Runner(plan, slots, None)
     parser = engine(monkeypatch, 2)
     runner.engines[parser.id] = chains.Slot(parser, "free")
+    remote = FakeFetcher("remote", reply=EngineReply("ok", 200, URL, PDF, markdown="paid"))
+    runner.chains.chains["documents"] = chains.Chain("documents", ("docs", "paid"), 0)
+    runner.chains.steps["paid"] = chains.Step("paid", (remote.id,))
+    runner.engines[remote.id] = chains.Slot(remote, "paid")
 
     async def check() -> None:
         reads = [asyncio.create_task(runner.run(URL, 30)) for _ in range(2)]
@@ -250,6 +257,11 @@ def test_runner_reads_overlap_and_a_queue_timeout_stays_local(
         assert [r.status for r in results] == ["ok", "ok"]
         assert all(r.engine_id == parser.id for r in results)
         assert http.calls == [URL] * 3 and not fallback.calls and not unused.calls
-        assert all(a.engine != fallback.id for r in [*results, late] for a in r.attempts)
+        assert not remote.calls and all(r.credits == 0 for r in [*results, late])
+        assert all(
+            a.engine not in (fallback.id, remote.id) and a.step != "paid"
+            for r in [*results, late]
+            for a in r.attempts
+        )
 
     asyncio.run(check())
