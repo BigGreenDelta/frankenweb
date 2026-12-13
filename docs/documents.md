@@ -65,7 +65,9 @@ read. With that evidence the request ends there, with no second fetch.
 Without it the route has timed out as before and the chain runs. The
 cut bytes are never parsed, and no other step, paid step or spending
 guard is asked.
-Cancellation stops and reaps every child.
+Cancellation stops and reaps every child. A conversion keeps its slot
+until its child is drained and reaped, even when it is cancelled again
+during that cleanup.
 
 Timeout scope by tool:
 

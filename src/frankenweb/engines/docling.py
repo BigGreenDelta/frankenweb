@@ -1,6 +1,7 @@
 """A CPU DocParser. A fresh interpreter bounds native memory and cancellation."""
 
 import asyncio
+import contextlib
 import os
 import sys
 from collections.abc import Mapping
@@ -46,6 +47,29 @@ def _command(mode: str, version: str) -> list[str]:
         version,
         "dropped" if user is not None else "same-uid",
     ]
+
+
+async def _reap(proc: asyncio.subprocess.Process) -> None:
+    """Kill the child, drain its pipes and wait for it, even when cancelled again.
+
+    The caller holds its slot and completion future until this returns, so no other
+    conversion starts and stop() does not return before the child is gone. A
+    cancellation that arrives meanwhile is raised once the child is reaped. SIGKILL
+    and the parent-death signal bound the wait."""
+    with contextlib.suppress(ProcessLookupError):
+        proc.kill()
+    drain = asyncio.ensure_future(proc.communicate())
+    cancelled = False
+    while not drain.done():
+        try:
+            await asyncio.shield(drain)
+        except asyncio.CancelledError:
+            cancelled = True
+        except Exception:
+            break
+    if cancelled:
+        raise asyncio.CancelledError
+    drain.result()
 
 
 class Docling:
@@ -111,10 +135,11 @@ class Docling:
                 raise asyncio.CancelledError
             return await proc.wait(), data
         finally:
-            if proc.returncode is None:
-                proc.kill()
-                await proc.communicate()
-            self._children.discard(proc)
+            try:
+                if proc.returncode is None:
+                    await _reap(proc)
+            finally:
+                self._children.discard(proc)
 
     async def health(self) -> Health:
         if self._stopped:
