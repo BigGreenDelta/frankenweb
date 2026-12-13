@@ -49,7 +49,7 @@ def _command(mode: str, version: str) -> list[str]:
     ]
 
 
-async def _settle(task: asyncio.Future[object]) -> bool:
+async def _settle[T](task: asyncio.Future[T]) -> bool:
     """Wait until the task is done, however often the caller is cancelled meanwhile.
 
     Returns whether a cancellation arrived, so the caller can clean up first and

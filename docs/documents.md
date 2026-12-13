@@ -67,7 +67,9 @@ cut bytes are never parsed, and no other step, paid step or spending
 guard is asked.
 Cancellation stops and reaps every child. A conversion keeps its slot
 until its child is drained and reaped, even when it is cancelled again
-during that cleanup.
+during that cleanup. The same holds for the probe and while a child is
+still being created: a cancellation then waits for the child to start,
+kills and reaps it, and only then releases the slot.
 
 Timeout scope by tool:
 
