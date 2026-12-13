@@ -205,6 +205,8 @@ class PageBrowser:
             return len(reads) >= MAX_CAPTURES or remaining <= 0
 
         try:
+            if opts.observe and await context.cookies():
+                raise ValueError("browser context was not empty")
             cookies = cookie_list(opts.cookies)
             if cookies:
                 await context.add_cookies(cookies)
@@ -261,6 +263,7 @@ class PageBrowser:
 
             if opts.capture:
                 page.on("response", on_response)
+            finish = opts.observe(url, await context.cookies(url)) if opts.observe else None
             resp = await page.goto(url, wait_until="domcontentloaded", timeout=_left_ms(deadline))
             await self._settle(page, opts.wait, deadline)
             if opts.capture and opts.capture_ms:
@@ -285,7 +288,7 @@ class PageBrowser:
                 if status != "not_found":
                     status = "too_large"
                 html = ""
-            return EngineReply(
+            reply = EngineReply(
                 status,
                 code,
                 page.url or url,
@@ -294,6 +297,9 @@ class PageBrowser:
                 captured=list(captured),
                 wall_s=time.monotonic() - start,
             )
+            if finish:
+                finish(reply)
+            return reply
         except Exception as exc:  # noqa: BLE001 - the type only: messages may hold URLs
             return EngineReply(
                 "failed",

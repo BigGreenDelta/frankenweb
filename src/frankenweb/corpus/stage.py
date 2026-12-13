@@ -26,6 +26,9 @@ async def serve(generation: str, listener: socket.socket, channel: socket.socket
         raise RuntimeError("missing run key")
     tokens = TokenHolder()
     tokens.set(read_frame(channel.fileno()))
+    instance = read_frame(channel.fileno())
+    if not instance or len(instance) != 32:
+        raise RuntimeError("missing instance key")
     recorder = Recorder(paths.stats_db, int(os.environ.get("FW_STATS_RETENTION_DAYS", "180")))
     async with AsyncExitStack() as cleanup:
         cleanup.callback(recorder.close)
@@ -44,7 +47,7 @@ async def serve(generation: str, listener: socket.socket, channel: socket.socket
                 await cleanup.aclose()
                 channel.sendall(b"0")
 
-        app = Starlette(routes=[case_route(core, key)], lifespan=lifespan)
+        app = Starlette(routes=[case_route(core, key, instance=instance)], lifespan=lifespan)
         config = uvicorn.Config(app, access_log=False, log_config=None, ws="none")
         server = uvicorn.Server(config)
         async with asyncio.TaskGroup() as group:

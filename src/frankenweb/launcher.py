@@ -21,6 +21,7 @@ from pathlib import Path
 from . import control, hardening, opreap, store
 from .admin.api import SOCKET_NAME as ADMIN_SOCKET
 from .admin.api import AdminAPI
+from .corpus import proof
 from .corpus.runner import Runner
 from .mcp.access import FD, Handoff
 from .paths import Paths, resolve
@@ -89,6 +90,7 @@ class Launcher:
         self._lock = threading.Lock()
         self._wfd: int | None = None
         self._rfd: int | None = None
+        self._corpus_fd: int | None = None
         self.corpus = Runner(paths, self._stage_env, self._handoff)
         self.genid: str | None = None
         # The live generation's verify result at the last core start: a sync leaves a
@@ -145,10 +147,13 @@ class Launcher:
             old, self._rfd, self._wfd = self._wfd, rfd, wfd
             if old is not None:
                 os.close(old)
-        return [rfd, self.access.open()]
+        self._corpus_fd = self.corpus.new_instance()
+        return [rfd, self.access.open(), self._corpus_fd]
 
     def _live_env(self) -> dict[str, str]:
         env = self._env()
+        if self._corpus_fd is not None:
+            env[proof.FD] = str(self._corpus_fd)
         if self.access.fd is not None:
             env[FD] = str(self.access.fd)
         return env
@@ -183,6 +188,7 @@ class Launcher:
         }
         extra.update({k: os.environ[k] for k in CHILD_ENV_PASS if k in os.environ})
         extra.pop("FW_TOKEN_FD", None)
+        extra.pop(proof.FD, None)
         # No bytecode from the store: the core reads .pyc only from a private prefix
         # that is emptied before every start and never written, so it compiles from
         # the verified sources.

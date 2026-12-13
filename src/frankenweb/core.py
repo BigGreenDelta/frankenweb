@@ -33,7 +33,7 @@ import signal
 import sys
 import time
 import traceback
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any
@@ -43,6 +43,7 @@ from . import chains as chains_mod
 from . import config, documents, hardening, judge, logs, store
 from . import guard as guard_mod
 from . import routes as routes_mod
+from .corpus import proof
 from .engines.base import EngineContext, PageWait, roles_of
 from .envelope import cursor as cursor_mod
 from .envelope.render import InputError, RenderOpts, parse_options, render, restore_cursor, to_json
@@ -352,6 +353,7 @@ class Core:
         opts: chains_mod.RequestOpts | None = None,
         *,
         scopes: set[tuple[str, str]] | None = None,
+        on_session: Callable[[Session], None] | None = None,
     ) -> tuple[Envelope, chains_mod.ChainResult]:
         """(Envelope, the chain result): what the cache stores and render() reads."""
         started = time.monotonic()
@@ -381,6 +383,8 @@ class Core:
                         notes.append(f"session {wanted} expired: {session.why}")
                     cookies = self.sessions.cookies_for(session, url)
         applied = session.cache_scope if session and cookies else ""
+        if on_session and applied and session and opts.fresh and opts.cursor is None:
+            on_session(session)
         if applied and scopes is not None:
             scopes.add((wanted, applied))
         # Prefer a signed-in sheet. Only reuse a generic fallback within the
@@ -520,7 +524,9 @@ class Core:
         return env, res
 
 
-def make_app(core: Core, admin: bool, *, bearer: AccessKey | None = None):
+def make_app(
+    core: Core, admin: bool, *, bearer: AccessKey | None = None, instance: bytes | None = None
+):
     from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import JSONResponse
@@ -646,7 +652,7 @@ def make_app(core: Core, admin: bool, *, bearer: AccessKey | None = None):
     if admin:
         from .corpus.probe import case_route
 
-        routes.append(case_route(core))
+        routes.append(case_route(core, instance=instance))
 
         async def status(_req: Request) -> JSONResponse:
             return JSONResponse(
@@ -780,6 +786,7 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
         def capture_signals(self) -> Generator[None]:
             yield
 
+    instance = proof.receive()
     bearer = AccessKey.receive()
 
     tokens = TokenHolder()
@@ -809,7 +816,7 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
         )
         admin = Listener(
             uvicorn.Config(
-                make_app(core, admin=True),
+                make_app(core, admin=True, instance=instance),
                 uds=str(paths.core_sock),
                 log_level="warning",
                 access_log=False,

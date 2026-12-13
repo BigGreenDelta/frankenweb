@@ -105,7 +105,7 @@ class Context:
     async def add_cookies(self, cookies) -> None:
         self.jar = list(cookies)
 
-    async def cookies(self) -> list[dict]:
+    async def cookies(self, url: str | None = None) -> list[dict]:
         return self.jar
 
     async def route(self, pattern, handler) -> None:

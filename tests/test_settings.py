@@ -504,7 +504,7 @@ SENTINELS: dict[str, Any] = {
     "client": "client-j7k8",
     "session": "sess-l9z0",
     "wall_s": 7.654,
-    "ts": 1765497600.0,
+    "ts": time.time() - 86400,
     "engines_tried": [
         {"engine": "eng-x1c2", "outcome": "outc-v3b4", "wall_s": 3.21},
         {"engine": "win-o9p0", "outcome": "ok", "wall_s": 4.32},

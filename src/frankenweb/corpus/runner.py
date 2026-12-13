@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import Callable, Generator
 from contextlib import closing, contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -23,12 +23,19 @@ from .. import control, store, supervisor
 from ..paths import Paths
 from ..secrets import frame
 from . import ASSERTIONS, CHECKS, DEFAULT_BUDGET, STOPS, Corpus, load
+from .proof import Challenge, pipe
 
 CASE_PATH = "/v0/corpus/case"
 STAGE = ["-P", "-m", "frankenweb.corpus.stage"]
 GENERATION = re.compile("[0-9a-f]{16}")
 TIMEOUT = DEFAULT_BUDGET + 10
 type Fetch = Callable[[dict], tuple[int, dict]]
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    fetch: Fetch
+    key: bytes = field(repr=False)
 
 
 def ready(paths: Paths, generation: str) -> bool:
@@ -61,11 +68,23 @@ def staged(port: int, key: str, body: dict) -> tuple[int, dict]:
         return reply.status, json.loads(reply.read(4097))
 
 
-def checked(fetch: Fetch, generation: str, digest: str, case_id: str) -> dict:
-    code, out = fetch({"generation": generation, "digest": digest, "id": case_id})
+def checked(
+    endpoint: Endpoint, generation: str, digest: str, case_id: str, session: str = "none"
+) -> dict:
+    request = {
+        "generation": generation,
+        "digest": digest,
+        "id": case_id,
+        "nonce": secrets.token_hex(32),
+    }
+    challenge = Challenge(endpoint.key, request)
+    started = time.monotonic()
+    code, out = endpoint.fetch(request.copy())
     if (
         code != 200
-        or set(out) != {"generation", "id", "status", "wall_s", "failed", "stop"}
+        or time.monotonic() - started > TIMEOUT
+        or not isinstance(out, dict)
+        or set(out) != {"generation", "id", "status", "wall_s", "failed", "stop", "proof"}
         or out["generation"] != generation
         or out["id"] != case_id
         or out["status"] not in ("ok", "partial", "blocked", "error")
@@ -74,18 +93,19 @@ def checked(fetch: Fetch, generation: str, digest: str, case_id: str) -> dict:
         or not 0 <= out["wall_s"] <= TIMEOUT
         or not isinstance(out["failed"], list)
         or any(
-            name not in ASSERTIONS | CHECKS
+            name not in ASSERTIONS | CHECKS | {"profile"}
             and not re.fullmatch(r"(?:blocks|must_contain|must_not_contain)\[[0-9]{1,3}\]", name)
             for name in out["failed"]
         )
         or (out["stop"] is not None and out["stop"] not in STOPS)
     ):
         raise ValueError("invalid corpus reply")
-    return {k: out[k] for k in ("status", "wall_s", "failed", "stop")}
+    result = challenge.verify(out, session)
+    return {k: result[k] for k in ("status", "wall_s", "failed", "stop")}
 
 
 def compare(
-    corpus: Corpus, report: dict, candidate: Fetch, live: Fetch, stop: threading.Event
+    corpus: Corpus, report: dict, candidate: Endpoint, live: Endpoint, stop: threading.Event
 ) -> None:
     """Space both generations together, including repeated signed-in and guest cases."""
     due: dict[str, float] = {}
@@ -103,7 +123,8 @@ def compare(
         for side, fetch in (("candidate", candidate), ("live", live)):
             if stop.wait(max(0, due.get(domain, 0) - time.monotonic())):
                 raise InterruptedError
-            result = checked(fetch, report[side], corpus.digest, key)
+            session = case.get("session", "none")
+            result = checked(fetch, report[side], corpus.digest, key, session)
             if (
                 result["wall_s"] > case["expect"].get("max_wall_s", DEFAULT_BUDGET)
                 and "max_wall_s" not in result["failed"]
@@ -118,6 +139,12 @@ def compare(
             due[domain] = time.monotonic() + gap
             if result["stop"] or "cost" in result["failed"]:
                 report["error"] = result["stop"] or "cost"
+                return
+            if "profile" in result["failed"] or (
+                session != "none"
+                and (result["status"] != "ok" or "whose-prices-line" in result["failed"])
+            ):
+                report["error"] = "profile"
                 return
         new, old = row["candidate"], row["live"]
         regression = sorted(set(new["failed"]) - set(old["failed"]))
@@ -147,6 +174,27 @@ class Runner:
         self.child: subprocess.Popen | None = None
         self.cancel = threading.Event()
         self.closed = False
+        self._instance: bytes | None = None
+
+    def new_instance(self) -> int:
+        """Rotate on every live child start, even for the same generation."""
+        self._instance = secrets.token_bytes(32)
+        return pipe(self._instance)
+
+    def live_endpoint(self) -> Endpoint:
+        instance = self._instance
+        if not instance:
+            raise RuntimeError("no live instance")
+
+        def fetch(body: dict) -> tuple[int, dict]:
+            if self._instance != instance:
+                raise RuntimeError("live instance changed")
+            result = self.live(body)
+            if self._instance != instance:
+                raise RuntimeError("live instance changed")
+            return result
+
+        return Endpoint(fetch, instance)
 
     def interrupt(self, *, close: bool = False) -> None:
         """Shutdown or a token change must also stop the child holding its copy."""
@@ -190,7 +238,7 @@ class Runner:
             return genid
 
     @contextmanager
-    def candidate(self, paths: Paths, genid: str) -> Generator[Fetch]:
+    def candidate(self, paths: Paths, genid: str) -> Generator[Endpoint]:
         if store.verify(paths, genid):
             raise RuntimeError("candidate failed verify")
         venv = Path(store.resolved(paths, genid)["groups"]["core"]["venv"])
@@ -207,6 +255,8 @@ class Runner:
                 parent.settimeout(60)
                 parent.sendall(frame(key.encode()))
                 self.handoff(parent)
+                instance = secrets.token_bytes(32)
+                parent.sendall(frame(instance))
                 if parent.recv(1) != b"1":
                     raise RuntimeError("startup failed")
 
@@ -215,7 +265,7 @@ class Runner:
                         raise RuntimeError("candidate exited")
                     return staged(port, key, body)
 
-                yield fetch
+                yield Endpoint(fetch, instance)
                 if proc.poll() is not None:
                     raise RuntimeError("candidate exited")
             # A forced kill or failed cleanup must not certify a comparison.
@@ -235,6 +285,7 @@ class Runner:
             corpus = load(self.paths.defaults)
             report["digest"] = corpus.digest
             phase = "live"
+            endpoint = self.live_endpoint()
             live = store.read_pointer(self.paths, "current")
             if not live or not GENERATION.fullmatch(live) or not ready(self.paths, live):
                 raise ValueError("no live generation")
@@ -252,7 +303,9 @@ class Runner:
                     if live != store.read_pointer(paths, "current"):
                         raise RuntimeError("live changed")
                     phase = "comparison"
-                    compare(corpus, report, fetch, self.live, self.cancel)
+                    compare(corpus, report, fetch, endpoint, self.cancel)
+            if self._instance != endpoint.key:
+                raise RuntimeError("live instance changed")
             return report
         except Exception:  # noqa: BLE001 - never export process output, paths or exception text
             return {

@@ -68,7 +68,7 @@ def test_shutdown_once(
         parent, child = socket.socketpair()
         with parent, child:
             parent.setblocking(False)
-            parent.sendall(frame(b"fixture") + frame(b""))
+            parent.sendall(frame(b"fixture") + frame(b"") + frame(bytes(32)))
             with socket.socket() as listener:
                 run = (
                     stage.serve(reader.generation, listener, child)

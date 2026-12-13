@@ -122,6 +122,11 @@ class BrowserOpts:
     # Resource types the page may not load (Playwright resource types: image, media,
     # font, stylesheet). The engine aborts those requests.
     skip_resources: frozenset[str] = frozenset()
+    # Optional in-process check of the actual context before navigation.
+    # Its completion callback sees the exact reply from that navigation.
+    observe: Callable[[str, Cookies], Callable[[EngineReply], None]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)

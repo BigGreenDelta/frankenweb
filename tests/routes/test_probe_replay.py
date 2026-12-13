@@ -3,16 +3,22 @@
 import asyncio
 import json
 import threading
+from dataclasses import replace
 
 import pytest
 from routefakes import Replay
+from starlette.testclient import TestClient
+from test_browser_adapter import Api, Context, Response
+from test_browser_adapter import engine as browser_engine
 from test_corpus_probe import CASES, CORPUS, jar, reader
 from test_route_aliexpress import FIX, A, Browser, Desc, page, pdp_capture
 from test_route_corpus import thing_browser
 
 from frankenweb import chains, stats
+from frankenweb.core import make_app
 from frankenweb.corpus import runner
 from frankenweb.corpus.probe import probe
+from frankenweb.engines._browser import PageBrowser
 from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.engines.firecrawl_local import Answer, FirecrawlLocal
@@ -53,6 +59,158 @@ def test_description_challenge_and_spend(paths: Paths, credits: int) -> None:
         assert result["failed"] == ["cost"]
     else:
         assert result["stop"] == "aliexpress-slider"
+
+
+@pytest.mark.parametrize("key", ["aliexpress-item-a", "aliexpress-item-b"])
+def test_signed_case_cannot_pass_as_guest(paths: Paths, key: str) -> None:
+    http, browser = producers(key)
+    core = reader(paths, http)
+    core.slots[browser.id] = chains.Slot(browser, "free")
+    case = CASES[key]
+    # An ordinary read still falls back. Even a page satisfying the content
+    # checks cannot stand in for a signed operation.
+    ordinary, _ = asyncio.run(core.fetch_envelope(case["url"]))
+    assert ordinary.status == "ok" and "new-shopper" in ordinary.markdown
+    result = asyncio.run(probe(core, case, stats.Call("crawl"), []))
+    assert result["status"] == "error" and "profile" in result["failed"], result
+
+
+def test_unobserved_browser_cannot_pass(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    key = "aliexpress-item-a"
+    http, browser = producers(key)
+    core = reader(paths, http)
+    core.slots[browser.id] = chains.Slot(browser, "free")
+    core.tokens.set(b"synthetic")
+    core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
+    monkeypatch.setattr(core.tokens, "read", lambda _: jar("fake-login"))
+    # This browser ignores the input jar but supplies plausible post-load state.
+    result = asyncio.run(probe(core, CASES[key], stats.Call("crawl"), []))
+    assert result["failed"] == ["profile"]
+
+
+@pytest.mark.parametrize(
+    "fault", ["expired", "path", "dropped", "substitute", "drift", "replaced", "changed", "lost"]
+)
+def test_operation_evidence(paths: Paths, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    case = CASES["aliexpress-item-a"]
+    http, browser = item_browser(case["id"])
+    core = reader(paths, http)
+    core.slots[browser.id] = chains.Slot(browser, "free")
+    core.tokens.set(b"synthetic")
+    core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
+    state = json.loads(jar("fake-login"))
+    if fault == "expired":
+        state["cookies"][0]["expires"] = 1
+    if fault == "path":
+        state["cookies"][0]["path"] = "/other"
+    monkeypatch.setattr(core.tokens, "read", lambda _: json.dumps(state).encode())
+
+    async def load(context: Context, cookies: list[dict]) -> None:
+        context.jar = [dict(c) for c in cookies]
+        if fault == "dropped":
+            context.jar.pop(0)
+        elif fault == "substitute":
+            context.jar[0]["value"] = "another"
+
+    async def readback(context: Context, url: str | None = None) -> list[dict]:
+        if url is None and fault == "lost":
+            return []
+        return context.jar
+
+    monkeypatch.setattr(Context, "add_cookies", load)
+    monkeypatch.setattr(Context, "cookies", readback)
+    isolated = core.sessions.isolated()
+    monkeypatch.setattr(core.sessions, "isolated", lambda: isolated)
+    original = browser.run_page
+
+    async def run(*args, **kwargs) -> EngineReply:
+        reply = await original(*args, **kwargs)
+        if fault == "drift":
+            isolated.forget()
+        if fault == "replaced":
+            return replace(reply)
+        if fault == "changed":
+            reply.html += "changed"
+        return reply
+
+    monkeypatch.setattr(browser, "run_page", run)
+    result = asyncio.run(probe(core, case, stats.Call("crawl"), []))
+    if fault == "lost":
+        assert "whose-prices-line" in result["failed"] and "profile" not in result["failed"]
+    else:
+        assert result["status"] == "error" and "profile" in result["failed"]
+    assert "fake-login" not in json.dumps(result) and "another" not in json.dumps(result)
+    assert len(core.tokens._on_change) == 1
+
+
+def test_guest_context_isolated(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    signed = CASES["aliexpress-item-a"]
+    guest = CASES["aliexpress-item-a-logged-out"]
+    http, browser = item_browser(signed["id"])
+    core = reader(paths, http)
+    core.slots[browser.id] = chains.Slot(browser, "free")
+    core.tokens.set(b"synthetic")
+    core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
+    reads = 0
+
+    def read(ref: str) -> bytes:
+        nonlocal reads
+        reads += 1
+        return jar("fake-login")
+
+    monkeypatch.setattr(core.tokens, "read", read)
+    for case in (signed, guest, signed):
+        assert not asyncio.run(probe(core, case, stats.Call("crawl"), []))["failed"]
+    assert reads == 2 and len(core.tokens._on_change) == 1
+    first, public, last = browser._browser.contexts
+    assert first.closed and public.closed and last.closed and first is not last
+    assert public.jar == aliexpress._with_region([])
+    assert first.jar == last.jar and first.jar != public.jar
+
+
+@pytest.mark.parametrize("mode", ["signed", "missing", "lost", "guest"])
+def test_private_operation(paths: Paths, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    key = "aliexpress-item-a" + ("-logged-out" if mode == "guest" else "")
+    case = CASES[key]
+    http, browser = item_browser(key)
+    core = reader(paths, http)
+    core.slots[browser.id] = chains.Slot(browser, "free")
+    if mode != "missing":
+        core.tokens.set(b"synthetic")
+        core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
+        monkeypatch.setattr(core.tokens, "read", lambda _: jar("fake-login"))
+    if mode == "lost":
+
+        async def lose(context: Context, url: str | None = None) -> list[dict]:
+            return context.jar if url else []
+
+        monkeypatch.setattr(Context, "cookies", lose)
+    instance = bytes(32)
+    client = TestClient(make_app(core, True, instance=instance))
+    replies = []
+
+    def fetch(body: dict) -> tuple[int, dict]:
+        response = client.post(runner.CASE_PATH, json=body)
+        replies.append(response.json())
+        return response.status_code, response.json()
+
+    endpoint = runner.Endpoint(fetch, instance)
+    subset = replace(CORPUS, cases={key: case}, pace={"default": 0.001})
+    report: dict = {"candidate": "gen", "live": "gen", "cases": []}
+    runner.compare(subset, report, endpoint, endpoint, threading.Event())
+    assert "proof" not in str(report)
+    assert all("proof" in reply for reply in replies)
+    assert all(value not in str(replies) for value in ("fake-login", "_hvn_login", "op://"))
+    if mode in ("missing", "lost"):
+        assert len(replies) == 1 and report["error"] == "profile"
+        assert not report["complete"] and not report["ok"] and not report["parity_ok"]
+        assert ("profile" in replies[0]["failed"]) == (mode == "missing")
+    else:
+        assert report["complete"] and report["ok"] and report["parity_ok"]
+        assert len(replies) == 2 and replies[0]["proof"] != replies[1]["proof"]
+        replay = runner.Endpoint(lambda _: (200, replies[0]), instance)
+        with pytest.raises(ValueError, match="invalid corpus reply"):
+            runner.checked(replay, "gen", CORPUS.digest, key, case["session"])
 
 
 DOCUMENTS = {
@@ -129,6 +287,14 @@ def listing(url: str) -> EngineReply:
     return EngineReply("ok", 200, url, "application/atom+xml", raw=feed.encode())
 
 
+def item_browser(key: str) -> tuple[Desc, PageBrowser]:
+    pid = aliexpress.item_id(CASES[key]["url"])
+    assert pid
+    capture = pdp_capture(pid)
+    api = Api({"responses": [(0, Response(capture.url, body=capture.body))]})
+    return Desc(pid), browser_engine(api)
+
+
 def producers(key: str) -> tuple[FakeFetcher, FakeBrowser]:
     url = CASES[key]["url"]
     browser = FakeBrowser("patchright-stealth")
@@ -172,7 +338,7 @@ def test_all_cases_through_both_producers(
     def fetch(body: dict) -> tuple[int, dict]:
         key = body["id"]
         seen.append((key, body["generation"]))
-        http, browser = producers(key)
+        http, browser = item_browser(key) if key.startswith("aliexpress-") else producers(key)
         core = reader(paths, http)
         core.generation = body["generation"]
         docs = LocalDocs(EngineContext("firecrawl-local", "0.1.1", {"run": {"port": 1234}}))
@@ -187,13 +353,16 @@ def test_all_cases_through_both_producers(
 
         monkeypatch.setattr(core.tokens, "read", read)
         core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
-        result = asyncio.run(probe(core, CASES[key], stats.Call("crawl"), []))
+        challenge = runner.Challenge(body["generation"].encode().ljust(32), body)
+        result = asyncio.run(probe(core, CASES[key], stats.Call("crawl"), [], challenge))
         if isinstance(http, Replay):
             assert not http.unknown, key
         return 200, result
 
     report: dict = {"candidate": "new", "live": "old", "cases": []}
-    runner.compare(CORPUS, report, fetch, fetch, stop)
+    candidate = runner.Endpoint(fetch, b"new".ljust(32))
+    live = runner.Endpoint(fetch, b"old".ljust(32))
+    runner.compare(CORPUS, report, candidate, live, stop)
     assert len(CASES) == 37
     assert seen == [(k, g) for k in CASES for g in ("new", "old")], report.get("error")
     assert reads == ["aliexpress-item-a"] * 2 + ["aliexpress-item-b"] * 2
