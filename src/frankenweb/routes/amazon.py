@@ -640,7 +640,7 @@ class AmazonRoute:
     async def run(self, ctx: RouteContext) -> RouteResult:
         info = await session_for(ctx)
         tried = frozenset({"http"})
-        reply = await ctx.get(ctx.url, cookies=info.cookies)
+        reply = await ctx.get(ctx.url, cookies=info.cookies, page=True)
         if reply.cut_document is not None:
             # The product URL is a document whose transfer ran out. Only this main
             # page fetch counts: a variant slot is another URL.

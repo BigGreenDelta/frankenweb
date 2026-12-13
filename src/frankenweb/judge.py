@@ -640,11 +640,17 @@ def body_kind(content_type: str, head: bytes, url: str) -> DocKind | Literal["bi
 
 # A timed-out transfer is judged on narrower evidence than a whole reply: its media
 # type alone, with no parameter and no substring match, or its first bytes. Either
-# one names the document on its own.
-PDF_MEDIA_TYPES = frozenset({"application/pdf", "application/x-pdf"})
+# one names the document on its own. Registered aliases (shared-mime-info) that
+# body_kind already names a document are listed by their exact name: image/pdf,
+# application/nappdf and application/x-msword. An alias body_kind does not accept
+# is left out, so a cut reply never stops where the whole reply would not.
+PDF_MEDIA_TYPES = frozenset(
+    {"application/pdf", "application/x-pdf", "application/nappdf", "image/pdf"}
+)
 OFFICE_MEDIA_TYPES = frozenset(
     {
         "application/msword",
+        "application/x-msword",
         "application/vnd.ms-excel",
         "application/vnd.ms-powerpoint",
         "application/rtf",

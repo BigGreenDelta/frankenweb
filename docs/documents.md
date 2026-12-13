@@ -50,8 +50,16 @@ successful final response with a body (200, 203 or 206, for example)
 ends the same way when its media type or its first bytes name a
 document. Either is enough. The media type is read without its
 parameters, so `text/html; name="viewer.pdf"` stays a page. A redirect,
-an error status or a 204 is a plain timeout. The cut bytes are never
-parsed, and no other step, paid step or spending guard is asked.
+an error status or a 204 is a plain timeout. Exact registered aliases
+count as their type: `image/pdf`, `application/nappdf` and
+`application/x-msword`. A site route's own page fetch, such as the
+product page of a shop route, that runs to the route's limit ends on
+its own transfer timeout up to 0.1 s past that limit, and the route
+waits at most 0.2 s for it, so its headers and first bytes are still
+read. With that evidence the request ends there, with no second fetch.
+Without it the route has timed out as before and the chain runs. The
+cut bytes are never parsed, and no other step, paid step or spending
+guard is asked.
 Cancellation stops and reaps the child.
 
 Timeout scope by tool:

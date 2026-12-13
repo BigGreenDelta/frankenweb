@@ -8,6 +8,7 @@ download and no other reader.
 """
 
 import asyncio
+import time
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -24,7 +25,7 @@ from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.engines.scrapling import HttpEngine, cut_document
 from frankenweb.routes.amazon import AmazonRoute
-from frankenweb.routes.base import RouteResult
+from frankenweb.routes.base import PAGE_GRACE_S, RouteResult
 
 ROOT = Path(__file__).parents[1]
 PAGE = "https://example.invalid/article"  # no suffix: the type is unknown until a reply
@@ -215,6 +216,100 @@ def test_a_late_discovery_stops_before_any_reader(route: str) -> None:
     assert parts.calls() == want
 
 
+class Timeline:
+    """When each piece of work starts: engine calls, pacing and guard questions."""
+
+    def __init__(self, parts: Stack) -> None:
+        self.starts: list[tuple[float, str]] = []
+        self.returns: list[tuple[float, str, EngineReply]] = []
+        for engine in (parts.http, parts.vpn, parts.paid, parts.fallback):
+            self._wrap(engine, "fetch", engine.id)
+        for engine in (parts.browser, parts.stealth):
+            self._wrap(engine, "run_page", engine.id)
+        self._wrap(parts.docling, "parse", parts.docling.id)
+        pacer = parts.runner.pacer
+        if pacer is not None:
+            self._wrap(pacer, "wait", "pacing")
+        self._wrap(parts.runner.guard, "allow", "guard")
+
+    def _wrap(self, owner: object, method: str, name: str) -> None:
+        original = getattr(owner, method)
+
+        async def recorded(*args: object, **kw: object) -> object:
+            self.starts.append((time.monotonic(), name))
+            out = await original(*args, **kw)
+            if isinstance(out, EngineReply):
+                self.returns.append((time.monotonic(), name, out))
+            return out
+
+        setattr(owner, method, recorded)
+
+    def discovery(self) -> float:
+        """When the first reply that is a PDF came back."""
+        return next(t for t, _, reply in self.returns if reply.content_type == "application/pdf")
+
+
+@pytest.mark.parametrize("route", ["late reply", "late pacing", "vpn"])
+def test_no_work_starts_after_a_late_discovery(route: str) -> None:
+    # Not a wall limit: the stub may take as long as it likes. Once its reply names
+    # a PDF past the deadline, nothing else starts, paced, asked or parsed.
+    late = BUDGET * 1.5
+    pacer = Pacer(late if route == "late pacing" else 0)
+    if route == "late reply":
+        parts = stack(http=Slow("h", reply=PDF, delay_s=late, honour=False), pacer=pacer)
+    elif route == "late pacing":
+        parts = stack(http=FakeFetcher("h", reply=PDF), pacer=pacer)
+    else:
+        parts = stack(
+            http=FakeFetcher("h", reply=BLOCKED),
+            browser=SlowRender("b"),
+            stealth=SlowRender("s"),
+            vpn=FakeFetcher("v", reply=PDF),
+            pacer=pacer,
+        )
+    timeline = Timeline(parts)
+    started = time.monotonic()
+    result = run(parts)
+    found = timeline.discovery()
+    # The time before the discovery counts: it is already past the deadline.
+    assert found - started >= BUDGET
+    assert result.status == "error" and result.attempts[-1].reason == "document deadline"
+    assert [name for t, name in timeline.starts if t >= found] == []
+    assert not parts.docling.opts and not asked(parts)
+    assert pacer.waits == (4 if route == "vpn" else 1)  # once per step before it
+
+
+class Render(FakeBrowser):
+    """A render that answers blocked after a fixed share of the budget."""
+
+    async def run_page(self, url, opts, action=None):  # noqa: ANN001, ANN201 - fake
+        self.calls.append(url)
+        self.opts.append(opts)
+        await asyncio.sleep(BUDGET * 0.3)
+        return BLOCKED
+
+
+def test_a_document_found_after_earlier_steps_is_read_with_what_they_left() -> None:
+    # Two renders spend 0.6 of the budget, then the VPN exit answers with a PDF.
+    # The parser gets what is left of the deadline counted from the chain start,
+    # not a fresh step timeout.
+    parts = stack(
+        http=FakeFetcher("h", reply=BLOCKED),
+        browser=Render("b"),
+        stealth=Render("s"),
+        vpn=FakeFetcher("v", reply=PDF),
+    )
+    timeline = Timeline(parts)
+    started = time.monotonic()
+    result = run(parts)
+    assert result.status == "ok" and result.engine_id == "docling"
+    assert parts.calls() == dict(h=1, b=1, s=1, v=1, p=0, docling=1, fallback=0)
+    parse = parts.docling.opts[0]
+    assert timeline.discovery() - started >= BUDGET * 0.6
+    assert parse is not None and 0 < parse.timeout_s <= BUDGET - BUDGET * 0.6
+    assert not asked(parts)
+
+
 # ------------------------------------ a timed-out reply that names a document (B1)
 # The real HTTP engine runs; only curl's transfer is replaced. curl keeps the final
 # response's headers and the bytes received so far on its timeout error.
@@ -286,6 +381,9 @@ EVIDENCE = {
     "range, type and magic": (206, "application/pdf", b"%PDF-1.7 cut"),
     "203, type alone": (203, "application/pdf", b""),
     "office type alone": (200, "application/vnd.ms-excel.sheet.macroEnabled.12", b""),
+    "alias image/pdf alone": (200, "image/pdf", b""),
+    "alias application/nappdf alone": (200, "application/nappdf", b""),
+    "alias application/x-msword alone": (200, "application/x-msword", b""),
 }
 
 
@@ -327,6 +425,8 @@ GENERIC = {
     "html naming a pdf file": (200, 'text/html; name="pdf-viewer.html"', b"<html>cut"),
     "html with a pdf profile": (200, 'text/html; profile="https://example.invalid/pdf"', b"<html>"),
     "a type that only mentions pdf": (200, "application/x-pdf-viewer+html", b"<html>"),
+    "html naming an alias": (200, 'text/html; name="image/pdf"', b"<html>cut"),
+    "a type that contains an alias": (200, "application/x-msword-viewer", b"<html>"),
 }
 
 
@@ -447,6 +547,47 @@ def test_a_cut_office_type_is_named_as_a_whole_reply_names_it(mime: str) -> None
     assert cut_document(timeout, b"", PAGE) == "office"
 
 
+# Registered aliases (shared-mime-info) of a document type that a whole reply's
+# body_kind already names a document (C7 B1).
+ALIASES = {"image/pdf": "pdf", "application/nappdf": "pdf", "application/x-msword": "office"}
+NOT_ALIASES = [
+    "image/pdfx",
+    "image/pdf+xml",
+    "x-image/pdf",
+    "application/nappdf2",
+    "application/x-msword-viewer",
+    'text/html; name="image/pdf"',
+    "text/html; type=application/x-msword",
+    "text/html; charset=application/nappdf",
+]
+
+
+def timed_out(status: int, mime: str) -> CurlTimeout:
+    resp = Response()
+    resp.status_code, resp.url, resp.headers = status, PAGE, Headers({"content-type": mime})
+    return CurlTimeout("cut", CurlECode.OPERATION_TIMEDOUT, resp)
+
+
+@pytest.mark.parametrize("mime", list(ALIASES))
+def test_an_exact_alias_names_a_cut_document_as_a_whole_reply_does(mime: str) -> None:
+    kind = ALIASES[mime]
+    assert judge.body_kind(mime, b"", PAGE) == kind
+    assert judge.media_kind(mime) == kind
+    assert judge.media_kind(f" {mime.upper()} ; charset=binary") == kind
+    # The type alone, with no bytes at all, names it.
+    assert cut_document(timed_out(200, mime), b"", PAGE) == kind
+    assert cut_document(timed_out(206, mime), b"", PAGE) == kind
+    assert cut_document(timed_out(302, mime), b"", PAGE) is None
+
+
+@pytest.mark.parametrize("mime", NOT_ALIASES)
+def test_an_alias_inside_another_type_or_a_parameter_names_nothing(mime: str) -> None:
+    assert judge.media_kind(mime) is None
+    assert cut_document(timed_out(200, mime), b"<html>", PAGE) is None
+    # The signature is still read on its own.
+    assert cut_document(timed_out(200, mime), b"%PDF-1.7", PAGE) == "pdf"
+
+
 @pytest.mark.parametrize(
     ("head", "url", "kind"),
     [
@@ -502,6 +643,28 @@ def test_a_cut_named_download_ends_before_a_backup_engine(
     assert not asked(parts)
 
 
+@pytest.mark.parametrize("mime", [*ALIASES, 'text/html; name="image/pdf"'])
+def test_a_named_download_cut_on_an_alias_ends_before_a_backup_engine(
+    monkeypatch: pytest.MonkeyPatch, mime: str
+) -> None:
+    # An alias alone names the document, with no bytes. A page type that only
+    # carries the alias in a parameter is no evidence: the backup engine reads it.
+    cut_transfer(monkeypatch, 200, mime, b"", late=False)
+    parts = stack(http=Wire("h"), vpn=FakeFetcher("v", reply=replace(PDF, final_url=NAMED)))
+    plan = parts.runner.chains.steps
+    plan["http"] = replace(plan["http"], engines=("h", "v"))
+    result = run(parts, NAMED)
+    if mime in ALIASES:
+        assert result.status == "error" and result.warnings == ["document timeout"]
+        assert steps(result) == [("http", "h", "error", "document timeout")]
+        assert parts.calls() == NONE_ELSE
+    else:
+        assert result.status == "ok" and result.engine_id == "docling"
+        assert parts.calls() == NONE_ELSE | dict(v=1, docling=1)
+        no_document_reason(result)
+    assert not asked(parts)
+
+
 def test_a_cut_product_page_ends_the_route_and_the_chain(monkeypatch: pytest.MonkeyPatch) -> None:
     # The product route's own page fetch names a PDF, then runs out before the
     # route's limit: no stealth step, no guard and no paid step follow.
@@ -515,22 +678,145 @@ def test_a_cut_product_page_ends_the_route_and_the_chain(monkeypatch: pytest.Mon
     assert parts.calls() == NONE_ELSE and not asked(parts)
 
 
-def test_a_product_fetch_cut_at_the_route_limit_is_read_once_more(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A transfer that runs to the route's own limit is cancelled by it, so its
-    # headers are never read. The chain's http step fetches once more; that cut
-    # names the PDF and ends the request with no stealth, guard or paid step.
-    cut_transfer(monkeypatch, 200, "application/pdf", b"")
-    parts = stack(http=Wire("h"))
+def transfers(
+    monkeypatch: pytest.MonkeyPatch, *plan: tuple[int, str, bytes, bool]
+) -> list[list[object]]:
+    """curl's transfers in order, one plan entry each, the last one repeated:
+    (status, type, bytes, whole). A whole reply answers at once. Any other runs to
+    its transfer timeout and times out with those headers and bytes. Returns
+    [timeout, outcome, start time] per transfer."""
+    log: list[list[object]] = []
+
+    async def request(self: object, method: str, **kw: object) -> Response:
+        timeout = kw["timeout"]
+        assert isinstance(timeout, float)
+        entry: list[object] = [timeout, "started", time.monotonic()]
+        log.append(entry)
+        status, mime, body, whole = plan[min(len(log), len(plan)) - 1]
+        resp = Response()
+        resp.status_code = status
+        resp.url = str(kw.get("url") or PAGE)
+        resp.headers = Headers({"content-type": mime} if mime else {})
+        resp.content = body
+        if whole:
+            entry[1] = "whole"
+            return resp
+        try:
+            await asyncio.sleep(timeout)
+        except asyncio.CancelledError:
+            entry[1] = "cancelled"
+            raise
+        entry[1] = "timed out"
+        raise CurlTimeout("Operation timed out", CurlECode.OPERATION_TIMEDOUT, resp)
+
+    monkeypatch.setattr(static.AsyncCurlSession, "request", request)
+    return log
+
+
+SECOND = {
+    "a whole pdf": (200, "application/pdf", b"%PDF-1.7 whole", True),
+    "a whole page": (200, "text/html", ARTICLE.encode(), True),
+}
+
+
+def product_stack(pacing: float = 0.0) -> Stack:
+    parts = stack(http=Wire("h"), pacer=Pacer(pacing))
     parts.runner.routes = {AmazonRoute.name: AmazonRoute()}
+    return parts
+
+
+@pytest.mark.parametrize("pacing", [0.0, BUDGET * 0.2])
+@pytest.mark.parametrize("second", list(SECOND))
+@pytest.mark.parametrize("evidence", ["headers alone", "magic alone", "alias image/pdf alone"])
+def test_a_product_fetch_cut_at_the_route_limit_ends_on_its_own_evidence(
+    monkeypatch: pytest.MonkeyPatch, evidence: str, second: str, pacing: float
+) -> None:
+    # The route's own page transfer runs to the route's limit. It ends on its own
+    # timeout inside the limit's grace, so its headers or first bytes still name the
+    # PDF and the request ends there. A second transfer, which would answer
+    # differently, never starts: no parser, stealth, guard or paid step.
+    log = transfers(monkeypatch, (*EVIDENCE[evidence], False), SECOND[second])
+    parts = product_stack(pacing)
+    started = time.monotonic()
     result = run(parts, PRODUCT)
     assert result.status == "error" and result.warnings == ["document deadline"]
-    assert steps(result) == [
-        ("route:amazon-variants", "h", "error", "TimeoutError"),
-        ("http", "h", "error", "document deadline"),
-    ]
-    assert parts.calls() == NONE_ELSE | dict(h=2) and not asked(parts)
+    assert steps(result) == [("route:amazon-variants", "h", "error", "document deadline")]
+    assert parts.calls() == NONE_ELSE and not asked(parts)
+    assert [entry[1] for entry in log] == ["timed out"]
+    # The transfer's own timeout, set after pacing, ends past the route's limit and
+    # inside the first half of its grace. It is never longer than the step timeout.
+    timeout, _, begun = log[0]
+    assert isinstance(timeout, float) and isinstance(begun, float) and timeout <= BUDGET
+    assert BUDGET <= begun + timeout - started < BUDGET + PAGE_GRACE_S / 2 + 0.05
+
+
+def test_a_product_fetch_without_evidence_at_the_route_limit_recovers_as_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No response by the route's limit: still the route's own timeout, and the
+    # chain's http step reads the page as before.
+    log = transfers(monkeypatch, (0, "", b"", False), SECOND["a whole page"])
+    parts = product_stack()
+    result = run(parts, PRODUCT)
+    assert result.status == "ok" and result.step == "http"
+    assert steps(result)[0] == ("route:amazon-variants", "h", "error", "TimeoutError")
+    assert [entry[1] for entry in log][:2] == ["timed out", "whole"]
+    assert parts.calls()["h"] >= 2 and parts.calls() | dict(h=1) == NONE_ELSE
+    assert not asked(parts)
+    no_document_reason(result)
+
+
+def test_a_caller_cancel_inside_the_route_limit_grace_stops_the_transfer_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The route's limit has passed and its transfer has its grace. The caller's own
+    # limit then ends the request: the transfer is cancelled, not waited for.
+    log = transfers(monkeypatch, (200, "application/pdf", b"", False))
+    # Pacing first, so the transfer's own timeout ends half the grace past the limit.
+    parts = product_stack(BUDGET * 0.2)
+    attempts: list[chains.Attempt] = []
+
+    async def cancelled() -> None:
+        async with asyncio.timeout(BUDGET + PAGE_GRACE_S / 4):
+            await parts.runner.run(PRODUCT, BUDGET, attempts)
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(cancelled())
+    assert [entry[1] for entry in log] == ["cancelled"]
+    assert attempts == [] and parts.calls() == NONE_ELSE and not asked(parts)
+
+
+class Stuck(Wire):
+    """Its first transfer ignores every timeout; later ones go through curl."""
+
+    cancelled = False
+
+    async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+        if self.calls:
+            return await super().fetch(url, opts)
+        self.calls.append(url)
+        self.opts.append(opts)
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        raise AssertionError("not cancelled")
+
+
+def test_a_product_fetch_that_ignores_its_timeout_gets_only_the_grace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The grace is bounded: a transfer that never ends on its own is cancelled
+    # with the route, which ends on its timeout, and the chain reads the page.
+    transfers(monkeypatch, SECOND["a whole page"])
+    parts = stack(http=Stuck("h"))
+    parts.runner.routes = {AmazonRoute.name: AmazonRoute()}
+    result = run(parts, PRODUCT)
+    assert result.status == "ok" and result.step == "http"
+    assert steps(result)[0] == ("route:amazon-variants", "h", "error", "TimeoutError")
+    assert isinstance(parts.http, Stuck) and parts.http.cancelled
+    assert result.attempts[0].wall_s < BUDGET + PAGE_GRACE_S * 2
 
 
 @pytest.mark.parametrize("url", [NAMED, PRODUCT])

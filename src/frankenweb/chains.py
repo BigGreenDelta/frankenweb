@@ -1342,7 +1342,8 @@ class Runner:
             return None
         started = time.monotonic()
         try:
-            async with asyncio.timeout(ctx.timeout_s):
+            async with asyncio.timeout(ctx.timeout_s) as limit:
+                ctx.limit = limit
                 done = await route.run(ctx)
                 budget.check_size(done.markdown)
         except budget.LimitExceeded:
@@ -1365,6 +1366,8 @@ class Runner:
                 )
             )
             return None
+        finally:
+            ctx.limit = None
         if done.final_url and done.final_url != url:
             destination = self.chains.site_for(done.final_url)
             if destination and destination.chain == () and destination.route != route.name:
