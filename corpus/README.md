@@ -39,6 +39,12 @@ rest of `tests/`.
    staging port and runs every case through it, then against the live generation.
    Both sides allow free in-process steps, including the Docling adapter,
    and the pinned local document server as a fallback.
+   A PDF or Word case must show the loaded Docling version and generation,
+   with one successful document attempt. HTTP detection can come first.
+   A recovered conversion still fails `winners` for primary coverage.
+   The Word recording also checks all nine positions in both Markdown
+   and the typed table, including the blank third cell. The producer
+   records a mismatch as `blocks` before signing the result.
    Both exclude worker and remote engines. Green means no case regresses on
    status, required text or blocks, and time stays within budget.
 3. **After a flip (plan 11.4).** Deploy runs the cases marked `smoke = true`

@@ -4,6 +4,8 @@ import asyncio
 import json
 import threading
 from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from routefakes import Replay
@@ -15,15 +17,16 @@ from test_route_aliexpress import FIX, A, Browser, Desc, page, pdp_capture
 from test_route_corpus import thing_browser
 
 from frankenweb import chains, stats
-from frankenweb.core import make_app
+from frankenweb.core import Core, make_app
 from frankenweb.corpus import runner
 from frankenweb.corpus.probe import probe
 from frankenweb.corpus.profile import Profile
 from frankenweb.engines._browser import PageBrowser
 from frankenweb.engines.base import BrowserOpts, EngineContext, EngineReply, FetchOpts
-from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
+from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.engines.firecrawl_local import Answer, FirecrawlLocal
-from frankenweb.envelope.types import Table
+from frankenweb.envelope.blocks import markdown_tables
+from frankenweb.envelope.types import EngineRef, Envelope, Table
 from frankenweb.paths import Paths
 from frankenweb.routes import aliexpress, amazon
 from frankenweb.routes.product_facts import detail_price
@@ -270,8 +273,9 @@ def document(key: str) -> str:
 
 | | | | | | | | | |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Identify the hazards** | **People at risk** | | **Cause** | **Effect** | **Action** | \
-**Owner** | **Due date** | **Review date** |
+| **Facility / Activity** | **Identify the hazards** | | **Who/what may be harmed** | \
+**Risk likelihood** | **Severity of harm** | **Overall risk** | **Existing control measures** | \
+**Recommendations/ further action required** |
 """
     if key == "w3c-dummy-pdf":
         return DOCUMENTS[key]
@@ -285,6 +289,108 @@ def document(key: str) -> str:
             for n in range(200)
         )
     )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "none",
+        "no slot",
+        "wrong version",
+        "wrong generation",
+        "unknown winner",
+        "missing attempt",
+        "fallback",
+        "recovery",
+        "failed first",
+        "late success",
+        "displaced blank",
+        "missing label",
+        "missing cell",
+        "extra cell",
+        "case",
+        "nonempty blank",
+        "swapped",
+        "markdown only",
+        "blocks only",
+    ],
+)
+def test_sealed_primary_documents(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    core = reader(paths, FakeFetcher("http"))
+    engine = FakeDocParser("docling", version="2.150.1")
+    if change != "no slot":
+        core.slots[engine.id] = chains.Slot(engine, "free")
+        core.generation_free |= {engine.id}
+    case = CASES["govuk-docx"]
+    md = document(case["id"])
+    damaged = md.replace("**Severity of harm**", "")
+    if change == "displaced blank":
+        damaged = md.replace(" | | **Who/what may be harmed**", " | **Who/what may be harmed** | ")
+    if change == "missing cell":
+        damaged = md.replace("**Severity of harm** | ", "")
+    if change == "extra cell":
+        damaged = md.replace("**Severity of harm**", "| **Severity of harm**")
+    if change == "nonempty blank":
+        damaged = md.replace(" | | **Who", " | extra | **Who")
+    if change == "case":
+        damaged = md.replace("Overall risk", "Overall Risk")
+    if change == "swapped":
+        damaged = md.replace(
+            "Severity of harm** | **Overall risk", "Overall risk** | **Severity of harm"
+        )
+    if change in {
+        "displaced blank",
+        "missing cell",
+        "nonempty blank",
+        "case",
+        "swapped",
+        "extra cell",
+        "missing label",
+        "markdown only",
+        "blocks only",
+    }:
+        bad = ["blocks"]
+        text = md if change == "blocks only" else damaged
+        blocks = markdown_tables(md if change == "markdown only" else damaged)
+    else:
+        bad = [] if change == "none" else ["winners"]
+        text, blocks = md, markdown_tables(md)
+    ref = EngineRef(engine.id, engine.version, core.generation, "docs")
+    docs = [chains.Attempt("docs", engine.id, "ok")]
+    match change:
+        case "wrong version":
+            ref = replace(ref, version="0.0.0")
+        case "wrong generation":
+            ref = replace(ref, generation="other")
+        case "unknown winner":
+            ref = replace(ref, id="other")
+            docs[0].engine = ref.id
+        case "missing attempt":
+            docs.clear()
+        case "fallback" | "recovery":
+            ref = replace(ref, id="firecrawl-local", version="0.1.1")
+            docs[0].engine = ref.id
+            if change == "recovery":
+                docs.insert(0, chains.Attempt("docs", engine.id, "error"))
+        case "failed first":
+            docs[0].outcome = "error"
+        case "late success":
+            docs.insert(0, chains.Attempt("docs", "other", "error"))
+    env = Envelope(case["url"], case["url"], status="ok", engine=ref, markdown=text, blocks=blocks)
+    result = SimpleNamespace(cache_ref=None)
+    monkeypatch.setattr(Core, "fetch_envelope", AsyncMock(return_value=(env, result)))
+
+    def endpoint(body: dict) -> tuple[int, dict]:
+        challenge = runner.Challenge(bytes(32), body)
+        attempts = [chains.Attempt("http", "scrapling-http", "document"), *docs]
+        return 200, asyncio.run(probe(core, case, stats.Call("crawl"), attempts, challenge))
+
+    output = runner.checked(
+        runner.Endpoint(endpoint, bytes(32)), core.generation, CORPUS.digest, case["id"]
+    )
+    assert output["status"] == "ok" and output["failed"] == bad
 
 
 class LocalDocs(FirecrawlLocal):
@@ -396,7 +502,16 @@ def test_all_cases_through_both_producers(
         monkeypatch.setattr(core.tokens, "read", read)
         core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
         challenge = runner.Challenge(body["generation"].encode().ljust(32), body)
-        result = asyncio.run(probe(core, CASES[key], stats.Call("crawl"), [], challenge))
+        result = asyncio.run(
+            probe(
+                core,
+                CASES[key],
+                stats.Call("crawl"),
+                [],
+                challenge,
+                document_reader="firecrawl-local",
+            )
+        )
         if isinstance(http, Replay):
             assert not http.unknown, key
         return 200, result

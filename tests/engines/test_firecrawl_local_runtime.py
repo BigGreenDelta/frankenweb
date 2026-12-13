@@ -374,7 +374,12 @@ def test_real_documents_through_core(
             assert body["generation"] == reader.generation and body["digest"] == original.digest
             challenge = runner.Challenge(bytes(32), body)
             attempts: list[chains.Attempt] = []
-            job = probe(reader, subset[body["id"]], stats.Call("crawl"), attempts, challenge)
+            args = (reader, subset[body["id"]], stats.Call("crawl"), attempts, challenge)
+            job = (
+                probe(*args)
+                if reader is candidate
+                else probe(*args, document_reader="firecrawl-local")
+            )
             outcome = asyncio.run_coroutine_threadsafe(job, loop).result(timeout=45)
             winner = "docling" if reader is candidate else cargo.NAME
             assert [a.engine for a in attempts if a.step == "docs" and a.outcome == "ok"] == [
@@ -414,6 +419,14 @@ def test_real_documents_through_core(
             )
             assert [a.engine for a in result.attempts] == ["scrapling-http", "docling", cargo.NAME]
             assert env.cost.cost_class == "free" and env.cost.credits == 0
+            assert failures(subset["govuk-docx"], env, result.attempts, None) == []
+            assert failures(
+                subset["govuk-docx"],
+                env,
+                result.attempts,
+                None,
+                document_reader=EngineRef("docling", "2.150.1", candidate.generation, "docs"),
+            ) == ["winners"]
             (table,) = env.blocks
             assert isinstance(table, Table) and table.columns == [""] * 9
             assert [[cell.strip("*") for cell in row] for row in table.rows] == [CELLS]
