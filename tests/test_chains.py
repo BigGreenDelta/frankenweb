@@ -932,6 +932,87 @@ class Ledger:
         self.spends.append((req, credits))
 
 
+WIDGET_PAGE = (
+    "<html><body><p>Visitors can collect a printed map at the front desk on weekdays.</p>"
+    "<map-widget></map-widget><script src=/bundle.js></script></body></html>"
+)
+
+
+@pytest.mark.parametrize("cost", ["free", "metered", "paid"])
+@pytest.mark.parametrize("allow", [True, False])
+def test_readable_widget_stops_http_before_backup(cost: str, allow: bool) -> None:
+    http = FakeFetcher("h", reply=ok(WIDGET_PAGE))
+    backup, paid = FakeFetcher("backup", reply=ok()), FakeFetcher("p", reply=ok())
+    guard = Ledger(allow)
+    res = run(
+        full(http=["h", "backup"], paid=["p"]),
+        {**slots(http), **slots(backup, cost=cost), **slots(paid, cost="paid")},
+        guard=guard,
+    )
+    assert not guard.asked and not guard.spends
+    assert not backup.calls and not paid.calls
+    assert all(a.engine != "backup" for a in res.attempts)
+    assert res.status == "ok" and res.engine_id == "h" and res.attempts[0].outcome == "thin"
+
+
+@pytest.mark.parametrize("recover", [False, True])
+def test_readable_widget_keeps_render_ties_and_free_recovery(recover: bool) -> None:
+    http = FakeFetcher("h", reply=ok(WIDGET_PAGE))
+    changed = WIDGET_PAGE.replace("front", "north")
+    browser = FakeBrowser("b", reply=ok(SHORT if recover else changed))
+    stealth = FakeBrowser("s", reply=ok())
+    res = run(
+        full(http=["h"], browser=["b"], stealth=["s"] if recover else []),
+        slots(http, browser, stealth),
+    )
+    assert res.status == "ok"
+    if recover:
+        assert res.step == "stealth" and "Part 3" in res.markdown
+    else:
+        assert res.step == "browser" and "north desk" in res.markdown
+
+
+@pytest.mark.parametrize("recover", [False, True])
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        "<div id=react-root></div><script src=/bundle.js></script>",
+        "<script>" + "x();" * 420 + "</script>",
+    ],
+    ids=["weak", "inline"],
+)
+def test_single_loading_message_is_not_readable_prose(evidence: str, recover: bool) -> None:
+    message = "Loading your order... Please wait while we retrieve the latest delivery details."
+    assert judge.loading_shell(message) is None
+    html = f"<html><body><p>{message}</p>{evidence}</body></html>"
+    http, stealth = FakeFetcher("h", reply=ok(html)), FakeBrowser("s", reply=ok())
+    res = run(full(http=["h"], stealth=["s"] if recover else []), slots(http, stealth))
+    assert res.attempts[0].outcome == "shell"
+    if recover:
+        assert res.status == "ok" and res.step == "stealth" and "Part 3" in res.markdown
+    else:
+        assert res.status == "partial" and res.step == "http" and message in res.markdown
+
+
+@pytest.mark.parametrize("key", ["j3", "j8"])
+@pytest.mark.parametrize("step", ["browser", "stealth"])
+def test_winning_short_render_with_empty_root_stays_partial(key: str, step: str) -> None:
+    pages = REPO / "tests" / "fixtures" / "script-app"
+    http = FakeFetcher("h", reply=ok((pages / f"{key}.html").read_text()))
+    renderer = FakeBrowser("b", reply=ok((pages / "n1.html").read_text()))
+    paid = FakeFetcher("p", reply=ok())
+    guard = Ledger()
+    res = run(
+        full(http=["h"], paid=["p"], **{step: ["b"]}),
+        {**slots(http, renderer), **slots(paid, cost="paid")},
+        guard=guard,
+    )
+    assert res.step == step and "Products" in res.markdown
+    assert res.status == "partial"
+    assert "empty mount #root" in res.warnings[-1]
+    assert not guard.asked and not guard.spends and not paid.calls
+
+
 def test_request_opts_reach_every_engine_call_and_the_guard():
     from frankenweb.engines.base import PageWait
 

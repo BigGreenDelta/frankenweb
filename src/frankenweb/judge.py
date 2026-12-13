@@ -230,7 +230,14 @@ class Verdict:
     reason: str = ""
     document: DocKind | None = None
     redirect: bool = False
-    inline_only: bool = False  # enough to try a free render, too weak to justify spending
+    inline_only: bool = False
+    readable_widget: bool = False
+    empty_rendered_root: str = ""
+
+    @property
+    def free_only(self) -> bool:
+        """Enough to try a render, too weak to justify spending."""
+        return self.inline_only or self.readable_widget
 
     @property
     def accepted(self) -> bool:
@@ -399,7 +406,7 @@ class _AppPage(HTMLParser):
         if tag == "p" and self.paragraph is not None:
             text = " ".join("".join(self.paragraph).split())
             # A single long token could be an identifier or a placeholder.
-            self.prose = len(text) >= APP_BARE_BODY_CHARS and " " in text
+            self.prose = len(text) >= APP_BARE_BODY_CHARS and " " in text and not _placeholder(text)
             self.paragraph = None
         if tag == "body":
             self.body_depth = None
@@ -558,7 +565,11 @@ def _script_verdict(
     # A readable paragraph can stand on its own beside a widget or a large
     # theme or hydration script. An empty strong root still takes precedence.
     readable = scripts.prose and not scripts.controls and markdown_chars != 0
-    if scripts.weak and not scripts.weak_filled and not readable:
+    if scripts.weak and not scripts.weak_filled:
+        if readable:
+            return Verdict(
+                "thin", f"thin page ({markdown_chars or shown} chars)", readable_widget=True
+            )
         return Verdict(
             "shell", f"script app (empty mount {scripts.weak}, {shown} chars shown in <body>)"
         )
@@ -689,9 +700,9 @@ def judge(reply: EngineReply, markdown: str, html: str, shape: StepShape, t: Thr
     if shape == "document":
         return Verdict("ok") if text else Verdict("thin", "no text in the document")
     # A redirect is still a stub at any length, even in a browser snapshot.
-    # Parse short HTTP replies once for both redirects and script evidence.
+    # Parse short pages once for both redirects and mount evidence.
     scripts = None
-    if (shape == "http" and text < t.min_chars) or "http-equiv" in html.lower():
+    if (shape in {"http", "rendered"} and text < t.min_chars) or "http-equiv" in html.lower():
         scripts = _AppPage.parse(html)
         if scripts.redirect:
             return Verdict("shell", "meta refresh redirect", redirect=True)
@@ -702,6 +713,10 @@ def judge(reply: EngineReply, markdown: str, html: str, shape: StepShape, t: Thr
         # A short script app is a shell too: only a browser shows its content.
         if shape == "http" and scripts and (app := _script_verdict(scripts, html, text)):
             return app
+        # Keep render selection and ties intact. An empty strong root makes
+        # this snapshot incomplete if it wins, even after a readable HTTP page.
+        if shape == "rendered" and scripts and scripts.strong and not scripts.strong_filled:
+            return Verdict("thin", f"thin page ({text} chars)", empty_rendered_root=scripts.strong)
         return Verdict("thin", f"thin page ({text} chars)")
     if shape == "http":
         if reason := needs_browser(markdown, html, t):

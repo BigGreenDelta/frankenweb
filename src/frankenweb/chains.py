@@ -1494,10 +1494,13 @@ class Runner:
                         continue
                 guarded: GuardRequest | None = None
                 if name == "paid" or slot.cost in PAID_COSTS:
-                    # A theme script or hydration state can dwarf a complete short page.
-                    # Keep trying free renderers, including after a failed browser.
-                    if partial and partial.verdict.inline_only:
-                        attempts.append(Attempt(name, eid, "skipped", reason="inline script alone"))
+                    if partial and partial.verdict.free_only:
+                        reason = (
+                            "inline script alone"
+                            if partial.verdict.inline_only
+                            else "readable page with widget"
+                        )
+                        attempts.append(Attempt(name, eid, "skipped", reason=reason))
                         continue
                     guarded = GuardRequest(url, name, eid, slot.cost, opts=opts)
                     decision = await self.guard.allow(guarded)
@@ -1617,9 +1620,9 @@ class Runner:
                     docs_chain = self.chains.plan(url, document=True)[0].steps
                     queue = paid_last([s for s in docs_chain if s not in ran])
                     break
-                # Keep the same free recovery and cost restrictions for large
-                # inline scripts, even when the paragraph itself is readable.
-                if verdict.kind == "shell" or verdict.inline_only:
+                # Stop this step before any backup engine. A readable paragraph
+                # beside a widget or large script can still get a free render.
+                if verdict.kind == "shell" or verdict.free_only:
                     if verdict.redirect:
                         redirect = got
                     elif shape == "http":
@@ -1666,6 +1669,9 @@ class Runner:
             )
             return finish("partial", shell)
         if best is not None:
+            if root := best.verdict.empty_rendered_root:
+                warnings.append(f"Incomplete page: empty mount {root} in the rendered page")
+                return finish("partial", best)
             if best is partial and best.verdict.kind == "shell":
                 note = f"; paid step not allowed: {declined}" if declined else ""
                 # Name only the rendering steps this chain has engines for (D2).
