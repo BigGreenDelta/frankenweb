@@ -37,14 +37,28 @@ interpreter, a small explicit environment and no model downloads. In
 the container it drops to the worker identity. Non-root development
 requires the same explicit `FW_UNSAFE_SAME_UID_OP=1` opt-in as other
 workers. One conversion at a time per parser limits peak memory.
-For a URL that names a document, the deadline covers pacing, download,
-queueing, conversion and any local retry. A URL without a document
-suffix is an ordinary page until its reply: its HTTP or VPN step, pacing
-included, keeps the step timeout and falls through to the next step as
-for any page. When that reply turns out a document, the time already
-spent counts. A discovery that used up the deadline ends with "document
-deadline" before any parser starts, with no second download and no
-other reader. Cancellation stops and reaps the child.
+The document deadline is the request's `timeout`, counted from the
+start of the URL's chain. For a URL that names a document, it covers
+pacing, download, queueing, conversion and any local retry. A URL
+without a document suffix is an ordinary page until its reply: its HTTP
+or VPN step, pacing included, keeps the step timeout and falls through
+to the next step as for any page. When that reply turns out a document,
+the time already spent counts. A discovery that used up the deadline
+ends with "document deadline" before any parser starts, with no second
+download and no other reader. A transfer that times out after a final
+200 whose type or first bytes name a document ends the same way. Its
+cut bytes are never parsed, and no other step, paid step or spending
+guard is asked. Cancellation stops and reaps the child.
+
+Timeout scope by tool:
+
+- `crawl`: `timeout` is the step timeout of each fetch step of a URL,
+  given after pacing, and the document deadline. It is not a wall limit
+  for the URL: pacing and later steps add time.
+- `crawl_site`: `timeout` limits the whole crawl, and each page also
+  takes it as its step timeout. A cursor continuation reads one page
+  with no crawl limit.
+- Caller cancellation is separate from both and stops the read at once.
 
 An unreadable or incomplete conversion may use Firecrawl Local once.
 Its local API fetches the original URL again. A good conversion ends

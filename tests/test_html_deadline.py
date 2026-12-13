@@ -13,11 +13,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from curl_cffi import CurlECode, CurlError
+from curl_cffi.requests import Headers, Response
+from curl_cffi.requests.exceptions import Timeout as CurlTimeout
+from scrapling.engines import static
 from test_chains import ARTICLE, CONV, MAIN, AllowAll
 
 from frankenweb import chains
-from frankenweb.engines.base import EngineReply, FetchOpts
+from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
+from frankenweb.engines.scrapling import HttpEngine, cut_document
 
 ROOT = Path(__file__).parents[1]
 PAGE = "https://example.invalid/article"  # no suffix: the type is unknown until a reply
@@ -203,3 +208,170 @@ def test_a_late_discovery_stops_before_any_reader(route: str) -> None:
     if route == "vpn":
         want |= dict(b=1, s=1, v=1)
     assert parts.calls() == want
+
+
+# ------------------------------------ a timed-out reply that names a document (B1)
+# The real HTTP engine runs; only curl's transfer is replaced. curl keeps the final
+# response's headers and the bytes received so far on its timeout error.
+
+
+class Wire(FakeFetcher):
+    """The real Scrapling engine under a fake engine id, counting its calls."""
+
+    async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+        self.calls.append(url)
+        self.opts.append(opts)
+        return await HttpEngine(EngineContext(self.id, "0.5.1")).fetch(url, opts)
+
+
+def cut_transfer(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    mime: str,
+    received: bytes,
+    late: bool = True,
+) -> list[float]:
+    """curl times out after a final response with these headers and bytes. late: at
+    the transfer timeout, as curl does; otherwise at once."""
+    seen: list[float] = []
+
+    async def request(self: object, method: str, **kw: object) -> Response:
+        timeout = kw["timeout"]
+        assert isinstance(timeout, float) and not kw.get("stream")
+        seen.append(timeout)
+        resp = Response()
+        resp.status_code = status
+        resp.url = PAGE
+        resp.headers = Headers({"content-type": mime} if mime else {})
+        resp.content = received
+        if late:
+            await asyncio.sleep(timeout)
+        raise CurlTimeout("Operation timed out", CurlECode.OPERATION_TIMEDOUT, resp)
+
+    monkeypatch.setattr(static.AsyncCurlSession, "request", request)
+    return seen
+
+
+def transport(via: str) -> Stack:
+    if via == "http":
+        return stack(http=Wire("h"))
+    return stack(
+        http=FakeFetcher("h", reply=BLOCKED),
+        browser=FakeBrowser("b", reply=BLOCKED),
+        stealth=FakeBrowser("s", reply=BLOCKED),
+        vpn=Wire("v"),
+    )
+
+
+def asked(parts: Stack) -> list[tuple[str, str, str]]:
+    guard = parts.runner.guard
+    assert isinstance(guard, AllowAll)
+    return guard.asked
+
+
+def reached(via: str, paid: int = 0) -> dict[str, int]:
+    calls = dict(h=1, b=0, s=0, v=0, p=paid, docling=0, fallback=0)
+    return calls | (dict(b=1, s=1, v=1) if via == "vpn" else {})
+
+
+EVIDENCE = {
+    "headers alone": (200, "application/pdf", b""),
+    "magic alone": (200, "text/plain", b"%PDF-1.7 cut"),
+    "magic, no type": (200, "", b"%PDF-1.7 cut"),
+}
+
+
+@pytest.mark.parametrize("via", ["http", "vpn"])
+@pytest.mark.parametrize("evidence", list(EVIDENCE))
+def test_a_timed_out_document_reply_stops_the_chain(
+    monkeypatch: pytest.MonkeyPatch, via: str, evidence: str
+) -> None:
+    seen = cut_transfer(monkeypatch, *EVIDENCE[evidence])
+    parts = transport(via)
+    result = run(parts)
+    assert result.status == "error" and result.warnings == ["document deadline"]
+    last = result.attempts[-1]
+    assert (last.step, last.outcome, last.reason) == (via, "error", "document deadline")
+    # Identified: no parser, no other reader, no retry, no paid step, no guard.
+    assert parts.calls() == reached(via) and seen == [BUDGET]
+    assert not asked(parts)
+
+
+@pytest.mark.parametrize("via", ["http", "vpn"])
+def test_a_document_cut_before_the_deadline_is_still_final(
+    monkeypatch: pytest.MonkeyPatch, via: str
+) -> None:
+    # A transport that stops early leaves budget, but the document is identified.
+    cut_transfer(monkeypatch, 200, "application/pdf", b"", late=False)
+    parts = transport(via)
+    result = run(parts)
+    assert result.status == "error" and result.warnings == ["document timeout"]
+    assert result.attempts[-1].reason == "document timeout"
+    assert parts.calls() == reached(via) and not asked(parts)
+
+
+GENERIC = {
+    "html": (200, "text/html", b"<html><body>cut"),
+    "no response": (0, "", b""),
+    "pdf behind a redirect": (302, "application/pdf", b"%PDF-1.7"),
+    "pdf error page": (500, "application/pdf", b"%PDF-1.7"),
+}
+
+
+@pytest.mark.parametrize("via", ["http", "vpn"])
+@pytest.mark.parametrize("case", list(GENERIC))
+def test_an_ordinary_timeout_still_falls_through(
+    monkeypatch: pytest.MonkeyPatch, via: str, case: str
+) -> None:
+    cut_transfer(monkeypatch, *GENERIC[case])
+    parts = transport(via)
+    if via == "http":
+        parts.browser.reply = BLOCKED
+        parts.stealth.reply = BLOCKED
+        parts.vpn.reply = BLOCKED
+    result = run(parts)
+    assert result.status == "ok" and result.step == "paid"
+    cut = [a for a in result.attempts if a.step == via]
+    assert [(a.outcome, a.reason) for a in cut] == [("error", "failed")]
+    assert parts.calls() == reached(via, paid=1) | dict(b=1, s=1, v=1)
+    assert asked(parts) == [("paid", "p", "paid")]
+    no_document_reason(result)
+
+
+@pytest.mark.parametrize("via", ["http", "vpn"])
+def test_cancellation_during_a_document_transfer(monkeypatch: pytest.MonkeyPatch, via: str) -> None:
+    cut_transfer(monkeypatch, 200, "application/pdf", b"%PDF-1.7")
+    parts = transport(via)
+    attempts: list[chains.Attempt] = []
+
+    async def cancelled() -> None:
+        async with asyncio.timeout(0.1):
+            await parts.runner.run(PAGE, BUDGET, attempts)
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(cancelled())
+    assert (attempts[-1].step, attempts[-1].reason) == (via, "cancelled")
+    assert parts.calls() == reached(via) and not asked(parts)
+
+
+@pytest.mark.parametrize(
+    ("status", "mime", "received", "url", "kind"),
+    [
+        (200, "application/pdf", b"", PAGE, "pdf"),
+        (200, "application/octet-stream", b"%PDF-1.4", PAGE, "pdf"),
+        (200, "application/zip", b"PK\x03\x04", PAGE + ".docx", "office"),
+        (200, "text/html", b"<html>", PAGE, None),
+        (200, "image/png", b"\x89PNG\r\n\x1a\n\x00", PAGE, None),
+        (206, "application/pdf", b"%PDF-1.4", PAGE, None),
+    ],
+)
+def test_cut_document_reads_only_a_final_200(
+    status: int, mime: str, received: bytes, url: str, kind: str | None
+) -> None:
+    resp = Response()
+    resp.status_code, resp.url, resp.headers = status, url, Headers({"content-type": mime})
+    # A raw download keeps its bytes outside the response buffer.
+    assert (
+        cut_document(CurlTimeout("cut", CurlECode.OPERATION_TIMEDOUT, resp), received, PAGE) == kind
+    )
+    assert cut_document(CurlError("reset", CurlECode.RECV_ERROR), b"%PDF-1.4", PAGE) is None

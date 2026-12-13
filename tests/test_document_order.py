@@ -100,11 +100,12 @@ def test_acquisition_deadline(readers: Readers, phase: str) -> None:
         return PDF
 
     fetch = AsyncMock(side_effect=stall)
+    pacer = AsyncMock()
     if phase == "discovery":
         http.fetch = fetch
     else:
-        runner.pacer = AsyncMock()
-        runner.pacer.wait.side_effect = stall
+        pacer.wait.side_effect = stall
+        runner.pacer = pacer
 
     async def check() -> None:
         async with asyncio.timeout(2):
@@ -112,7 +113,10 @@ def test_acquisition_deadline(readers: Readers, phase: str) -> None:
             assert result.status == "error"
             assert not primary.calls and not fallback.calls
             if phase == "direct pace":
-                assert all(a.step == "http" for a in result.attempts)
+                # Pacing used the whole budget: no download and no attempt at all.
+                assert result.warnings == ["document deadline"]
+                assert not http.calls and not result.attempts
+                pacer.wait.assert_awaited_once()
             else:
                 assert [a.step for a in result.attempts] == ["http", "docs"]
                 assert result.attempts[-1].reason == "document deadline"
