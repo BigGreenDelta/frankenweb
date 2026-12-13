@@ -380,18 +380,20 @@ def test_rapidocr_says_how_many_it_runs_at_once():
         "<i></i>" * 30_000,
     ],
 )
-def test_fragment_parsing_is_linear_on_hostile_200kb(hostile):
+def test_fragment_parsing_is_linear_on_hostile_200kb(hostile: str) -> None:
     import time
 
     from frankenweb.routes import aliexpress, reddit
 
-    started = time.perf_counter()
+    # All four calls are synchronous. Measure their CPU cost so time spent
+    # waiting for a turn on a busy CI runner does not count against the budget.
+    started = time.thread_time()
     _html.to_markdown(hostile, "https://site.test", images=True)
     aliexpress.description_images(hostile)
     aliexpress.description_markdown(hostile, {"https://x": ["a"]}, {})
     reddit.html_to_text(hostile.replace("<", "[[link]]("))
     # quadratic code took 8 to 36 s on 200 KB; linear code takes well under 1 s
-    assert time.perf_counter() - started < 2.0
+    assert time.thread_time() - started < 2.0
 
 
 def test_image_sources_and_the_after_image_hook():
