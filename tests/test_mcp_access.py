@@ -407,7 +407,10 @@ def test_uncertain_load_discards_channel(
         h.close()
 
 
-def test_unconfirmed_verifier_never_opens_listener(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("confirm", [b"?", b""], ids=["wrong-byte", "eof"])
+def test_unconfirmed_verifier_never_opens_listener(
+    monkeypatch: pytest.MonkeyPatch, confirm: bytes
+) -> None:
     from frankenweb.secrets import frame
 
     h = Handoff()
@@ -418,9 +421,16 @@ def test_unconfirmed_verifier_never_opens_listener(monkeypatch: pytest.MonkeyPat
         h.sender.sendall(frame(verifier(token)))
         assert h.sender.recv(1) == b"P"
         assert not key.accepts(b"Bearer " + token)
+        if confirm:
+            h.sender.sendall(confirm)
+        else:
+            h.sender.shutdown(socket.SHUT_WR)
+        # Wait for the receiver to close. Even a transient application would
+        # send an acknowledgement before channel teardown clears the key.
+        assert h.sender.recv(1) == b""
+        assert not key.accepts(b"Bearer " + token)
     finally:
         h.close()
-    assert not key.accepts(b"Bearer " + token)
 
 
 def test_lost_applied_reply_relocks_core(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
