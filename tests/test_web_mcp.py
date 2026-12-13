@@ -584,6 +584,17 @@ def test_search_from_generation(
                 core.cache.close()
 
 
+def test_exact_keeps_short_repeats(web: TestClient, router: Core) -> None:
+    short, long = "a" * 39, "b" * 40
+    raw = "\n\n".join([short, long, short, long])
+    router.fetchers[0].reply = EngineReply("ok", 200, URL, "text/markdown", markdown=raw)
+    for mode, copies in (("exact", 1), ("off", 2)):
+        result = call(web, "crawl", urls=[URL], format="json", dedup_mode=mode)
+        body = json.loads(result["content"][0]["text"])["markdown"]
+        assert body.count(short) == 2
+        assert body.count(long) == copies
+
+
 def test_off_ignores_already_deduplicated_cache(web: TestClient, router: Core) -> None:
     paragraph = "This repeated paragraph was lost from older cached pages."
     raw = f"{paragraph}\n\n{paragraph}"
