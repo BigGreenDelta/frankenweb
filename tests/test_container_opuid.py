@@ -72,7 +72,7 @@ p.wait(15)
 def stack():
     s = Stack(caps=())
     try:
-        s.up()
+        s.up(label="opuid")
         yield s
     finally:
         s.down()
