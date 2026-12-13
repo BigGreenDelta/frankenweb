@@ -2,6 +2,7 @@
 of the eight tool signatures at the fork revision in docs/provenance.
 """
 
+import asyncio
 import json
 import threading
 import time
@@ -581,6 +582,39 @@ def test_search_from_generation(
             thread.join()
             if core.cache:
                 core.cache.close()
+
+
+def test_off_ignores_already_deduplicated_cache(web: TestClient, router: Core) -> None:
+    paragraph = "This repeated paragraph was lost from older cached pages."
+    raw = f"{paragraph}\n\n{paragraph}"
+    router.fetchers[0].reply = EngineReply("ok", 200, URL, "text/markdown", markdown=raw)
+    # Seed the pre-upgrade key through the chain that still deduplicates on write.
+    opts = chains.RequestOpts(ocr=True, keep_duplicates=False)
+    old, _ = asyncio.run(router.fetch_envelope(URL, opts=opts))
+    assert old.markdown.count(paragraph) == 1
+    assert router.cache and router.cache.get(cache.make_key(URL, ocr=True))
+
+    result = call(web, "crawl", urls=[URL], format="json", dedup_mode="off")
+    page = json.loads(result["content"][0]["text"])
+    assert page["from_cache"] is False
+    assert page["markdown"].count(paragraph) == 2
+    assert router.fetchers[0].calls == [URL, URL]
+
+
+def test_search_content_caches_both_copies_for_off(web: TestClient, router: Core) -> None:
+    paragraph = "This repeated paragraph appears once in the search preview."
+    raw = f"{paragraph}\n\n{paragraph}"
+    router.fetchers[0].reply = EngineReply("ok", 200, URL, "text/markdown", markdown=raw)
+    result = call(web, "search", format="json", query="needle", include_content=True)
+    preview = json.loads(result["content"][0]["text"])["results"][1]
+    assert preview["markdown"].count(paragraph) == 1
+    assert router.fetchers[0].calls == [URL]
+
+    result = call(web, "crawl", urls=[URL], format="json", dedup_mode="off")
+    page = json.loads(result["content"][0]["text"])
+    assert page["from_cache"] is True
+    assert page["markdown"].count(paragraph) == 2
+    assert router.fetchers[0].calls == [URL]
 
 
 @pytest.mark.parametrize("name", ["crawl", "crawl_site"])
