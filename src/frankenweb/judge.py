@@ -638,6 +638,61 @@ def body_kind(content_type: str, head: bytes, url: str) -> DocKind | Literal["bi
     return None if _looks_textual(head) else "binary"
 
 
+# A timed-out transfer is judged on narrower evidence than a whole reply: its media
+# type alone, with no parameter and no substring match, or its first bytes. Either
+# one names the document on its own.
+PDF_MEDIA_TYPES = frozenset({"application/pdf", "application/x-pdf"})
+OFFICE_MEDIA_TYPES = frozenset(
+    {
+        "application/msword",
+        "application/vnd.ms-excel",
+        "application/vnd.ms-powerpoint",
+        "application/rtf",
+        "text/rtf",
+        "application/epub+zip",
+    }
+)
+OFFICE_MEDIA_PREFIXES = (
+    "application/vnd.openxmlformats-officedocument.",
+    "application/vnd.oasis.opendocument.",
+    "application/vnd.ms-excel.",
+    "application/vnd.ms-powerpoint.",
+)
+
+
+def media_type(content_type: str) -> str:
+    """The type and subtype of a Content-Type, lowercased, without its parameters."""
+    return content_type.partition(";")[0].strip().lower()
+
+
+def media_kind(content_type: str) -> DocKind | None:
+    """ "pdf" or "office" when the media type itself is a document type, else None."""
+    essence = media_type(content_type)
+    if essence in PDF_MEDIA_TYPES:
+        return "pdf"
+    if essence in OFFICE_MEDIA_TYPES or essence.startswith(OFFICE_MEDIA_PREFIXES):
+        return "office"
+    return None
+
+
+def signature_kind(head: bytes, url: str) -> DocKind | None:
+    """ "pdf" or "office" when the first bytes are a document signature, else None.
+
+    A ZIP or OLE container is an Office file only when the URL names one.
+    """
+    if head.lstrip()[:5] == b"%PDF-":
+        return "pdf"
+    if head.startswith(b"{\\rtf"):
+        return "office"
+    try:
+        path = urlsplit(url).path
+    except ValueError:
+        return None
+    if head.startswith((b"PK\x03\x04", b"\xd0\xcf\x11\xe0")) and OFFICE_EXT.search(path):
+        return "office"
+    return None
+
+
 def is_text_type(content_type: str) -> bool:
     ctype = content_type.lower()
     return any(t in ctype for t in TEXT_TYPES)

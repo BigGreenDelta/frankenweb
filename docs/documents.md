@@ -45,10 +45,14 @@ or VPN step, pacing included, keeps the step timeout and falls through
 to the next step as for any page. When that reply turns out a document,
 the time already spent counts. A discovery that used up the deadline
 ends with "document deadline" before any parser starts, with no second
-download and no other reader. A transfer that times out after a final
-200 whose type or first bytes name a document ends the same way. Its
-cut bytes are never parsed, and no other step, paid step or spending
-guard is asked. Cancellation stops and reaps the child.
+download and no other reader. A transfer that times out after a
+successful final response with a body (200, 203 or 206, for example)
+ends the same way when its media type or its first bytes name a
+document. Either is enough. The media type is read without its
+parameters, so `text/html; name="viewer.pdf"` stays a page. A redirect,
+an error status or a 204 is a plain timeout. The cut bytes are never
+parsed, and no other step, paid step or spending guard is asked.
+Cancellation stops and reaps the child.
 
 Timeout scope by tool:
 

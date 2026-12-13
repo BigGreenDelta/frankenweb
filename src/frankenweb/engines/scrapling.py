@@ -134,32 +134,38 @@ class HttpEngine:
         )
 
 
+# A successful status whose response carries a body. 204 and 205 carry none.
+BODY_STATUSES = frozenset(range(200, 300)) - {204, 205}
+
+
 def cut_document(exc: Exception, received: bytes, url: str) -> Literal["pdf", "office"] | None:
-    """The document kind of a transfer that timed out after a final 200, or None.
+    """The document kind of a transfer that timed out after a successful final
+    response with a body (200, 203 or 206, for example), or None.
 
     curl keeps the final response's headers and the bytes received so far on its
-    timeout error. Only the content type and the first bytes are read, to name the
-    kind; the cut body itself is never returned. received holds the bytes of a raw
-    download, which bypass the response buffer.
+    timeout error. Only the media type and the first bytes are read, each enough on
+    its own to name the kind; the cut body itself is never returned. The media type
+    is matched without its parameters, so a page whose parameters mention a document
+    stays a page. received holds the bytes of a raw download, which bypass the
+    response buffer. A redirect or an error status is a plain timeout.
     """
     from curl_cffi.requests.exceptions import Timeout
 
-    from ..judge import SNIFF_BYTES, body_kind
+    from ..judge import SNIFF_BYTES, media_kind, signature_kind
 
     resp = getattr(exc, "response", None)
     if not isinstance(exc, Timeout) or resp is None:
         return None
     try:
-        if int(getattr(resp, "status_code", 0) or 0) != 200:
+        if int(getattr(resp, "status_code", 0) or 0) not in BODY_STATUSES:
             return None
         headers = getattr(resp, "headers", None) or {}
         ctype = str(headers.get("content-type", "") or "")
         head = received or bytes(getattr(resp, "content", b"") or b"")
         final = str(getattr(resp, "url", "") or url)
-        kind = body_kind(ctype, head[:SNIFF_BYTES], final)
+        return media_kind(ctype) or signature_kind(head[:SNIFF_BYTES], final)
     except Exception:  # noqa: BLE001 - unreadable evidence is a plain timeout
         return None
-    return None if kind == "binary" else kind
 
 
 def cookie_jar(cookies: Cookies) -> Any:

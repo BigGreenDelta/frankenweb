@@ -19,7 +19,7 @@ from curl_cffi.requests.exceptions import Timeout as CurlTimeout
 from scrapling.engines import static
 from test_chains import ARTICLE, CONV, MAIN, AllowAll
 
-from frankenweb import chains
+from frankenweb import chains, judge
 from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.engines.scrapling import HttpEngine, cut_document
@@ -278,6 +278,9 @@ EVIDENCE = {
     "headers alone": (200, "application/pdf", b""),
     "magic alone": (200, "text/plain", b"%PDF-1.7 cut"),
     "magic, no type": (200, "", b"%PDF-1.7 cut"),
+    "range, type and magic": (206, "application/pdf", b"%PDF-1.7 cut"),
+    "203, type alone": (203, "application/pdf", b""),
+    "office type alone": (200, "application/vnd.ms-excel.sheet.macroEnabled.12", b""),
 }
 
 
@@ -315,6 +318,10 @@ GENERIC = {
     "no response": (0, "", b""),
     "pdf behind a redirect": (302, "application/pdf", b"%PDF-1.7"),
     "pdf error page": (500, "application/pdf", b"%PDF-1.7"),
+    "pdf with no content": (204, "application/pdf", b""),
+    "html naming a pdf file": (200, 'text/html; name="pdf-viewer.html"', b"<html>cut"),
+    "html with a pdf profile": (200, 'text/html; profile="https://example.invalid/pdf"', b"<html>"),
+    "a type that only mentions pdf": (200, "application/x-pdf-viewer+html", b"<html>"),
 }
 
 
@@ -335,6 +342,21 @@ def test_an_ordinary_timeout_still_falls_through(
     assert [(a.outcome, a.reason) for a in cut] == [("error", "failed")]
     assert parts.calls() == reached(via, paid=1) | dict(b=1, s=1, v=1)
     assert asked(parts) == [("paid", "p", "paid")]
+    no_document_reason(result)
+
+
+@pytest.mark.parametrize("mime", ["text/html", 'text/html; name="pdf-viewer.html"'])
+def test_an_html_timeout_recovers_in_the_browser_whatever_its_parameters(
+    monkeypatch: pytest.MonkeyPatch, mime: str
+) -> None:
+    # The paired control: a parameter that names a file is not the media type.
+    cut_transfer(monkeypatch, 200, mime, b"<html><p>Page")
+    parts = transport("http")
+    result = run(parts)
+    assert result.status == "ok" and result.step == "browser"
+    assert [(a.step, a.reason) for a in result.attempts] == [("http", "failed"), ("browser", "")]
+    assert parts.calls() == dict(h=1, b=1, s=0, v=0, p=0, docling=0, fallback=0)
+    assert not asked(parts)
     no_document_reason(result)
 
 
@@ -362,10 +384,22 @@ def test_cancellation_during_a_document_transfer(monkeypatch: pytest.MonkeyPatch
         (200, "application/zip", b"PK\x03\x04", PAGE + ".docx", "office"),
         (200, "text/html", b"<html>", PAGE, None),
         (200, "image/png", b"\x89PNG\r\n\x1a\n\x00", PAGE, None),
-        (206, "application/pdf", b"%PDF-1.4", PAGE, None),
+        (200, 'text/html; name="pdf-viewer.html"', b"<html>", PAGE, None),
+        (200, 'text/html; profile="https://example.invalid/pdf"', b"<html>", PAGE, None),
+        (200, "application/x-pdf-viewer+html", b"<html>", PAGE, None),
+        (200, "Application/PDF; name=x.html", b"", PAGE, "pdf"),
+        (200, "text/html", b"%PDF-1.4", PAGE, "pdf"),  # the signature alone is enough
+        (203, "application/pdf", b"", PAGE, "pdf"),
+        (206, "application/pdf", b"%PDF-1.4", PAGE, "pdf"),
+        (206, "", b"%PDF-1.4", PAGE, "pdf"),
+        (201, "application/x-pdf", b"", PAGE, "pdf"),
+        (204, "application/pdf", b"%PDF-1.4", PAGE, None),
+        (205, "application/pdf", b"%PDF-1.4", PAGE, None),
+        (302, "application/pdf", b"%PDF-1.4", PAGE, None),
+        (404, "application/pdf", b"%PDF-1.4", PAGE, None),
     ],
 )
-def test_cut_document_reads_only_a_final_200(
+def test_cut_document_reads_only_a_successful_body(
     status: int, mime: str, received: bytes, url: str, kind: str | None
 ) -> None:
     resp = Response()
@@ -375,3 +409,51 @@ def test_cut_document_reads_only_a_final_200(
         cut_document(CurlTimeout("cut", CurlECode.OPERATION_TIMEDOUT, resp), received, PAGE) == kind
     )
     assert cut_document(CurlError("reset", CurlECode.RECV_ERROR), b"%PDF-1.4", PAGE) is None
+
+
+OFFICE_MEDIA = [
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.ms-excel.sheet.macroEnabled.12",
+    "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+    "application/vnd.oasis.opendocument.text",
+    "application/vnd.oasis.opendocument.spreadsheet",
+    "application/vnd.oasis.opendocument.presentation",
+    "application/rtf",
+    "text/rtf",
+    "application/epub+zip",
+]
+
+
+@pytest.mark.parametrize("mime", OFFICE_MEDIA)
+def test_a_cut_office_type_is_named_as_a_whole_reply_names_it(mime: str) -> None:
+    # The strict media type check loses no real Office type that body_kind accepts.
+    assert judge.body_kind(mime, b"", PAGE) == "office"
+    assert judge.media_kind(mime) == "office"
+    assert judge.media_kind(mime + '; name="x.html"') == "office"
+    resp = Response()
+    resp.status_code, resp.url, resp.headers = 200, PAGE, Headers({"content-type": mime})
+    timeout = CurlTimeout("cut", CurlECode.OPERATION_TIMEDOUT, resp)
+    assert cut_document(timeout, b"", PAGE) == "office"
+
+
+@pytest.mark.parametrize(
+    ("head", "url", "kind"),
+    [
+        (b"%PDF-1.7", PAGE, "pdf"),
+        (b"\n %PDF-1.7", PAGE, "pdf"),
+        (b"{\\rtf1", PAGE, "office"),
+        (b"PK\x03\x04", PAGE + ".xlsx", "office"),
+        (b"\xd0\xcf\x11\xe0", PAGE + ".doc", "office"),
+        (b"PK\x03\x04", PAGE, None),
+        (b"<html>", PAGE + ".pdf", None),
+        (b"", PAGE, None),
+    ],
+)
+def test_a_document_signature_needs_no_type(head: bytes, url: str, kind: str | None) -> None:
+    assert judge.signature_kind(head, url) == kind

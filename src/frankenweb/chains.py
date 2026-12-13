@@ -1634,9 +1634,10 @@ class Runner:
                 wall = reply.wall_s or (time.monotonic() - started)
                 attempt.wall_s = wall
                 if not reading and reply.cut_document is not None:
-                    # A final 200 named a document, then its transfer ran out. Never
-                    # read the cut bytes, fetch again or ask the guard: the document
-                    # is identified, and its time counts from the chain's start.
+                    # A successful final response named a document, then its transfer
+                    # ran out. Never read the cut bytes, fetch again or ask the guard:
+                    # the document is identified, and its time counts from the chain's
+                    # start.
                     late = time.monotonic() >= deadline
                     attempt.reason = "document deadline" if late else "document timeout"
                     return limited(name, eid, attempt.reason)

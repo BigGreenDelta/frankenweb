@@ -151,8 +151,9 @@ class EngineReply:
     wall_s: float = 0.0
     captured: list[Captured] = field(default_factory=list)
     credits: float = 0.0  # paid engines report what the call cost
-    # A transfer that timed out after a final 200 whose type or first bytes name a
-    # document. Only the kind is kept: the cut bytes are never returned or parsed.
+    # A transfer that timed out after a successful final response with a body
+    # (200, 203, 206 and so on) whose media type or first bytes name a document.
+    # Only the kind is kept: the cut bytes are never returned or parsed.
     cut_document: Literal["pdf", "office"] | None = None
 
 
