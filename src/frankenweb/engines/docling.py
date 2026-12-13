@@ -49,6 +49,22 @@ def _command(mode: str, version: str) -> list[str]:
     ]
 
 
+async def _settle(task: asyncio.Future[object]) -> bool:
+    """Wait until the task is done, however often the caller is cancelled meanwhile.
+
+    Returns whether a cancellation arrived, so the caller can clean up first and
+    raise it afterwards. The task's own outcome is left for the caller to read."""
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled = True
+        except Exception:
+            break
+    return cancelled
+
+
 async def _reap(proc: asyncio.subprocess.Process) -> None:
     """Kill the child, drain its pipes and wait for it, even when cancelled again.
 
@@ -59,15 +75,7 @@ async def _reap(proc: asyncio.subprocess.Process) -> None:
     with contextlib.suppress(ProcessLookupError):
         proc.kill()
     drain = asyncio.ensure_future(proc.communicate())
-    cancelled = False
-    while not drain.done():
-        try:
-            await asyncio.shield(drain)
-        except asyncio.CancelledError:
-            cancelled = True
-        except Exception:
-            break
-    if cancelled:
+    if await _settle(drain):
         raise asyncio.CancelledError
     drain.result()
 
@@ -113,22 +121,34 @@ class Docling:
     async def _spawn(self, mode: str, raw: bytes) -> tuple[int, bytes]:
         if self._stopped:
             raise asyncio.CancelledError
-        proc = await asyncio.create_subprocess_exec(
-            *_command(mode, self.version),
-            env={
-                "HF_HUB_OFFLINE": "1",
-                "PYTHON_DOTENV_DISABLED": "1",
-                "OPENBLAS_NUM_THREADS": "1",
-                "MALLOC_ARENA_MAX": "2",
-            },
-            cwd="/",
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+        # The launch runs in a task of its own that no cancellation interrupts. A
+        # cancelled launch closes its half-started child and waits for it only
+        # once, so a second cancellation would release the slot and stop() while
+        # that child still runs. Eager start forks in this step, as a plain await
+        # would. A child that starts is tracked and reaped below.
+        launch = asyncio.Task(
+            asyncio.create_subprocess_exec(
+                *_command(mode, self.version),
+                env={
+                    "HF_HUB_OFFLINE": "1",
+                    "PYTHON_DOTENV_DISABLED": "1",
+                    "OPENBLAS_NUM_THREADS": "1",
+                    "MALLOC_ARENA_MAX": "2",
+                },
+                cwd="/",
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            ),
+            eager_start=True,
         )
+        cancelled = await _settle(launch)
+        if cancelled and (launch.cancelled() or launch.exception() is not None):
+            raise asyncio.CancelledError
+        proc = launch.result()
         self._children.add(proc)
         try:
-            if self._stopped:
+            if cancelled or self._stopped:
                 raise asyncio.CancelledError
             data, _ = await proc.communicate(raw)
             if self._stopped:
