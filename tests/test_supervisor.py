@@ -3,6 +3,9 @@ import subprocess
 import sys
 import threading
 import time
+from unittest.mock import mock_open, patch
+
+import pytest
 
 from frankenweb import supervisor
 
@@ -15,8 +18,39 @@ def _alive(pid: int) -> bool:
     try:  # a zombie counts as gone
         with open(f"/proc/{pid}/stat") as f:
             return f.read().split()[2] != "Z"
-    except FileNotFoundError:
+    except FileNotFoundError, ProcessLookupError:
+        # The child can be reaped even after open(), before read().
         return False
+
+
+def test_alive_when_child_exits_during_stat_read() -> None:
+    reader = mock_open()
+    reader.return_value.read.side_effect = ProcessLookupError(3, "No such process")
+    with patch("os.kill") as probe, patch("builtins.open", reader):
+        assert not _alive(123)
+    probe.assert_called_once_with(123, 0)
+    reader.assert_called_once_with("/proc/123/stat")
+    reader.return_value.read.assert_called_once_with()
+
+
+@pytest.mark.parametrize(("state", "alive"), [("S", True), ("Z", False)])
+def test_alive_checks_child_state(state: str, alive: bool) -> None:
+    with patch("os.kill"), patch("builtins.open", mock_open(read_data=f"123 (child) {state} 1")):
+        assert _alive(123) is alive
+
+
+@pytest.mark.parametrize("error", [PermissionError, OSError])
+def test_alive_propagates_other_stat_errors(error: type[OSError]) -> None:
+    reader = mock_open()
+    reader.return_value.read.side_effect = error
+    with patch("os.kill"), patch("builtins.open", reader), pytest.raises(error):
+        _alive(123)
+
+
+def test_alive_rejects_truncated_stat() -> None:
+    with patch("os.kill"), patch("builtins.open", mock_open(read_data="123 (child)")):
+        with pytest.raises(IndexError):
+            _alive(123)
 
 
 def test_child_gets_least_env_and_own_group(monkeypatch):
