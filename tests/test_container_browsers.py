@@ -98,6 +98,7 @@ def stack():
             ADMIN,
             "--admin-peer-uid",
             SETTINGS_UID,
+            label="browsers",
         )
         yield s
     finally:

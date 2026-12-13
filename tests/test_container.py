@@ -13,8 +13,10 @@ import os
 import secrets
 import shutil
 import subprocess
+import sys
 import time
 import urllib.request
+from typing import Literal
 
 import pytest
 
@@ -61,8 +63,19 @@ class Stack:
     def vol_args(self) -> list[str]:
         return [a for k, dest in MOUNTS.items() for a in ("-v", f"{self.volumes[k]}:{dest}")]
 
-    def up(self, *command: str) -> None:
+    def up(self, *command: str, label: Literal["core", "opuid", "browsers"]) -> None:
+        started = time.monotonic()
         rt_run("run", "--rm", *self.vol_args(), IMAGE, "fw", "engines", "sync", "--locked")
+        synced = time.monotonic()
+        self._launch_and_wait(*command)
+        ready = time.monotonic()
+        # Local xdist workers share stderr under -s, but discard stdout.
+        sys.stderr.write(
+            f"stack setup {label} sync={synced - started:.3f}s "
+            f"launcher_to_ready={ready - synced:.3f}s\n"
+        )
+
+    def _launch_and_wait(self, *command: str) -> None:
         rt_run(
             "run",
             "-d",
@@ -130,7 +143,7 @@ class Stack:
 def stack():
     s = Stack()
     try:
-        s.up()
+        s.up(label="core")
         yield s
     finally:
         s.down()
