@@ -1,7 +1,8 @@
 """Read-only views of stats.sqlite for the admin API and the settings site.
 
 The database is opened with mode=ro: a page view never creates the file, never
-runs the schema and never writes. A missing database reads as empty.
+runs the schema and never writes. A missing database reads as empty, and so does
+one whose schema the recorder has not created yet.
 """
 
 import json
@@ -26,6 +27,19 @@ def _open(db: Path) -> sqlite3.Connection | None:
     if not db.is_file():
         return None
     conn = sqlite3.connect(f"{db.absolute().as_uri()}?mode=ro", uri=True, timeout=5)
+    try:
+        # The recorder creates the file before the schema, on its own thread. Until
+        # the calls table is there the database reads as missing. The table only
+        # ever appears, so once it is seen the queries that follow see it too.
+        found = conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='calls'"
+        ).fetchone()
+    except BaseException:
+        conn.close()
+        raise
+    if not found:
+        conn.close()
+        return None
     conn.row_factory = sqlite3.Row
     return conn
 

@@ -5,11 +5,13 @@ import http.client
 import json
 import os
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -487,6 +489,108 @@ def test_malformed_engines_tried_does_not_break_the_summary(api, paths):
     assert (
         ask(sock_of(paths), "GET", "/v0/stats/recent")[1]["calls"][0]["engines_tried"] == "not json"
     )
+
+
+@pytest.fixture
+def opened(monkeypatch) -> list[sqlite3.Connection]:
+    """Every read-only connection statsview opens on this thread, to check each is closed."""
+    conns: list[sqlite3.Connection] = []
+    real = sqlite3.connect
+    me = threading.get_ident()
+
+    def connect(*args, **kw):
+        conn = real(*args, **kw)
+        if kw.get("uri") and threading.get_ident() == me:
+            conns.append(conn)
+        return conn
+
+    monkeypatch.setattr(statsview.sqlite3, "connect", connect)
+    return conns
+
+
+def _all_closed(conns: list[sqlite3.Connection]) -> bool:
+    assert conns, "no connection was opened"
+    for c in conns:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            c.execute("SELECT 1")
+    return True
+
+
+def _reads_as_missing(db: Path) -> None:
+    assert statsview.columns(db) == []
+    assert statsview.summary(db, 7) == statsview.empty_summary(7)
+    assert statsview.recent(db, 5) == []
+
+
+@pytest.mark.parametrize("step", ["empty file", "wal before schema"])
+def test_stats_reads_before_the_schema_exists(api, paths, opened, step):
+    # The recorder creates stats.sqlite on its own thread: the file exists (first
+    # empty, then with WAL on) before the calls table does. Until the table is
+    # there, the stats read as missing, the same as when the file is absent.
+    db = paths.stats_db
+    db.parent.mkdir(parents=True, exist_ok=True)
+    db.touch()
+    writer = sqlite3.connect(db)
+    try:
+        if step == "wal before schema":
+            writer.execute("PRAGMA journal_mode=WAL")
+        _reads_as_missing(db)
+        assert len(opened) == 3 and _all_closed(opened)
+        code, s = ask(sock_of(paths), "GET", "/v0/stats/summary")
+        assert code == 200 and s["db"] == "missing" and s["totals"] == {}
+        assert ask(sock_of(paths), "GET", "/v0/stats/recent") == (
+            200,
+            {
+                "fields": list(statsview.FIELDS),
+                "calls": [],
+            },
+        )
+        assert ask(sock_of(paths), "GET", "/v0/stats/fields")[1]["columns"] == []
+        # The recorder finishes its schema on the same file: an empty table reads
+        # as a database, not as missing, and real rows show up as they arrive.
+        conn = stats.connect(db)
+        try:
+            s = statsview.summary(db, 7)
+            assert s["db"] == "ok" and s["totals"]["calls"] == 0
+            assert statsview.recent(db, 5) == []
+            assert statsview.columns(db) == list(statsview.FIELDS)
+            stats.insert(conn, _row())
+            stats.insert(conn, _row(status="error", domain="example.com"))
+        finally:
+            conn.close()
+    finally:
+        writer.close()
+    s = statsview.summary(db, 7)
+    assert s["db"] == "ok" and s["totals"]["calls"] == 2 and s["totals"]["success_rate"] == 0.5
+    assert {r["status"] for r in statsview.recent(db, 5)} == {"ok", "error"}
+    code, s = ask(sock_of(paths), "GET", "/v0/stats/summary")
+    assert code == 200 and s["db"] == "ok" and s["totals"]["calls"] == 2
+    assert len(ask(sock_of(paths), "GET", "/v0/stats/recent")[1]["calls"]) == 2
+    assert _all_closed(opened)
+
+
+def test_unrelated_stats_read_errors_stay_visible(api, paths, opened):
+    db = paths.stats_db
+    db.parent.mkdir(parents=True, exist_ok=True)
+    db.write_bytes(b"x" * 4096)  # not a database: the schema check itself fails
+    for read in (statsview.columns, statsview.summary, statsview.recent):
+        with pytest.raises(sqlite3.DatabaseError, match="not a database"):
+            read(db)
+    assert len(opened) == 3 and _all_closed(opened)
+    code, s = ask(sock_of(paths), "GET", "/v0/stats/summary")
+    assert code == 500 and s["error"] == "internal error (DatabaseError)"
+    # A calls table of the wrong shape passes the schema check; its queries fail.
+    db.unlink()
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("CREATE TABLE calls (id INTEGER PRIMARY KEY)")
+        conn.commit()
+    opened.clear()
+    for read in (statsview.summary, statsview.recent):
+        with pytest.raises(sqlite3.OperationalError, match="no such column"):
+            read(db)
+    assert len(opened) == 2 and _all_closed(opened)
+    code, s = ask(sock_of(paths), "GET", "/v0/stats/recent")
+    assert code == 500 and s["error"] == "internal error (OperationalError)"
 
 
 def test_the_routers_own_fetcher_cannot_reach_the_admin_api(paths, monkeypatch):
