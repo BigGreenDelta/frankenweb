@@ -4,12 +4,14 @@ import asyncio
 import re
 from io import BytesIO
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from frankenweb.engines import _docling
 from frankenweb.engines.base import EngineContext
 from frankenweb.engines.docling import DOCX, PDF, Docling
+from frankenweb.envelope import normalise
 from frankenweb.envelope.blocks import markdown_tables
 from frankenweb.envelope.sections import headings, select
 
@@ -31,6 +33,11 @@ def parse(raw: bytes, mime: str) -> str:
 
 def words(text: str) -> list[str]:
     return re.findall(r"\w+", text)
+
+
+def routed(markdown: str) -> str:
+    """The router's own Markdown pass before rendering, with exact deduplication."""
+    return normalise.deduplicate(normalise.normalise(markdown, "https://example.invalid/x"))
 
 
 def outlined_pdf(pages: list[list[str]], marks: list[Mark], *, loop: bool = False) -> bytes:
@@ -159,6 +166,38 @@ def test_ocr_pages_are_not_matched(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _docling._pdf(doc, b"", True, [(0, "Intro", 1)]) == "Intro x"
 
 
+def test_literal_hash_lines_stay_text() -> None:
+    pages = [
+        ["Intro", "# participants in sample", "Body text here.", "Methods", "Last."],
+        ["# 2 more literal", "Closing words."],
+    ]
+    plain = parse(outlined_pdf(pages, []), PDF)
+    assert plain.startswith("Intro # participants")  # unchanged without bookmarks
+    marked = routed(parse(outlined_pdf(pages, [("Intro", 0, []), ("Methods", 0, [])]), PDF))
+    assert words(marked) == words(plain)
+    assert [h.text for h in headings(marked)] == ["Intro", "Methods"]
+    assert select(marked, ("intro",))[0] == (
+        "# Intro\n\n\\# participants in sample Body text here.\n"
+    )
+    # A literal hash opening a later unmarked page does not cut Methods short.
+    assert select(marked, ("methods",))[0] == (
+        "# Methods\n\nLast.\n\n\\# 2 more literal Closing words.\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "order", [["Overview", "Overview Details"], ["Overview Details", "Overview"]]
+)
+def test_overlapping_bookmarks_give_no_heading(order: list[str]) -> None:
+    pages = [["Overview", "Details", "Body text here."], ["Next", "More."]]
+    marks: list[Mark] = [(title, 0, []) for title in order] + [("Next", 1, [])]
+    marked = routed(parse(outlined_pdf(pages, marks), PDF))
+    assert marked == "Overview Details Body text here.\n\n# Next\n\nMore.\n"
+    assert select(marked, ("details",)) == ("", ["details"])
+    assert select(marked, ("overview",)) == ("", ["overview"])
+    assert select(marked, ("next",))[0] == "# Next\n\nMore.\n"
+
+
 def word_document() -> bytes:
     from docx import Document
 
@@ -211,3 +250,93 @@ def test_word_headings_and_lists_from_docling_labels() -> None:
     (table,) = markdown_tables(markdown)
     assert table.type == "table"
     assert table.rows == [["c1", "x in cell"]]  # a list in a cell stays in the cell
+
+
+def numbered_document(levels: list[tuple[int, str]], starts: tuple[int, ...] = (1, 1, 1)) -> bytes:
+    """One Word multilevel list: lvlText "%1." then "%1.%2." then "%1.%2.%3."."""
+    from docx import Document
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    document = Document()
+    numbering = document.part.numbering_part.element
+
+    def child(parent: Any, tag: str, **attrs: object) -> Any:
+        node = OxmlElement("w:" + tag)
+        for key, value in attrs.items():
+            node.set(qn("w:" + key), str(value))
+        parent.append(node)
+        return node
+
+    abstract = OxmlElement("w:abstractNum")
+    abstract.set(qn("w:abstractNumId"), "55")
+    first = numbering.find(qn("w:num"))
+    if first is None:
+        numbering.append(abstract)
+    else:
+        first.addprevious(abstract)
+    child(abstract, "multiLevelType", val="multilevel")
+    for depth, start in enumerate(starts):
+        level = child(abstract, "lvl", ilvl=depth)
+        child(level, "start", val=start)
+        child(level, "numFmt", val="decimal")
+        child(level, "lvlText", val="".join(f"%{j + 1}." for j in range(depth + 1)))
+        child(child(level, "pPr"), "ind", left=720 * (depth + 1), hanging=360)
+    child(child(numbering, "num", numId=55), "abstractNumId", val=55)
+    document.add_paragraph("Before.")
+    for depth, text in levels:
+        props = document.add_paragraph(text)._p.get_or_add_pPr().get_or_add_numPr()
+        props.get_or_add_ilvl().val = depth
+        props.get_or_add_numId().val = 55
+    document.add_paragraph("After.")
+    data = BytesIO()
+    document.save(data)
+    return data.getvalue()
+
+
+def list_tree(markdown: str) -> list[tuple[int, str]]:
+    """(nesting, text) of each list item as CommonMark parses it."""
+    from markdown_it import MarkdownIt
+
+    tokens = MarkdownIt().parse(markdown)
+    return [
+        (tokens[i].level, tokens[i + 2].content)
+        for i in range(len(tokens))
+        if tokens[i].type == "list_item_open"
+    ]
+
+
+def test_word_multilevel_labels_keep_items_and_nesting() -> None:
+    levels = [(0, "Parent"), (1, "Child"), (2, "Grandchild"), (1, "Child two"), (0, "Next")]
+    markdown = routed(parse(numbered_document(levels), DOCX))
+    assert markdown == (
+        "Before.\n\n"
+        "1. Parent\n"
+        "   - 1\\.1. Child\n"
+        "     - 1\\.1.1. Grandchild\n"
+        "   - 1\\.2. Child two\n"
+        "2. Next\n\n"
+        "After.\n"
+    )
+    assert list_tree(markdown) == [
+        (1, "Parent"),
+        (3, "1\\.1. Child"),
+        (5, "1\\.1.1. Grandchild"),
+        (3, "1\\.2. Child two"),
+        (1, "Next"),
+    ]
+
+
+def test_word_nested_list_not_starting_at_one_stays_a_list() -> None:
+    # Markdown reads "3." under an item's text as more text, so it becomes a label.
+    markdown = routed(parse(numbered_document([(0, "Parent"), (1, "Child")], (1, 3, 1)), DOCX))
+    assert "1. Parent\n   - 1\\.3. Child" in markdown
+    assert list_tree(markdown) == [(1, "Parent"), (3, "1\\.3. Child")]
+    assert list_tree(parse(word_document(), DOCX)) == [
+        (1, "plain bold tail"),
+        (3, "nested bullet"),
+        (1, "second bullet"),
+        (1, "step one"),
+        (3, "step one a"),
+        (1, "step two"),
+    ]

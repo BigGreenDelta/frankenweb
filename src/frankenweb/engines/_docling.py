@@ -15,6 +15,7 @@ from typing import Any
 from zipfile import BadZipFile, ZipFile
 
 from ..envelope.budget import MAX_BYTES
+from ..envelope.tokens import ATX
 from ..hardening import no_dumps
 from ..workers.host import check_privileges
 
@@ -61,6 +62,41 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
+# A CommonMark ordered list marker. A Word label such as "1.2." or "a)" is not one.
+_ORDERED = re.compile(r"(\d{1,9})[.)]")
+
+
+def _label(item: Any) -> str:
+    return item.marker.strip() if item.enumerated else ""
+
+
+def _plain_numbers(items: list[Any], nested: bool) -> bool:
+    """Whether a list's own labels can stay its Markdown markers.
+
+    They must all be plain numbers. A nested list must also start at 1: Markdown
+    reads any other first number under an item's text as more of that text.
+    """
+    labels = [_label(item) for item in items]
+    if not labels or not all(_ORDERED.fullmatch(label) for label in labels):
+        return False
+    first = _ORDERED.fullmatch(labels[0])
+    return not nested or (first is not None and int(first.group(1)) == 1)
+
+
+def _list_marker(item: Any, plain: bool) -> tuple[str, str]:
+    """(Markdown marker, label kept as text) for one Docling list item.
+
+    Labels of a list that cannot keep them as markers go after a "-" bullet, a
+    leading number escaped so Markdown reads the label as text.
+    """
+    label = _label(item)
+    if plain:
+        return label, ""
+    if not label:
+        return "-", ""
+    return "-", re.sub(r"^(\d+)([.)])", r"\1\\\2", label) + " "
+
+
 def _word(document: Any) -> str:
     """Docling's own labels: title, section header level, list nesting and marker.
 
@@ -86,7 +122,7 @@ def _word(document: Any) -> str:
 
     parts: list[tuple[str, int]] = []  # (block, list run or 0)
     skip_level = None
-    lists: list[list[Any]] = []  # open list groups: [level, item indent, content indent]
+    lists: list[list[Any]] = []  # open groups: [level, item indent, content indent, plain]
     run = 0
     read: set[str] = set()  # inline groups already used as a list item's text
     for item, level in document.iterate_items(with_groups=True):
@@ -98,7 +134,9 @@ def _word(document: Any) -> str:
         if isinstance(item, ListGroup):
             if not lists:
                 run += 1
-            lists.append([level, lists[-1][2] if lists else "", ""])
+            members = [c.resolve(document) for c in item.children]
+            plain = _plain_numbers([m for m in members if isinstance(m, ListItem)], bool(lists))
+            lists.append([level, lists[-1][2] if lists else "", "", plain])
         elif isinstance(item, TableItem):
             skip_level = level
             parts.append((_table(item.data), 0))
@@ -114,12 +152,12 @@ def _word(document: Any) -> str:
                 inline = [c for c in inline if isinstance(c, InlineGroup)]
                 text = "".join(map(runs, inline))
                 read.update(c.self_ref for c in inline)
-            marker = item.marker.strip() if item.enumerated and item.marker.strip() else "-"
+            marker, label = _list_marker(item, bool(lists) and lists[-1][3])
             indent = lists[-1][1] if lists else ""
             if lists:
                 lists[-1][2] = indent + " " * (len(marker) + 1)
             if text := _flat(text):
-                parts.append((f"{indent}{marker} {text}", run if lists else 0))
+                parts.append((f"{indent}{marker} {label}{text}", run if lists else 0))
         elif isinstance(item, TitleItem):
             parts.append((f"# {_flat(item.text)}" if item.text.strip() else "", 0))
         elif isinstance(item, SectionHeaderItem):
@@ -182,31 +220,46 @@ def _key(text: str) -> str:
     return _flat(unicodedata.normalize("NFKC", text).translate(_QUOTES)).casefold()
 
 
+def _prose(text: str) -> str:
+    """Keep a line that reads like an ATX heading as literal text.
+
+    Only used once bookmarks add headings, so a literal "# 3 people" in the text
+    cannot end a bookmarked section early.
+    """
+    return "\\" + text if ATX.match(text) else text
+
+
 def _page_blocks(lines: list[str], outline: list[tuple[int, str]]) -> list[str]:
-    """Promote whole lines that match one outline title exactly and once."""
+    """Promote whole lines that match one outline title exactly and once.
+
+    Candidates whose lines overlap are all dropped: the text alone cannot say which
+    bookmark owns the shared lines, and the outline order must not decide it.
+    """
     keys = [_key(line) for line in lines]
     windows: dict[str, list[tuple[int, int]]] = {}  # text: (first line, line count)
     for size in range(1, HEADING_LINES + 1):
         for start in range(len(lines) - size + 1):
             windows.setdefault(" ".join(keys[start : start + size]), []).append((start, size))
     titles = Counter(_key(title) for _, title in outline)
-    found: dict[int, tuple[int, int]] = {}  # first line: (line count, level)
-    taken: set[int] = set()
+    candidates: list[tuple[int, int, int]] = []  # (first line, line count, level)
     for level, title in outline:
         want = _key(title)
         spots = windows.get(want, [])
         if len(spots) == 1 and titles[want] == 1:
-            start, size = spots[0]
-            if taken.isdisjoint(range(start, start + size)):
-                found[start] = (size, level)
-                taken.update(range(start, start + size))
+            candidates.append((*spots[0], level))
+    cover = Counter(line for start, size, _ in candidates for line in range(start, start + size))
+    found = {
+        start: (size, level)
+        for start, size, level in candidates
+        if all(cover[line] == 1 for line in range(start, start + size))
+    }
     blocks: list[str] = []
     text: list[str] = []
     index = 0
     while index < len(lines):
         if index in found:
             size, level = found[index]
-            blocks.append(" ".join(text))
+            blocks.append(_prose(" ".join(text)))
             text = []
             heading = " ".join(lines[index : index + size])
             blocks.append("#" * min(6, level + 1) + " " + _flat(heading))
@@ -214,7 +267,7 @@ def _page_blocks(lines: list[str], outline: list[tuple[int, str]]) -> list[str]:
         else:
             text.append(lines[index])
             index += 1
-    blocks.append(" ".join(text))
+    blocks.append(_prose(" ".join(text)))
     return [block for block in blocks if block.strip()]
 
 
@@ -237,8 +290,11 @@ def _pdf(document: Any, raw: bytes, ocr: bool, outline: Sequence[tuple[int, str,
     for level, title, number in outline:
         if number in pages and number not in missing:  # OCR lines are not matched.
             marks.setdefault(number, []).append((level, title))
+    if not marks:
+        return "\n\n".join(" ".join(pages[n]) for n in sorted(pages))
+    # With headings in play, an unmarked page's text is escaped the same way.
     return "\n\n".join(
-        "\n\n".join(_page_blocks(pages[n], marks[n])) if n in marks else " ".join(pages[n])
+        "\n\n".join(_page_blocks(pages[n], marks[n])) if n in marks else _prose(" ".join(pages[n]))
         for n in sorted(pages)
     )
 
