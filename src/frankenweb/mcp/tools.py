@@ -58,6 +58,12 @@ def history(core: Core, name: str, days: int) -> Object:
         WHERE json_extract(value,'$.engine')='firecrawl-local')"""
     )
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        # The recorder creates the file before the schema, on its own thread. The
+        # table only ever appears, so once it is seen the query below sees it too.
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='calls'"
+        ).fetchone():
+            return {}
         return dict(
             conn.execute(
                 "SELECT status,count(*) FROM calls WHERE ts>=? AND (" + scope + ") GROUP BY status",  # noqa: S608
