@@ -18,8 +18,9 @@ from frankenweb import chains, stats
 from frankenweb.core import make_app
 from frankenweb.corpus import runner
 from frankenweb.corpus.probe import probe
+from frankenweb.corpus.profile import Profile
 from frankenweb.engines._browser import PageBrowser
-from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
+from frankenweb.engines.base import BrowserOpts, EngineContext, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.engines.firecrawl_local import Answer, FirecrawlLocal
 from frankenweb.envelope.types import Table
@@ -141,6 +142,47 @@ def test_operation_evidence(paths: Paths, monkeypatch: pytest.MonkeyPatch, fault
         assert result["status"] == "error" and "profile" in result["failed"]
     assert "fake-login" not in json.dumps(result) and "another" not in json.dumps(result)
     assert len(core.tokens._on_change) == 1
+
+
+@pytest.mark.parametrize("key", ["aliexpress-item-a-logged-out", "aliexpress-item-a"])
+def test_unexpected_profile_entry_stops_before_navigation(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    case = CASES[key]
+    http, browser = item_browser(key)
+    core = reader(paths, http)
+    core.slots[browser.id] = chains.Slot(browser, "free")
+    extra = json.loads(jar("fixture"))["cookies"][0]
+    if case["session"] != "none":
+        core.tokens.set(b"synthetic")
+        core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
+        monkeypatch.setattr(core.tokens, "read", lambda _: jar("fake-login"))
+        extra["name"] = "unexpected"
+
+    async def load(context: Context, cookies: list[dict]) -> None:
+        context.jar = [*cookies, extra]
+
+    monkeypatch.setattr(Context, "add_cookies", load)
+    result = asyncio.run(probe(core, case, stats.Call("crawl"), []))
+    assert result["status"] == "error" and "profile" in result["failed"]
+    (context,) = browser._browser.contexts
+    assert context.closed and extra in context.jar and not context.page.url
+
+
+def test_profile_checks_requested_and_observed_urls_independently() -> None:
+    url = CASES["aliexpress-item-a"]["url"]
+    other = CASES["aliexpress-item-b"]["url"]
+    profile = Profile("none", url)
+    with pytest.raises(ValueError, match="profile unavailable"):
+        profile.watch("browser", other, BrowserOpts())
+
+    opts = profile.watch("browser", url, BrowserOpts())
+    assert opts.observe
+    # The same region entries apply to both items. Only the URL differs.
+    cookies = aliexpress._with_region([])
+    with pytest.raises(ValueError, match="unexpected browser context"):
+        opts.observe(other, cookies)
+    assert callable(opts.observe(url, cookies))
 
 
 def test_guest_context_isolated(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
