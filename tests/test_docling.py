@@ -151,15 +151,15 @@ def test_child_reaped(monkeypatch: pytest.MonkeyPatch, exit_mode: str) -> None:
         async with asyncio.timeout(5):
             opts = ParseOpts(timeout_s=0.5 if exit_mode == "timeout" else 5)
             task = asyncio.create_task(engine.parse(b"%PDF-1.7", PDF, "", opts))
-            while engine._child is None:
+            while not engine._children:
                 await asyncio.sleep(0.01)
-            proc = engine._child
+            (proc,) = engine._children
             if exit_mode == "cancel":
                 task.cancel()
             if exit_mode == "stop":
                 await engine.stop()
             with pytest.raises(TimeoutError if exit_mode == "timeout" else asyncio.CancelledError):
                 await task
-            assert proc.returncode is not None and engine._child is None
+            assert proc.returncode is not None and not engine._children and not engine._running
 
     asyncio.run(check())

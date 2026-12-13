@@ -1,7 +1,9 @@
 """A CPU DocParser. A fresh interpreter bounds native memory and cancellation."""
 
 import asyncio
+import os
 import sys
+from collections.abc import Mapping
 from urllib.parse import urlsplit
 
 from ..envelope.budget import MAX_BYTES
@@ -13,6 +15,23 @@ DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 # Only an explicit conversion failure permits a URL retry. A launcher can
 # itself exit with status 1 before the interpreter starts.
 INCOMPLETE = 4
+# A crawl reads 3 URLs at once by default and 16 at most.
+MAX_WORKERS = 16
+
+
+def workers(env: Mapping[str, str] | None = None, cpus: int | None = None) -> int:
+    """Concurrent conversions: DOCLING_WORKERS (1 to 16), else one per 8 logical
+    CPUs (1 to 3). A child parses with up to 4 threads under a 2 GiB address-space
+    limit, and the readiness probe has one more slot of its own."""
+    env = os.environ if env is None else env
+    try:
+        found = int(env.get("DOCLING_WORKERS", "").strip() or 0)
+    except ValueError:
+        found = 0
+    if found >= 1:
+        return min(found, MAX_WORKERS)
+    cpus = cpus or os.process_cpu_count() or 1
+    return max(1, min(3, cpus // 8))
 
 
 def _command(mode: str, version: str) -> list[str]:
@@ -37,51 +56,67 @@ class Docling:
     def __init__(self, ctx: EngineContext) -> None:
         self.id = ctx.engine_id
         self.version = ctx.version
-        self._lock = asyncio.Lock()
+        self.parallel = workers()
+        # Conversions share a bounded pool. The readiness probe has its own slot, so
+        # neither waits for the other and at most parallel + 1 children are alive.
+        self._slots = asyncio.Semaphore(self.parallel)
+        self._probe = asyncio.Lock()
         self._stopped = False
-        self._child: asyncio.subprocess.Process | None = None
+        self._children: set[asyncio.subprocess.Process] = set()
+        self._running: set[asyncio.Future[None]] = set()
 
     async def start(self) -> None:
         self._stopped = False
 
     async def stop(self) -> None:
         self._stopped = True
-        child = self._child
-        if child and child.returncode is None:
-            child.kill()
-        async with self._lock:
-            self._child = None  # Conversion has drained the pipes and reaped its child.
+        for child in list(self._children):
+            if child.returncode is None:
+                child.kill()
+        # Each conversion drains its pipes and reaps its child before it finishes.
+        if self._running:
+            await asyncio.wait(list(self._running))
 
     async def _run(self, mode: str, raw: bytes, seconds: float) -> tuple[int, bytes]:
-        async with asyncio.timeout(seconds), self._lock:
+        gate = self._probe if mode == "check" else self._slots
+        done = asyncio.get_running_loop().create_future()
+        self._running.add(done)
+        try:
+            async with asyncio.timeout(seconds), gate:
+                return await self._spawn(mode, raw)
+        finally:
+            self._running.discard(done)
+            done.set_result(None)
+
+    async def _spawn(self, mode: str, raw: bytes) -> tuple[int, bytes]:
+        if self._stopped:
+            raise asyncio.CancelledError
+        proc = await asyncio.create_subprocess_exec(
+            *_command(mode, self.version),
+            env={
+                "HF_HUB_OFFLINE": "1",
+                "PYTHON_DOTENV_DISABLED": "1",
+                "OPENBLAS_NUM_THREADS": "1",
+                "MALLOC_ARENA_MAX": "2",
+            },
+            cwd="/",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        self._children.add(proc)
+        try:
             if self._stopped:
                 raise asyncio.CancelledError
-            proc = await asyncio.create_subprocess_exec(
-                *_command(mode, self.version),
-                env={
-                    "HF_HUB_OFFLINE": "1",
-                    "PYTHON_DOTENV_DISABLED": "1",
-                    "OPENBLAS_NUM_THREADS": "1",
-                    "MALLOC_ARENA_MAX": "2",
-                },
-                cwd="/",
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-            self._child = proc
-            try:
-                if self._stopped:
-                    raise asyncio.CancelledError
-                data, _ = await proc.communicate(raw)
-                if self._stopped:
-                    raise asyncio.CancelledError
-                return await proc.wait(), data
-            finally:
-                if proc.returncode is None:
-                    proc.kill()
-                    await proc.communicate()
-                self._child = None
+            data, _ = await proc.communicate(raw)
+            if self._stopped:
+                raise asyncio.CancelledError
+            return await proc.wait(), data
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.communicate()
+            self._children.discard(proc)
 
     async def health(self) -> Health:
         if self._stopped:
