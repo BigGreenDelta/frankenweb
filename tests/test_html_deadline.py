@@ -9,7 +9,7 @@ download and no other reader.
 
 import asyncio
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -17,12 +17,14 @@ from curl_cffi import CurlECode, CurlError
 from curl_cffi.requests import Headers, Response
 from curl_cffi.requests.exceptions import Timeout as CurlTimeout
 from scrapling.engines import static
-from test_chains import ARTICLE, CONV, MAIN, AllowAll
+from test_chains import ARTICLE, CONV, MAIN, SHORT, AllowAll
 
 from frankenweb import chains, judge
 from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.engines.scrapling import HttpEngine, cut_document
+from frankenweb.routes.amazon import AmazonRoute
+from frankenweb.routes.base import RouteResult
 
 ROOT = Path(__file__).parents[1]
 PAGE = "https://example.invalid/article"  # no suffix: the type is unknown until a reply
@@ -91,8 +93,11 @@ def stack(
     stealth: FakeBrowser | None = None,
     vpn: FakeFetcher | None = None,
     pacer: Pacer | None = None,
+    site: dict | None = None,
 ) -> Stack:
     data = tomllib.loads((ROOT / "chains.toml").read_text())
+    if site is not None:
+        data["site"] = [site, *data.get("site", [])]
     data["steps"].update(
         http=["h"],
         browser=["b"],
@@ -123,10 +128,10 @@ def stack(
     return Stack(runner, http, browser, stealth, vpn, paid, primary, fallback)
 
 
-def run(parts: Stack) -> chains.ChainResult:
+def run(parts: Stack, url: str = PAGE) -> chains.ChainResult:
     async def bounded() -> chains.ChainResult:
         async with asyncio.timeout(10):
-            return await parts.runner.run(PAGE, BUDGET)
+            return await parts.runner.run(url, BUDGET)
 
     return asyncio.run(bounded())
 
@@ -457,3 +462,113 @@ def test_a_cut_office_type_is_named_as_a_whole_reply_names_it(mime: str) -> None
 )
 def test_a_document_signature_needs_no_type(head: bytes, url: str, kind: str | None) -> None:
     assert judge.signature_kind(head, url) == kind
+
+
+# ------------------------------- other consumers of a cut document reply (C7 B3)
+
+NAMED = PAGE + ".pdf"
+PRODUCT = "https://www.amazon.co.uk/dp/B000000001"
+NONE_ELSE = dict(h=1, b=0, s=0, v=0, p=0, docling=0, fallback=0)
+
+
+def reason_for(late: bool) -> str:
+    return "document deadline" if late else "document timeout"
+
+
+def steps(result: chains.ChainResult) -> list[tuple[str, str, str, str]]:
+    return [(a.step, a.engine, a.outcome, a.reason) for a in result.attempts]
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_a_cut_named_download_ends_before_a_backup_engine(
+    monkeypatch: pytest.MonkeyPatch, late: bool
+) -> None:
+    # Two HTTP engines fetch a named document's bytes. The first one's transfer
+    # names the PDF, then runs out: the second is never paced, asked or parsed.
+    # At the deadline itself the request's own limit cancels the transfer first,
+    # as before, and the fetch leaves no row.
+    seen = cut_transfer(monkeypatch, 200, "application/pdf", b"", late=late)
+    pacer = Pacer(0)
+    parts = stack(
+        http=Wire("h"), vpn=FakeFetcher("v", reply=replace(PDF, final_url=NAMED)), pacer=pacer
+    )
+    plan = parts.runner.chains.steps
+    plan["http"] = replace(plan["http"], engines=("h", "v"))
+    result = run(parts, NAMED)
+    reason = reason_for(late)
+    assert result.status == "error" and result.warnings == [reason]
+    assert steps(result) == ([] if late else [("http", "h", "error", reason)])
+    assert parts.calls() == NONE_ELSE and pacer.waits == 1 and len(seen) == 1
+    assert not asked(parts)
+
+
+def test_a_cut_product_page_ends_the_route_and_the_chain(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The product route's own page fetch names a PDF, then runs out before the
+    # route's limit: no stealth step, no guard and no paid step follow.
+    cut_transfer(monkeypatch, 200, "application/pdf", b"", late=False)
+    parts = stack(http=Wire("h"))
+    parts.runner.routes = {AmazonRoute.name: AmazonRoute()}
+    result = run(parts, PRODUCT)
+    assert result.status == "error" and result.warnings == ["document timeout"]
+    assert result.step == "route:amazon-variants" and result.no_cache
+    assert steps(result) == [("route:amazon-variants", "h", "error", "document timeout")]
+    assert parts.calls() == NONE_ELSE and not asked(parts)
+
+
+def test_a_product_fetch_cut_at_the_route_limit_is_read_once_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A transfer that runs to the route's own limit is cancelled by it, so its
+    # headers are never read. The chain's http step fetches once more; that cut
+    # names the PDF and ends the request with no stealth, guard or paid step.
+    cut_transfer(monkeypatch, 200, "application/pdf", b"")
+    parts = stack(http=Wire("h"))
+    parts.runner.routes = {AmazonRoute.name: AmazonRoute()}
+    result = run(parts, PRODUCT)
+    assert result.status == "error" and result.warnings == ["document deadline"]
+    assert steps(result) == [
+        ("route:amazon-variants", "h", "error", "TimeoutError"),
+        ("http", "h", "error", "document deadline"),
+    ]
+    assert parts.calls() == NONE_ELSE | dict(h=2) and not asked(parts)
+
+
+class Enriching:
+    """A route that fails, then would add details to any page the chain found."""
+
+    name = AmazonRoute.name
+    needs = frozenset({"fetcher"})
+
+    def __init__(self) -> None:
+        self.enriched = 0
+
+    def target(self, url: str) -> str | None:
+        return url
+
+    async def run(self, ctx: object) -> RouteResult:
+        return RouteResult("blocked", "h", reason="blocked", tried=frozenset({"http"}))
+
+    async def enrich(self, ctx: object, html: str, final_url: str) -> RouteResult | None:
+        self.enriched += 1
+        return RouteResult("ok", "h", markdown="## Extra")
+
+
+def test_a_partial_page_before_a_cut_document_is_kept_without_enrichment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cut_transfer(monkeypatch, 200, "application/pdf", b"%PDF-1.7")
+    site = {"match": "example.invalid/article", "route": AmazonRoute.name}
+    site["chain"] = ["http", "stealth", "vpn", "paid"]
+    parts = stack(
+        stealth=FakeBrowser("s", reply=EngineReply("ok", 200, PAGE, "text/html", html=SHORT)),
+        vpn=Wire("v"),
+        site=site,
+    )
+    route = Enriching()
+    parts.runner.routes = {route.name: route}
+    result = run(parts)
+    assert result.status == "partial" and result.step == "stealth"
+    assert "Hello there" in result.markdown and "Extra" not in result.markdown
+    assert result.warnings[-1] == "document deadline" and route.enriched == 0
+    assert parts.calls() == dict(h=0, b=0, s=1, v=1, p=0, docling=0, fallback=0)
+    assert not asked(parts)

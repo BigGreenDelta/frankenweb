@@ -641,6 +641,16 @@ class AmazonRoute:
         info = await session_for(ctx)
         tried = frozenset({"http"})
         reply = await ctx.get(ctx.url, cookies=info.cookies)
+        if reply.cut_document is not None:
+            # The product URL is a document whose transfer ran out. Only this main
+            # page fetch counts: a variant slot is another URL.
+            return RouteResult(
+                "final",
+                ctx.fetcher_id,
+                reason="document",
+                no_cache=True,
+                cut_document=reply.cut_document,
+            )
         if ctx.opts.stop_on_block and _challenge(reply):
             return RouteResult("blocked", ctx.fetcher_id, reason="product blocked", tried=tried)
         if not _same_product(ctx.url, reply.final_url):

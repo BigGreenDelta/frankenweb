@@ -167,6 +167,10 @@ class RouteResult:
     no_cache: bool = False
     # The cache key variant ("session" for logged-in sheets). For S2.3's cache.
     cache_variant: str = ""
+    # The route's own page fetch timed out after its media type or first bytes named
+    # a document (EngineReply.cut_document). The core ends the request there: no
+    # other step, no guard and no enrichment.
+    cut_document: Literal["pdf", "office"] | None = None
 
 
 @runtime_checkable

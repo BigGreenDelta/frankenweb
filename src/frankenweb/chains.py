@@ -109,6 +109,8 @@ PAID_COSTS = {"paid", "metered"}
 # Engines whose requests leave from someone else's servers: never paced, never given
 # a session's cookies.
 REMOTE_COSTS = {"paid", "metered", "free-remote"}
+# Warnings that end a request on an identified document: nothing is fetched after.
+DOCUMENT_STOPS = frozenset({"document deadline", "document timeout"})
 
 TOP_KEYS = {"schema", "steps", "convert", "chain", "site", "cache", "session", "guard", "pacing"}
 STEP_KEYS = {"engines", "proxy", "when"}
@@ -1095,7 +1097,8 @@ class Runner:
 
         Recorded as an http attempt, so the stats row lists the call. A paid or metered
         fetcher is never used for this: the guard is asked only for whole steps. A 404
-        or 410 is returned as it is (status not_found): the caller stops the chain.
+        or 410 is returned as it is (status not_found): the caller stops the chain. So
+        is a timed-out transfer that named a document (cut_document set).
         """
         wait = (opts or RequestOpts()).wait
         local_only = "docling" in self.chains.steps["docs"].engines
@@ -1131,6 +1134,13 @@ class Runner:
                     return None
                 continue
             wall = reply.wall_s or (time.monotonic() - started)
+            if reply.cut_document is not None:
+                # The transfer ran out after the document was identified: its cut
+                # bytes are never parsed, and no other fetcher downloads it again.
+                late = time.monotonic() >= deadline
+                reason = "document deadline" if late else "document timeout"
+                attempts.append(Attempt("http", eid, "error", wall, reason))
+                return reply
             if reply.status == "not_found" or reply.http_status in judge.FINAL_STATUSES:
                 code = reply.http_status or 404
                 attempts.append(Attempt("http", eid, "not_found", wall, f"HTTP {code}"))
@@ -1165,6 +1175,7 @@ class Runner:
         they reach free engines on this machine, never a paid, metered or remote one."""
         opts = opts or RequestOpts()
         attempts = [] if attempts is None else attempts
+        started = time.monotonic()
         site = self.chains.site_for(url)
         if judge.document_url(url) and (site is None or site.chain != ()):
             site = None
@@ -1190,6 +1201,23 @@ class Runner:
             attempts.append(
                 Attempt(f"route:{route.name}", "", "skipped", reason="no free engine for the route")
             )
+        if done is not None and done.cut_document is not None:
+            # The route identified a document whose transfer ran out: the request
+            # ends here, like the same cut in the chain, before any fallback step.
+            late = time.monotonic() >= started + timeout_s
+            reason = "document deadline" if late else "document timeout"
+            attempts[-1].reason = reason
+            slot = self.engines.get(done.engine_id)
+            return ChainResult(
+                "error",
+                step=f"route:{route.name}",
+                engine_id=done.engine_id,
+                engine_version=getattr(slot.engine, "version", "") if slot else "",
+                final_url=url,
+                attempts=attempts,
+                warnings=[*done.warnings, reason],
+                no_cache=True,
+            )
         if done is not None and done.status in ("ok", "partial"):
             return self._route_result(route, done, url, attempts)
         if done is not None and done.status == "final":
@@ -1214,7 +1242,16 @@ class Runner:
             res.no_cache = res.no_cache or done.no_cache
         from .routes.base import Enricher
 
-        if ctx is not None and isinstance(route, Enricher) and res.html and res.status != "error":
+        # A document identified on a cut transfer ends the request: a partial page
+        # kept from an earlier step is returned as it is, with no further fetch.
+        identified = not DOCUMENT_STOPS.isdisjoint(res.warnings)
+        if (
+            ctx is not None
+            and isinstance(route, Enricher)
+            and res.html
+            and res.status != "error"
+            and not identified
+        ):
             try:
                 async with asyncio.timeout(ctx.timeout_s):
                     extra = await route.enrich(ctx, res.html, res.final_url)
@@ -1527,6 +1564,8 @@ class Runner:
                             )
                     except TimeoutError:
                         return limited(name, eid, "document deadline")
+                    if doc_bytes is not None and doc_bytes.cut_document is not None:
+                        return limited("http", attempts[-1].engine, attempts[-1].reason)
                     if doc_bytes is not None and doc_bytes.status == "blocked":
                         attempts.append(Attempt(name, eid, "error", reason="no document bytes"))
                         return finish("blocked", None, step="http")
