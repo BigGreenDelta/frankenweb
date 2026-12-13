@@ -72,7 +72,9 @@ Use `fields`, `sections` and `max_chars` to limit a page. Pass its
 page. A cursor always reads its original cache entry. On both crawl tools,
 `dedup_mode` defaults to `exact`. It removes repeated Markdown paragraphs
 of at least 40 characters after folding whitespace, preserving headings
-and code. Use `off` to keep every paragraph. Both views use the same
+and code. Unlike the legacy router, which removed identical sections
+even when short, `exact` keeps both copies of a repeated 39-character
+paragraph. Use `off` to keep every paragraph. Both views use the same
 cached page. Keep the mode unchanged when following a cursor. A batch
 preserves repeated URLs. Site traversal visits each URL once.
 

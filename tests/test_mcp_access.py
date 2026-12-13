@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import os
 import secrets
 import socket
 import subprocess
@@ -114,19 +115,28 @@ min_chars=0
     monkeypatch.setenv(FD, "9999")
     assert FD not in supervisor.engine_env([FD])
     # Use the development interpreter against the synthetic generations.
-    script = """from frankenweb import core,paths,store
+    script = """from frankenweb import cache,core,paths,store
 from frankenweb.engines.searxng import Remote
-import sys
+import sys, uvicorn
+generation = store.read_pointer(paths.resolve(), "current")
+shutdown, close = uvicorn.Server.shutdown, cache.Cache.close
 stop_core, stop_remote = core.Core.stop, Remote.stop
+async def drained(self, *args, **kwargs):
+    await shutdown(self, *args, **kwargs)
+    print(generation, "admin" if self.config.uds else "public", flush=True)
+def closed(self):
+    close(self)
+    print(generation, "cache", flush=True)
 async def stopped(self):
+    print(self.generation, "stopping", flush=True)
     await stop_core(self)
-    print("stopped core", self.generation, flush=True)
+    print(self.generation, "stopped", flush=True)
 async def remote_stopped(self):
     await stop_remote(self)
     print("stopped remote", flush=True)
+uvicorn.Server.shutdown, cache.Cache.close = drained, closed
 core.Core.stop, Remote.stop = stopped, remote_stopped
-core.main(["--require-mcp-handoff","--port",sys.argv[1],"--generation",
-           store.read_pointer(paths.resolve(),"current")])"""
+sys.exit(core.main(["--require-mcp-handoff","--port",sys.argv[1],"--generation",generation]))"""
     launcher = Launcher(
         paths, "127.0.0.1", port, child_argv=[sys.executable, "-c", script, str(port)]
     )
@@ -178,8 +188,13 @@ core.main(["--require-mcp-handoff","--port",sys.argv[1],"--generation",
         assert cli("mcp-check", "--server", url, "--generation", two).returncode != 0
         assert cli("secrets", "load", stdin=b"fake-op").returncode == 0
         assert cli("secrets", "lock").returncode == 0
+        first = launcher.core.proc
+        assert first and first.poll() is None
         assert control.call(paths.control_sock, {"cmd": "use", "target": two})["ok"]
+        assert first.poll() == 0
         wait(two)
+        second = launcher.core.proc
+        assert second and second is not first
         with pytest.raises(RuntimeError, match="instance changed"):
             runner.checked(pinned, two, corpus.load(paths.defaults).digest, "empty")
         check = cli("mcp-check", "--server", url, "--generation", two)
@@ -214,16 +229,28 @@ core.main(["--require-mcp-handoff","--port",sys.argv[1],"--generation",
                 if time.monotonic() > deadline:
                     pytest.fail("Public port did not relock")
                 time.sleep(0.02)
-        assert launcher.core.proc.poll() is None
+        assert second.poll() is None
     finally:
         stop.set()
         thread.join(20)
     assert not thread.is_alive()
-    logs = str(capfd.readouterr()).encode()
+    for child in (first, second):
+        assert child.poll() == 0
+        with pytest.raises(ProcessLookupError):
+            os.killpg(child.pid, 0)
+    output = capfd.readouterr()
+    logs = str(output).encode()
     assert token not in logs and b"private result marker" not in logs
     assert b"Python programming language" not in logs
-    assert logs.count(b"stopped core " + one.encode()) == 1
-    assert logs.count(b"stopped core " + two.encode()) == 1
+    for gen in (one, two):
+        events = [
+            line.removeprefix(gen + " ")
+            for line in output.out.splitlines()
+            if line.startswith(gen + " ")
+        ]
+        # The listener drains can finish in either order, both before Core.stop.
+        assert sorted(events[:2]) == ["admin", "public"]
+        assert events[2:] == ["stopping", "cache", "stopped"]
     assert logs.count(b"stopped remote") == 1
     for path in paths.data.rglob("*"):
         if path.is_file():
@@ -407,7 +434,10 @@ def test_uncertain_load_discards_channel(
         h.close()
 
 
-def test_unconfirmed_verifier_never_opens_listener(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("confirm", [b"?", b""], ids=["wrong-byte", "eof"])
+def test_unconfirmed_verifier_never_opens_listener(
+    monkeypatch: pytest.MonkeyPatch, confirm: bytes
+) -> None:
     from frankenweb.secrets import frame
 
     h = Handoff()
@@ -418,9 +448,16 @@ def test_unconfirmed_verifier_never_opens_listener(monkeypatch: pytest.MonkeyPat
         h.sender.sendall(frame(verifier(token)))
         assert h.sender.recv(1) == b"P"
         assert not key.accepts(b"Bearer " + token)
+        if confirm:
+            h.sender.sendall(confirm)
+        else:
+            h.sender.shutdown(socket.SHUT_WR)
+        # Wait for the receiver to close. Even a transient application would
+        # send an acknowledgement before channel teardown clears the key.
+        assert h.sender.recv(1) == b""
+        assert not key.accepts(b"Bearer " + token)
     finally:
         h.close()
-    assert not key.accepts(b"Bearer " + token)
 
 
 def test_lost_applied_reply_relocks_core(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
