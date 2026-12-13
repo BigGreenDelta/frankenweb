@@ -1019,6 +1019,9 @@ class Runner:
             ids = [site.browser]
         if not ids:
             return [], [Attempt(step.name, "", "skipped", reason="no engine plays this step")]
+        if step.name == "docs":
+            # Preserve parser order. Account for an absent fallback only if reached.
+            return ids, []
         loaded = [i for i in ids if i in self.engines]
         skipped = [
             Attempt(step.name, i, "skipped", reason="engine not loaded")
@@ -1090,9 +1093,12 @@ class Runner:
         or 410 is returned as it is (status not_found): the caller stops the chain.
         """
         wait = (opts or RequestOpts()).wait
+        local_only = "docling" in self.chains.steps["docs"].engines
         for eid in self.chains.steps["http"].engines:
             slot = self.engines.get(eid)
             if slot is None or slot.cost in PAID_COSTS or not isinstance(slot.engine, Fetcher):
+                continue
+            if local_only and slot.cost != "free":
                 continue
             started = time.monotonic()
             try:
@@ -1113,6 +1119,8 @@ class Runner:
                 attempts.append(
                     Attempt("http", eid, "error", time.monotonic() - started, type(exc).__name__)
                 )
+                if local_only and isinstance(exc, (PermissionError, TimeoutError)):
+                    return None
                 continue
             wall = reply.wall_s or (time.monotonic() - started)
             if reply.status == "not_found" or reply.http_status in judge.FINAL_STATUSES:
@@ -1128,6 +1136,8 @@ class Runner:
             )
             reason = "bytes for the docs step" if ok else f"no bytes (HTTP {reply.http_status})"
             attempts.append(Attempt("http", eid, outcome, wall, reason))
+            if local_only and (reply.status == "blocked" or reply.http_status in (401, 403, 429)):
+                return replace(reply, status="blocked")
             if ok:
                 return reply
         return None
@@ -1408,6 +1418,8 @@ class Runner:
         spa_route = judge.hash_route(url)
         after_block = False  # the short page came after a step was blocked or failed
         doc_bytes: EngineReply | None = None  # a document's bytes, for a DocParser
+        deadline = time.monotonic() + timeout_s
+        local_docs = "docling" in self.chains.steps["docs"].engines
         blocked_seen = blocked
         challenge_url: str | None = None
         declined: str | None = None
@@ -1437,6 +1449,8 @@ class Runner:
 
         while queue:
             name = queue.pop(0)
+            if doc_kind and local_docs and name != "docs":
+                continue
             ran.add(name)
             step = self.chains.steps[name]
             if name in skip:
@@ -1471,11 +1485,38 @@ class Runner:
             ids, skipped = self._slots(step, site)
             attempts.extend(skipped)
             for eid in ids:
+                if eid not in self.engines:
+                    attempts.append(Attempt(name, eid, "skipped", reason="engine not loaded"))
+                    continue
                 slot = self.engines[eid]
+                reading = name == "docs" and local_docs
+                if reading and slot.cost != "free":
+                    attempts.append(Attempt(name, eid, "skipped", reason="local documents only"))
+                    continue
+                if reading and eid == "docling" and not isinstance(slot.engine, DocParser):
+                    return finish("error", None, step=name)
+                if reading and eid == "docling" and doc_kind == "office":
+                    mime = doc_bytes.content_type.lower() if doc_bytes else ""
+                    if not (
+                        urlsplit(url).path.lower().endswith(".docx") or "wordprocessingml" in mime
+                    ):
+                        continue
                 # The bytes come first, so the guard is asked only about a call that
                 # will happen (and a 404 document never reaches the guard).
                 if name == "docs" and isinstance(slot.engine, DocParser) and doc_bytes is None:
-                    doc_bytes = await self._bytes(url, timeout_s, proxy, attempts, opts, cookies)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return limited(name, eid, "document deadline")
+                    try:
+                        async with asyncio.timeout(remaining):
+                            doc_bytes = await self._bytes(
+                                url, remaining, proxy, attempts, opts, cookies
+                            )
+                    except TimeoutError:
+                        return limited(name, eid, "document deadline")
+                    if doc_bytes is not None and doc_bytes.status == "blocked":
+                        attempts.append(Attempt(name, eid, "error", reason="no document bytes"))
+                        return finish("blocked", None, step="http")
                     if doc_bytes is not None and doc_bytes.status == "too_large":
                         return limited("http", attempts[-1].engine, attempts[-1].reason)
                     if doc_bytes is not None and doc_bytes.status == "not_found":
@@ -1491,7 +1532,26 @@ class Runner:
                         )
                     if doc_bytes is None:
                         attempts.append(Attempt(name, eid, "error", reason="no document bytes"))
+                        if reading:
+                            return finish("error", None, step="http")
                         continue
+                if reading and doc_bytes is not None:
+                    destination = self.chains.site_for(doc_bytes.final_url)
+                    if destination and destination.chain == ():
+                        return finish("error", None, step="http", no_cache=True)
+                    if not doc_bytes.raw or doc_bytes.http_status not in (None, 200):
+                        return finish("error", None, step="http")
+                    if eid == "docling" and not doc_bytes.raw.lstrip().startswith(
+                        (b"%PDF-", b"PK\x03\x04")
+                    ):
+                        return finish("error", None, step="http")
+                # A URL reader cannot replay a private byte fetch.
+                if (
+                    reading
+                    and not isinstance(slot.engine, DocParser)
+                    and (cookies or proxy or opts.session)
+                ):
+                    return finish("error", None, step=name)
                 guarded: GuardRequest | None = None
                 if name == "paid" or slot.cost in PAID_COSTS:
                     if partial and partial.verdict.free_only:
@@ -1515,9 +1575,13 @@ class Runner:
                     attempt.cost_class = "metered" if slot.cost == "metered" else "paid"
                 credits: float | None = None
                 try:
-                    reply = await self._call(
-                        step, slot, url, timeout_s, proxy, doc_bytes, opts, cookies
-                    )
+                    remaining = deadline - started if reading else timeout_s
+                    if reading and remaining <= 0:
+                        raise TimeoutError
+                    async with asyncio.timeout(remaining if reading else None):
+                        reply = await self._call(
+                            step, slot, url, remaining, proxy, doc_bytes, opts, cookies
+                        )
                     credits = reply.credits
                 except asyncio.CancelledError:
                     attempt.wall_s = time.monotonic() - started
@@ -1525,6 +1589,12 @@ class Runner:
                     raise
                 except Exception as exc:  # noqa: BLE001 - one engine's bug is that engine's failure
                     attempt.wall_s = time.monotonic() - started
+                    if reading and isinstance(exc, PermissionError):
+                        attempt.reason = "document refused"
+                        return finish("blocked", None, step=name)
+                    if reading and isinstance(exc, TimeoutError):
+                        attempt.reason = "document deadline"
+                        return limited(name, eid, attempt.reason)
                     attempt.reason = type(exc).__name__
                     warnings.append(f"{eid}: {type(exc).__name__}")
                     blocked_seen = True
@@ -1538,6 +1608,10 @@ class Runner:
                             attempt.credits = max(0.0, amount)
                 wall = reply.wall_s or (time.monotonic() - started)
                 attempt.wall_s = wall
+                if reading and reply.http_status in (401, 403, 429):
+                    attempt.outcome = "blocked"
+                    attempt.reason = f"HTTP {reply.http_status}"
+                    return finish("blocked", None, step=name)
                 if reply.final_url and reply.final_url != url:
                     destination = self.chains.site_for(reply.final_url)
                     if destination and destination.chain == ():
@@ -1571,8 +1645,11 @@ class Runner:
                             t,
                             opts.keep_duplicates,
                         )
+                        seconds = deadline - time.monotonic() if reading else timeout_s
+                        if reading and seconds <= 0:
+                            raise budget.LimitExceeded
                         title, md, blocks, notes, verdict = await asyncio.to_thread(
-                            budget.run, job, timeout_s
+                            budget.run, job, seconds
                         )
                         warnings.extend(notes)
                 except budget.LimitExceeded:
@@ -1588,7 +1665,7 @@ class Runner:
                     raise
                 got = _Got(name, eid, reply, title, md, verdict, blocks)
                 attempt.outcome, attempt.reason = verdict.outcome, verdict.reason
-                if opts.stop_on_block and verdict.kind == "challenge":
+                if (opts.stop_on_block or reading) and verdict.kind == "challenge":
                     return finish("blocked", None, final_url=reply.final_url or url)
                 if verdict.kind == "ok":
                     return finish("ok", got)

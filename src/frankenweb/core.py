@@ -155,10 +155,29 @@ class Core:
         )
         cfg = config.load(paths)
         costs = {s.id: config.effective_cost(cfg.merged, s.id) or "paid" for s in cfg.specs()}
+        if "docling" in costs:
+            core.health["docling"] = {
+                "ok": False,
+                "detail": "primary document parser missing or unverified",
+                "at": time.time(),
+            }
         mains: dict[str, Any] = {}
         converters: dict[str, Any] = {}
         for eid, e in sorted(doc["engines"].items()):
             if eid == cargo.NAME or e.get("kind") == "cargo":
+                continue
+            if eid == "docling" and (
+                costs.get(eid) != "free"
+                or not cfg.spec(eid).enabled
+                or cfg.spec(eid).kind != "pypi"
+                or cfg.spec(eid).group != "core"
+                or cfg.spec(eid).table.get("entry") != e.get("entry")
+                or eid not in core.generation_free
+                or e.get("kind") != "pypi"
+                or e.get("group") != "core"
+                or e.get("entry") != "frankenweb.engines.docling:Docling"
+                or e.get("resolved") != "docling-slim" + cfg.spec(eid).table["version"]
+            ):
                 continue
             if staging and (costs.get(eid) != "free" or eid not in core.generation_free):
                 continue

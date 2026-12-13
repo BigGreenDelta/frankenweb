@@ -20,7 +20,7 @@ from frankenweb.corpus import load, runner
 from frankenweb.corpus.probe import probe
 from frankenweb.corpus.score import failures
 from frankenweb.documents import DocumentServer
-from frankenweb.engines.base import EngineContext, FetchOpts, Health
+from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts, Health
 from frankenweb.envelope.types import EngineRef, Table
 from frankenweb.kinds import cargo
 from frankenweb.paths import Paths
@@ -31,6 +31,17 @@ from frankenweb.workers.engine import WorkerEngine
 
 ROOT = Path(__file__).parents[2]
 BIN = os.environ.get("FIRECRAWL_LOCAL_TEST_BIN", "")
+CELLS = [
+    "Facility / Activity",
+    "Identify the hazards",
+    "",
+    "Who/what may be harmed",
+    "Risk likelihood",
+    "Severity of harm",
+    "Overall risk",
+    "Existing control measures",
+    "Recommendations/ further action required",
+]
 
 
 @pytest.fixture
@@ -48,6 +59,7 @@ def load_core(
     binary: Path | None = None,
     *,
     staging: bool = False,
+    primary: bool = False,
     changes: dict[str, str] | None = None,
 ) -> Core:
     generation = "candidate" if staging else "sample"
@@ -80,6 +92,16 @@ def load_core(
             "resolved": converter.table["version"],
         },
     }
+    if primary:
+        spec = cfg.spec("docling")
+        engines["docling"] = {
+            "kind": "pypi",
+            "group": "core",
+            "cost": "free",
+            "run_mode": "inproc",
+            "entry": spec.table["entry"],
+            "resolved": "docling-slim" + spec.table["version"],
+        }
     (folder / "resolved.json").write_text(json.dumps({"engines": engines}))
     return Core.load(paths, generation, TokenHolder(), None, staging=staging)
 
@@ -111,7 +133,8 @@ def test_missing_or_key_stays_off(
     assert cargo.NAME not in core.slots
     assert core.health[cargo.NAME]["ok"] is False
     env, _ = asyncio.run(core.fetch_envelope("https://example.invalid/a.pdf"))
-    assert env.tiers_tried == ["docs: skipped (engine not loaded)"]
+    assert env.tiers_tried == ["docs: skipped (engine not loaded)"] * 2
+    assert not core.health["docling"]["ok"]
 
 
 def test_launch_rechecks_inputs(runtime: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -250,6 +273,45 @@ def test_local_override_cannot_change_the_server(runtime: Paths, override: str) 
         config.load(runtime)
 
 
+@pytest.mark.parametrize(
+    ("case", "path", "minimum", "phrase"),
+    [
+        ("w3c-dummy-pdf", "short.pdf", 1, "Dummy PDF file"),
+        ("arxiv-pdf-small", "paper", 20_000, "VERY DEEP CONVOLUTIONAL NETWORKS"),
+        ("govuk-pdf", "report.pdf", 100_000, "Block Exemption"),
+        ("govuk-docx", "template.docx", 150, "Risk Assessment Template"),
+    ],
+)
+def test_primary_without_fallback(
+    runtime: Paths, serve_routes: Any, case: str, path: str, minimum: int, phrase: str
+) -> None:
+    fixture = ROOT / "corpus/fixtures" / case
+    mime = json.loads((fixture / "manifest.json").read_text())["exchanges"][0]["headers"][
+        "content-type"
+    ]
+    site = serve_routes({("GET", "/" + path): (200, mime, next(fixture.glob("00.*")).read_bytes())})
+    core = load_core(runtime, primary=True)
+    assert cargo.NAME not in core.slots
+
+    async def check() -> None:
+        await core.start()
+        try:
+            env, result = await core.fetch_envelope(f"{site.base}/{path}")
+            assert env.status == "ok" and len(env.markdown) >= minimum and phrase in env.markdown
+            assert env.engine == EngineRef("docling", "2.150.1", "sample", "docs")
+            assert env.cost.cost_class == "free" and env.cost.credits == 0
+            assert [a.engine for a in result.attempts] == ["scrapling-http", "docling"]
+            assert site.hits == [f"GET /{path}"]
+            if case == "govuk-docx":
+                (table,) = env.blocks
+                assert isinstance(table, Table) and table.columns == [""] * 9
+                assert table.rows == [CELLS]
+        finally:
+            await core.stop()
+
+    asyncio.run(check())
+
+
 @pytest.mark.skipif(not BIN, reason="needs FIRECRAWL_LOCAL_TEST_BIN")
 def test_real_documents_through_core(
     runtime: Paths,
@@ -303,7 +365,7 @@ def test_real_documents_through_core(
         }
         replay = replace(original, cases=subset, pace={"default": 0.01})
         stage = replace(runtime, cache=runtime.cache / "candidate", run=runtime.run / "candidate")
-        candidate = load_core(stage, Path(BIN), staging=True)
+        candidate = load_core(stage, Path(BIN), staging=True, primary=True)
         loop = asyncio.get_running_loop()
         report: dict = {"live": core.generation, "candidate": candidate.generation, "cases": []}
 
@@ -311,12 +373,23 @@ def test_real_documents_through_core(
             reader = candidate if body["generation"] == candidate.generation else core
             assert body["generation"] == reader.generation and body["digest"] == original.digest
             challenge = runner.Challenge(bytes(32), body)
-            job = probe(reader, subset[body["id"]], stats.Call("crawl"), [], challenge)
-            return 200, asyncio.run_coroutine_threadsafe(job, loop).result(timeout=45)
+            attempts: list[chains.Attempt] = []
+            job = probe(reader, subset[body["id"]], stats.Call("crawl"), attempts, challenge)
+            outcome = asyncio.run_coroutine_threadsafe(job, loop).result(timeout=45)
+            winner = "docling" if reader is candidate else cargo.NAME
+            assert [a.engine for a in attempts if a.step == "docs" and a.outcome == "ok"] == [
+                winner
+            ]
+            assert not any(a.credits or a.step == "paid" for a in attempts)
+            return 200, outcome
 
         try:
             await candidate.start()
             other = candidate.slots[cargo.NAME].engine
+            await candidate.check_health()
+            assert candidate.health["docling"]["ok"]
+            fallback = AsyncMock(wraps=other.fetch)
+            monkeypatch.setattr(other, "fetch", fallback)
             assert other.client and server.client and other.client.base != server.client.base
             endpoint = runner.Endpoint(fetch, bytes(32))
             await asyncio.to_thread(
@@ -327,6 +400,23 @@ def test_real_documents_through_core(
                 assert all(row[side]["status"] == "ok" for row in report["cases"])
                 assert all(not row[side]["failed"] for row in report["cases"])
             assert report["complete"] and report["ok"] and report["parity_ok"]
+            fallback.assert_not_awaited()
+            # A conversion failure after a successful byte fetch allows one
+            # local URL read. Keep the real server and the actual Word file.
+            url = f"{corpus.base}/template.docx"
+            failure = AsyncMock(return_value=EngineReply("failed", None, url))
+            monkeypatch.setattr(candidate.slots["docling"].engine, "parse", failure)
+            env, result = await candidate.fetch_envelope(url, opts=chains.RequestOpts(fresh=True))
+            failure.assert_awaited_once()
+            fallback.assert_awaited_once()
+            assert env.status == "ok" and env.engine == EngineRef(
+                cargo.NAME, "0.1.1", "candidate", "docs"
+            )
+            assert [a.engine for a in result.attempts] == ["scrapling-http", "docling", cargo.NAME]
+            assert env.cost.cost_class == "free" and env.cost.credits == 0
+            (table,) = env.blocks
+            assert isinstance(table, Table) and table.columns == [""] * 9
+            assert [[cell.strip("*") for cell in row] for row in table.rows] == [CELLS]
         finally:
             await candidate.stop()
         assert other.child.proc and other.child.proc.poll() is not None
@@ -347,7 +437,9 @@ def test_real_documents_through_core(
                 assert env.status == "ok", result.tiers_tried
                 assert env.engine == EngineRef(cargo.NAME, "0.1.1", "sample", "docs")
                 assert env.cost.cost_class == "free" and env.cost.credits == 0
-                assert marker in env.markdown and env.tiers_tried == ["docs: ok"]
+                assert marker in env.markdown
+                assert env.tiers_tried == ["docs: skipped (engine not loaded)", "docs: ok"]
+                assert not core.health["docling"]["ok"]
             assert cloud_stub.hits == []
             assert server.client
             client = server.client
@@ -366,7 +458,7 @@ def test_real_documents_through_core(
                 assert env.status == ("ok" if words else "error"), form
                 assert all(word in env.markdown for word in words)
                 assert env.cost.cost_class == "free" and env.cost.credits == 0
-                assert [a.step for a in result.attempts] == ["docs"]
+                assert [a.engine for a in result.attempts] == ["docling", cargo.NAME]
             original_cases = load(ROOT).cases
             for case, (path, phrase, minimum) in cases.items():
                 env, result = await core.fetch_envelope(f"{corpus.base}/{path}")
@@ -407,7 +499,7 @@ def test_real_documents_through_core(
             assert not data["markdown"].strip()
             env, result = await core.fetch_envelope(scan_url)
             assert env.status == "error"
-            assert [a.step for a in result.attempts] == ["docs"]
+            assert [a.engine for a in result.attempts] == ["docling", cargo.NAME]
             assert cloud_stub.hits == []
             proc.kill()
             await asyncio.to_thread(proc.wait, 3)

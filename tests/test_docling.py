@@ -2,6 +2,7 @@
 
 import asyncio
 import sys
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -69,6 +70,25 @@ def test_ocr_only_when_requested(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls == []
     assert _docling._pdf(doc, b"", True) == "First page\n\nSecond page"
     assert calls == [[2]]
+
+
+def test_raster_only_pdf_uses_bundled_ocr_on_request() -> None:
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.new("RGB", (750, 168), "white")
+    draw = ImageDraw.Draw(image)
+    draw.text((20, 45), "QUICK TEST 123", fill="black", font=ImageFont.load_default(size=65))
+    data = BytesIO()
+    image.save(data, format="PDF")
+    parser = Docling(EngineContext("docling", VERSION))
+
+    async def check() -> None:
+        plain = await parser.parse(data.getvalue(), PDF, "")
+        assert plain.status == "failed" and not plain.markdown
+        result = await parser.parse(data.getvalue(), PDF, "", ParseOpts(ocr=True))
+        assert result.status == "ok" and "QUICK TEST" in result.markdown
+
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize("exit_mode", ["cancel", "timeout", "stop"])

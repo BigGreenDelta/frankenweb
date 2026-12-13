@@ -13,7 +13,7 @@ browser = []  # S2.2: crawl4ai or searxncrawl, the corpus decides
 stealth = "patchright-stealth"  # off where the browser gate says so (see core.py)
 # Through a VPN exit, only after a step was blocked; skipped while the proxy is unset.
 vpn = { engines = ["scrapling-http"], proxy = "env:FETCH_VPN_PROXY", when = "blocked_seen" }
-docs = "firecrawl-local"  # supervised on loopback when a local build is present
+docs = ["docling", "firecrawl-local"]  # local bytes first, optional URL reader second
 paid = []  # S2.3: firecrawl-cloud, behind the spending guard
 
 [convert]
