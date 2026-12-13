@@ -4,7 +4,7 @@ import logging
 import math
 import time
 from http.cookiejar import Cookie
-from typing import Any
+from typing import Any, Literal
 
 from .base import (
     Cookies,
@@ -91,6 +91,7 @@ class HttpEngine:
                 url,
                 error=type(exc).__name__,
                 wall_s=time.monotonic() - start,
+                cut_document=None if oversized else cut_document(exc, bytes(buffer), url),
             )
         finally:
             reset_logger(token)
@@ -131,6 +132,34 @@ class HttpEngine:
         return EngineReply(
             reply_status(status), status, final, ctype or "text/html", html=html, wall_s=wall
         )
+
+
+def cut_document(exc: Exception, received: bytes, url: str) -> Literal["pdf", "office"] | None:
+    """The document kind of a transfer that timed out after a final 200, or None.
+
+    curl keeps the final response's headers and the bytes received so far on its
+    timeout error. Only the content type and the first bytes are read, to name the
+    kind; the cut body itself is never returned. received holds the bytes of a raw
+    download, which bypass the response buffer.
+    """
+    from curl_cffi.requests.exceptions import Timeout
+
+    from ..judge import SNIFF_BYTES, body_kind
+
+    resp = getattr(exc, "response", None)
+    if not isinstance(exc, Timeout) or resp is None:
+        return None
+    try:
+        if int(getattr(resp, "status_code", 0) or 0) != 200:
+            return None
+        headers = getattr(resp, "headers", None) or {}
+        ctype = str(headers.get("content-type", "") or "")
+        head = received or bytes(getattr(resp, "content", b"") or b"")
+        final = str(getattr(resp, "url", "") or url)
+        kind = body_kind(ctype, head[:SNIFF_BYTES], final)
+    except Exception:  # noqa: BLE001 - unreadable evidence is a plain timeout
+        return None
+    return None if kind == "binary" else kind
 
 
 def cookie_jar(cookies: Cookies) -> Any:
