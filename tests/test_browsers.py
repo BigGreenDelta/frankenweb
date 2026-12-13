@@ -16,6 +16,7 @@ from test_store import fake_engines  # noqa: F401 - fixture
 from frankenweb import config, lock, store
 from frankenweb.config import ConfigError
 from frankenweb.kinds import browsers
+from frankenweb.paths import Paths
 from frankenweb.util import tree_sha256
 
 BROWSERS_TOML = """
@@ -156,7 +157,6 @@ def test_a_browser_kind_belongs_in_browsers(bpaths):
 
 def test_the_repo_config_declares_both_browsers():
     root = Path(__file__).parent.parent
-    from frankenweb.paths import Paths
 
     p = Paths(root, root / "no-local", root / "s", root / "c", root / "d", root / "r")
     cfg = config.load(p, use_local=False)
@@ -308,6 +308,26 @@ def test_sync_rebuilds_a_changed_registry_and_keeps_the_old_aside(
     assert res2.genid == res.genid and res2.created
     assert store.verify(bpaths, res.genid) == []
     assert any(p.name.startswith(f".bad-{reg.name}-") for p in reg.parent.iterdir())
+
+
+@pytest.mark.usefixtures("fake_engines")
+def test_stage_refuses_registry_repair(bpaths: Paths, fake_installer: dict) -> None:
+    lock.make(bpaths, local=False)
+    live = store.sync(bpaths).genid
+    # Damage only the candidate registry so verification of the live one succeeds.
+    (bpaths.local / "engines.local.toml").write_text("[browsers.pr]\nenabled = false\n")
+    lock.make(bpaths, local=True)
+    candidate = store.sync(bpaths, activate="no").genid
+    registry = Path(store.resolved(bpaths, candidate)["browsers"]["path"])
+    extra = registry / "unexpected"
+    extra.mkdir()
+    assert not store.verify(bpaths, live) and store.verify(bpaths, candidate)
+    fake_installer["calls"].clear()
+
+    with pytest.raises(store.StoreError, match="browser registry needs maintenance"):
+        store.sync(bpaths, activate="no", stage_live=live)
+    assert extra.is_dir() and not fake_installer["calls"]
+    assert store.read_pointer(bpaths, "current") == live
 
 
 def test_a_download_that_differs_from_the_lock_is_refused(bpaths, fake_engines, fake_installer):

@@ -167,6 +167,40 @@ def test_stage_leaves_live_files_intact(paths, fake_engines, damage, monkeypatch
     )
 
 
+@pytest.mark.usefixtures("fake_engines")
+def test_stage_rejects_verified_generation_after_pointer_flip(paths: Paths) -> None:
+    lock.make(paths, local=False)
+    observed = store.sync(paths).genid
+    (paths.local / "engines.local.toml").write_text('[engines.http]\nupdate = "strict"\n')
+    lock.make(paths, local=True)
+    current = store.sync(paths, activate="yes").genid
+    assert current != observed and not store.verify(paths, observed)
+
+    with pytest.raises(store.StoreError, match="unchanged, verified live generation"):
+        store.sync(paths, activate="no", stage_live=observed)
+    assert store.read_pointer(paths, "current") == current
+    assert store.read_pointer(paths, "previous") == observed
+
+
+@pytest.mark.usefixtures("fake_engines")
+def test_stage_refuses_changed_asset_at_live_install(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (paths.local / "engines.local.toml").write_text("[engines.bin]\nenabled = true\n")
+    lock.make(paths, local=False)
+    candidate = lock.make(paths, local=True)
+    live = store.sync(paths).genid
+    # Same release path, different asset digest in the candidate lock.
+    digest = store.resolved(paths, live)["engines"]["bin"]["asset_sha256"]
+    candidate.write_text(candidate.read_text().replace(digest, "22" * 32))
+    monkeypatch.setattr(github_release, "sync", lambda *_: pytest.fail("live release reinstall"))
+
+    with pytest.raises(store.StoreError, match="overwrite a live install"):
+        store.sync(paths, activate="no", stage_live=live)
+    assert store.read_pointer(paths, "current") == live
+    assert not store.verify(paths, live)
+
+
 def test_first_sync_goes_live_second_stays_beside(paths, fake_engines):
     lock.make(paths, local=False)
     first = store.sync(paths)

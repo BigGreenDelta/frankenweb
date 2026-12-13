@@ -2,12 +2,20 @@
 
 import asyncio
 import time
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
 
 from frankenweb.engines import _browser
-from frankenweb.engines.base import BrowserOpts, EngineContext, PageWait, ResponseMatch
+from frankenweb.engines.base import (
+    BrowserOpts,
+    Cookies,
+    EngineContext,
+    EngineReply,
+    PageWait,
+    ResponseMatch,
+)
 from frankenweb.engines.patchright import PatchrightBrowser
 from frankenweb.engines.playwright import PlaywrightBrowser
 
@@ -92,7 +100,8 @@ class Page:
 class Context:
     def __init__(self, browser: Browser, kw: dict) -> None:
         self.browser, self.kw = browser, kw
-        self.jar: list[dict] = []
+        self.jar: Cookies = list(browser.plan.get("initial_cookies", []))
+        self.cookie_reads: list[str | None] = []
         self.gate = None
         self.closed = False
         self.opened: Page | None = None
@@ -106,6 +115,7 @@ class Context:
         self.jar = list(cookies)
 
     async def cookies(self, url: str | None = None) -> list[dict]:
+        self.cookie_reads.append(url)
         return self.jar
 
     async def route(self, pattern, handler) -> None:
@@ -243,6 +253,30 @@ def test_context_settings_cookies_and_close():
     ]
     assert ctx.closed and api.browser.closed and api.driver.stopped
     assert ctx.page.waits == [("load", "load")]
+
+
+@pytest.mark.parametrize("prepopulated", [False, True])
+def test_observed_context_before_navigation(prepopulated: bool) -> None:
+    cookies = [{"name": "a", "value": "1", "domain": ".shop.test", "path": "/"}]
+    # Even a matching initial jar must be refused before add_cookies replaces it.
+    api = Api({"initial_cookies": cookies if prepopulated else []})
+    observations = []
+
+    def observe(url: str, actual: Cookies) -> Callable[[EngineReply], None]:
+        (ctx,) = api.browser.contexts
+        observations.append((url, list(actual), ctx.page.url))
+        return lambda reply: None
+
+    reply = run(engine(api), BrowserOpts(cookies=cookies, observe=observe))
+    (ctx,) = api.browser.contexts
+    assert ctx.closed
+    if prepopulated:
+        assert reply.status == "failed" and reply.error == "ValueError"
+        assert ctx.cookie_reads == [None] and ctx.opened is None and not observations
+    else:
+        assert reply.status == "ok" and ctx.page.url == URL
+        assert ctx.cookie_reads == [None, URL]
+        assert observations == [(URL, cookies, "")]
 
 
 def test_page_wait_is_followed():
