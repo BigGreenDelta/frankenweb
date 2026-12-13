@@ -94,9 +94,10 @@ def test_fetch_markdown_and_json_and_stats(paths):
 )
 def test_mount_diagnostics_are_fixed_and_bounded(paths: Paths, mount: str, label: str) -> None:
     url = "https://x.test/"
+    # Navigation alone leaves even a weak mount empty, so every label is exercised.
     html = (
-        "<html><head><title>T</title></head><body><p>Welcome to our office. "
-        "Our new opening hours are Monday to Friday from 9 am to 6 pm.</p>"
+        "<html><head><title>T</title></head><body>"
+        "<nav>Home Products Pricing Documentation Support About Contact Sign in</nav>"
         f"{mount}<script src=/bundle.js></script></body></html>"
     )
     c, rec = _core(paths, FakeFetcher("h", EngineReply("ok", 200, url, "text/html", html=html)))

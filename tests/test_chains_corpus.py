@@ -408,16 +408,14 @@ def http_browser_paid(key: str, rendered: str | None = None):
     return res, paid, guard
 
 
-@pytest.mark.parametrize("key", ["j2", "j3", "j8"])
-def test_a_browser_that_renders_the_same_short_page_keeps_paid_away(key):
-    """F4: the http judge may call a whole short page a shell (J3, J8). When the browser
-    renders the same page, it replaces the http shell, and paid is never asked."""
+@pytest.mark.parametrize("key", ["j2", "j3", "j8", "j10"])
+def test_a_browser_that_renders_the_same_short_page_keeps_paid_away(key: str) -> None:
     res, paid, guard = http_browser_paid(key)
-    assert res.tiers_tried[0].startswith("http: shell (script app ("), res.tiers_tried
+    readable = key in {"j3", "j8"}
+    assert res.attempts[0].outcome == ("thin" if readable else "shell")
     assert paid.calls == [] and guard.asked == []
     assert "paid: skipped (a free step returned the page)" in res.tiers_tried
-    # Still partial: a shell was seen, so the short render is not known to be whole.
-    assert res.status == "partial" and res.step == "browser"
+    assert res.status == ("ok" if readable else "partial") and res.step == "browser"
 
 
 def test_a_shorter_render_does_not_replace_the_http_shell():
@@ -427,12 +425,27 @@ def test_a_shorter_render_does_not_replace_the_http_shell():
     assert res.tiers_tried[-1].startswith("paid: ") and res.status == "partial"
 
 
-@pytest.mark.parametrize("key", ["n7", "j3", "j8"])
-def test_only_a_rendered_page_replaces_the_http_shell_at_equal_length(key: str) -> None:
-    """The vpn step is plain http: the same text without the script is not a render, so
-    the http shell stays the fallback. Only the empty root warrants a paid call."""
+@pytest.mark.parametrize(
+    ("key", "vpn_key", "winner", "status"),
+    [
+        # Only a render can replace the HTTP fallback at equal length.
+        ("n7", None, "http", "partial"),
+        ("j3", None, "http", "ok"),
+        ("j8", None, "http", "ok"),
+        ("j10", None, "http", "partial"),
+        # A shorter empty root still signals an incomplete page.
+        ("j3", "n7", "http", "partial"),
+        # A longer paragraph first seen after a block stays partial.
+        ("j13", "j8", "vpn", "partial"),
+    ],
+)
+def test_http_fallback_after_blocked_browser(
+    key: str, vpn_key: str | None, winner: str, status: str
+) -> None:
     html = (SCRIPT_APP_PAGES / f"{key}.html").read_text()
     static = html.split("<script")[0] + "</body></html>"
+    if vpn_key:
+        static = (SCRIPT_APP_PAGES / f"{vpn_key}.html").read_text()
     d = copy.deepcopy(BASE)
     d["steps"].update(
         http=["fixture-http"],
@@ -455,15 +468,15 @@ def test_only_a_rendered_page_replaces_the_http_shell_at_equal_length(key: str) 
     )
     res = asyncio.run(runner.run(SHOP_URL, 5))
     vpn_try = [a for a in res.attempts if a.step == "vpn"]
-    assert vpn_try and vpn_try[0].outcome == "thin", res.tiers_tried
-    assert res.step == "http" and res.status == "partial"
+    assert vpn_try and vpn_try[0].outcome == ("shell" if vpn_key == "n7" else "thin")
+    assert res.step == winner and res.status == status, res.tiers_tried
     if key == "n7":
         assert guard.asked == ["fake-paid"] and len(paid.calls) == 1, res.tiers_tried
     else:
         assert guard.asked == [] and paid.calls == []
 
 
-@pytest.mark.parametrize("key", ["j3", "j8", "other"])
+@pytest.mark.parametrize("key", ["j3", "j8", "j10", "other"])
 @pytest.mark.parametrize(
     "mode", ["missing", "error", "failed", "shorter", "tiny", "metered", "full"]
 )
@@ -499,20 +512,22 @@ def test_inline_code_alone_only_warrants_free_recovery(key: str, mode: str) -> N
     guard = AllowAll()
     runner = chains.Runner(chains.parse(d), engines, MAIN, guard, env={}, converter=CONV)
     res = asyncio.run(runner.run(SHOP_URL, 5))
-    assert "inline script" in res.tiers_tried[0]
+    assert res.attempts[0].outcome == ("shell" if key == "j10" else "thin")
     assert guard.asked == [] and paid.calls == []
     assert browser.calls == ([] if mode in {"missing", "metered"} else [SHOP_URL])
     if mode == "full":
         assert res.step == "browser" and res.status == "ok" and "New content" in res.markdown
     else:
-        assert res.step == "http" and res.markdown.rstrip("\n").endswith(".")
+        assert res.step == "http"
+        assert res.status == ("partial" if key == "j10" else "ok")
+        if key != "j10":
+            assert res.markdown.rstrip("\n").endswith(".")
         if mode == "shorter":
             assert res.attempts[1].reason == f"thin page ({len(res.markdown.strip()) - 1} chars)"
 
 
-@pytest.mark.parametrize("key", ["f1", "f2", "g1", "g2", "g3"])
-def test_complete_pages_with_empty_widgets_are_ok_on_the_shipped_chains(key: str) -> None:
-    """A portal root, an icon, a video player or a toast root is no app mount (R2)."""
+@pytest.mark.parametrize("key", ["j3", "j8", "f1", "f2", "g1", "g2", "g3"])
+def test_complete_short_pages_are_ok_on_the_shipped_chains(key: str) -> None:
     res = asyncio.run(shipped(fixture_fetcher(key)).run(SHOP_URL, 5))
     assert res.status == "ok" and res.step == "http", res.tiers_tried
     assert res.tiers_tried[0].startswith("http: thin (")

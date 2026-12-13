@@ -465,14 +465,12 @@ def test_a_data_script_after_a_runnable_one_is_not_code_m18():
 SCRIPT_APP_TABLE = {
     "j1": None,
     "j2": "script app (12 chars shown in <body>, 2 scripts)",
-    # J3 and J8 are whole pages: known false positives of the inline-code rule. The
-    # chain keeps them from the paid step when a browser renders the same page.
-    "j3": "script app (1340 chars of inline script, 122 chars shown in <body>)",
+    "j3": None,
     "j4": "script app (0 chars shown in <body>, 1 scripts)",
     "j5": None,
     "j6": None,
     "j7": None,
-    "j8": "script app (2053 chars of inline script, 122 chars shown in <body>)",
+    "j8": None,
     "j9": "script app (22 chars shown in <body>, 1 scripts)",
     "j10": "script app (3100 chars of inline script, 136 chars shown in <body>)",
     "j11": None,
@@ -503,6 +501,54 @@ def test_every_script_app_fixture_has_a_verdict():
 @pytest.mark.parametrize("key", sorted(SCRIPT_APP_TABLE))
 def test_script_app_fixture_table(key):
     assert judge.script_app(script_app_page(key)) == SCRIPT_APP_TABLE[key]
+
+
+PROSE = "Visitors can collect a printed map at the front desk on weekdays."
+
+
+@pytest.mark.parametrize("key", ["j3", "j8"])
+def test_readable_page_with_large_inline_script(key: str) -> None:
+    html = script_app_page(key)
+    verdict = judge.judge(page(html), "short text", html, "http", T)
+    assert verdict.kind == "thin" and verdict.inline_only
+    assert judge.judge(page(html), "", html, "http", T).kind == "shell"
+    assert judge.judge(page(html), "Loading...\nPlease wait", html, "http", T).kind == "shell"
+
+
+@pytest.mark.parametrize(
+    "widget",
+    [
+        "<ion-icon></ion-icon>",
+        "<lite-youtube></lite-youtube>",
+        "<cart-notification></cart-notification>",
+        "<div id=app-banner></div>",
+        "<section id=download-app><a href=/x><img src=/icon></a></section>",
+        "<turbo-frame></turbo-frame>",
+    ],
+)
+def test_empty_widget_beside_readable_paragraph(widget: str) -> None:
+    html = app(f"<p>{PROSE}</p>{widget}" + JS)
+    assert judge.script_app(html) is None
+    assert judge.judge(page(html), PROSE, html, "http", T).kind == "thin"
+
+
+@pytest.mark.parametrize(
+    ("body", "shell"),
+    [
+        (f"<article><p>{PROSE.replace('printed', '<em>printed</em>')}</p></article>", False),
+        (f"<div id=root><p>{PROSE}</p></div>", False),
+        (f"<p>{PROSE}</p><div id=root></div>", True),
+        (f"<footer><p>{PROSE}</p></footer><shop-app></shop-app>", True),
+        (f"<nav><p>{PROSE}</p></nav>", True),
+        (f"<p hidden>{PROSE}</p>", True),
+        (f"<p>{PROSE}</p><button>Continue</button>", True),
+        (f"<template><p>{PROSE}</p></template><div>{PROSE}</div>", True),
+    ],
+)
+def test_only_readable_paragraphs_outweigh_inline_code(body: str, shell: bool) -> None:
+    html = app(body, head=CODE)
+    assert (judge.script_app(html) is not None) is shell
+    assert judge.judge(page(html), PROSE, html, "http", T).kind == ("shell" if shell else "thin")
 
 
 @pytest.mark.parametrize(

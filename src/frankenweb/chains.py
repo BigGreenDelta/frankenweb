@@ -1399,7 +1399,8 @@ class Runner:
         min_chars = chain.min_chars
         warnings: list[str] = []
         best: _Got | None = None
-        partial: _Got | None = None  # http text that looked incomplete
+        partial: _Got | None = None  # HTTP fallback worth another render
+        http_shell_seen = False
         shell: _Got | None = None  # a browser rendered, content never came
         redirect: _Got | None = None  # only useful if no destination answered
         # A hash route is a script app by definition, like an http shell, whether or not
@@ -1493,10 +1494,13 @@ class Runner:
                         continue
                 guarded: GuardRequest | None = None
                 if name == "paid" or slot.cost in PAID_COSTS:
-                    # A theme script or hydration state can dwarf a complete short page.
-                    # Keep trying free renderers, including after a failed browser.
-                    if partial and partial.verdict.inline_only:
-                        attempts.append(Attempt(name, eid, "skipped", reason="inline script alone"))
+                    if partial and partial.verdict.free_only:
+                        reason = (
+                            "inline script alone"
+                            if partial.verdict.inline_only
+                            else "readable page with widget"
+                        )
+                        attempts.append(Attempt(name, eid, "skipped", reason=reason))
                         continue
                     guarded = GuardRequest(url, name, eid, slot.cost, opts=opts)
                     decision = await self.guard.allow(guarded)
@@ -1616,14 +1620,18 @@ class Runner:
                     docs_chain = self.chains.plan(url, document=True)[0].steps
                     queue = paid_last([s for s in docs_chain if s not in ran])
                     break
-                if verdict.kind == "shell":
+                # Stop this step before any backup engine. A readable paragraph
+                # beside a widget or large script can still get a free render.
+                if verdict.kind == "shell" or verdict.free_only:
                     if verdict.redirect:
                         redirect = got
                     elif shape == "http":
+                        http_shell_seen |= verdict.kind == "shell"
                         if partial is None or len(md) > len(partial.markdown):
                             partial = got
                         if best is None or len(md) > len(best.markdown):
                             best = got
+                            after_block = blocked_seen
                     elif shell is None or len(md) > len(shell.markdown):
                         shell = got
                     break
@@ -1661,7 +1669,10 @@ class Runner:
             )
             return finish("partial", shell)
         if best is not None:
-            if best is partial:
+            if reason := best.verdict.incomplete_render:
+                warnings.append(f"Incomplete page: {reason} in the rendered page")
+                return finish("partial", best)
+            if best is partial and best.verdict.kind == "shell":
                 note = f"; paid step not allowed: {declined}" if declined else ""
                 # Name only the rendering steps this chain has engines for (D2).
                 renderers = [
@@ -1682,7 +1693,7 @@ class Runner:
             # challenge markers miss. Those stay partial.
             warnings.append("short page: no step returned more than this")
             whole = (
-                partial is None
+                not http_shell_seen
                 and shell is None
                 and not spa_route
                 and not judge.hash_route(best.reply.final_url)
