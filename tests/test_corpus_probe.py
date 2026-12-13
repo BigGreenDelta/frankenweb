@@ -13,7 +13,7 @@ from test_chains_corpus import BASE, CONV, MAIN, Replay
 from frankenweb import chains, logs, routes, stats
 from frankenweb.core import Core, make_app
 from frankenweb.corpus import CHECKS, load
-from frankenweb.corpus.probe import case_route, isolated, probe
+from frankenweb.corpus.probe import UnsafeCost, case_route, isolated, probe
 from frankenweb.corpus.score import check, failures
 from frankenweb.engines.base import EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
@@ -156,6 +156,23 @@ def test_change_during_fetch_stops_before_helpers(paths: Paths) -> None:
     core.slots[fallback.id] = chains.Slot(fallback, "free")
     result = asyncio.run(probe(core, CASES["device-report-blocked"], stats.Call("crawl"), []))
     assert len(http.calls) == 1 and not fallback.calls and result["failed"] == ["cost"]
+
+
+def test_policy_change_rejects_successful_reply_without_fallback(paths: Paths) -> None:
+    def change(url: str) -> EngineReply:
+        (paths.local / "engines.local.toml").write_text(
+            '[engines.scrapling-http]\ncost = "metered"\n'
+        )
+        return EngineReply("ok", 200, url, "text/plain", raw=b"fixture")
+
+    http = FakeFetcher("http", reply=change)
+    case = CASES["example-domain"]
+    view = isolated(reader(paths, http), case)
+    # No second call can catch the change on its way in.
+    with pytest.raises(UnsafeCost) as denied:
+        asyncio.run(view.slots[http.id].engine.fetch(case["url"], FetchOpts()))
+    assert http.calls == [case["url"]]
+    assert denied.value.engine == http.id and denied.value.credits == 0
 
 
 def test_amazon_never_falls_back(paths: Paths) -> None:
