@@ -139,12 +139,20 @@ def risk_grid(blocks: list[Block]) -> bool:
         text = " ".join(cell.split())
         return re.sub(r"^(\*\*|__)(.+)\1$", r"\2", text).strip()
 
-    return any(
-        isinstance(table, Table)
-        and len(table.columns) == len(labels)
-        and any([plain(cell) for cell in row] == labels for row in table.rows)
-        for table in blocks
-    )
+    # Either a heading or a body row can hold the labels. Ignore unused
+    # form rows but reject another, contradictory projection of the grid.
+    tables = [b for b in blocks if isinstance(b, Table)]
+    if len(tables) != 1:
+        return False
+    table = tables[0]
+    populated = []
+    for row in (table.columns, *table.rows):
+        if len(row) != len(labels):
+            return False
+        cells = [plain(cell) for cell in row]
+        if any(cells):
+            populated.append(cells)
+    return populated == [labels]
 
 
 def failures(
@@ -185,13 +193,15 @@ def failures(
                 tests[label] = (item in text) == (name == "must_contain")
     if case.get("id") == "govuk-docx":
         tests["blocks"] = (
-            tests["blocks"] and risk_grid(env.blocks) and risk_grid(markdown_tables(text))
+            tests.get("blocks", True) and risk_grid(env.blocks) and risk_grid(markdown_tables(text))
         )
     if document_reader is not None and case.get("kind") in ("pdf", "arxiv-pdf", "docx"):
         # HTTP discovery can precede conversion. Neither a retry nor a
         # recovered primary failure proves that the first reader worked.
         readers = [
-            (a.engine, a.outcome) for a in attempts if a.step == "docs" and a.outcome != "skipped"
+            (a.engine, a.outcome)
+            for a in attempts
+            if a.step == "docs" and (a.outcome != "skipped" or document_reader.id == "docling")
         ]
         tests["winners"] = (
             tests["winners"]

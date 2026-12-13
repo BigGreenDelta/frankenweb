@@ -406,30 +406,41 @@ def test_real_documents_through_core(
                 assert all(not row[side]["failed"] for row in report["cases"])
             assert report["complete"] and report["ok"] and report["parity_ok"]
             fallback.assert_not_awaited()
-            # A conversion failure after a successful byte fetch allows one
-            # local URL read. Keep the real server and the actual Word file.
-            url = f"{corpus.base}/template.docx"
-            failure = AsyncMock(return_value=EngineReply("failed", None, url))
+            # Repeat each input with only the primary failure injected.
+            # The server still has to fetch and convert the actual recording.
+            failure = AsyncMock()
             monkeypatch.setattr(candidate.slots["docling"].engine, "parse", failure)
-            env, result = await candidate.fetch_envelope(url, opts=chains.RequestOpts(fresh=True))
-            failure.assert_awaited_once()
-            fallback.assert_awaited_once()
-            assert env.status == "ok" and env.engine == EngineRef(
-                cargo.NAME, "0.1.1", "candidate", "docs"
-            )
-            assert [a.engine for a in result.attempts] == ["scrapling-http", "docling", cargo.NAME]
-            assert env.cost.cost_class == "free" and env.cost.credits == 0
-            assert failures(subset["govuk-docx"], env, result.attempts, None) == []
-            assert failures(
-                subset["govuk-docx"],
-                env,
-                result.attempts,
-                None,
-                document_reader=EngineRef("docling", "2.150.1", candidate.generation, "docs"),
-            ) == ["winners"]
-            (table,) = env.blocks
-            assert isinstance(table, Table) and table.columns == [""] * 9
-            assert [[cell.strip("*") for cell in row] for row in table.rows] == [CELLS]
+            for case in subset.values():
+                failure.reset_mock()
+                fallback.reset_mock()
+                url = case["url"]
+                failure.return_value = EngineReply("failed", None, url)
+                env, result = await candidate.fetch_envelope(
+                    url, opts=chains.RequestOpts(fresh=True)
+                )
+                failure.assert_awaited_once()
+                fallback.assert_awaited_once()
+                assert env.status == "ok" and env.engine == EngineRef(
+                    cargo.NAME, "0.1.1", "candidate", "docs"
+                )
+                assert [(a.step, a.engine, a.outcome) for a in result.attempts] == [
+                    ("http", "scrapling-http", "document"),
+                    ("docs", "docling", "error"),
+                    ("docs", cargo.NAME, "ok"),
+                ]
+                assert env.cost.cost_class == "free" and env.cost.credits == 0
+                assert failures(case, env, result.attempts, None) == []
+                assert failures(
+                    case,
+                    env,
+                    result.attempts,
+                    None,
+                    document_reader=EngineRef("docling", "2.150.1", candidate.generation, "docs"),
+                ) == ["winners"]
+                if case["id"] == "govuk-docx":
+                    (table,) = env.blocks
+                    assert isinstance(table, Table) and table.columns == [""] * 9
+                    assert [[cell.strip("*") for cell in row] for row in table.rows] == [CELLS]
         finally:
             await candidate.stop()
         assert other.child.proc and other.child.proc.poll() is not None

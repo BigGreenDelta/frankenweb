@@ -111,6 +111,7 @@ def isolated(core: Core, case: Case, profile: Profile | None = None) -> Core:
         and s.cost == "free"
         and s.engine.id == key
         and config.effective_cost(current, key) == "free"
+        and (key != "docling" or current["engines"][key]["version"] == f"=={s.engine.version}")
     }
     for engine in (core.main_content, core.converter):
         if engine and (engine.id not in slots or core.slots[engine.id].engine is not engine):
@@ -210,6 +211,14 @@ async def probe(
             bad = await asyncio.to_thread(
                 failures, case, env, attempts, res.cache_ref, document_reader=expected
             )
+            if case["kind"] in ("pdf", "arxiv-pdf", "docx") and "winners" not in bad:
+                if (
+                    res.engine_id != expected.id
+                    or res.engine_version != expected.version
+                    or res.step != expected.step
+                    or res.attempts != attempts
+                ):
+                    bad.append("winners")
             verified = not profile or profile.valid(core.generation, env, res, attempts)
             if not verified:
                 bad.append("profile")

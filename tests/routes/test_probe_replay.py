@@ -4,7 +4,6 @@ import asyncio
 import json
 import threading
 from dataclasses import replace
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -297,6 +296,11 @@ def document(key: str) -> str:
         "none",
         "no slot",
         "wrong version",
+        "wrong pin",
+        "conflicting result",
+        "skipped",
+        "duplicate attempt",
+        "equivalent headings",
         "wrong generation",
         "unknown winner",
         "missing attempt",
@@ -320,6 +324,8 @@ def test_sealed_primary_documents(
 ) -> None:
     core = reader(paths, FakeFetcher("http"))
     engine = FakeDocParser("docling", version="2.150.1")
+    if change == "wrong pin":
+        engine.version = "0.0.0"
     if change != "no slot":
         core.slots[engine.id] = chains.Slot(engine, "free")
         core.generation_free |= {engine.id}
@@ -357,6 +363,12 @@ def test_sealed_primary_documents(
     else:
         bad = [] if change == "none" else ["winners"]
         text, blocks = md, markdown_tables(md)
+    if change == "equivalent headings":
+        bad = []
+        table = blocks[0]
+        assert isinstance(table, Table)
+        table.columns = [cell.strip("*") for cell in table.rows.pop()]
+        table.rows = [[""] * 9]
     ref = EngineRef(engine.id, engine.version, core.generation, "docs")
     docs = [chains.Attempt("docs", engine.id, "ok")]
     match change:
@@ -369,6 +381,10 @@ def test_sealed_primary_documents(
             docs[0].engine = ref.id
         case "missing attempt":
             docs.clear()
+        case "skipped":
+            docs[0].outcome = "skipped"
+        case "duplicate attempt":
+            docs.append(chains.Attempt("docs", "firecrawl-local", "ok"))
         case "fallback" | "recovery":
             ref = replace(ref, id="firecrawl-local", version="0.1.1")
             docs[0].engine = ref.id
@@ -379,12 +395,14 @@ def test_sealed_primary_documents(
         case "late success":
             docs.insert(0, chains.Attempt("docs", "other", "error"))
     env = Envelope(case["url"], case["url"], status="ok", engine=ref, markdown=text, blocks=blocks)
-    result = SimpleNamespace(cache_ref=None)
+    attempts = [chains.Attempt("http", "scrapling-http", "document"), *docs]
+    result = chains.ChainResult("ok", "docs", ref.id, ref.version, attempts=attempts)
+    if change == "conflicting result":
+        result.engine_id = "other"
     monkeypatch.setattr(Core, "fetch_envelope", AsyncMock(return_value=(env, result)))
 
     def endpoint(body: dict) -> tuple[int, dict]:
         challenge = runner.Challenge(bytes(32), body)
-        attempts = [chains.Attempt("http", "scrapling-http", "document"), *docs]
         return 200, asyncio.run(probe(core, case, stats.Call("crawl"), attempts, challenge))
 
     output = runner.checked(
