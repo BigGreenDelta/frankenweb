@@ -419,12 +419,15 @@ class Core:
         def eligible() -> bool:
             return not applied or bool(session and self.sessions and self.sessions.current(session))
 
+        # Intent evidence is capture-local. The current public cache stores only
+        # the envelope, so an internal intent read cannot reuse it or populate it.
+        use_cache = opts.intent is None
         if opts.cursor is not None:
             # A checksum protects against typos only. Authorize the key before
             # touching SQLite and check the returned session again after I/O.
             ref = opts.cursor.entry
             key = ref.partition(".")[0]
-            if self.cache is None or key not in keys.values() or not eligible():
+            if not use_cache or self.cache is None or key not in keys.values() or not eligible():
                 raise cache_mod.EntryGone
             variant = next(v for v, k in keys.items() if k == key)
             hit = await asyncio.to_thread(self.cache.entry, ref, opts.cursor.cached_at)
@@ -432,7 +435,7 @@ class Core:
             if not eligible():
                 raise cache_mod.EntryGone
             return result
-        if self.cache is not None and not opts.fresh and eligible():
+        if self.cache is not None and use_cache and not opts.fresh and eligible():
             for variant, key in keys.items():
                 hit = await asyncio.to_thread(self.cache.get, key)
                 if hit is None:
@@ -486,7 +489,7 @@ class Core:
         if self.cache is not None and res.no_cache:
             for key in keys.values():
                 await asyncio.to_thread(self.cache.discard, key)
-        elif self.cache is not None and eligible() and res.cache_variant in keys:
+        elif self.cache is not None and use_cache and eligible() and res.cache_variant in keys:
             # The whole envelope, before any cut or rendering, without this request's notes.
             cache = self.cache
 

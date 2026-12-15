@@ -447,13 +447,17 @@ def visible_text(html: str) -> tuple[int, int | None]:
 # ---------------------------------------------------------------- single checks
 
 
-def looks_blocked(text: str, html: str = "") -> bool:
+def looks_blocked(text: str, html: str = "", *, ignore_login_prompt: bool = False) -> bool:
     """True for challenge, bot-wall and login-wall pages."""
     if len(text) > CHALLENGE_SCAN:
         return False
     # The HTML head holds the <title>; the text holds what a visitor sees.
     sample = f"{html[:CHALLENGE_SCAN]}\n{text}".lower()
-    return any(m in sample for m in CHALLENGE_MARKERS)
+    return any(
+        m in sample
+        for m in CHALLENGE_MARKERS
+        if not ignore_login_prompt or m not in {"sign in to continue", "log in to continue"}
+    )
 
 
 def script_shell(markdown: str, html: str, ratio: float = DEFAULT_SHELL_RATIO) -> str | None:
@@ -733,7 +737,15 @@ def document_url(url: str) -> DocKind | None:
 type StepShape = Literal["http", "rendered", "document", "final"]
 
 
-def judge(reply: EngineReply, markdown: str, html: str, shape: StepShape, t: Thresholds) -> Verdict:
+def judge(
+    reply: EngineReply,
+    markdown: str,
+    html: str,
+    shape: StepShape,
+    t: Thresholds,
+    *,
+    ignore_login_prompt: bool = False,
+) -> Verdict:
     """The verdict on one step's result.
 
     shape: "http" for a plain fetch (may still need a browser), "rendered" for a
@@ -757,7 +769,7 @@ def judge(reply: EngineReply, markdown: str, html: str, shape: StepShape, t: Thr
             return Verdict("binary", f"binary content ({reply.content_type or 'no content type'})")
         if kind is not None:
             return Verdict("document", f"document ({kind}): needs a document reader", kind)
-    if looks_blocked(markdown, html):
+    if looks_blocked(markdown, html, ignore_login_prompt=ignore_login_prompt):
         return Verdict("challenge", "challenge page")
     text = len(markdown.strip())
     if shape == "document":

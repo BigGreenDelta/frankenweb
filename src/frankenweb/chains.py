@@ -65,6 +65,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import unquote, urlsplit
 
+from . import extraction as extraction_mod
 from . import judge, logs
 from .engines.base import (
     BrowserOpts,
@@ -756,15 +757,34 @@ def _read_page(
     shape: judge.StepShape,
     thresholds: judge.Thresholds,
     keep_duplicates: bool,
-) -> tuple[str, str, list[Block], list[str], judge.Verdict]:
+    intent: extraction_mod.Intent,
+) -> tuple[str, str, list[Block], list[str], judge.Verdict, extraction_mod.PageExtraction | None]:
     warnings: list[str] = []
     try:
         budget.check_size(reply.html or reply.markdown)
+        report = None
+        if shape != "document" and reply.html and _is_html(reply.content_type):
+            report = extraction_mod.inspect_html(reply.html, reply.final_url, intent)
+            if (
+                report.page.kind == "access_barrier"
+                and reply.http_status not in judge.FINAL_STATUSES
+            ):
+                verdict = judge.Verdict("challenge", report.page.reasons[0])
+                return "", "", [], warnings, verdict, report
+        elif shape != "document" and reply.markdown:
+            page = extraction_mod.Classification("unknown", "low", ("HTML structure unavailable",))
+            report = extraction_mod.assess(page, intent, {})
         title, md, html, blocks = convert_blocks(
             reply, main, converter, warnings, keep_duplicates=keep_duplicates
         )
         budget.check_size(md)
-        return title, md, blocks, warnings, judge.judge(reply, md, html, shape, thresholds)
+        readable_article = bool(
+            report and report.page.kind == "article" and report.page.confidence == "high"
+        )
+        verdict = judge.judge(
+            reply, md, html, shape, thresholds, ignore_login_prompt=readable_article
+        )
+        return title, md, blocks, warnings, verdict, report
     except budget.LimitExceeded, MemoryError:
         raise
     except Exception as exc:
@@ -821,6 +841,8 @@ class RequestOpts:
     stop_on_block: bool = False
     # A client with selectable deduplication needs the complete Markdown in cache.
     keep_duplicates: bool = False
+    # Internal callers can require more evidence than the default page contract.
+    intent: extraction_mod.Intent | None = None
 
 
 @dataclass(frozen=True)
@@ -923,6 +945,7 @@ class _Got:
     markdown: str
     verdict: judge.Verdict
     blocks: list[Block]
+    extraction: extraction_mod.PageExtraction | None
 
 
 @dataclass
@@ -947,6 +970,7 @@ class ChainResult:
     cache_variant: str = ""  # "session" for a route's signed-in sheet
     blocks: list[Block] = field(default_factory=list)
     html: str = field(default="", repr=False)  # the winner's page HTML (route enrichment)
+    extraction: extraction_mod.PageExtraction | None = field(default=None, repr=False)
 
     @property
     def tiers_tried(self) -> list[str]:
@@ -1485,6 +1509,23 @@ class Runner:
                 res.content_type = got.reply.content_type
                 res.title, res.markdown, res.blocks = got.title, got.markdown, got.blocks
                 res.html = got.reply.html
+                res.extraction = got.extraction
+                report = got.extraction
+                if (
+                    status in {"ok", "partial"}
+                    and report
+                    and report.gaps
+                    and (opts.intent is not None or report.page.kind == "resource")
+                ):
+                    useful = bool(res.markdown.strip()) or any(
+                        evidence.state == "present" for evidence in report.fields.values()
+                    )
+                    if status == "ok":
+                        res.status = "partial" if useful else "error"
+                    res.warnings.append(
+                        "Required evidence unresolved: "
+                        + ", ".join(f"{name} ({report.fields[name].state})" for name in report.gaps)
+                    )
             res.cost_class, res.credits = total_cost(attempts)
             return res
 
@@ -1706,6 +1747,7 @@ class Runner:
                     return limited(name, eid, reason)
                 kind = None if shape == "document" else judge.reply_kind(reply)
                 t = replace(self.thresholds, min_chars=min_chars)
+                report = None
                 try:
                     if kind or reply.status != "ok":
                         title, md, blocks = "", "", []
@@ -1720,11 +1762,12 @@ class Runner:
                             shape,
                             t,
                             opts.keep_duplicates,
+                            opts.intent or extraction_mod.Intent(),
                         )
                         seconds = deadline - time.monotonic() if reading else timeout_s
                         if reading and seconds <= 0:
                             raise budget.LimitExceeded
-                        title, md, blocks, notes, verdict = await asyncio.to_thread(
+                        title, md, blocks, notes, verdict, report = await asyncio.to_thread(
                             budget.run, job, seconds
                         )
                         warnings.extend(notes)
@@ -1739,8 +1782,11 @@ class Runner:
                         logging.getLogger(__name__).error("conversion failed in %s", exc)
                     attempt.reason = f"main content: {type(exc).__name__}"
                     raise
-                got = _Got(name, eid, reply, title, md, verdict, blocks)
+                got = _Got(name, eid, reply, title, md, verdict, blocks, report)
                 attempt.outcome, attempt.reason = verdict.outcome, verdict.reason
+                if report and report.page.kind == "access_barrier" and verdict.kind == "challenge":
+                    warnings.append(verdict.reason)
+                    return finish("blocked", replace(got, reply=replace(reply, html="")))
                 if (opts.stop_on_block or reading) and verdict.kind == "challenge":
                     return finish("blocked", None, final_url=reply.final_url or url)
                 if verdict.kind == "ok":
