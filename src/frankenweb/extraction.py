@@ -640,6 +640,7 @@ def assess(
 
 
 _TITLE_JOINERS = {"a", "an", "and", "for", "of", "the", "to"}
+_TITLE_ARTICLES = {"a", "an", "the"}
 _ORDERED_TITLE_WORDS = {
     "to",
     "from",
@@ -667,6 +668,7 @@ _PROMOTIONAL_LEAD_INS = {
     "бесплатно",
 }
 _TITLE_BREAK = re.compile(r"\s*[|·•]\s*|:\s+|\s+[\-\u2013\u2014]\s+")
+_HEADING_DASH = re.compile(r"(?<=\w)(?:\s+-\s+|\s*[\u2013\u2014]\s*)(?=\w)")
 _FILE_SIZE_NOTE = re.compile(r"\s+\((?:[a-z]{1,8},\s*)?\d+(?:[.,]\d+)?\s*[kmgt]?i?b\)$")
 _HIDDEN_HEADING_CLASSES = {"sr-only", "visually-hidden"}
 
@@ -737,36 +739,53 @@ def _title_matches(
                 word for extra in (*parts[:start], *parts[end + 1 :]) for word in extra
             ):
                 return True
-    # A trailing download action can be moved into a separate title segment.
-    # Keep "to" in the ordered subject when it connects two named entities.
-    ordered_label = (
-        label[:-2]
-        if downloadable
-        and label[-2:] == ["to", "download"]
-        and any(part[:1] == ["download"] for part in parts[1:])
-        else label
-    )
-    if exact_subject or _ORDERED_TITLE_WORDS.intersection(ordered_label):
+    if exact_subject:
         return False
+    # Download wording can move around the subject or into a separate title part.
+    download_action = downloadable and label[-2:] == ["to", "download"] and "download" in words
+    ordered_label = label[:-2] if download_action else label
+    ordered = bool(
+        _ORDERED_TITLE_WORDS.intersection(ordered_label) or _HEADING_DASH.search(heading)
+    )
+
+    def same_order(part: list[str]) -> bool:
+        if not ordered:
+            return not _ORDERED_TITLE_WORDS.intersection(part)
+        # Allow an omitted "to" while retaining the content order and the
+        # position and spelling of any directional or comparison words supplied.
+        subject_words = (
+            ordered_label[1:]
+            if ordered_label and ordered_label[0] in _TITLE_ARTICLES
+            else ordered_label
+        )
+        if "to" not in part:
+            subject_words = [word for word in subject_words if word != "to"]
+        candidate = [word for word in part if not (download_action and word == "download")]
+        if candidate and candidate[0] in _TITLE_ARTICLES:
+            candidate = candidate[1:]
+        return subject_words == candidate
+
     subject = Counter(word for word in label if word not in _TITLE_JOINERS)
     for index, part in enumerate(parts):
-        if _ORDERED_TITLE_WORDS.intersection(part):
-            continue
+        if download_action and part[-2:] == ["to", "download"]:
+            part = [*part[:-2], "download"]
         core = [word for word in part if word not in _TITLE_JOINERS]
-        if subject and Counter(core) == subject:
+        if subject and Counter(core) == subject and same_order(part):
             # A second label sharing the subject may name a competing item.
             if not any(
                 other != index and subject.keys() & set(extra) for other, extra in enumerate(parts)
             ):
                 return True
-        if downloadable and len(parts) > 1:
+        if downloadable and (len(parts) > 1 or ordered or download_action):
             # Named downloads can corroborate a label with a promotional lead-in. Any
             # remaining subject words must appear in the adjacent metadata.
             shared = [word for word in core if word in subject]
+            lead = core[: -len(shared)]
             if (
                 len(set(shared)) >= 2
                 and core[-len(shared) :] == shared
-                and all(word in _PROMOTIONAL_LEAD_INS for word in core[: -len(shared)])
+                and all(word in _PROMOTIONAL_LEAD_INS for word in lead)
+                and same_order([word for word in part if word not in lead])
                 and subject <= Counter(word for word in words if word not in _TITLE_JOINERS)
                 and Counter(shared) <= subject
                 and not any(

@@ -270,6 +270,23 @@ def test_article_exposes_identity_conflict_outside_default_contract(
         ("Sample table files", "Free Sample Table Files | Download &amp; Preview"),
         ("Manual for Pump Inspection", "Pump Inspection Manual"),
         ("Sample table files for download", "Free Sample Table Files | Download &amp; Preview"),
+        ("Inventory data files to download", "Download Inventory Data Files | Example Docs"),
+        ("Inventory data files to download", "Inventory Data Files - Free Download | Example Docs"),
+        ("Inventory data files to download", "Inventory Data Files Download | Example Docs"),
+        ("Inventory data files to download", "Free Download: Inventory Data Files"),
+        ("Inventory data files to download", "Free Download Inventory Data Files"),
+        ("Inventory data files to download", "Inventory Data Files | Free Download"),
+        (
+            "Inventory data files to download",
+            "Free Inventory Data Files to Download | Example Docs",
+        ),
+        ("Guide to Filters", "The Guide to Filters | Example Docs"),
+        ("Guide to Filters", "A Guide to Filters | Example Docs"),
+        ("Introduction to Filters", "Introduction Filters | Example Docs"),
+        ("Guide to Filters", "Free Guide to Filters | Example Docs"),
+        ("Oak - Elm Timetable", "Oak - Elm Timetable - Example Rail"),
+        ("Oak\u2013Elm Timetable", "Oak\u2014Elm Timetable | Example Rail"),
+        ("Step-by-Step Filter Guide", "Filter Guide Step by Step | Example Docs"),
         ('Inspection Manual <span class="sr-only">(text file)</span>', "Inspection Manual"),
     ],
 )
@@ -291,14 +308,14 @@ def test_general_title_reconciliation_for_named_downloads(
     router.cache = cache.Cache(paths.cache, router.chains)
     with TestClient(authenticated(router)) as web:
         args = {"url": URL, "format": "json", "intent": {"kind": "resource"}}
-        result = doc(web.post("/v0/fetch", json=args).json()["blocks"][0])
+        result = doc(web.post("/v0/fetch", json=args | {"fresh": True}).json()["blocks"][0])
         hit = doc(web.post("/v0/fetch", json=args).json()["blocks"][0])
-    assert result["status"] == "ok" and result["title"] == label
+    assert not result["from_cache"] and result["status"] == "ok" and result["title"] == label
     identity = result["extraction"]["fields"]["identity"]
     assert identity["value"] == label and identity["state"] == "present"
     if alternate != label:
         assert {"value": alternate, "source": "html:og:title"} in identity["alternatives"]
-    assert hit["from_cache"] and hit["title"] == label
+    assert hit["from_cache"] and hit["status"] == "ok" and hit["title"] == label
     assert hit["extraction"] == result["extraction"]
     assert source.calls == [URL] and browser.calls == []
 
@@ -311,6 +328,22 @@ def test_general_title_reconciliation_for_named_downloads(
         ("resource", "North Pump Manual", "North Pump Manual | South Pump Manual", ""),
         ("resource", "Oak to Elm Route", "Elm to Oak Route | Example Docs", ""),
         ("resource", "Copper versus Brass", "Brass versus Copper | Example Docs", ""),
+        ("resource", "Copper versus Brass", "The Copper against Brass | Example Docs", ""),
+        ("resource", "Team A versus Team B", "The Team versus Team B | Example Sports", ""),
+        ("resource", "Oak to Elm Route", "Oak from Elm Route | Example Docs", ""),
+        ("resource", "Oak to Elm Route", "Oak Elm Route to | Example Docs", ""),
+        (
+            "resource",
+            "Guide to Pumps and Valves",
+            "The Guide to Pumps for Valves | Example Docs",
+            "",
+        ),
+        ("resource", "Oak - Elm Timetable", "Elm - Oak Timetable | Example Rail", ""),
+        ("resource", "Oak\u2013Elm Timetable", "Elm\u2013Oak Timetable | Example Rail", ""),
+        ("resource", "Oak\u2014Elm Timetable", "Elm\u2014Oak Timetable - Example Rail", ""),
+        ("resource", "Guide to Filters", "Advanced Guide to Filters | Example Docs", ""),
+        ("resource", "Oak to Elm data to download", "Download Elm to Oak Data | Example Docs", ""),
+        ("resource", "Oak to Elm Data", "Oak to Elm Data", "Elm to Oak Data"),
         ("resource", "Pump Manual", "Regional Pump Manual | Example Docs", ""),
         ("resource", "Pump Manual", "Pump Manual | Example Docs", "Valve Manual"),
         ("resource", "Pump Manual v1.2", "Pump Manual v1.2", "Pump Manual v1.3"),
@@ -339,17 +372,26 @@ def test_subject_conflicts_keep_required_identity_unresolved(
         f"<main><h1>{heading}</h1>{link}</main>"
     )
     page = EngineReply("ok", 200, URL, "text/html", html=markup)
-    router, _ = app(paths, page)
+    router, source = app(paths, page)
     browser = FakeBrowser("browser", reply=page)
     router.slots["browser"] = chains.Slot(browser, "free")
+    assert router.chains is not None
+    router.cache = cache.Cache(paths.cache, router.chains)
     with TestClient(authenticated(router)) as web:
         args = {"url": URL, "format": "json", "intent": {"kind": kind}}
-        result = doc(web.post("/v0/fetch", json=args).json()["blocks"][0])
+        result = doc(web.post("/v0/fetch", json=args | {"fresh": True}).json()["blocks"][0])
+        hit = doc(web.post("/v0/fetch", json=args).json()["blocks"][0])
     identity = result["extraction"]["fields"]["identity"]
-    assert result["status"] == "partial" and identity["state"] == "conflicting"
-    assert identity["value"] is None and browser.calls == [URL]
+    assert not result["from_cache"] and result["status"] == "partial"
+    assert identity["state"] == "conflicting" and identity["value"] is None
+    assert {"value": heading, "source": "html:/html/body/main/h1"} in identity["alternatives"]
+    if title != heading:
+        assert {"value": title, "source": "html:og:title"} in identity["alternatives"]
     if structured_name and structured_name != heading:
         assert {"value": structured_name, "source": "json-ld:name"} in identity["alternatives"]
+    assert hit["from_cache"] and hit["status"] == "partial" and hit["title"] == result["title"]
+    assert hit["extraction"] == result["extraction"]
+    assert source.calls == [URL] and browser.calls == [URL]
 
 
 @pytest.mark.parametrize(
