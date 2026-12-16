@@ -7,6 +7,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from curl_cffi.requests import AsyncSession, Headers, Response
 from jsonschema import validate
 from public_app import authenticated
 from starlette.testclient import TestClient
@@ -16,7 +17,8 @@ from test_mcp_settings_discovery import LAN_URL, initialize, tools
 from test_web_mcp import HEAD, rpc
 
 from frankenweb import cache, chains, payloads, stats
-from frankenweb.engines.base import Captured, EngineReply, FetchOpts
+from frankenweb.engines.base import Captured, EngineContext, EngineReply, FetchOpts
+from frankenweb.engines.scrapling import HttpEngine
 from frankenweb.envelope.schema import envelope_schema
 from frankenweb.paths import Paths
 
@@ -47,6 +49,73 @@ def doc(block: str) -> dict[str, Any]:
     parsed = json.loads(block)
     validate(parsed, envelope_schema())
     return parsed
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({"cache-control": "public, max-age=60", "vary": "Accept-Encoding"}, "ok"),
+        ({}, "blocked"),
+        ({"cache-control": "public, no-store"}, "blocked"),
+        ({"cache-control": "public", "vary": "Cookie"}, "blocked"),
+        ({"cache-control": "public", "set-cookie": "fixture=synthetic"}, "blocked"),
+    ],
+)
+def test_linked_selection_uses_public_cache_policy(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch, headers: dict[str, str], status: str
+) -> None:
+    page = EngineReply(
+        "ok",
+        200,
+        URL,
+        "text/html",
+        html=f'<main><h1>Parts list</h1><a download href="{CSV_URL}">Parts CSV</a></main>',
+    )
+    source = Source(page)
+    router, recorder = _core(paths, source)
+    requests: list[str] = []
+
+    async def lookup(self: Any, host: str, port: None, **kwargs: Any) -> list:
+        assert host == "models.example.test"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0))]
+
+    async def transport(self: AsyncSession, method: str, **kwargs: Any) -> Response:
+        assert method == "GET" and kwargs["url"] == CSV_URL
+        assert kwargs["allow_redirects"] is False
+        assert kwargs["content_callback"](CSV) == len(CSV)
+        requests.append(kwargs["url"])
+        response = Response()
+        response.status_code = 200
+        response.url = CSV_URL
+        response.headers = Headers(headers | {"content-type": "text/csv"})
+        return response
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", lookup)
+    monkeypatch.setattr(AsyncSession, "request", transport)
+    try:
+        with TestClient(authenticated(router)) as web:
+            response = web.post("/v0/fetch", json={"url": URL, "format": "json"})
+            listing = doc(response.json()["blocks"][0])["available_on_request"]
+            assert listing["items"][0]["availability"] == "linked"
+            assert source.urls == [URL] and requests == []
+            router.slots["http"] = chains.Slot(HttpEngine(EngineContext("http", "test")), "free")
+            response = web.post(
+                "/v0/read_payload",
+                json={
+                    "result": listing["result"],
+                    "id": listing["items"][0]["id"],
+                    "format": "json",
+                },
+            )
+            selected = doc(response.json()["blocks"][0])
+            assert selected["status"] == status
+            assert requests == [CSV_URL]
+            if status == "ok":
+                assert selected["blocks"][0]["rows"] == [["Base", "80"], ["Arm", "12"]]
+            else:
+                assert not selected["blocks"] and not selected["markdown"]
+    finally:
+        recorder.close()
 
 
 def test_t5_t6_on_mcp(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:

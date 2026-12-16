@@ -1,12 +1,21 @@
 """The Playwright and Patchright BrowserProviders against a fake driver: no browser starts."""
 
 import asyncio
+import json
 import time
 from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
+from public_app import authenticated
+from starlette.testclient import TestClient
+from test_mcp_settings_discovery import initialize
+from test_payloads import CSV, CSV_URL, doc
+from test_payloads import URL as CATALOGUE
+from test_recovery import app, reply
+from test_web_mcp import HEAD, events
 
+from frankenweb import cache
 from frankenweb.engines import _browser
 from frankenweb.engines.base import (
     BrowserOpts,
@@ -18,6 +27,7 @@ from frankenweb.engines.base import (
 )
 from frankenweb.engines.patchright import PatchrightBrowser
 from frankenweb.engines.playwright import PlaywrightBrowser
+from frankenweb.paths import Paths
 
 URL = "https://shop.test/item/1.html"
 
@@ -242,6 +252,112 @@ def test_passive_public_payload_capture() -> None:
         (binary.url, b"", True, len(binary._body)),
     ]
     assert [csv.reads, binary.reads, private.reads, signed.reads] == [1, 0, 0, 0]
+
+
+def test_t5_public_browser_capture_and_mcp_session_delete(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    responses = []
+    for url, headers in [
+        (CSV_URL, {"cache-control": "public, max-age=60", "vary": "Accept-Encoding"}),
+        (CSV_URL + "-unset", {}),
+        (CSV_URL + "-restricted", {"cache-control": "public, private"}),
+        (CSV_URL + "-varied", {"cache-control": "public", "vary": "Cookie"}),
+        (CSV_URL + "-cookied", {"cache-control": "public", "set-cookie": "fixture=synthetic"}),
+    ]:
+        response = Response(url, ctype="text/csv", body=CSV)
+        response.headers.update(headers | {"content-length": str(len(CSV))})
+        responses.append(response)
+    api = Api()
+    links = "".join(f'<a href="/files/part-{i}.zip">Part {i}</a>' for i in range(20))
+
+    async def catalogue(self: Page) -> str:
+        return (
+            "<main><h1>Garden parts</h1><p>"
+            + "The base attaches to the arm. " * 170
+            + "</p>"
+            + links * 2
+            + '<img src="/tracking-pixel.png"><script src="/app.js"></script></main>'
+        )
+
+    async def settle(self: Page, state: str, timeout: float) -> None:
+        assert state == "load" and timeout > 0
+        for handler in self.handlers:
+            for response in responses:
+                handler(response)
+
+    monkeypatch.setattr(Page, "content", catalogue)
+    monkeypatch.setattr(Page, "wait_for_load_state", settle)
+    browser = engine(api)
+    shell = '<div id="app"></div>' + '<script src="/app.js"></script>' * 30
+    router, source = app(paths, reply(shell, CATALOGUE), browser)
+    assert router.chains is not None
+    router.cache = cache.Cache(paths.cache, router.chains)
+    try:
+        with TestClient(authenticated(router), base_url="http://localhost", headers=HEAD) as web:
+
+            def call(name: str, args: dict) -> dict:
+                response = web.post(
+                    "/mcp",
+                    json=dict(
+                        jsonrpc="2.0",
+                        id=2,
+                        method="tools/call",
+                        params={"name": name, "arguments": args},
+                    ),
+                )
+                result = events(response)[-1]["result"]
+                assert not result["isError"]
+                text = result["content"][0]["text"]
+                assert len(text.encode()) <= 4096
+                return doc(text)
+
+            initialize(web)
+            first_sid = web.headers["mcp-session-id"]
+            output = call(
+                "crawl", {"urls": [CATALOGUE], "format": "json", "max_response_bytes": 4096}
+            )
+            listing = output["available_on_request"]
+            assert output["status"] == "ok"
+            assert len(listing["items"]) == 5 and listing["omitted"] == 16
+            assert len(json.dumps(listing).encode()) <= 1024
+            assert [item["availability"] for item in listing["items"]] == ["observed"] + [
+                "linked"
+            ] * 4
+            selection = {
+                "result": listing["result"],
+                "id": listing["items"][0]["id"],
+                "format": "json",
+            }
+            picked = call("read_payload", selection)
+            assert picked["payload"]["source"] == CSV_URL
+            assert picked["blocks"][0]["rows"] == [["Base", "80"], ["Arm", "12"]]
+            del web.headers["mcp-session-id"]
+            initialize(web)
+            second_sid = web.headers["mcp-session-id"]
+            assert first_sid != second_sid
+            assert call("read_payload", selection)["status"] == "blocked"
+            other = call(
+                "crawl",
+                {"urls": [CATALOGUE], "format": "json", "max_response_bytes": 4096, "fresh": True},
+            )["available_on_request"]
+            removed = web.delete("/mcp", headers={"mcp-session-id": first_sid})
+            assert removed.is_success
+            assert listing["result"] not in router.payload_inventory.parents
+            assert other["result"] in router.payload_inventory.parents
+            assert call("read_payload", selection)["status"] == "blocked"
+            assert (
+                call(
+                    "read_payload",
+                    selection | {"result": other["result"], "id": other["items"][0]["id"]},
+                )["status"]
+                == "ok"
+            )
+            assert [response.reads for response in responses] == [2, 0, 0, 0, 0]
+            assert source.calls == [CATALOGUE, CATALOGUE]
+            assert len(api.browser.contexts) == 2
+    finally:
+        router.cache.close()
 
 
 def test_recovery_budget_includes_passive_bytes_and_both_snapshots() -> None:
