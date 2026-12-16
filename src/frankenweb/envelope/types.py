@@ -149,10 +149,17 @@ class EvidenceRecord:
 
 
 @dataclass(frozen=True)
+class EvidenceAlternative:
+    value: str | int | bool | None
+    source: str
+
+
+@dataclass(frozen=True)
 class ExtractedField:
     state: Literal["present", "missing", "unavailable", "conflicting"]
     sources: list[str]
     value: str | int | bool | list[EvidenceRecord] | None
+    alternatives: list[EvidenceAlternative] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

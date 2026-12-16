@@ -48,6 +48,7 @@ from .types import (
     Cost,
     Cursor,
     Envelope,
+    ExtractedField,
     Images,
     Links,
     Table,
@@ -189,6 +190,10 @@ def to_json(env: Envelope) -> dict[str, Any]:
     for name in ("extraction", "available_on_request", "payload"):
         if out[name] is None:
             del out[name]
+    if evidence := out.get("extraction"):
+        for item in evidence["fields"].values():
+            if not item["alternatives"]:
+                del item["alternatives"]
     cost = out["cost"]
     out["cost"] = {"class": cost.pop("cost_class"), **cost}
     return out
@@ -261,7 +266,10 @@ def _object(cls: type, raw: Any, where: str, complete: bool) -> Any:
         raise ValueError(f"{where}: unknown keys {unknown}")
     # Validate before construction. Defaults would hide missing data such
     # as the price source or a variant's identifier on a cached page.
-    additive = {"extraction", "available_on_request", "payload"} if cls is Envelope else set()
+    additive = {
+        Envelope: {"extraction", "available_on_request", "payload"},
+        ExtractedField: {"alternatives"},
+    }.get(cls, set())
     if complete and (missing := json_names.keys() - raw.keys() - additive):
         raise ValueError(f"{where}: missing keys {sorted(missing)}")
     kw = {
@@ -415,6 +423,8 @@ def _evidence_markdown(evidence: dict[str, Any]) -> str:
                 )
         else:
             rows.append([name, observation["state"], "[]" if value == [] else value, sources])
+        for alternative in observation.get("alternatives", ()):
+            rows.append([name, "alternative", alternative["value"], alternative["source"]])
     return (
         "\n## Extracted evidence\n\n" + _table(["Field", "State", "Value", "Source"], rows)
         if rows

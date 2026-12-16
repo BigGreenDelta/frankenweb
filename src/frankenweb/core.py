@@ -495,6 +495,13 @@ class Core:
 
             url = payloads.public_location(clean(url))
             res.final_url = payloads.public_location(clean(res.final_url))
+            if (
+                res.status in {"ok", "partial"}
+                and res.extraction
+                and (identity := res.extraction.fields.get("identity"))
+                and isinstance(identity.resolved, str)
+            ):
+                res.title = identity.resolved
             res.title = public(res.title)
             res.blocks = _clean_block(res.blocks, public, clean if cookies else None)
             res.content_type = clean(res.content_type)

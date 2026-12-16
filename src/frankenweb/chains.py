@@ -822,14 +822,26 @@ def _read_page(
         if (
             verdict.kind == "thin"
             and not verdict.free_only
+            and not verdict.incomplete_render
             and report
             and not report.gaps
             and report.page.kind == "resource"
+            and (identity := report.fields.get("identity"))
+            and isinstance(identity.value, str)
             and (files := report.fields.get("files"))
-            and {item.source for item in files.observations}
-            >= {"json-ld:primary/distribution", "html:download links named in distribution"}
+            and isinstance(records := files.value, tuple)
+            and records
+            and all(
+                isinstance(record, extraction_mod.ResourceFile) and record.href
+                for record in records
+            )
+            and any(
+                item.source
+                in {"html:download records", "html:download links named in distribution"}
+                for item in files.observations
+            )
         ):
-            verdict = judge.Verdict("ok", "corroborated download records")
+            verdict = judge.Verdict("ok", "complete named download records")
         if (
             verdict.kind == "ok"
             and report

@@ -11,7 +11,7 @@ from lxml import etree
 from lxml.html import HtmlElement, HTMLParser, fromstring
 
 from .engines.base import Captured
-from .envelope.types import EvidenceRecord, ExtractedField, Extraction
+from .envelope.types import EvidenceAlternative, EvidenceRecord, ExtractedField, Extraction
 from .envelope.urls import resolve
 
 type PageKind = Literal[
@@ -221,6 +221,7 @@ _LOGIN = re.compile(r"\b(?:log in|login|sign in|sign-in|authentication required)
 _CAPTCHA_PROMPT = re.compile(r"\b(?:verify (?:that )?you are human|captcha verification)\b", re.I)
 _QUOTE_SELECTOR = "blockquote, .quote .text"
 _FILE_SELECTOR = "table:has(caption) td a[href], a[download], [data-file-id]"
+_HIDDEN_STYLE = re.compile(r"(?:^|;)(?:display:none|visibility:hidden)(?:!important)?(?:;|$)")
 _MAX_RECORDS = 64
 _MAX_TEXT = 512
 _MAX_STRUCTURED_BYTES = 64 * 1024
@@ -307,19 +308,30 @@ def publish(report: PageExtraction) -> Extraction:
                     records.append(EvidenceRecord("", id=post_id, parent_id=parent_id))
         return records
 
+    def field(item: Evidence) -> ExtractedField:
+        alternatives = (
+            [
+                EvidenceAlternative(obs.value, obs.source)
+                for obs in dict.fromkeys(item.observations)
+                if not isinstance(obs.value, tuple)
+                and (item.state == "conflicting" or obs.value != item.value)
+            ][:4]
+            if item.state == "conflicting" or isinstance(item.resolved, str)
+            else []
+        )
+        return ExtractedField(
+            item.state,
+            list(dict.fromkeys(obs.source for obs in item.observations))[:4],
+            wire(item.value),
+            alternatives,
+        )
+
     return Extraction(
         report.page.kind,
         report.page.confidence,
         list(report.page.reasons),
         list(report.required),
-        {
-            name: ExtractedField(
-                item.state,
-                list(dict.fromkeys(obs.source for obs in item.observations))[:4],
-                wire(item.value),
-            )
-            for name, item in report.fields.items()
-        },
+        {name: field(item) for name, item in report.fields.items()},
     )
 
 
@@ -574,6 +586,8 @@ def assess(
     observations: dict[FieldName, list[Observation]],
     ready: tuple[FieldName, str] | None = None,
     item: str = "",
+    *,
+    identity: Evidence | None = None,
 ) -> PageExtraction:
     """Apply intent to the observations from this reply's primary item."""
     access = page.kind == "access_barrier"
@@ -585,9 +599,85 @@ def assess(
             elif page.kind == "listing" and "quotes" in observations:
                 required = ("quotes",)
         required = tuple(dict.fromkeys((*required, *intent.required)))
-    optional = tuple(name for name in optional if name not in required)
-    fields = {name: reconcile(tuple(observations.get(name, ()))) for name in (*required, *optional)}
+    fields = {name: reconcile(tuple(values)) for name, values in observations.items()}
+    if identity is not None:
+        fields["identity"] = identity
+    disagreements = (
+        name
+        for name, field in fields.items()
+        if field.state == "conflicting" or isinstance(field.resolved, str)
+    )
+    optional = tuple(
+        name for name in dict.fromkeys((*optional, *disagreements)) if name not in required
+    )
+    fields = {name: fields.get(name, Evidence("missing")) for name in (*required, *optional)}
     return PageExtraction(page, required, optional, fields, ready, item)
+
+
+def _title_matches(heading: str, title: str, site: str, downloadable: bool) -> bool:
+    """Compare exact labels after removing identifiable title decoration."""
+    heading, title, site = (" ".join(value.casefold().split()) for value in (heading, title, site))
+    if title == heading:
+        return True
+    parts = re.split(r"\s+[|:\-\u2013\u2014]\s+", title, maxsplit=1)
+    if len(parts) == 1:
+        return False
+    label, suffix = parts
+    if site:
+        slogan = suffix.removesuffix(f" with {site}")
+        if suffix == site or (
+            slogan != suffix
+            and re.match(r"(?:build|create|learn|make|publish|work|write)\s", slogan)
+        ):
+            return label == heading
+    if (
+        downloadable
+        and heading.endswith(" to download")
+        and re.fullmatch(r"(?:download|preview|view)(?: and (?:download|preview|view))?", suffix)
+    ):
+        return label.removeprefix("free ") == heading.removesuffix(" to download")
+    return False
+
+
+def _visible_heading(node: HtmlElement) -> bool:
+    for element in (node, *node.iterancestors()):
+        style = re.sub(r"\s+", "", element.get("style", "")).casefold()
+        if (
+            "hidden" in element.attrib
+            or element.get("aria-hidden") == "true"
+            or _HIDDEN_STYLE.search(style)
+        ):
+            return False
+    return True
+
+
+def _title_evidence(
+    observations: tuple[Observation, ...],
+    heading: Observation | None,
+    site: str,
+    downloadable: bool,
+) -> Evidence:
+    evidence = reconcile(observations)
+    if (
+        evidence.state == "conflicting"
+        and heading
+        and isinstance(label := heading.value, str)
+        and len(label) < _MAX_TEXT
+        and label.casefold()
+        not in {"home", "welcome", "untitled", "download", "downloads", "files", site.casefold()}
+        and all(
+            obs.value == label
+            or (
+                obs.source in {"html:og:title", "html:title"}
+                and isinstance(obs.value, str)
+                and len(obs.value) < _MAX_TEXT
+                and _title_matches(label, obs.value, site, downloadable)
+            )
+            for obs in observations
+        )
+    ):
+        return Evidence("present", observations, label)
+    return evidence
 
 
 def inspect_html(
@@ -608,7 +698,9 @@ def inspect_html(
             else Classification("unknown", "low", ("unreadable HTML",))
         )
         return assess(page, intent, primary or {})
-    mains = tree.xpath("//main | //*[@role='main']")
+    mains = tree.xpath(
+        "(//main | //*[@role='main'])[not(ancestor-or-self::*[@hidden or @aria-hidden='true'])]"
+    )
     content = mains[0] if len(mains) == 1 else tree
     # Exclude navigation, hidden templates, and subordinate content when looking
     # for evidence. The original HTML still goes to the established converter.
@@ -617,19 +709,28 @@ def inspect_html(
         ".//noscript | .//*[@hidden or @aria-hidden='true']"
     ):
         node.drop_tree()
-    head = content.find(".//h1")
-    heading = _string(_text(head)) if head is not None else ""
-    kind, metadata = _metadata(tree, base, heading)
-    meta_title = tree.xpath("//head/meta[@property='og:title']/@content")[:1]
-    meta_url = tree.xpath("//head/meta[@property='og:url']/@content")[:1]
+    headings = [
+        Observation(text, _source(node))
+        for node in content.xpath(
+            ".//h1[not(ancestor::*[@role='banner' or self::header[parent::body]])]"
+        )[:_MAX_RECORDS]
+        if _visible_heading(node) and (text := _string(_text(node)))
+    ]
+    heading = cast(str, headings[0].value) if len(headings) == 1 else ""
+    kind, metadata = _metadata(tree, base, heading) if len(headings) < 2 else ("unknown", {})
+    meta_titles = tree.xpath("//head/meta[@property='og:title']/@content")[:_MAX_RECORDS]
+    meta_urls = tree.xpath("//head/meta[@property='og:url']/@content")[:2]
+    site_names = tree.xpath("//head/meta[@property='og:site_name']/@content")[:2]
+    site = _string(site_names[0]) if len(site_names) == 1 else ""
     structured = [("json-ld:primary", metadata)] if metadata else []
-    for script in tree.xpath("//script[@type='application/json']")[:8]:
-        structured.extend(_structured(script.text or "", base, heading, _source(script)))
-    for capture in observed:
-        media = capture.content_type.partition(";")[0].strip().lower()
-        if media == "application/json" or media.endswith("+json"):
-            label = urlsplit(capture.url).path
-            structured.extend(_structured(capture.body, base, heading, f"observed:{label}"))
+    if len(headings) < 2:
+        for script in tree.xpath("//script[@type='application/json']")[:8]:
+            structured.extend(_structured(script.text or "", base, heading, _source(script)))
+        for capture in observed:
+            media = capture.content_type.partition(";")[0].strip().lower()
+            if media == "application/json" or media.endswith("+json"):
+                label = urlsplit(capture.url).path
+                structured.extend(_structured(capture.body, base, heading, f"observed:{label}"))
     scripts = content.xpath(".//script")
     for node in scripts:
         node.drop_tree()
@@ -647,16 +748,27 @@ def inspect_html(
     def add(name: FieldName, value: Value, source: str) -> None:
         observations.setdefault(name, []).append(Observation(value, source))
 
-    if heading:
-        add("identity", heading, _source(head))
-        add("heading", heading, _source(head))
+    if headings:
+        for name in ("identity", "heading"):
+            observations.setdefault(name, [])[0:0] = headings
     elif name := _string(metadata.get("name")):
         add("identity", name, "json-ld:name")
     if substantive:
         add("body", True, _source(content))
-    if meta_title and meta_url and resolve(base, meta_url[0]) == base:
-        if name := _string(meta_title[0]):
-            add("identity", name, "html:og:title")
+    bound_titles = (
+        dict.fromkeys(map(_string, meta_titles))
+        if len(meta_urls) == 1 and resolve(base, meta_urls[0]) == base
+        else {}
+    )
+    for title in bound_titles:
+        if title:
+            add("identity", title, "html:og:title")
+    if heading and len(doc_titles := tree.xpath("//head/title/text()")[:2]) == 1:
+        title = _string(doc_titles[0])
+        if title != heading and (
+            title in bound_titles or _title_matches(heading, title, site, bool(files))
+        ):
+            add("identity", title, "html:title")
 
     quotes = tuple(
         dict.fromkeys(
@@ -709,8 +821,7 @@ def inspect_html(
         if {record.name for record in links} == names:
             add("files", links, "html:download links named in distribution")
     ready: tuple[FieldName, str] | None = None
-    baseline = assess(Classification("unknown", "low", ()), intent, observations)
-    if files_container and (intent.kind == "resource" or "files" in baseline.required or tables):
+    if files_container and (intent.kind == "resource" or "files" in intent.required or tables):
         if reconcile(tuple(observations.get("files", ()))).state == "missing":
             nodes = content.xpath(".//*[@id=$name]", name=files_container)
             if content.get("id") == files_container:
@@ -827,4 +938,17 @@ def inspect_html(
         )
     else:
         page = Classification("unknown", "low", ("insufficient page structure",))
-    return assess(page, intent, observations, ready, heading or _string(metadata.get("name")))
+    identity = _title_evidence(
+        tuple(observations.get("identity", ())),
+        headings[0] if heading and len(mains) <= 1 else None,
+        site,
+        bool(files),
+    )
+    return assess(
+        page,
+        intent,
+        observations,
+        ready,
+        heading or _string(metadata.get("name")),
+        identity=identity,
+    )

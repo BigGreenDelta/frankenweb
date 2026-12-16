@@ -19,6 +19,7 @@ from .types import (
     Block,
     Cost,
     Envelope,
+    ExtractedField,
     Results,
 )
 
@@ -74,7 +75,11 @@ class _Builder:
         return {
             "type": "object",
             "properties": props,
-            "required": list(props) if required is None else list(required),
+            "required": (
+                [name for name in props if (cls, name) != (ExtractedField, "alternatives")]
+                if required is None
+                else list(required)
+            ),
             "additionalProperties": False,
         }
 
