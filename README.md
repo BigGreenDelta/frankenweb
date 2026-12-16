@@ -59,8 +59,8 @@ podman exec frankenweb_web_1 fw secrets status --check
 
 ## The web MCP server
 
-Connect via Streamable HTTP on `/mcp`. The eight names stay the same.
-Use `crawl`, `crawl_site`, `search`, `reddit_posts` and `reddit_thread` with
+Connect via Streamable HTTP on `/mcp`.
+Use `crawl`, `crawl_site`, `search`, `reddit_posts`, `reddit_thread` and `read_payload` with
 a required `format` of `markdown`, `json` or both as a list. Remove
 `output_format`. Both views arrive as separate text blocks, Markdown first.
 The JSON schema is at `frankenweb://schema/envelope`. Multi-page batches use
@@ -79,6 +79,28 @@ even when short, `exact` keeps both copies of a repeated 39-character
 paragraph. Use `off` to keep every paragraph. Both views use the same
 cached page. Keep the mode unchanged when following a cursor. A batch
 preserves repeated URLs. Site traversal visits each URL once.
+
+On `crawl`, `crawl_site` and HTTP `POST /v0/fetch`, pass an `intent` object
+to require particular evidence. For example, use
+`{"kind":"resource","required":["files","likes","collects","downloads"]}`.
+The result reports the page type and each field's state and sources. Unresolved
+required fields produce a partial result when the reader has usable content.
+`max_response_bytes` caps the combined UTF-8 output blocks for a single result.
+
+When a read includes **Available on request**, pass its `result` and one item
+`id` to MCP `read_payload` or HTTP `POST /v0/read_payload`, with an explicit
+`format`. Use the same MCP session or stateless caller identity. Clients sharing
+a bearer can supply a distinct `X-FW-Payload-Scope` header on both requests.
+The list includes up to five entries and reports omissions. IDs expire within five
+minutes or the parent cache TTL, whichever comes first. The inventory lives in
+process memory and is available on cached reads in the scope that captured it.
+
+An observed payload reads locally. A metadata-only selection explains what is
+available. A linked selection may make one bounded, same-origin transfer through
+an eligible HTTP engine. The spending guard still applies. The transfer requires
+a public response and rejects redirects. PDFs with verified signatures can use
+an available local document parser. Unknown formats return metadata, and archive
+contents stay opaque. Payload responses include their origin and parser.
 
 The catalog retains the existing argument types and defaults. The server
 applies limits before it schedules a job. Use nonempty text up to 4096

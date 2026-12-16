@@ -28,6 +28,7 @@ READ = dict(
     format={"enum": ["markdown", "json", ["markdown", "json"], ["json", "markdown"]]},
     fresh=FLAG,
     max_chars=dict(type="integer", minimum=1, maximum=PAGE_MAX),
+    max_response_bytes=dict(type="integer", minimum=1024, maximum=PAGE_MAX),
     fields=dict(type="array", items={"enum": list(FIELD_CHOICES)}, minItems=1, maxItems=32),
     sections=dict(type="array", items=PAGE_TEXT, minItems=1, maxItems=32),
     cursor=PAGE_TEXT,
@@ -41,6 +42,25 @@ FETCH = dict(
     ),
     storage_state=dict(
         **OPTIONAL, description="Configured session name. Never send a file or cookies."
+    ),
+    intent=dict(
+        type="object",
+        additionalProperties=False,
+        properties={
+            "kind": {
+                "enum": [
+                    "resource",
+                    "product",
+                    "discussion",
+                    "article",
+                    "listing",
+                    "access_barrier",
+                    "unknown",
+                ]
+            },
+            "required": {"type": "array", "items": TEXT, "maxItems": 32},
+        },
+        description="Page type and fields to require as direct evidence.",
     ),
 )
 GUIDE = (
@@ -102,6 +122,15 @@ register(
         ),
     ),
     "url",
+)
+register(
+    "read_payload",
+    "Select one item from Available on request in this caller scope. "
+    "A linked item may make one guarded request. Observed items use retained content.",
+    {k: READ[k] for k in ("format", "max_chars", "max_response_bytes")}
+    | {"result": PAGE_TEXT, "id": PAGE_TEXT},
+    "result",
+    "id",
 )
 register(
     "search",

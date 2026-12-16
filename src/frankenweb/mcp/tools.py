@@ -12,8 +12,8 @@ from contextlib import closing
 from dataclasses import dataclass, field, replace
 from urllib.parse import urlsplit
 
-from .. import cache, chains, logs, stats
-from ..core import Core, request_opts
+from .. import cache, chains, logs, payloads, stats
+from ..core import Core, payload_selection, request_opts
 from ..engines.base import Fetcher, Searcher, SearchQuery
 from ..envelope import budget, cursor, normalise
 from ..envelope.render import (
@@ -119,6 +119,8 @@ class Invocation:
     approver: chains.Approver | None = None
     scopes: set[tuple[str, str]] = field(default_factory=set)
     attempts: list[chains.Attempt] = field(default_factory=list)
+    payload_owner: str = "mcp"
+    attachment_targets: set[str] = field(default_factory=set)
 
     def authorized(self) -> bool:
         store = self.core.sessions
@@ -157,6 +159,16 @@ class Invocation:
         self.call.format = "+".join(opts.formats)
         if name in ("crawl", "crawl_site"):
             pages = await self.crawl(args)
+        elif name == "read_payload":
+            result, item = payload_selection(args)
+            env = await self.core.read_payload(
+                result,
+                item,
+                owner=self.payload_owner,
+                attempts=self.attempts,
+                approver=self.approver,
+            )
+            pages = [(env, None)]
         else:
             page = await self.lookup(args)
             pages = [page]
@@ -197,10 +209,16 @@ class Invocation:
         attempts: list[chains.Attempt] = []
         try:
             env, res = await self.core.fetch_envelope(
-                url, timeout, attempts, opts, scopes=self.scopes
+                url, timeout, attempts, opts, scopes=self.scopes, payload_owner=self.payload_owner
             )
             if res.cache_age_s is not None:
                 self.call.cache_age_s = max(self.call.cache_age_s or 0, res.cache_age_s)
+            if self.call.tool == "crawl_site":
+                self.attachment_targets.update(res.discovered.targets)
+                if available := env.available_on_request:
+                    self.attachment_targets.update(
+                        self.core.payload_inventory.targets(self.payload_owner, available.result)
+                    )
             return env, res.cache_ref
         finally:
             self.attempts.extend(attempts)
@@ -268,6 +286,8 @@ class Invocation:
             for raw in targets:
                 child = resolve(env.final_url, raw)
                 if not valid(child):
+                    continue
+                if child in self.attachment_targets or payloads.attachment_name(child):
                     continue
                 domain = url_host(child)
                 if domain != host and not (

@@ -44,6 +44,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from .chains import CacheRule, Chains
 from .engines.base import PageWait
+from .extraction import Intent
 from .hosts import canonical_host, canonical_netloc, url_host
 
 LOG = logging.getLogger("frankenweb.cache")
@@ -98,6 +99,7 @@ def make_key(
     cache_variant: str = "",
     *,
     keep_duplicates: bool = False,
+    intent: Intent | None = None,
 ) -> str:
     """Opaque: nothing in it can be read back, and nothing secret goes into it."""
     parts = {
@@ -110,6 +112,8 @@ def make_key(
     if keep_duplicates:
         # Older entries have already lost repeated paragraphs.
         parts["keep_duplicates"] = True
+    if intent is not None:
+        parts["intent"] = [intent.kind, list(intent.required)]
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 

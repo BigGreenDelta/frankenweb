@@ -66,7 +66,7 @@ FRONT_MATTER = (
     "cost",
     "warnings",
 )
-OPTION_KEYS = ("format", "max_chars", "cursor", "fields", "sections")
+OPTION_KEYS = ("format", "max_chars", "cursor", "fields", "sections", "max_response_bytes")
 LIST_MAX = 32  # entries in fields or sections
 NAME_MAX = 200
 PAGE_MAX = 20_000_000
@@ -85,6 +85,7 @@ class RenderOpts:
     fields: tuple[str, ...] | None = None  # None: everything
     sections: tuple[str, ...] | None = None
     cursor_variant: str = ""
+    max_response_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -162,7 +163,10 @@ def parse_options(body: Mapping[str, Any]) -> RenderOpts:
     sections = body.get("sections")
     if sections is not None:
         sections = _str_list(sections, "sections")
-    return RenderOpts(formats, max_chars, cursor, fields, sections)
+    limit = body.get("max_response_bytes")
+    if limit is not None and (type(limit) is not int or not 1024 <= limit <= PAGE_MAX):
+        raise InputError("max_response_bytes must be an integer from 1024 to 20000000")
+    return RenderOpts(formats, max_chars, cursor, fields, sections, max_response_bytes=limit)
 
 
 # ---------------------------------------------------------------- JSON shape
@@ -171,6 +175,9 @@ def parse_options(body: Mapping[str, Any]) -> RenderOpts:
 def to_json(env: Envelope) -> dict[str, Any]:
     """The JSON envelope of plan 8.2: asdict, with Cost.cost_class as "class"."""
     out = asdict(env)
+    for name in ("extraction", "available_on_request", "payload"):
+        if out[name] is None:
+            del out[name]
     cost = out["cost"]
     out["cost"] = {"class": cost.pop("cost_class"), **cost}
     return out
@@ -188,6 +195,9 @@ def _value(tp: Any, raw: Any, where: str, complete: bool) -> Any:
         members = [a for a in args if a is not type(None)]
         if len(members) == 1:
             return _value(members[0], raw, where, complete)
+        for member in members:
+            if member is type(raw) or (type(raw) is list and typing.get_origin(member) is list):
+                return _value(member, raw, where, complete)
         kinds = {_literal_type(m): m for m in members}
         if (
             not isinstance(raw, dict)
@@ -240,7 +250,8 @@ def _object(cls: type, raw: Any, where: str, complete: bool) -> Any:
         raise ValueError(f"{where}: unknown keys {unknown}")
     # Validate before construction. Defaults would hide missing data such
     # as the price source or a variant's identifier on a cached page.
-    if complete and (missing := json_names.keys() - raw.keys()):
+    additive = {"extraction", "available_on_request", "payload"} if cls is Envelope else set()
+    if complete and (missing := json_names.keys() - raw.keys() - additive):
         raise ValueError(f"{where}: missing keys {sorted(missing)}")
     kw = {
         json_names[k]: _value(hints[json_names[k]], v, f"{where}.{k}", complete)
@@ -390,6 +401,33 @@ def _markdown(doc: dict[str, Any], named: set[str], body: str) -> str:
     # append a newline to the body itself. It may end halfway through a word.
     if shown and len(parts) > 1 and parts[-2] and not parts[-2].endswith("\n"):
         parts[-1] = "\n" + parts[-1]
+    if evidence := doc.get("extraction"):
+        rows = [
+            [name, field["state"], field["value"], ", ".join(field["sources"])]
+            for name, field in evidence["fields"].items()
+            if field["state"] != "missing" or name in evidence["required"]
+        ]
+        if rows:
+            parts.append(
+                "\n## Extracted evidence\n\n" + _table(["Field", "State", "Value", "Source"], rows)
+            )
+    if available := doc.get("available_on_request"):
+        lines = ["\n## Available on request", f"Result `{available['result']}`"]
+        for item in available["items"]:
+            media = f" | {item['content_type']}" if item["content_type"] else ""
+            size = f" | {item['size']} B" if item["size"] is not None else ""
+            lines.append(
+                f"- `{item['id']}` {_cell(item['name'])} | {item['availability']}{media}{size}"
+            )
+        if available["omitted"] or available["scan_limited"]:
+            qualifier = "At least " if available["scan_limited"] else ""
+            lines.append(f"{qualifier}{available['omitted']} omitted.")
+        parts.append("\n".join(lines))
+    if payload := doc.get("payload"):
+        parts.append(
+            f"\nPayload `{payload['result']}/{payload['id']}` | {_cell(payload['source'])}"
+            f" | {payload['captured_at']} | {payload['parser']}"
+        )
     return "\n".join(parts)
 
 
@@ -403,6 +441,23 @@ def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendere
     Raises cursor.CursorExpired when opts.cursor pages through another entry or an
     older copy of this one, and cursor.BadCursor when it was made for other sections.
     """
+    limit = opts.max_response_bytes
+    if limit is not None:
+        view = dataclasses.replace(opts, max_response_bytes=None)
+        initial = render(env, view, entry)
+        if sum(len(t.encode()) for t in initial.texts) <= limit:
+            return initial
+        reduced = dataclasses.replace(
+            env, blocks=[], warnings=[*env.warnings, "Response limited by max_response_bytes"]
+        )
+        size = max(1, min(initial.chars, limit))
+        while True:
+            out = render(reduced, dataclasses.replace(view, max_chars=size), entry)
+            if sum(len(t.encode()) for t in out.texts) <= limit:
+                return out
+            if size == 1:
+                raise InputError("Selected result metadata exceeds max_response_bytes")
+            size = max(1, size // 2)
     full = env.markdown
     warnings = list(env.warnings)
     body = full
@@ -439,7 +494,7 @@ def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendere
     )
     keep, kinds = _keys(opts.fields)
     if start > 0 and opts.fields is None:
-        keep.discard("blocks")  # the first page had them
+        keep -= {"blocks", "extraction", "available_on_request"}  # the first page had them
     doc = {k: v for k, v in doc.items() if k in keep}
     if "blocks" in doc and kinds is not None:
         doc["blocks"] = [b for b in doc["blocks"] if b["type"] in kinds]

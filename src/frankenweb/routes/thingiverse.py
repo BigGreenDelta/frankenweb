@@ -13,12 +13,15 @@ sends no request of its own and uses no account or API key.
 import asyncio
 import json
 import re
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlparse, urlsplit
 
 from ..engines.base import BrowserOpts, Captured, ResponseMatch
 from ..envelope.types import LinkItem, Links, Table
+from ..extraction import FieldName, Observation, ResourceFile, resource_file
+from ..payloads import MAX_SCAN, public_observations
 from ._html import inline, to_markdown
 from .base import Need, RouteContext, RouteResult
 
@@ -256,6 +259,34 @@ def _file_list(value: Any, expected: str) -> bool:
     )
 
 
+def _evidence(
+    thing: dict, files: list | None, url: str, complete_path: str, files_path: str
+) -> dict[FieldName, list[Observation]]:
+    """Project the route's existing verified records into common evidence types."""
+    fields: dict[FieldName, list[Observation]] = {
+        "identity": [Observation(thing["name"].strip()[:512], f"observed:{complete_path}/name")]
+    }
+    keys: dict[FieldName, str] = {
+        "likes": "like_count",
+        "collects": "collect_count",
+        "downloads": "download_count",
+        "file_count": "file_count",
+    }
+    for field, key in keys.items():
+        if type(count := thing.get(key)) is int and 0 <= count < 10**15:
+            fields[field] = [Observation(count, f"observed:{complete_path}/{key}")]
+    records: list[ResourceFile] = []
+    for entry in (files or [])[:MAX_SCAN]:
+        record = resource_file(url, entry.get("name"), entry.get("public_url"), entry.get("id"))
+        if record is None:
+            break
+        records.append(record)
+    else:
+        if records and files and len(files) <= MAX_SCAN:
+            fields["files"] = [Observation(tuple(dict.fromkeys(records)), f"observed:{files_path}")]
+    return fields
+
+
 class ThingiverseRoute:
     name = NAME
     needs: frozenset[Need] = frozenset({"browser"})
@@ -274,6 +305,7 @@ class ThingiverseRoute:
             wait=ctx.opts.wait,
             capture=(ResponseMatch(complete_path, ""), ResponseMatch(files_path, "")),
             capture_ms=WAIT_MS,
+            public_payloads=not ctx.session,
         )
         reply = await ctx.run_page(opts)
         thing = files = None
@@ -313,4 +345,13 @@ class ThingiverseRoute:
             blocks=await asyncio.to_thread(thing_blocks, thing, files),
             warnings=warnings,
             final_url=ctx.url,
+            evidence=_evidence(thing, files, ctx.url, complete_path, files_path),
+            evidence_page=replace(
+                reply,
+                final_url=ctx.url,
+                captured=list(public_observations(ctx.url, reply.captured))
+                if not ctx.session
+                else [],
+                raw=None,
+            ),
         )

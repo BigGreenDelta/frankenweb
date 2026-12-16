@@ -93,6 +93,8 @@ class Captured:
     status: int
     content_type: str
     body: bytes = field(default=b"", repr=False)
+    public: bool = False
+    size: int | None = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,7 @@ class FetchOpts:
     cookies: Cookies | None = field(default=None, repr=False)
     want: frozenset[str] = frozenset({"html"})  # html, markdown, raw
     follow_redirects: bool = True
+    public_address: str = ""  # single verified address for an explicitly selected payload
 
 
 @dataclass(frozen=True)
@@ -119,6 +122,7 @@ class BrowserOpts:
     # match) has an answer, then runs the action. 0: no wait for captures.
     capture_ms: int = 0
     capture_any: bool = False
+    public_payloads: bool = False
     # Resource types the page may not load (Playwright resource types: image, media,
     # font, stylesheet). The engine aborts those requests.
     skip_resources: frozenset[str] = frozenset()
@@ -149,12 +153,14 @@ class EngineReply:
     raw: bytes | None = None
     error: str = ""
     wall_s: float = 0.0
-    captured: list[Captured] = field(default_factory=list)
+    captured: list[Captured] = field(default_factory=list, repr=False)
     credits: float = 0.0  # paid engines report what the call cost
     # A transfer that timed out after a successful final response with a body
     # (200, 203, 206 and so on) whose media type or first bytes name a document.
     # Only the kind is kept: the cut bytes are never returned or parsed.
     cut_document: Literal["pdf", "office"] | None = None
+    public: bool = False
+    capture_limited: bool = False
 
 
 @dataclass(frozen=True)

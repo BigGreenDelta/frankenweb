@@ -49,12 +49,14 @@ free engines only.
 import asyncio
 import copy
 import fnmatch
+import ipaddress
 import json
 import logging
 import math
 import os
 import posixpath
 import re
+import socket
 import time
 import tomllib
 import traceback
@@ -66,7 +68,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import unquote, urlsplit
 
 from . import extraction as extraction_mod
-from . import judge, logs
+from . import judge, logs, payloads
 from .engines.base import (
     BrowserOpts,
     BrowserProvider,
@@ -758,19 +760,34 @@ def _read_page(
     thresholds: judge.Thresholds,
     keep_duplicates: bool,
     intent: extraction_mod.Intent,
-) -> tuple[str, str, list[Block], list[str], judge.Verdict, extraction_mod.PageExtraction | None]:
+    discover_payloads: bool,
+) -> tuple[
+    str,
+    str,
+    list[Block],
+    list[str],
+    judge.Verdict,
+    extraction_mod.PageExtraction | None,
+    payloads.Discovery,
+]:
     warnings: list[str] = []
+    discovery = payloads.Discovery()
     try:
         budget.check_size(reply.html or reply.markdown)
         report = None
         if shape != "document" and reply.html and _is_html(reply.content_type):
-            report = extraction_mod.inspect_html(reply.html, reply.final_url, intent)
+            observed = tuple(reply.captured)
+            report = extraction_mod.inspect_html(reply.html, reply.final_url, intent, observed)
             if (
                 report.page.kind == "access_barrier"
                 and reply.http_status not in judge.FINAL_STATUSES
             ):
                 verdict = judge.Verdict("challenge", report.page.reasons[0])
-                return "", "", [], warnings, verdict, report
+                return "", "", [], warnings, verdict, report, discovery
+            if discover_payloads:
+                discovery = payloads.discover(
+                    reply.html, reply.final_url, observed, capture_limited=reply.capture_limited
+                )
         elif shape != "document" and reply.markdown:
             page = extraction_mod.Classification("unknown", "low", ("HTML structure unavailable",))
             report = extraction_mod.assess(page, intent, {})
@@ -784,13 +801,39 @@ def _read_page(
         verdict = judge.judge(
             reply, md, html, shape, thresholds, ignore_login_prompt=readable_article
         )
-        return title, md, blocks, warnings, verdict, report
+        return title, md, blocks, warnings, verdict, report, discovery
     except budget.LimitExceeded, MemoryError:
         raise
     except Exception as exc:
         # Only frame names and type may cross the boundary for diagnostics.
         frames = " ".join(frame.name for frame in traceback.extract_tb(exc.__traceback__))
         raise _ConversionError(f"{type(exc).__name__} {frames}") from None
+
+
+def _inspect_route(
+    page: EngineReply,
+    intent: extraction_mod.Intent,
+    evidence: dict[extraction_mod.FieldName, list[extraction_mod.Observation]],
+    public: bool,
+) -> tuple[extraction_mod.PageExtraction, payloads.Discovery]:
+    observations = tuple(page.captured[:32]) if public else ()
+    report = extraction_mod.inspect_html(page.html, page.final_url, intent, observations, evidence)
+    if not public or report.page.kind == "access_barrier":
+        return report, payloads.Discovery()
+    files = report.fields.get("files")
+    records = files.value if files else None
+    links = (
+        tuple(record.href for record in records if isinstance(record, extraction_mod.ResourceFile))
+        if isinstance(records, tuple)
+        else ()
+    )
+    return report, payloads.discover(
+        page.html,
+        page.final_url,
+        observations,
+        capture_limited=page.capture_limited or len(page.captured) > 32,
+        named_links=links,
+    )
 
 
 class _ConversionError(RuntimeError):
@@ -946,6 +989,7 @@ class _Got:
     verdict: judge.Verdict
     blocks: list[Block]
     extraction: extraction_mod.PageExtraction | None
+    discovered: payloads.Discovery
 
 
 @dataclass
@@ -971,10 +1015,31 @@ class ChainResult:
     blocks: list[Block] = field(default_factory=list)
     html: str = field(default="", repr=False)  # the winner's page HTML (route enrichment)
     extraction: extraction_mod.PageExtraction | None = field(default=None, repr=False)
+    discovered: payloads.Discovery = field(default_factory=payloads.Discovery, repr=False)
 
     @property
     def tiers_tried(self) -> list[str]:
         return [a.label() for a in self.attempts]
+
+
+def _apply_evidence(result: ChainResult, opts: RequestOpts) -> None:
+    report = result.extraction
+    if (
+        result.status not in {"ok", "partial"}
+        or not report
+        or not report.gaps
+        or (opts.intent is None and report.page.kind != "resource")
+    ):
+        return
+    useful = bool(result.markdown.strip()) or any(
+        evidence.state == "present" for evidence in report.fields.values()
+    )
+    if result.status == "ok":
+        result.status = "partial" if useful else "error"
+    result.warnings.append(
+        "Required evidence unresolved: "
+        + ", ".join(f"{name} ({report.fields[name].state})" for name in report.gaps)
+    )
 
 
 class Pacer(Protocol):
@@ -1067,6 +1132,121 @@ class Runner:
         if self.pacer is not None and slot.cost not in REMOTE_COSTS:
             await self.pacer.wait(url)
 
+    async def read_linked_payload(
+        self, url: str, attempts: list[Attempt], opts: RequestOpts, current: Callable[[], bool]
+    ) -> tuple[EngineReply | None, str, str]:
+        """One guarded transfer through an HTTP slot that supports public address pinning."""
+        plan, site = self.chains.plan(url)
+        step = self.chains.steps["http"]
+        if "http" not in plan.steps or step.proxy or (site and (site.route or site.session)):
+            return None, "", "Payload access is restricted by the site policy"
+        for eid in step.engines:
+            slot = self.engines.get(eid)
+            if (
+                slot is None
+                or not isinstance(slot.engine, Fetcher)
+                or "public_payload" not in slot.engine.caps
+            ):
+                continue
+            if not current():
+                return None, "", "Payload expired"
+            guarded = None
+            if slot.cost in PAID_COSTS:
+                guarded = GuardRequest(url, "http", eid, slot.cost, opts=opts)
+                decision = await self.guard.allow(guarded)
+                if not decision.allowed:
+                    attempts.append(Attempt("http", eid, "skipped", reason=decision.reason))
+                    return None, "", decision.reason or "Payload spending refused"
+            attempt = Attempt("http", eid, "error")
+            attempts.append(attempt)
+            if slot.cost in {"paid", "metered", "free-remote"}:
+                attempt.cost_class = slot.cost
+            started = time.monotonic()
+            credits = None
+            try:
+                async with asyncio.timeout(15):
+                    if not current():
+                        return None, "", "Payload expired"
+                    host = urlsplit(url).hostname
+                    if not host or "." not in host or host.endswith("."):
+                        return None, "", "Payload address is not public"
+                    loop = asyncio.get_running_loop()
+                    records = await loop.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+                    addresses = [ipaddress.ip_address(record[4][0]) for record in records]
+                    if not addresses or any(
+                        not ip.is_global or ip.is_multicast for ip in addresses
+                    ):
+                        return None, "", "Payload address is not public"
+                    await self._pace(slot, url)
+                    if not current():
+                        return None, "", "Payload expired"
+                    reply = await slot.engine.fetch(
+                        url,
+                        FetchOpts(
+                            timeout_s=15,
+                            max_bytes=payloads.MAX_BODY,
+                            want=frozenset({"raw"}),
+                            follow_redirects=False,
+                            public_address=str(addresses[0]),
+                        ),
+                    )
+                    credits = reply.credits
+                if (
+                    reply.status != "ok"
+                    or reply.http_status != 200
+                    or reply.final_url != url
+                    or not reply.public
+                    or _oversized(reply)
+                    or len(reply.raw or b"") > payloads.MAX_BODY
+                ):
+                    return None, "", "Public payload unavailable or transfer limit reached"
+                attempt.outcome = "ok"
+                return reply, eid, ""
+            except Exception:  # noqa: BLE001 - diagnostics must not include a URL
+                return None, "", "Payload transfer failed"
+            finally:
+                attempt.wall_s = time.monotonic() - started
+                if guarded is not None:
+                    charged = await self.guard.spent(guarded, credits)
+                    amount = charged if charged is not None else credits
+                    if (
+                        isinstance(amount, int | float)
+                        and not isinstance(amount, bool)
+                        and math.isfinite(amount)
+                    ):
+                        attempt.credits = max(0.0, amount)
+        return None, "", "No eligible HTTP engine for this payload"
+
+    async def parse_payload_pdf(
+        self, url: str, body: bytes, attempts: list[Attempt]
+    ) -> tuple[str, str]:
+        """Use one local document parser on a verified public PDF already in hand."""
+        if judge.signature_kind(body[: judge.SNIFF_BYTES], url) != "pdf":
+            return "", "opaque"
+        for eid in self.chains.steps["docs"].engines:
+            slot = self.engines.get(eid)
+            if slot is None or slot.cost != "free" or not isinstance(slot.engine, DocParser):
+                continue
+            started = time.monotonic()
+            attempt = Attempt("docs", eid, "error")
+            attempts.append(attempt)
+            try:
+                async with asyncio.timeout(10):
+                    reply = await slot.engine.parse(
+                        body, "application/pdf", url, ParseOpts(timeout_s=10)
+                    )
+                if reply.status == "ok" and len(reply.markdown) <= payloads.MAX_BODY:
+                    text = payloads.safe_text(reply.markdown.encode())
+                    if text:
+                        attempt.outcome = "ok"
+                        return text, eid
+            except Exception as exc:  # noqa: BLE001 - diagnostics must not include document text
+                attempt.reason = type(exc).__name__
+            finally:
+                attempt.wall_s = time.monotonic() - started
+            break
+        return "", "opaque"
+
     async def _call(
         self,
         step: Step,
@@ -1098,7 +1278,13 @@ class Runner:
                 raise TimeoutError
         jar = live_cookies(cookies) or None if cookies and slot.cost not in REMOTE_COSTS else None
         if step.name in RENDERED_STEPS and isinstance(eng, BrowserProvider):
-            browser_opts = BrowserOpts(timeout_s=timeout_s, proxy=proxy, wait=wait, cookies=jar)
+            browser_opts = BrowserOpts(
+                timeout_s=timeout_s,
+                proxy=proxy,
+                wait=wait,
+                cookies=jar,
+                public_payloads=not cookies and not proxy and not opts.session,
+            )
             return await eng.run_page(url, browser_opts)
         if isinstance(eng, Fetcher):
             want = frozenset({"raw"}) if step.name == "docs" else frozenset({"html"})
@@ -1242,7 +1428,37 @@ class Runner:
                 warnings=[*done.warnings, reason],
             )
         if done is not None and done.status in ("ok", "partial"):
-            return self._route_result(route, done, url, attempts)
+            result = self._route_result(route, done, url, attempts)
+            if done.evidence_page is not None:
+                remaining = timeout_s - (time.monotonic() - started)
+                job = bind(
+                    _inspect_route,
+                    done.evidence_page,
+                    opts.intent or extraction_mod.Intent(),
+                    done.evidence,
+                    not session,
+                )
+                try:
+                    result.extraction, result.discovered = await asyncio.to_thread(
+                        budget.run, job, remaining
+                    )
+                except budget.LimitExceeded:
+                    if opts.intent is not None:
+                        result.status = "partial"
+                        result.warnings.append("Route evidence exceeded the conversion limit")
+                else:
+                    if opts.intent is not None:
+                        _apply_evidence(result, opts)
+            elif opts.intent is not None:
+                result.extraction = extraction_mod.assess(
+                    extraction_mod.Classification(
+                        "unknown", "low", ("Route evidence unavailable",)
+                    ),
+                    opts.intent,
+                    {},
+                )
+                _apply_evidence(result, opts)
+            return result
         if done is not None and done.status == "final":
             return self._route_result(route, done, url, attempts)
         if site.chain == () or opts.stop_on_block:
@@ -1510,22 +1726,9 @@ class Runner:
                 res.title, res.markdown, res.blocks = got.title, got.markdown, got.blocks
                 res.html = got.reply.html
                 res.extraction = got.extraction
-                report = got.extraction
-                if (
-                    status in {"ok", "partial"}
-                    and report
-                    and report.gaps
-                    and (opts.intent is not None or report.page.kind == "resource")
-                ):
-                    useful = bool(res.markdown.strip()) or any(
-                        evidence.state == "present" for evidence in report.fields.values()
-                    )
-                    if status == "ok":
-                        res.status = "partial" if useful else "error"
-                    res.warnings.append(
-                        "Required evidence unresolved: "
-                        + ", ".join(f"{name} ({report.fields[name].state})" for name in report.gaps)
-                    )
+                if status in {"ok", "partial"}:
+                    res.discovered = got.discovered
+                _apply_evidence(res, opts)
             res.cost_class, res.credits = total_cost(attempts)
             return res
 
@@ -1748,12 +1951,20 @@ class Runner:
                 kind = None if shape == "document" else judge.reply_kind(reply)
                 t = replace(self.thresholds, min_chars=min_chars)
                 report = None
+                discovery = payloads.Discovery()
                 try:
                     if kind or reply.status != "ok":
                         title, md, blocks = "", "", []
                         verdict = judge.judge(reply, "", "", shape, t)
                     else:
+                        observed = (
+                            payloads.public_observations(reply.final_url, reply.captured)
+                            if not cookies and not opts.session
+                            else ()
+                        )
                         reply = await asyncio.to_thread(_conversion_page, reply, mask)
+                        reply.captured = list(observed[:32])
+                        reply.capture_limited |= len(observed) > 32
                         job = bind(
                             _read_page,
                             reply,
@@ -1763,13 +1974,20 @@ class Runner:
                             t,
                             opts.keep_duplicates,
                             opts.intent or extraction_mod.Intent(),
+                            not cookies and not opts.session,
                         )
                         seconds = deadline - time.monotonic() if reading else timeout_s
                         if reading and seconds <= 0:
                             raise budget.LimitExceeded
-                        title, md, blocks, notes, verdict, report = await asyncio.to_thread(
-                            budget.run, job, seconds
-                        )
+                        (
+                            title,
+                            md,
+                            blocks,
+                            notes,
+                            verdict,
+                            report,
+                            discovery,
+                        ) = await asyncio.to_thread(budget.run, job, seconds)
                         warnings.extend(notes)
                 except budget.LimitExceeded:
                     reason = "conversion resource limit"
@@ -1782,7 +2000,17 @@ class Runner:
                         logging.getLogger(__name__).error("conversion failed in %s", exc)
                     attempt.reason = f"main content: {type(exc).__name__}"
                     raise
-                got = _Got(name, eid, reply, title, md, verdict, blocks, report)
+                got = _Got(
+                    name,
+                    eid,
+                    replace(reply, captured=[]),
+                    title,
+                    md,
+                    verdict,
+                    blocks,
+                    report,
+                    discovery,
+                )
                 attempt.outcome, attempt.reason = verdict.outcome, verdict.reason
                 if report and report.page.kind == "access_barrier" and verdict.kind == "challenge":
                     warnings.append(verdict.reason)

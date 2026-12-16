@@ -33,8 +33,11 @@ class Response:
     ) -> None:
         self.url, self.status, self.headers = url, status, {"content-type": ctype}
         self._body, self._fail = body, fail
+        self.request = SimpleNamespace(method="GET", resource_type="fetch")
+        self.reads = 0
 
     async def body(self) -> bytes:
+        self.reads += 1
         if self._fail:
             raise RuntimeError("no body for a redirect")
         return self._body
@@ -211,6 +214,34 @@ def run(e, opts: BrowserOpts, action=None):
             await e.stop()
 
     return asyncio.run(go())
+
+
+def test_passive_public_payload_capture() -> None:
+    csv = Response(
+        "https://shop.test/data/parts.csv", ctype="text/csv", body=b"Part,Width\nBase,80"
+    )
+    binary = Response("https://shop.test/files/part.zip", ctype="application/zip", body=b"opaque")
+    private = Response("https://shop.test/data/other.csv", ctype="text/csv", body=b"unlisted")
+    signed = Response("https://shop.test/files/extra.csv?signature=example", ctype="text/csv")
+    for response in (csv, binary, signed):
+        response.headers.update(
+            {
+                "cache-control": "public, max-age=60",
+                "content-length": str(len(response._body)),
+            }
+        )
+    api = Api({"responses": [(0, response) for response in (csv, binary, private, signed)]})
+
+    async def settled(page: Page) -> None:
+        await asyncio.sleep(0.01)
+
+    reply = run(engine(api), BrowserOpts(public_payloads=True), settled)
+    assert reply.status == "ok"
+    assert [(c.url, c.body, c.public, c.size) for c in reply.captured] == [
+        (csv.url, csv._body, True, len(csv._body)),
+        (binary.url, b"", True, len(binary._body)),
+    ]
+    assert [csv.reads, binary.reads, private.reads, signed.reads] == [1, 0, 0, 0]
 
 
 def test_context_settings_cookies_and_close():

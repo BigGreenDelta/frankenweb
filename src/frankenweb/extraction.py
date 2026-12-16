@@ -3,12 +3,14 @@
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 from lxml import etree
 from lxml.html import HtmlElement, HTMLParser, fromstring
 
+from .engines.base import Captured
+from .envelope.types import EvidenceRecord, ExtractedField, Extraction
 from .envelope.urls import resolve
 
 type PageKind = Literal[
@@ -47,7 +49,7 @@ type FieldState = Literal["present", "missing", "unavailable", "conflicting"]
 
 @dataclass(frozen=True)
 class Intent:
-    """Internal read intent. Explicit requirements extend the selected page contract."""
+    """Explicit requirements extend the selected page contract."""
 
     kind: PageKind | None = None
     required: tuple[FieldName, ...] = ()
@@ -94,22 +96,58 @@ class Observation:
 class Evidence:
     state: FieldState
     observations: tuple[Observation, ...] = ()
+    resolved: Value | None = None
 
     @property
     def value(self) -> Value | None:
-        return self.observations[0].value if self.state == "present" else None
+        return (
+            (self.resolved if self.resolved is not None else self.observations[0].value)
+            if self.state == "present"
+            else None
+        )
 
 
 def reconcile(observations: tuple[Observation, ...]) -> Evidence:
     """Resolve a field within one item and one capture."""
     if not observations:
         return Evidence("missing")
+    files = _reconcile_files(observations)
+    if files is not None:
+        return Evidence("present", observations, files)
     if any(
         type(item.value) is not type(observations[0].value) or item.value != observations[0].value
         for item in observations
     ):
         return Evidence("conflicting", observations)
     return Evidence("unavailable" if observations[0].value is None else "present", observations)
+
+
+def _reconcile_files(observations: tuple[Observation, ...]) -> tuple[ResourceFile, ...] | None:
+    if len(observations) < 2:
+        return None
+    merged: dict[str, ResourceFile] = {}
+    for observation in observations:
+        records = observation.value
+        if not isinstance(records, tuple) or not records:
+            return None
+        indexed = {record.name: record for record in records if isinstance(record, ResourceFile)}
+        if len(indexed) != len(records):
+            return None
+        if not merged:
+            merged = indexed
+            continue
+        if merged.keys() != indexed.keys():
+            return None
+        for name, record in indexed.items():
+            previous = merged[name]
+            if (previous.href and record.href and previous.href != record.href) or (
+                previous.file_id and record.file_id and previous.file_id != record.file_id
+            ):
+                return None
+            merged[name] = ResourceFile(
+                name, previous.href or record.href, previous.file_id or record.file_id
+            )
+    return tuple(merged.values())
 
 
 @dataclass(frozen=True)
@@ -166,6 +204,55 @@ _LOGIN = re.compile(r"\b(?:log in|login|sign in|sign-in|authentication required)
 _CAPTCHA_PROMPT = re.compile(r"\b(?:verify (?:that )?you are human|captcha verification)\b", re.I)
 _MAX_RECORDS = 64
 _MAX_TEXT = 512
+_MAX_STRUCTURED_BYTES = 64 * 1024
+
+
+def parse_intent(value: Any) -> Intent:
+    if not isinstance(value, dict) or value.keys() - {"kind", "required"}:
+        raise ValueError("intent must contain kind or required fields")
+    kind = value.get("kind")
+    required = value.get("required", [])
+    allowed = {name for contract in _CONTRACTS.values() for group in contract for name in group}
+    if kind is not None and (not isinstance(kind, str) or kind not in _CONTRACTS):
+        raise ValueError("unknown intent kind")
+    if (
+        not isinstance(required, list)
+        or len(required) > len(allowed)
+        or any(not isinstance(name, str) or name not in allowed for name in required)
+    ):
+        raise ValueError("unknown or invalid required intent fields")
+    return Intent(cast(PageKind | None, kind), tuple(dict.fromkeys(required)))
+
+
+def publish(report: PageExtraction) -> Extraction:
+    def wire(value: Value | None) -> str | int | bool | list[EvidenceRecord] | None:
+        if not isinstance(value, tuple):
+            return value
+        records = []
+        for item in value:
+            match item:
+                case ResourceFile(name, href, file_id):
+                    records.append(EvidenceRecord(name, href, file_id))
+                case Entry(name, href):
+                    records.append(EvidenceRecord(name, href))
+                case ReplyRef(post_id, parent_id):
+                    records.append(EvidenceRecord("", id=post_id, parent_id=parent_id))
+        return records
+
+    return Extraction(
+        report.page.kind,
+        report.page.confidence,
+        list(report.page.reasons),
+        list(report.required),
+        {
+            name: ExtractedField(
+                item.state,
+                list(dict.fromkeys(obs.source for obs in item.observations))[:4],
+                wire(item.value),
+            )
+            for name, item in report.fields.items()
+        },
+    )
 
 
 def _text(node: HtmlElement) -> str:
@@ -189,13 +276,20 @@ def _labelled_file_tables(content: HtmlElement) -> list[HtmlElement]:
 
 
 def _target(base: str, href: str) -> str:
-    if href.startswith("#"):
+    if not href or href.startswith("#"):
         return ""
     target = resolve(base, href)
     parts = urlsplit(target)
     if parts.scheme not in {"http", "https"} or parts.username or parts.password or parts.query:
         return ""
     return target
+
+
+def resource_file(base: str, name: Any, href: Any, file_id: Any) -> ResourceFile | None:
+    label = _string(name)
+    target = _target(base, _string(href))
+    identifier = _string(str(file_id)) if type(file_id) in {str, int} else ""
+    return ResourceFile(label, target, identifier) if label and (target or identifier) else None
 
 
 def _schema_type(node: dict[str, Any]) -> set[str]:
@@ -262,6 +356,76 @@ def _files(content: HtmlElement, tables: list[HtmlElement], base: str) -> tuple[
         if name and (file_id or href) and (_FILE_NAME.search(name) or download):
             files[ResourceFile(name, href, _string(file_id))] = None
     return tuple(files)[:_MAX_RECORDS]
+
+
+def _structured(
+    value: str | bytes, base: str, heading: str, source: str
+) -> list[tuple[str, dict[str, Any]]]:
+    """Only explicit page identity allows a nested state or response record to join."""
+    if len(value) > _MAX_STRUCTURED_BYTES:
+        return []
+    try:
+        root = json.loads(value)
+    except ValueError, RecursionError:
+        return []
+    queue = [(root, source)]
+    found = []
+    for record, location in queue:
+        if isinstance(record, dict):
+            name = _string(record.get("name")) or _string(record.get("title"))
+            url = _string(record.get("url"))
+            if url and resolve(base, url) == base and (not heading or name == heading):
+                found.append((location, record))
+            children = record.items()
+        elif isinstance(record, list):
+            children = enumerate(record)
+        else:
+            continue
+        for key, child in children:
+            if len(queue) >= _MAX_RECORDS:
+                break
+            if isinstance(child, dict | list) and re.fullmatch(r"[a-zA-Z0-9_@-]{1,32}", str(key)):
+                queue.append((child, f"{location}/{key}"[:256]))
+    return found
+
+
+def _structured_fields(
+    records: list[tuple[str, dict[str, Any]]],
+    base: str,
+    observations: dict[FieldName, list[Observation]],
+) -> None:
+    def add(key: FieldName, value: Value, source: str) -> None:
+        if len(items := observations.setdefault(key, [])) < _MAX_RECORDS:
+            items.append(Observation(value, source))
+
+    metric_keys: dict[str, FieldName] = {
+        "likes": "likes",
+        "collects": "collects",
+        "downloads": "downloads",
+        "fileCount": "file_count",
+        "views": "views",
+        "votes": "votes",
+    }
+    for source, record in records:
+        if name := _string(record.get("name")) or _string(record.get("title")):
+            add("identity", name, source)
+        for key, field in metric_keys.items():
+            count = record.get(key)
+            if type(count) is int and 0 <= count < 10**15:
+                add(field, count, f"{source}/{key}")
+        files = record.get("files")
+        if not isinstance(files, list) or not 0 < len(files) <= _MAX_RECORDS:
+            continue
+        named = []
+        for raw in files:
+            if not isinstance(raw, dict):
+                break
+            record_file = resource_file(base, raw.get("name"), raw.get("url"), raw.get("id"))
+            if record_file is None:
+                break
+            named.append(record_file)
+        else:
+            add("files", tuple(dict.fromkeys(named)), f"{source}/files")
 
 
 def _body(content: HtmlElement) -> bool:
@@ -331,12 +495,23 @@ def assess(
     return PageExtraction(page, required, optional, fields)
 
 
-def inspect_html(html: str, base: str, intent: Intent) -> PageExtraction:
+def inspect_html(
+    html: str,
+    base: str,
+    intent: Intent,
+    observed: tuple[Captured, ...] = (),
+    primary: dict[FieldName, list[Observation]] | None = None,
+) -> PageExtraction:
     """Read HTML structure and matching metadata without fetching or rendering."""
     try:
         tree = fromstring(html, parser=HTMLParser(no_network=True), base_url=base)
     except etree.ParserError, ValueError:
-        return assess(Classification("unknown", "low", ("unreadable HTML",)), intent, {})
+        page = (
+            Classification("resource", "high", ("named download records",))
+            if primary and primary.get("files")
+            else Classification("unknown", "low", ("unreadable HTML",))
+        )
+        return assess(page, intent, primary or {})
     mains = tree.xpath("//main | //*[@role='main']")
     content = mains[0] if len(mains) == 1 else tree
     # Exclude navigation, hidden templates, and subordinate content when looking
@@ -349,6 +524,16 @@ def inspect_html(html: str, base: str, intent: Intent) -> PageExtraction:
     head = content.find(".//h1")
     heading = _string(_text(head)) if head is not None else ""
     kind, metadata = _metadata(tree, base, heading)
+    meta_title = tree.xpath("//head/meta[@property='og:title']/@content")[:1]
+    meta_url = tree.xpath("//head/meta[@property='og:url']/@content")[:1]
+    structured = [("json-ld:primary", metadata)] if metadata else []
+    for script in tree.xpath("//script[@type='application/json']")[:8]:
+        structured.extend(_structured(script.text or "", base, heading, _source(script)))
+    for capture in observed:
+        media = capture.content_type.partition(";")[0].strip().lower()
+        if media == "application/json" or media.endswith("+json"):
+            label = urlsplit(capture.url).path
+            structured.extend(_structured(capture.body, base, heading, f"observed:{label}"))
     for node in content.xpath(".//script"):
         node.drop_tree()
     substantive = _body(content)
@@ -360,6 +545,8 @@ def inspect_html(html: str, base: str, intent: Intent) -> PageExtraction:
         )
 
     observations = _metrics(content)
+    for name, entries in (primary or {}).items():
+        observations.setdefault(name, []).extend(entries)
 
     def add(name: FieldName, value: Value, source: str) -> None:
         observations.setdefault(name, []).append(Observation(value, source))
@@ -371,6 +558,9 @@ def inspect_html(html: str, base: str, intent: Intent) -> PageExtraction:
         add("identity", name, "json-ld:name")
     if substantive:
         add("body", True, _source(content))
+    if meta_title and meta_url and resolve(base, meta_url[0]) == base:
+        if name := _string(meta_title[0]):
+            add("identity", name, "html:og:title")
 
     tables = _labelled_file_tables(content)
     files = _files(content, tables, base)
@@ -386,6 +576,7 @@ def inspect_html(html: str, base: str, intent: Intent) -> PageExtraction:
     }
     if files:
         add("files", files, "html:download records")
+    _structured_fields(structured, base, observations)
     if len(entries) >= 2 or (kind == "listing" and entries) or "no results" in empty:
         add("entries", entries, "html:item links" if entries else "html:empty results")
     if root_post and (replies or "no replies" in empty or kind == "discussion"):
@@ -423,7 +614,7 @@ def inspect_html(html: str, base: str, intent: Intent) -> PageExtraction:
             if re.fullmatch(r"[A-Z]{3}", currency):
                 add("currency", currency, "json-ld:offers.priceCurrency")
 
-    if files:
+    if observations.get("files"):
         page = Classification("resource", "high", ("named download records",))
     elif heading and tables:
         page = Classification("resource", "medium", ("labelled file table",))
