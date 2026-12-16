@@ -48,10 +48,12 @@ _ATTACHMENT_SUFFIXES = frozenset(
 )
 _LINK_URL = re.compile(r"(?:https?://|(?<![\w/])/)[^\s<>\x22\x27)\]\\\x60]+", re.I)
 _SIGNING_KEY = re.compile(
-    r"(?:sig|signature|token|auth|credential|password|secret|api[-_]?key|"
-    r"access[-_]?key|x-amz-.+|x-goog-.+|key-pair-id)(?:$|[-_])",
+    r"^(?:key$|x-(?:amz|goog)-.+)|"
+    r"(?:^|[-_])(?:sig|signature|token|auth|credential|password|secret|jwt|hmac|hash|"
+    r"api[-_]?key|access[-_]?key|key-pair-id)(?:$|[-_])",
     re.I,
 )
+_OPAQUE_ATTACHMENT_DIRECTORY = re.compile(r"[0-9a-f]{64}", re.I)
 
 
 def public_cache_control(value: str) -> bool:
@@ -134,14 +136,34 @@ def public_observations(base: str, captures: list[Captured]) -> tuple[Captured, 
     return tuple(observed)
 
 
-def attachment_name(url: str) -> bool:
-    name = unquote(urlsplit(url).path).rsplit("/", 1)[-1].lower()
+def _attachment_path(path: str) -> bool:
+    name = unquote(path).rsplit("/", 1)[-1].lower()
     stem, _, suffix = name.rpartition(".")
     return bool(stem) and suffix in _ATTACHMENT_SUFFIXES
 
 
+def attachment_name(url: str) -> bool:
+    return _attachment_path(urlsplit(url).path)
+
+
+def _public_path(path: str) -> str:
+    # Opaque download directories can contain a capability. Public asset
+    # filenames may contain content hashes, so restrict this to directories.
+    if not _attachment_path(path):
+        return path
+    directory, slash, name = path.rpartition("/")
+    return (
+        "/".join(
+            "~redacted~" if _OPAQUE_ATTACHMENT_DIRECTORY.fullmatch(unquote(part)) else part
+            for part in directory.split("/")
+        )
+        + slash
+        + name
+    )
+
+
 def _signing_parameter(pair: str) -> bool:
-    return bool(_SIGNING_KEY.match(unquote(pair.partition("=")[0])))
+    return bool(_SIGNING_KEY.search(unquote(pair.partition("=")[0])))
 
 
 def _private_link(parts: SplitResult) -> bool:
@@ -156,13 +178,14 @@ def public_location(url: str) -> str:
         parts = urlsplit(url)
     except ValueError:
         return ""
-    if not _private_link(parts):
+    path = _public_path(parts.path)
+    if path == parts.path and not _private_link(parts):
         return url
     query = "&".join(
         pair.partition("=")[0] + "=" if _signing_parameter(pair) else pair
         for pair in parts.query.split("&")
     )
-    return parts._replace(netloc=parts.netloc.rsplit("@", 1)[-1], query=query).geturl()
+    return parts._replace(netloc=parts.netloc.rsplit("@", 1)[-1], path=path, query=query).geturl()
 
 
 def strip_private_links(text: str, base: str, private_targets: frozenset[str]) -> str:
@@ -177,6 +200,7 @@ def strip_private_links(text: str, base: str, private_targets: frozenset[str]) -
             if (
                 resolve(base, url) in private_targets
                 or _private_link(parts)
+                or _public_path(parts.path) != parts.path
                 or (attachment_name(url) and _PRIVATE_PATH.search(unquote(parts.path)))
             ):
                 return suffix
@@ -197,6 +221,7 @@ def _exclude_attachment(url: str) -> tuple[bool, bool]:
     # An explicitly marked download with an opaque path can carry private query data.
     private = bool(
         _private_link(parts)
+        or _public_path(parts.path) != parts.path
         or _PRIVATE_PATH.search(path)
         or (parts.query and not attachment_name(url))
     )
