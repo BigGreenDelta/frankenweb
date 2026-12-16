@@ -161,6 +161,9 @@ class BrowserOpts:
         field(default=None, repr=False, compare=False)
     )
 
+    # Reserve time after capture for the page snapshot and the route's result.
+    capture_finish_reserve_s: float = 0.0
+
 
 @dataclass(frozen=True)
 class ParseOpts:

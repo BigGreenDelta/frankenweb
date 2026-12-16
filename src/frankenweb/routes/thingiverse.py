@@ -282,7 +282,7 @@ def _file_row(row: Any, expected: str) -> bool:
 
 def _capture_data(capture: Captured, expected: str, *, detail: bool) -> tuple[CaptureVerdict, Any]:
     try:
-        value = json.loads(capture.body)
+        value = json.loads(capture.body.decode("utf-8", errors="replace"))
     except ValueError, RecursionError:
         return "invalid-json", None
     if detail:
@@ -461,6 +461,7 @@ class ThingiverseRoute:
             wait=ctx.opts.wait,
             capture=(complete, file_list),
             capture_ms=WAIT_MS,
+            capture_finish_reserve_s=0.2,
             capture_challenge=challenge_label,
             public_payloads=not ctx.session,
         )

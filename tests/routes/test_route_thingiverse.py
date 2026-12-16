@@ -591,8 +591,14 @@ def test_empty_file_capture_with_detail(
 
 
 class CaptureReplay(ReplayPage):
-    def __init__(self, events: list[tuple[float, Captured, dict[str, str]]]) -> None:
+    def __init__(
+        self, events: list[tuple[float, Captured, dict[str, str]]], *, navigation_s: float = 0
+    ) -> None:
         super().__init__(initial="", rendered="", delay=0)
+        self.navigation_s = navigation_s
+        self.load_s = 0.0
+        self.stalled_url = ""
+        self.cancelled_body = False
         self.events = iter(events)
         self.pending = next(self.events, None)
         self.delivered: list[int] = []
@@ -608,6 +614,11 @@ class CaptureReplay(ReplayPage):
             _, capture, headers = self.pending
 
             async def body(capture: Captured = capture) -> bytes:
+                if capture.url == self.stalled_url:
+                    try:
+                        await asyncio.Future()
+                    finally:
+                        self.cancelled_body = True
                 return capture.body
 
             self.listener(
@@ -618,8 +629,34 @@ class CaptureReplay(ReplayPage):
         await asyncio.sleep(0)
         await asyncio.sleep(0)
 
+    async def goto(self, url: str, **kwargs: Any) -> SimpleNamespace:
+        response = await super().goto(url, **kwargs)
+        if self.navigation_s:
+            await self.advance(self.navigation_s)
+        return response
+
+    async def wait_for_load_state(self, state: str, *, timeout: float = 0, **_: Any) -> None:
+        assert state == "load"
+        await self.advance(min(self.load_s, timeout / 1000))
+        if self.load_s > timeout / 1000:
+            raise TimeoutError
+
     async def close(self) -> None:
         self.closed = True
+
+
+def _replay_browser(monkeypatch: pytest.MonkeyPatch, page: CaptureReplay) -> _browser.PageBrowser:
+    engine = _browser.PageBrowser(EngineContext("browser", "test"))
+
+    async def ensure() -> CaptureReplay:
+        return page
+
+    monkeypatch.setattr(engine, "_ensure", ensure)
+    monkeypatch.setattr(_browser, "time", SimpleNamespace(monotonic=lambda: page.now))
+    monkeypatch.setattr(
+        _browser, "asyncio", SimpleNamespace(**(vars(asyncio) | {"sleep": page.advance}))
+    )
+    return engine
 
 
 @pytest.mark.parametrize(
@@ -627,7 +664,7 @@ class CaptureReplay(ReplayPage):
     [
         ("late", "ok", "usable-matches", 1.2, [403, 200, 200, 200]),
         ("missing", "partial", "wait-expired", 12.0, [200]),
-        ("deadline", "failed", "deadline", 0.5, [200]),
+        ("deadline", "partial", "deadline", 0.45, [200]),
         ("capture-limit", "failed", "capture-limit", 0.2, [403, 200]),
         ("wrong-shape", "ok", "usable-matches", 1.2, [200, 200, 200, 200]),
         ("challenge", "final", "challenge", 0.1, [403]),
@@ -670,16 +707,7 @@ def test_browser_capture_wait_and_diagnostics(
         monkeypatch.setattr(_browser, "MAX_CAPTURES", 2)
 
     page = CaptureReplay(events)
-    engine = _browser.PageBrowser(EngineContext("browser", "test"))
-
-    async def ensure() -> CaptureReplay:
-        return page
-
-    monkeypatch.setattr(engine, "_ensure", ensure)
-    monkeypatch.setattr(_browser, "time", SimpleNamespace(monotonic=lambda: page.now))
-    monkeypatch.setattr(
-        _browser, "asyncio", SimpleNamespace(**(vars(asyncio) | {"sleep": page.advance}))
-    )
+    engine = _replay_browser(monkeypatch, page)
     caplog.set_level(logging.INFO, logger=_browser.__name__)
     ctx = context(
         URL, browser=engine, browser_id=engine.id, timeout_s=0.5 if case == "deadline" else 30.0
@@ -709,6 +737,88 @@ def test_browser_capture_wait_and_diagnostics(
     elif case == "challenge":
         assert result.block and result.no_cache and not result.markdown
         assert "target=thingiverse-view" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("timeout_s", "navigation_s", "later_files_s"), [(15.0, 4.0, 14.7), (0.5, 0.0, 0.42)]
+)
+@pytest.mark.parametrize("files_case", ["absent", "unusable", "recovered"])
+def test_capture_preserves_counts_under_page_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    timeout_s: float,
+    navigation_s: float,
+    later_files_s: float,
+    files_case: str,
+) -> None:
+    detail = _api("/api/v2/things/42/complete", {**THING, "zip_data": None})
+    files_path = "/api/things/42/files"
+    events = [(0.1, detail, {})]
+    if files_case != "absent":
+        events.append(
+            (navigation_s + 0.2, _api(files_path, [{"name": "other.stl", "thing_id": 7}]), {})
+        )
+    if files_case == "recovered":
+        events.append((later_files_s, _api(files_path, FILES), {}))
+    page = CaptureReplay(events, navigation_s=navigation_s)
+    engine = _replay_browser(monkeypatch, page)
+    ctx = context(URL, browser=engine, browser_id=engine.id, timeout_s=timeout_s)
+
+    result = asyncio.run(tv.ThingiverseRoute().run(ctx))
+
+    assert page.closed and page.now - 10 < timeout_s
+    assert result.markdown and "Likes 58,468" in result.markdown
+    assert result.evidence["file_count"][0].value == 2
+    assert "other.stl" not in result.markdown
+    if files_case == "recovered":
+        assert result.status == "ok" and "AA-Base.stl" in result.markdown
+    else:
+        assert result.status == "partial" and "files" not in result.evidence
+        assert "file sizes missing: the page's file list request did not answer" in result.warnings
+
+
+@pytest.mark.parametrize("load_s", [0.0, 5.0], ids=["pending-body", "load-timeout"])
+def test_optional_browser_work_leaves_time_to_return_captures(
+    monkeypatch: pytest.MonkeyPatch, load_s: float
+) -> None:
+    detail = _api("/api/v2/things/42/complete", {**THING, "zip_data": None})
+    files = _api("/api/things/42/files", FILES)
+    page = CaptureReplay([(0.1, detail, {}), (0.2, files, {})], navigation_s=0.3)
+    page.load_s = load_s
+    page.stalled_url = files.url
+    engine = _replay_browser(monkeypatch, page)
+    ctx = context(URL, browser=engine, browser_id=engine.id, timeout_s=0.5)
+
+    result = asyncio.run(tv.ThingiverseRoute().run(ctx))
+
+    assert page.closed and page.cancelled_body
+    assert page.now - 10 == pytest.approx(0.45)
+    assert result.status == "partial" and result.evidence["likes"][0].value == 58468
+
+
+@pytest.mark.parametrize("target", ["detail", "files"])
+def test_capture_tolerates_invalid_utf8_in_json_strings(
+    monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    detail = _api("/api/v2/things/42/complete", {**THING, "details_parts": []})
+    files = _api("/api/things/42/files", FILES)
+    if target == "detail":
+        detail = replace(
+            detail, body=detail.body.replace(b"fallback description", b"fallback \xffdescription")
+        )
+        expected = "fallback \ufffddescription"
+    else:
+        files = replace(files, body=files.body.replace(b"AA-Base.stl", b"AA-\xffBase.stl"))
+        expected = "AA-\ufffdBase.stl"
+    page = CaptureReplay([(0.1, detail, {}), (0.2, files, {})])
+    engine = _replay_browser(monkeypatch, page)
+
+    result = asyncio.run(
+        tv.ThingiverseRoute().run(context(URL, browser=engine, browser_id=engine.id))
+    )
+
+    assert result.status == "ok"
+    assert result.markdown and expected in result.markdown
+    assert page.now - 10 == pytest.approx(0.2)
 
 
 @pytest.mark.parametrize("has_zip", [False, True])

@@ -157,12 +157,17 @@ class PageBrowser:
             self._last_error = ""
             return self._browser
 
-    async def _settle(self, page: Any, wait: PageWait | None, deadline: float) -> None:
+    async def _settle(
+        self, page: Any, wait: PageWait | None, deadline: float, load_deadline: float | None = None
+    ) -> None:
         timeout = min(LOAD_SETTLE_S * 1000, _left_ms(deadline))
-        try:
-            await page.wait_for_load_state("load", timeout=timeout)
-        except Exception:  # noqa: BLE001, S110 - a page that never fires load is still read
-            pass
+        if load_deadline is not None:
+            timeout = min(timeout, (load_deadline - time.monotonic()) * 1000)
+        if timeout > 0:
+            try:
+                await page.wait_for_load_state("load", timeout=timeout)
+            except Exception:  # noqa: BLE001, S110 - a page that never fires load is still read
+                pass
         _left_ms(deadline)
         if wait is None:
             return
@@ -232,6 +237,9 @@ class PageBrowser:
         capture_id: int | None,
     ) -> EngineReply:
         deadline = start + opts.timeout_s
+        # Keep most of even a short timeout available for capturing data.
+        reserve = min(opts.capture_finish_reserve_s, opts.timeout_s / 10)
+        capture_deadline = deadline - reserve
         browser = await self._ensure()
         major = str(getattr(browser, "version", "") or "140").split(".")[0]
         context = await browser.new_context(
@@ -420,11 +428,11 @@ class PageBrowser:
                 page.on("response", on_response)
             finish = opts.observe(url, await context.cookies(url)) if opts.observe else None
             resp = await page.goto(url, wait_until="domcontentloaded", timeout=_left_ms(deadline))
-            await self._settle(page, opts.wait, deadline)
+            await self._settle(page, opts.wait, deadline, capture_deadline if reserve else None)
             if opts.capture and opts.capture_ms:
-                until = min(deadline, time.monotonic() + opts.capture_ms / 1000)
+                until = min(capture_deadline, time.monotonic() + opts.capture_ms / 1000)
                 want = set(range(len(opts.capture)))
-                capture_reason = "deadline" if until == deadline else "wait-expired"
+                capture_reason = "deadline" if until == capture_deadline else "wait-expired"
                 while time.monotonic() < until:
                     if all(r.done() for r in reads):
                         matched = bool(hit) if opts.capture_any else want <= hit
@@ -477,7 +485,10 @@ class PageBrowser:
                     return EngineReply("failed", code, original_url, recovery_note="page changed")
             listening = False
             if reads or public_reads:
-                await asyncio.wait([*reads, *public_reads], timeout=_left_ms(deadline) / 1000)
+                remaining_s = _left_ms(deadline) / 1000
+                # An unfinished response body must leave the same time for finalization.
+                if remaining_s > reserve:
+                    await asyncio.wait([*reads, *public_reads], timeout=remaining_s - reserve)
             _left_ms(deadline)
             html = html or await page.content()
             if recovering and (
@@ -536,7 +547,9 @@ class PageBrowser:
             try:
                 # The outer cancellation can already have fired during navigation.
                 # Start closing even then, without waiting forever on a dead driver.
-                async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+                # Keep part of the capture reserve for route rendering after close.
+                cleanup_deadline = deadline - reserve / 2
+                async with asyncio.timeout(max(0.0, cleanup_deadline - time.monotonic())):
                     await context.close()
             except Exception:  # noqa: BLE001, S110 - the browser may already be gone
                 pass
