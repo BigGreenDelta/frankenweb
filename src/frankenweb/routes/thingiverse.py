@@ -120,18 +120,27 @@ def _part_markdown(part: dict) -> str:
     return f"## {head}\n\n" + joiner.join(rows)
 
 
+def _zip_names(thing: dict) -> list[str]:
+    zip_data = thing.get("zip_data")
+    rows = zip_data.get("files") if isinstance(zip_data, dict) else None
+    if not isinstance(rows, list):
+        return []
+    return [
+        row["name"].strip()
+        for row in rows
+        if _file_list([row], str(thing.get("id"))) and row["name"].strip().isprintable()
+    ]
+
+
 def _files(thing: dict, files: list | None) -> list[tuple[str, str, str]]:
-    """(name, link, size) per file; the zip listing when the file list did not answer."""
-    out = []
-    for item in files or []:
-        if isinstance(item, dict) and item.get("name"):
-            out.append(
-                (str(item["name"]), str(item.get("public_url") or ""), _size(item.get("size")))
-            )
-    if files is None:
-        zipped = (thing.get("zip_data") or {}).get("files") or []
-        out = [(str(f["name"]), "", "") for f in zipped if isinstance(f, dict) and f.get("name")]
-    return out
+    """(name, link, size) per file, with names from the ZIP when needed."""
+    if not files:
+        return [(name, "", "") for name in _zip_names(thing)]
+    return [
+        (str(item["name"]), str(item.get("public_url") or ""), _size(item.get("size")))
+        for item in files
+        if isinstance(item, dict) and item.get("name")
+    ]
 
 
 COUNTS = (
@@ -210,11 +219,15 @@ def thing_markdown(thing: dict, files: list | None, url: str) -> str:
     lines += [f"\n{section}" for section in others]
 
     rows = [
-        f"- [{n}]({link})" + (f" ({size})" if size else "") if link else f"- {n}"
+        f"- [{n}]({link})" + (f" ({size})" if size else "")
+        if link
+        else "- " + re.sub(r"([\\\[\]<>&*_\x60])", r"\\\1", n)
         for n, link, size in _files(thing, files)
     ]
     if rows:
         lines += ["", f"## Files ({len(rows)})", "", *rows]
+        if not files:
+            lines += ["", "Source: ZIP listing in the detail response."]
     return "\n".join(lines).strip() + "\n"
 
 
@@ -444,10 +457,29 @@ class ThingiverseRoute:
                 return RouteResult("failed", ctx.browser_id, reason="the page sent no thing data")
             evidence.update(fields)
             warnings.append("the page's detail request did not answer")
+        zip_names = _zip_names(thing) if not files else []
+        declared = thing.get("file_count")
         if files is None:
             warnings.append("file sizes missing: the page's file list request did not answer")
-        elif _count(declared := thing.get("file_count")) and len(files) != declared:
+        elif zip_names:
+            warnings.append("the page's file list is empty, but the ZIP listing names files")
+        elif _count(declared) and len(files) != declared:
             warnings.append("the file list does not match the published file count")
+        if zip_names:
+            evidence["files"] = [
+                Observation(
+                    tuple(ResourceFile(name) for name in zip_names),
+                    f"observed:{complete_path}/zip_data/files",
+                )
+            ]
+            if not _count(declared):
+                warnings.append("the published file count is missing")
+            elif declared != len(zip_names):
+                warnings.append(
+                    f"the published file count ({declared}) differs from the ZIP listing "
+                    f"({len(zip_names)})"
+                )
+                thing = {key: value for key, value in thing.items() if key != "file_count"}
         if any(
             not _count(thing.get(key)) for key in ("like_count", "collect_count", "download_count")
         ):
