@@ -214,11 +214,7 @@ class Invocation:
             if res.cache_age_s is not None:
                 self.call.cache_age_s = max(self.call.cache_age_s or 0, res.cache_age_s)
             if self.call.tool == "crawl_site":
-                self.attachment_targets.update(res.discovered.targets)
-                if available := env.available_on_request:
-                    self.attachment_targets.update(
-                        self.core.payload_inventory.targets(self.payload_owner, available.result)
-                    )
+                self.attachment_targets.update(map(cache.normalize_url, res.discovered.targets))
             return env, res.cache_ref
         finally:
             self.attempts.extend(attempts)
@@ -287,14 +283,14 @@ class Invocation:
                 child = resolve(env.final_url, raw)
                 if not valid(child):
                     continue
-                if child in self.attachment_targets or payloads.attachment_name(child):
+                key = cache.normalize_url(child)
+                if key in self.attachment_targets or payloads.attachment_name(child):
                     continue
                 domain = url_host(child)
                 if domain != host and not (
                     args["include_subdomains"] and domain.endswith("." + host)
                 ):
                     continue
-                key = cache.normalize_url(child)
                 if key not in seen:
                     queue.append((child, depth + 1))
                     seen.add(key)

@@ -41,7 +41,17 @@ from typing import Any, Literal
 from ..stats import tokens_est
 from . import cursor as cursor_mod
 from . import sections as sections_mod
-from .types import BLOCK_TYPES, ENVELOPE_SCHEMA_VERSION, Cost, Cursor, Envelope
+from .types import (
+    BLOCK_TYPES,
+    ENVELOPE_SCHEMA_VERSION,
+    Cost,
+    Cursor,
+    Envelope,
+    Images,
+    Links,
+    Table,
+    Variants,
+)
 
 type Format = Literal["markdown", "json"]
 FORMATS: tuple[Format, ...] = ("markdown", "json")
@@ -434,6 +444,69 @@ def _markdown(doc: dict[str, Any], named: set[str], body: str) -> str:
 # ---------------------------------------------------------------- render
 
 
+def _render_bounded(env: Envelope, opts: RenderOpts, entry: str | None, limit: int) -> Rendered:
+    view = dataclasses.replace(opts, max_response_bytes=None)
+    initial = render(env, view, entry)
+
+    def fits(result: Rendered) -> bool:
+        return sum(len(text.encode()) for text in result.texts) <= limit
+
+    if fits(initial):
+        return initial
+    reduced = dataclasses.replace(
+        env,
+        blocks=[],
+        truncated=True,
+        warnings=[*env.warnings, "Response limited by max_response_bytes"],
+    )
+    minimum = dataclasses.replace(view, max_chars=1)
+    if not fits(render(reduced, minimum, entry)):
+        reduced.extraction = None
+    while not fits(render(reduced, minimum, entry)):
+        listing = reduced.available_on_request
+        if listing is None:
+            raise InputError("Selected result metadata exceeds max_response_bytes")
+        reduced.available_on_request = (
+            dataclasses.replace(listing, items=listing.items[:-1], omitted=listing.omitted + 1)
+            if listing.items
+            else None
+        )
+    size = max(1, min(initial.chars, limit))
+    while True:
+        bounded = dataclasses.replace(view, max_chars=size)
+        result = render(reduced, bounded, entry)
+        if fits(result):
+            break
+        size = max(1, size // 2)
+
+    for block in env.blocks:
+        whole = dataclasses.replace(reduced, blocks=[*reduced.blocks, block])
+        candidate = render(whole, bounded, entry)
+        if fits(candidate):
+            reduced, result = whole, candidate
+            continue
+        if isinstance(block, (Table, Variants)):
+            key, records = "rows", block.rows
+        elif isinstance(block, (Links, Images)):
+            key, records = "items", block.items
+        else:
+            break
+        low, high = 1, len(records) - 1
+        while low <= high:
+            count = (low + high) // 2
+            prefix = dataclasses.replace(block, **{key: records[:count]})
+            candidate = render(
+                dataclasses.replace(reduced, blocks=[*reduced.blocks, prefix]), bounded, entry
+            )
+            if fits(candidate):
+                result = candidate
+                low = count + 1
+            else:
+                high = count - 1
+        break
+    return result
+
+
 def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendered:
     """Render env as opts ask. entry: Hit.ref of the stored result (S2.3), for
     next_cursor; None when env was not cached, and then no cursor is given out.
@@ -443,21 +516,7 @@ def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendere
     """
     limit = opts.max_response_bytes
     if limit is not None:
-        view = dataclasses.replace(opts, max_response_bytes=None)
-        initial = render(env, view, entry)
-        if sum(len(t.encode()) for t in initial.texts) <= limit:
-            return initial
-        reduced = dataclasses.replace(
-            env, blocks=[], warnings=[*env.warnings, "Response limited by max_response_bytes"]
-        )
-        size = max(1, min(initial.chars, limit))
-        while True:
-            out = render(reduced, dataclasses.replace(view, max_chars=size), entry)
-            if sum(len(t.encode()) for t in out.texts) <= limit:
-                return out
-            if size == 1:
-                raise InputError("Selected result metadata exceeds max_response_bytes")
-            size = max(1, size // 2)
+        return _render_bounded(env, opts, entry, limit)
     full = env.markdown
     warnings = list(env.warnings)
     body = full
@@ -483,12 +542,13 @@ def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendere
     if more and entry is not None and env.cached_at:
         next_cursor = cursor_mod.encode(Cursor(entry, env.cached_at, end, skey))
 
+    truncated = env.truncated or more
     doc = to_json(env)
     doc.update(
         markdown=page,
         chars=len(page),
         chars_total=len(full),
-        truncated=more,
+        truncated=truncated,
         next_cursor=next_cursor,
         warnings=warnings,
     )
@@ -520,4 +580,6 @@ def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendere
     if "tokens_est" in doc:
         doc["tokens_est"] = est
         first = texts()
-    return Rendered(first, opts.formats, len(page), len(full), more, next_cursor, est, warnings)
+    return Rendered(
+        first, opts.formats, len(page), len(full), truncated, next_cursor, est, warnings
+    )

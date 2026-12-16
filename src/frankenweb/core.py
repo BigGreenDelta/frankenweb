@@ -82,24 +82,30 @@ def payload_session_prefix(sid: str) -> str:
     return "mcp:" + (session_label(sid) or "stateless") + ":"
 
 
-def _clean_block(value: Any, clean: logs.CookieMask) -> Any:
+def _clean_block(
+    value: Any, clean: Callable[[str], str], cookie_mask: logs.CookieMask | None = None
+) -> Any:
     """Redact nested route data while preserving the block types."""
     if isinstance(value, str):
         return clean(value)
     if isinstance(value, list):
-        return [_clean_block(v, clean) for v in value]
+        return [_clean_block(v, clean, cookie_mask) for v in value]
     if isinstance(value, dict):
         return {
             clean(k): "<secret>"
-            if clean.matches(k, v) or (k == "value" and clean.matches(value.get("name"), v))
-            else _clean_block(v, clean)
+            if cookie_mask
+            and (
+                cookie_mask.matches(k, v)
+                or (k == "value" and cookie_mask.matches(value.get("name"), v))
+            )
+            else _clean_block(v, clean, cookie_mask)
             for k, v in value.items()
         }
     if is_dataclass(value) and not isinstance(value, type):
         return replace(
             value,
             **{
-                f.name: _clean_block(getattr(value, f.name), clean)
+                f.name: _clean_block(getattr(value, f.name), clean, cookie_mask)
                 for f in fields(value)
                 if f.name != "type"
             },
@@ -478,16 +484,27 @@ class Core:
                 url, timeout_s, attempts, opts, cookies
             )
             # Sanitize engine-controlled fields before both serialization paths.
-            url = clean(url)
-            res.final_url = clean(res.final_url)
-            res.title = clean(res.title)
-            if cookies:
-                res.blocks = _clean_block(res.blocks, clean)
+            base = res.final_url or url
+            private = res.discovered.private_targets
+            res.discovered = replace(res.discovered, private_targets=frozenset())
+
+            def public(text: str) -> str:
+                return payloads.strip_private_links(clean(text), base, private)
+
+            url = public(url)
+            res.final_url = public(res.final_url)
+            res.title = public(res.title)
+            res.blocks = _clean_block(res.blocks, public, clean if cookies else None)
             res.content_type = clean(res.content_type)
-            res.markdown = clean(res.markdown)
-            res.warnings = [clean(w) for w in res.warnings]
+            res.markdown = public(res.markdown)
+            res.warnings = [public(w) for w in res.warnings]
             for attempt in res.attempts:
-                attempt.reason = clean(attempt.reason)
+                attempt.reason = public(attempt.reason)
+            evidence = (
+                _clean_block(extraction.publish(res.extraction), public, clean if cookies else None)
+                if res.extraction and (not wanted or opts.intent is not None)
+                else None
+            )
         env = Envelope(
             url=url,
             final_url=res.final_url or url,
@@ -501,10 +518,7 @@ class Core:
             blocks=res.blocks,
             cost=Cost(res.cost_class, round(time.monotonic() - started, 3), res.credits),
         )
-        if res.extraction and (not wanted or opts.intent is not None):
-            env.extraction = extraction.publish(res.extraction)
-            if cookies:
-                env.extraction = _clean_block(env.extraction, clean)
+        env.extraction = evidence
         if res.engine_id:
             env.engine = EngineRef(res.engine_id, res.engine_version, self.generation, res.step)
         env.chars_total = env.chars = len(env.markdown)
@@ -517,6 +531,8 @@ class Core:
 
             def store_page() -> cache_mod.Hit | None:
                 doc = to_json(env)
+                # Traversal exclusions belong to the cached page. Capability IDs belong to callers.
+                doc["_attachment_targets"] = sorted(res.discovered.targets)
                 return cache.put(keys[res.cache_variant], doc) if eligible() else None
 
             stored = await asyncio.to_thread(store_page)
@@ -527,7 +543,7 @@ class Core:
         if (
             not wanted
             and env.status in {"ok", "partial"}
-            and res.discovered != payloads.Discovery()
+            and (res.discovered.candidates or res.discovered.omitted or res.discovered.scan_limited)
         ):
             if env.expires_at:
                 ttl = dt.datetime.fromisoformat(env.expires_at).timestamp() - time.time()
@@ -617,8 +633,12 @@ class Core:
     def _from_cache(
         self, hit: cache_mod.Hit, notes: list[str], started: float, variant: str, requested_url: str
     ) -> tuple[Envelope, chains_mod.ChainResult]:
+        document = dict(hit.envelope)
+        targets = document.pop("_attachment_targets", [])
         try:
-            env = restore_cursor(hit.envelope)
+            if not isinstance(targets, list) or not all(isinstance(url, str) for url in targets):
+                raise cache_mod.EntryGone
+            env = restore_cursor(document)
         except cursor_mod.CursorExpired:
             raise cache_mod.EntryGone from None
         if env.status not in cache_mod.CACHED_STATUSES:
@@ -652,6 +672,7 @@ class Core:
             cache_variant=variant,
             cache_ref=hit.ref,
             cache_age_s=round(hit.age_s, 3),
+            discovered=payloads.Discovery(targets=frozenset(targets)),
         )
         return env, res
 

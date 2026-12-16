@@ -795,10 +795,7 @@ def _read_page(
             ):
                 verdict = judge.Verdict("challenge", report.page.reasons[0])
                 return "", "", [], warnings, verdict, report, discovery
-            if discover_payloads:
-                discovery = payloads.discover(
-                    reply.html, reply.final_url, observed, capture_limited=reply.capture_limited
-                )
+            discovery = _discover_payloads(reply, report, observed, discover_payloads)
         elif shape != "document" and reply.markdown:
             page = extraction_mod.Classification("unknown", "low", ("HTML structure unavailable",))
             report = extraction_mod.assess(page, intent, {})
@@ -850,8 +847,17 @@ def _inspect_route(
 ) -> tuple[extraction_mod.PageExtraction, payloads.Discovery]:
     observations = tuple(page.captured[:32]) if public else ()
     report = extraction_mod.inspect_html(page.html, page.final_url, intent, observations, evidence)
-    if not public or report.page.kind == "access_barrier":
+    if report.page.kind == "access_barrier":
         return report, payloads.Discovery()
+    return report, _discover_payloads(page, report, observations, public)
+
+
+def _discover_payloads(
+    page: EngineReply,
+    report: extraction_mod.PageExtraction,
+    observations: tuple[Captured, ...],
+    public: bool,
+) -> payloads.Discovery:
     files = report.fields.get("files")
     records = files.value if files else None
     links = (
@@ -859,12 +865,13 @@ def _inspect_route(
         if isinstance(records, tuple)
         else ()
     )
-    return report, payloads.discover(
+    return payloads.discover(
         page.html,
         page.final_url,
         observations,
         capture_limited=page.capture_limited or len(page.captured) > 32,
         named_links=links,
+        inventory=public,
     )
 
 

@@ -8,7 +8,7 @@ import secrets
 import time
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field, replace
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from lxml import etree
 from lxml.html import HTMLParser, fromstring, tostring
@@ -39,6 +39,12 @@ _DECORATIVE = re.compile(
 _MIME = re.compile(r"[a-z0-9][a-z0-9.+-]{0,31}/[a-z0-9][a-z0-9.+-]{0,47}")
 _PATH = re.compile(r"/[a-zA-Z0-9._~:/-]{0,383}")
 _STRUCTURED = {"application/json", "application/xml", "text/xml", "text/html", "text/csv"}
+_LINK_URL = re.compile(r"(?:https?://|(?<![\w/])/)[^\s<>\x22\x27)\]\\]+", re.I)
+_SIGNING_KEY = re.compile(
+    r"(?:sig|signature|token|auth|credential|password|secret|api[-_]?key|"
+    r"access[-_]?key|x-amz-.+|x-goog-.+|key-pair-id)(?:$|[-_])",
+    re.I,
+)
 
 
 def public_cache_control(value: str) -> bool:
@@ -128,6 +134,37 @@ def attachment_name(url: str) -> bool:
     )
 
 
+def private_link(url: str, *, attachment: bool = False) -> bool:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return True
+    path = unquote(parts.path)
+    return bool(
+        parts.username
+        or parts.password
+        or any(
+            _SIGNING_KEY.match(unquote(pair.partition("=")[0])) for pair in parts.query.split("&")
+        )
+        or (
+            (attachment or attachment_name(url))
+            and (
+                parts.query
+                or _PRIVATE.search(path.replace("_", "-"))
+                or re.search(r"[a-zA-Z0-9_-]{32,}", path)
+            )
+        )
+    )
+
+
+def strip_private_links(text: str, base: str, private_targets: frozenset[str]) -> str:
+    def replace_link(match: re.Match[str]) -> str:
+        url = match[0]
+        return "" if resolve(base, url) in private_targets or private_link(url) else url
+
+    return _LINK_URL.sub(replace_link, text)
+
+
 @dataclass(frozen=True)
 class Candidate:
     item: PayloadItem
@@ -141,6 +178,7 @@ class Discovery:
     omitted: int = 0
     scan_limited: bool = False
     targets: frozenset[str] = frozenset()
+    private_targets: frozenset[str] = field(default=frozenset(), repr=False)
 
 
 def discover(
@@ -150,10 +188,12 @@ def discover(
     *,
     capture_limited: bool = False,
     named_links: tuple[str, ...] = (),
+    inventory: bool = True,
 ) -> Discovery:
     resources: dict[str, Candidate] = {}
     bodies: set[bytes] = set()
     targets: set[str] = set()
+    private: set[str] = set()
     for capture in observed:
         media = media_type(capture.content_type)
         if not media or media.startswith(("font/", "text/css")) or "javascript" in media:
@@ -172,12 +212,30 @@ def discover(
         resources[capture.url] = Candidate(
             PayloadItem("", name[:56], availability, media, size), capture.url, body
         )
-    for raw in named_links[:MAX_SCAN]:
-        if (url := safe_url(base, raw)) and url != base and url not in targets:
-            targets.add(url)
+
+    observed_targets = frozenset(targets)
+
+    def add(raw: str, visible: bool) -> None:
+        url = resolve(base, raw)
+        if not url.startswith(("https://", "http://")) or url == base:
+            return
+        if private_link(url, attachment=True):
+            private.add(url)
+            return
+        targets.add(url)
+        if (
+            visible
+            and inventory
+            and url not in resources
+            and url not in observed_targets
+            and safe_url(base, raw)
+        ):
             resources[url] = Candidate(
                 PayloadItem("", url.rsplit("/", 1)[-1][:56] or "Attachment", "linked", ""), url
             )
+
+    for raw in named_links:
+        add(raw, True)
     try:
         tree = fromstring(html, parser=HTMLParser(no_network=True))
     except etree.ParserError, ValueError:
@@ -188,29 +246,21 @@ def discover(
         for index, node in enumerate(nodes):
             if index == MAX_SCAN:
                 scan_limited = True
-                break
-            if any(
-                parent.tag in {"nav", "aside", "footer", "template", "form"}
-                or "hidden" in parent.attrib
-                or parent.get("aria-hidden") == "true"
-                for parent in (node, *node.iterancestors())
-            ):
-                continue
-            url = safe_url(base, node.get("href") or node.get("src") or node.get("data") or "")
-            if not url or url == base or url in targets:
-                continue
-            name = url.rsplit("/", 1)[-1]
+            raw = node.get("href") or node.get("src") or node.get("data") or ""
             if (
                 node.tag == "a"
                 and "download" not in node.attrib
                 and "enclosure" not in node.get("rel", "").split()
-                and not attachment_name(url)
+                and not attachment_name(resolve(base, raw))
             ):
                 continue
-            targets.add(url)
-            resources[url] = Candidate(
-                PayloadItem("", name[:56] or "Attachment", "linked", ""), url
+            visible = index < MAX_SCAN and not any(
+                parent.tag in {"nav", "aside", "footer", "template", "form"}
+                or "hidden" in parent.attrib
+                or parent.get("aria-hidden") == "true"
+                for parent in (node, *node.iterancestors())
             )
+            add(raw, visible)
 
     ranked = sorted(
         resources.values(),
@@ -226,7 +276,13 @@ def discover(
             break
         sample = proposed
         chosen.append(candidate)
-    return Discovery(tuple(chosen), len(ranked) - len(chosen), scan_limited, frozenset(targets))
+    return Discovery(
+        tuple(chosen),
+        len(ranked) - len(chosen),
+        scan_limited,
+        frozenset(targets),
+        frozenset(private),
+    )
 
 
 @dataclass(frozen=True)
@@ -237,7 +293,6 @@ class Parent:
     captured_at: str
     candidates: dict[str, Candidate]
     listing: AvailablePayloads
-    targets: frozenset[str]
 
 
 class Inventory:
@@ -285,18 +340,12 @@ class Inventory:
             captured_at,
             candidates,
             listing,
-            discovery.targets,
         )
         if ref:
             if previous := self.references.get((owner, ref)):
                 self.forget(previous)
             self.references[owner, ref] = result
         return listing
-
-    def targets(self, owner: str, result: str) -> frozenset[str]:
-        self.sweep()
-        parent = self.parents.get(result)
-        return parent.targets if parent and parent.owner == owner else frozenset()
 
     def close_scope(self, prefix: str) -> None:
         for result, parent in tuple(self.parents.items()):
