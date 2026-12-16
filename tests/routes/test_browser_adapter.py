@@ -244,6 +244,35 @@ def test_passive_public_payload_capture() -> None:
     assert [csv.reads, binary.reads, private.reads, signed.reads] == [1, 0, 0, 0]
 
 
+def test_recovery_budget_includes_passive_bytes_and_both_snapshots() -> None:
+    body = b"Tree,Count\n" + b"orchard,12\n" * 7
+    response = Response("https://shop.test/data/orchard.csv", ctype="text/csv", body=body)
+    response.headers.update(
+        {"cache-control": "public, max-age=60", "content-length": str(len(body))}
+    )
+    api = Api({"responses": [(0, response)]})
+
+    async def settled(page: Page) -> None:
+        await asyncio.sleep(0.01)
+
+    async def probe(markup: str, url: str, captured: tuple, timeout: float) -> bool:
+        assert url == URL and timeout > 0
+        assert [capture.body for capture in captured] == [body]
+        assert len(markup.encode()) + len(body) <= 300
+        assert 2 * len(markup.encode()) + len(body) > 300
+        return True
+
+    opts = BrowserOpts(
+        public_payloads=True,
+        recovery_selector="table td",
+        recovery_probe=probe,
+        max_bytes=300,
+    )
+    reply = run(engine(api), opts, settled)
+    assert reply.recovery_note == "response size limit"
+    assert response.reads == 1
+
+
 def test_context_settings_cookies_and_close():
     api = Api({"final": URL + "?redirected=1"})
     cookies = [

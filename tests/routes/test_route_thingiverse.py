@@ -227,6 +227,37 @@ def test_route_publishes_required_capture_evidence(paths: Paths, downloads: int 
         rec.close()
 
 
+@pytest.mark.parametrize("barrier", [False, True])
+def test_route_projects_licence_and_obeys_confirmed_wall(paths: Paths, barrier: bool) -> None:
+    br = browser(_api("/api/v2/things/42/complete", THING), _api("/api/things/42/files", FILES))
+    if barrier:
+        assert isinstance(br.reply, EngineReply)
+        br.reply = replace(
+            br.reply, html="<main><h1>Sign in</h1><form><input type='password'></form></main>"
+        )
+    router, recorder = _core(paths)
+    router.chains = replace(
+        chains.http_only([]),
+        sites=(chains.Site("www.thingiverse.com/thing:*", route=tv.NAME, browser=br.id),),
+    )
+    router.slots[br.id] = chains.Slot(br, "free")
+    router.routes[tv.NAME] = tv.ThingiverseRoute()
+    try:
+        opts = chains.RequestOpts(intent=Intent("resource", ("licence",)))
+        env, result = asyncio.run(router.fetch_envelope(URL, opts=opts))
+        assert env.extraction
+        assert br.calls == [URL] and len(result.attempts) == 1
+        if barrier:
+            assert env.status == result.attempts[0].outcome == "blocked"
+            assert env.extraction.fields["barrier"].value == "login required"
+            assert not (env.markdown or env.blocks or env.available_on_request)
+        else:
+            assert env.status == "ok"
+            assert env.extraction.fields["licence"].value == THING["license"]
+    finally:
+        recorder.close()
+
+
 def test_answers_for_another_thing_or_a_bad_status_are_ignored():
     other = {**THING, "name": "Other thing"}
     br = browser(
