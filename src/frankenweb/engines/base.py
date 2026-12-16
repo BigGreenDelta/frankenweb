@@ -79,12 +79,32 @@ class PageWait:
         return bool(self.selector or self.text or self.ms)
 
 
+CaptureVerdict = Literal["valid", "partial", "invalid-json", "invalid-shape"]
+
+
 @dataclass(frozen=True)
 class ResponseMatch:
     """A network answer a route wants kept, matched on URL substring and content type."""
 
     url_contains: str
     content_type: str = "json"  # a substring of the answer's content type; "" for any
+    origin: str = ""  # when set, url_contains must equal the path on this origin
+    label: str = ""  # static diagnostic label supplied by the route
+    validate: Callable[[Captured], CaptureVerdict] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    def matches_url(self, url: str) -> bool:
+        if not self.origin:
+            return self.url_contains in url
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            return False
+        return (
+            f"{parts.scheme}://{parts.netloc.lower()}" == self.origin
+            and parts.path == self.url_contains
+        )
 
 
 @dataclass(frozen=True)
@@ -119,9 +139,14 @@ class BrowserOpts:
     capture: tuple[ResponseMatch, ...] = ()
     # Routes (S2.2). The engine listens for capture before it navigates. After the
     # page loaded it waits up to capture_ms until every match (capture_any: any
-    # match) has an answer, then runs the action. 0: no wait for captures.
+    # match) has an answer accepted by its validator, when supplied.
+    # 0: no wait for captures.
     capture_ms: int = 0
     capture_any: bool = False
+    # Scope explicit challenge signals to the route's labeled endpoints.
+    capture_challenge: Callable[[str], str | None] | None = field(
+        default=None, repr=False, compare=False
+    )
     public_payloads: bool = False
     # Resource types the page may not load (Playwright resource types: image, media,
     # font, stylesheet). The engine aborts those requests.

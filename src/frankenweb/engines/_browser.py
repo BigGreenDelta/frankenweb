@@ -16,7 +16,10 @@ reach it); the settle rule is the load event, bounded, then the caller's PageWai
 
 import asyncio
 import importlib
+import logging
 import time
+from collections.abc import Callable
+from itertools import count
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -33,6 +36,9 @@ from .base import (
     ResponseMatch,
     live_cookie,
 )
+
+LOG = logging.getLogger(__name__)
+CAPTURE_IDS = count(1)
 
 LOAD_SETTLE_S = 5.0  # the load event, at most this long after domcontentloaded
 POLL_S = 0.1
@@ -80,7 +86,7 @@ def cookie_list(cookies: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
 
 
 def matches(m: ResponseMatch, url: str, content_type: str) -> bool:
-    return m.url_contains in url and (not m.content_type or m.content_type in content_type.lower())
+    return m.matches_url(url) and (not m.content_type or m.content_type in content_type.lower())
 
 
 def reply_status(code: int | None) -> ReplyStatus:
@@ -175,16 +181,55 @@ class PageBrowser:
         self, url: str, opts: BrowserOpts, action: PageAction | None = None
     ) -> EngineReply:
         start = time.monotonic()
+        capture_id = next(CAPTURE_IDS) if any(m.label for m in opts.capture) else None
+        stopped: tuple[str, int, int] | None = None
+        limit = asyncio.timeout(opts.timeout_s)
+
+        def stop(label: str, status: int) -> None:
+            nonlocal stopped
+            if not limit.expired() and stopped is None:
+                stopped = label, status, round((time.monotonic() - start) * 1000)
+                limit.reschedule(asyncio.get_running_loop().time())
+
         try:
-            async with asyncio.timeout(opts.timeout_s):
-                return await self._run_page(url, opts, action, start)
+            async with limit:
+                return await self._run_page(url, opts, action, start, stop, capture_id)
         except TimeoutError:
-            return EngineReply(
-                "failed", None, url, error="TimeoutError", wall_s=time.monotonic() - start
-            )
+            elapsed = time.monotonic() - start
+            if stopped is not None:
+                label, status, at_ms = stopped
+                LOG.info(
+                    "capture id=%s stopped target=%s reason=challenge status=%d ms=%d",
+                    capture_id,
+                    label,
+                    status,
+                    at_ms,
+                )
+                return EngineReply(
+                    "blocked", status, url, error="capture-access-stop", wall_s=elapsed
+                )
+            if capture_id is not None:
+                LOG.info(
+                    "capture id=%d stopped reason=deadline ms=%d", capture_id, round(elapsed * 1000)
+                )
+            return EngineReply("failed", None, url, error="TimeoutError", wall_s=elapsed)
+        except asyncio.CancelledError:
+            if capture_id is not None:
+                LOG.info(
+                    "capture id=%d stopped reason=cancelled ms=%d",
+                    capture_id,
+                    round((time.monotonic() - start) * 1000),
+                )
+            raise
 
     async def _run_page(
-        self, url: str, opts: BrowserOpts, action: PageAction | None, start: float
+        self,
+        url: str,
+        opts: BrowserOpts,
+        action: PageAction | None,
+        start: float,
+        stop: Callable[[str, int], None],
+        capture_id: int | None,
     ) -> EngineReply:
         deadline = start + opts.timeout_s
         browser = await self._ensure()
@@ -206,6 +251,7 @@ class PageBrowser:
         reading = asyncio.Lock()
         listening = True
         capture_limited = False
+        capture_reason = "no-wait"
 
         def exhausted() -> bool:
             return len(reads) >= MAX_CAPTURES or remaining <= 0
@@ -231,10 +277,18 @@ class PageBrowser:
             # Response hook and task registration follow the maintainer's
             # crawler/site_routes.py changes in fork commit 7ec3d32.
             def on_response(response: Any) -> None:
-                nonlocal capture_limited
+                nonlocal capture_limited, listening
                 if not listening:
                     return
                 headers = response.headers or {}
+                if (
+                    opts.capture_challenge
+                    and headers.get("cf-mitigated", "").lower() == "challenge"
+                    and (label := opts.capture_challenge(response.url))
+                ):
+                    listening = False
+                    stop(label, response.status)
+                    return
                 ctype = str(headers.get("content-type", ""))
                 which = [i for i, m in enumerate(opts.capture) if matches(m, response.url, ctype)]
                 public = (
@@ -257,12 +311,35 @@ class PageBrowser:
                 if which and exhausted():
                     return
 
+                elapsed_ms = round((time.monotonic() - start) * 1000)
+                for i in which:
+                    if label := opts.capture[i].label:
+                        LOG.info(
+                            "capture id=%s response target=%s status=%d ms=%d",
+                            capture_id,
+                            label,
+                            response.status,
+                            elapsed_ms,
+                        )
+
+                def log_verdict(i: int, verdict: str) -> None:
+                    if label := opts.capture[i].label:
+                        LOG.info(
+                            "capture id=%s validation target=%s ms=%d verdict=%s",
+                            capture_id,
+                            label,
+                            elapsed_ms,
+                            verdict,
+                        )
+
                 async def read() -> None:
                     nonlocal remaining, retained_bytes, recovery_limited
                     # Check the budget in arrival order and never ask the
                     # driver for several potentially large bodies at once.
                     async with reading:
                         if which and remaining <= 0:
+                            for i in which:
+                                log_verdict(i, "capture-limit")
                             return
                         length = (response.headers or {}).get("content-length")
                         size = None
@@ -270,6 +347,8 @@ class PageBrowser:
                             try:
                                 size = int(length)
                             except ValueError:
+                                for i in which:
+                                    log_verdict(i, "invalid-length")
                                 return
                         if public and not which:
                             media = payloads.media_type(ctype)
@@ -286,6 +365,8 @@ class PageBrowser:
                                 )
                                 return
                         if which and size is not None and size > remaining:
+                            for i in which:
+                                log_verdict(i, "capture-limit")
                             return
                         allowance = opts.max_bytes - snapshot_bytes - retained_bytes
                         if recovering and size is not None and size > allowance:
@@ -297,6 +378,8 @@ class PageBrowser:
                             body = b""
                         if which and len(body) > remaining:
                             remaining = 0
+                            for i in which:
+                                log_verdict(i, "capture-limit")
                             return
                         if (
                             recovering
@@ -309,21 +392,31 @@ class PageBrowser:
                         if which:
                             remaining -= len(body)
                         retained_bytes += len(body)
-                        captured.append(
-                            Captured(
-                                response.url,
-                                response.status,
-                                ctype,
-                                body[: opts.max_bytes],
-                                public=public,
-                                size=size,
-                            )
+                        candidate = Captured(
+                            response.url,
+                            response.status,
+                            ctype,
+                            body[: opts.max_bytes],
+                            public=public,
+                            size=size,
                         )
-                        hit.update(which)
+                        captured.append(candidate)
+                        for i in which:
+                            match = opts.capture[i]
+                            verdict = "valid"
+                            if match.validate is not None:
+                                verdict = (
+                                    "http-status"
+                                    if candidate.status != 200
+                                    else match.validate(candidate)
+                                )
+                            log_verdict(i, verdict)
+                            if verdict in ("valid", "partial"):
+                                hit.add(i)
 
                 (reads if which else public_reads).append(asyncio.ensure_future(read()))
 
-            if opts.capture or opts.public_payloads:
+            if opts.capture or opts.public_payloads or opts.capture_challenge:
                 page.on("response", on_response)
             finish = opts.observe(url, await context.cookies(url)) if opts.observe else None
             resp = await page.goto(url, wait_until="domcontentloaded", timeout=_left_ms(deadline))
@@ -331,10 +424,16 @@ class PageBrowser:
             if opts.capture and opts.capture_ms:
                 until = min(deadline, time.monotonic() + opts.capture_ms / 1000)
                 want = set(range(len(opts.capture)))
+                capture_reason = "deadline" if until == deadline else "wait-expired"
                 while time.monotonic() < until:
-                    done = all(r.done() for r in reads)
-                    if done and (exhausted() or (hit if opts.capture_any else want <= hit)):
-                        break
+                    if all(r.done() for r in reads):
+                        matched = bool(hit) if opts.capture_any else want <= hit
+                        if matched:
+                            capture_reason = "usable-matches"
+                            break
+                        if exhausted():
+                            capture_reason = "capture-limit"
+                            break
                     await asyncio.sleep(min(POLL_S, max(0, until - time.monotonic())))
             if action is not None:
                 await action(page)
@@ -403,10 +502,24 @@ class PageBrowser:
                 wall_s=time.monotonic() - start,
                 recovery_note=recovery_note,
             )
+            if capture_id is not None:
+                LOG.info(
+                    "capture id=%d stopped reason=%s ms=%d",
+                    capture_id,
+                    capture_reason,
+                    round((time.monotonic() - start) * 1000),
+                )
             if finish:
                 finish(reply)
             return reply
         except Exception as exc:  # noqa: BLE001 - the type only: messages may hold URLs
+            if capture_id is not None:
+                LOG.info(
+                    "capture id=%d stopped reason=%s ms=%d",
+                    capture_id,
+                    "deadline" if isinstance(exc, TimeoutError) else "browser-error",
+                    round((time.monotonic() - start) * 1000),
+                )
             return EngineReply(
                 "failed",
                 None,
