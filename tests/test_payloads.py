@@ -12,6 +12,7 @@ from public_app import authenticated
 from starlette.testclient import TestClient
 from test_core import FakeFetcher, _core
 from test_extraction import MODEL
+from test_mcp_settings_discovery import LAN_URL, initialize, tools
 from test_web_mcp import HEAD, rpc
 
 from frankenweb import cache, chains, payloads, stats
@@ -93,8 +94,41 @@ def test_t5_t6_on_mcp(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0))]
 
     monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", lookup)
+    monkeypatch.setenv("FW_SETTINGS_URL", LAN_URL)
     try:
         with TestClient(authenticated(router), base_url="http://localhost", headers=HEAD) as web:
+            init = initialize(web)
+            assert init["serverInfo"]["websiteUrl"] == LAN_URL
+            assert LAN_URL in init["instructions"]
+            for listed in (tools(web), tools(web, "2025-11-25")):
+                assert set(listed) == {
+                    "aliexpress_fetch_log",
+                    "crawl",
+                    "crawl_site",
+                    "firecrawl_local_log",
+                    "read_payload",
+                    "reddit_posts",
+                    "reddit_thread",
+                    "search",
+                    "site_sessions",
+                }
+                assert LAN_URL in listed["crawl"]["description"]
+                schema = listed["read_payload"]["inputSchema"]
+                assert set(schema["required"]) == {"result", "id", "format"}
+                assert set(schema["properties"]) == {
+                    "result",
+                    "id",
+                    "format",
+                    "max_chars",
+                    "max_response_bytes",
+                }
+                for name in ("crawl", "crawl_site"):
+                    assert "intent" in listed[name]["inputSchema"]["properties"]
+                for name in ("crawl", "crawl_site", "search", "reddit_posts", "reddit_thread"):
+                    assert "max_response_bytes" in listed[name]["inputSchema"]["properties"]
+
+            # Modern calls use the same stateless caller scope as the original payload test.
+            del web.headers["mcp-session-id"]
 
             def tool(name: str, *, client: str = "reader", **args: Any) -> str:
                 result = rpc(web, "tools/call", name=name, client=client, arguments=args)[-1][
