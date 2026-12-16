@@ -335,6 +335,7 @@ def test_public_urls_survive_fresh_and_cached_reads(paths: Paths, with_query: bo
                 if with_query:
                     assert not listing
                 else:
+                    assert listing
                     assert [item["name"] for item in listing["items"]] == ["orchard.csv"]
         assert source.calls == [request_url]
     finally:
