@@ -341,6 +341,22 @@ def test_general_title_reconciliation_for_named_downloads(
         ("resource", "Oak - Elm Timetable", "Elm - Oak Timetable | Example Rail", ""),
         ("resource", "Oak\u2013Elm Timetable", "Elm\u2013Oak Timetable | Example Rail", ""),
         ("resource", "Oak\u2014Elm Timetable", "Elm\u2014Oak Timetable - Example Rail", ""),
+        ("resource", "Oak \u2013 Elm Timetable", "The Elm \u2013 Oak Timetable | Example Rail", ""),
+        ("resource", "Oak\u2013Elm Timetable", "Elm \u2013 Oak Timetable | Example Rail", ""),
+        ("resource", "Oak \u2013 Elm Timetable", "Elm\u2013Oak Timetable | Example Rail", ""),
+        ("resource", "Oak - Elm Timetable", "The Oak | Elm Timetable", ""),
+        ("resource", "Oak - Elm Timetable", "Free Oak - Elm Weekend Timetable", ""),
+        ("resource", "Oak - Elm Timetable", "The Oak - Elm Timetable | Elm Express", ""),
+        ("resource", "A to B Transfers", "B Transfers | Example Docs", ""),
+        ("resource", "A to Z of Pumps", "Z of Pumps | Example Docs", ""),
+        ("resource", "A to Z Guide", "A Guide | Example Docs", ""),
+        ("resource", "A to B Transfers", "B to A Transfers | Example Docs", ""),
+        ("resource", "Annual Report 2024\u20132025", "2025\u20132024 Annual Report", ""),
+        ("resource", "Annual Report 2024\u20132025", "2024\u20132026 Annual Report", ""),
+        ("resource", "Annual Report 2024\u20132025", "2024 Annual Report", ""),
+        ("resource", "Annual Report 2024\u20132025", "2024 Annual Report 2025", ""),
+        ("resource", "Annual Report 2024\u20132025", "2024\u20132025 Report Annual", ""),
+        ("resource", "Monday\u2013Friday Timetable", "Timetable Monday\u2013Friday", ""),
         ("resource", "Guide to Filters", "Advanced Guide to Filters | Example Docs", ""),
         ("resource", "Oak to Elm data to download", "Download Elm to Oak Data | Example Docs", ""),
         ("resource", "Oak to Elm Data", "Oak to Elm Data", "Elm to Oak Data"),
@@ -399,6 +415,53 @@ def test_subject_conflicts_keep_required_identity_unresolved(
     [
         ("resource", "Tables: Costs", "Tables: Costs | Example Archive", "html:og:title", ""),
         ("resource", "Guide: Assembly", "Guide: Assembly - Example Archive", "html:title", ""),
+        ("resource", "Oak - Elm Timetable", "The Oak - Elm Timetable", "html:og:title", ""),
+        (
+            "resource",
+            "Oak - Elm Data to Download",
+            "Download Oak - Elm Data | Example Docs",
+            "html:og:title",
+            "Example Docs",
+        ),
+        (
+            "resource",
+            "Oak - Elm Data to Download",
+            "Oak - Elm Data | Free Download | Example Docs",
+            "html:og:title",
+            "Example Docs",
+        ),
+        (
+            "resource",
+            "Oak \u2013 Elm Timetable",
+            "Free Oak \u2013 Elm Timetable - Example Rail",
+            "html:og:title",
+            "Example Rail",
+        ),
+        (
+            "resource",
+            "Oak\u2013Silver-Pine Timetable",
+            "The Oak \u2014 Silver-Pine Timetable | Example Rail",
+            "html:og:title",
+            "Example Rail",
+        ),
+        ("resource", "Oak \u2013 Elm Timetable", "The Oak\u2013Elm Timetable", "html:og:title", ""),
+        ("resource", "The A to Z of Pumps", "A to Z of Pumps", "html:og:title", ""),
+        ("resource", "A to B Transfers", "A B Transfers | Example Docs", "html:og:title", ""),
+        ("resource", "A to B Transfers", "The A to B Transfers", "html:og:title", ""),
+        (
+            "resource",
+            "Annual Report 2024\u20132025",
+            "2024\u20132025 Annual Report | Example Docs",
+            "html:og:title",
+            "Example Docs",
+        ),
+        (
+            "resource",
+            "2024 \u2013 2025 Annual Report",
+            "Annual Report 2024 \u2013 2025 | Example Docs",
+            "html:og:title",
+            "Example Docs",
+        ),
         ("resource", "Material Index", "Material Index.", "json-ld:name", ""),
         ("resource", "Material Index", "Material Index | Example Archive", "json-ld:name", ""),
         ("product", "Lamp: Brass", "Lamp: Brass | Example Shop", "html:og:title", "Example Shop"),
@@ -447,8 +510,9 @@ def test_decorated_page_and_bound_names_preserve_visible_title(
         args = {"url": URL, "format": "json", "intent": {"kind": kind}}
         first = doc(web.post("/v0/fetch", json=args | {"fresh": True}).json()["blocks"][0])
         hit = doc(web.post("/v0/fetch", json=args).json()["blocks"][0])
-    assert first["status"] == "ok" and first["title"] == heading
-    assert hit["from_cache"] and hit["extraction"] == first["extraction"]
+    assert not first["from_cache"] and first["status"] == "ok" and first["title"] == heading
+    assert hit["from_cache"] and hit["status"] == "ok" and hit["title"] == heading
+    assert hit["extraction"] == first["extraction"]
     report = first["extraction"]
     assert ("identity" in report["required"]) == (kind != "article")
     identity = report["fields"]["identity"]

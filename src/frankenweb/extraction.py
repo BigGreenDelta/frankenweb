@@ -4,6 +4,7 @@ import json
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal, cast
@@ -667,8 +668,9 @@ _PROMOTIONAL_LEAD_INS = {
     "бесплатные",
     "бесплатно",
 }
-_TITLE_BREAK = re.compile(r"\s*[|·•]\s*|:\s+|\s+[\-\u2013\u2014]\s+")
+_TITLE_BREAK = re.compile(r"(\s*[|·•]\s*|:\s+|\s+[-\u2013\u2014]\s+)")
 _HEADING_DASH = re.compile(r"(?<=\w)(?:\s+-\s+|\s*[\u2013\u2014]\s*)(?=\w)")
+_YEAR_RANGE = re.compile(r"(?<![\w.])([0-9]{4})\s*[-\u2013\u2014]\s*([0-9]{4})(?![\w.])")
 _FILE_SIZE_NOTE = re.compile(r"\s+\((?:[a-z]{1,8},\s*)?\d+(?:[.,]\d+)?\s*[kmgt]?i?b\)$")
 _HIDDEN_HEADING_CLASSES = {"sr-only", "visually-hidden"}
 
@@ -694,6 +696,16 @@ def _title_words(value: str) -> list[str]:
     ).split()
 
 
+def _title_part_spans(separators: list[str], dash_count: int) -> Iterator[tuple[int, int]]:
+    """Yield single parts and spans joined by no more dashes than the heading uses."""
+    for start in range(len(separators) + 1):
+        yield start, start + 1
+        for end in range(start + 1, min(len(separators) + 1, start + dash_count + 1)):
+            if separators[end - 1].strip() not in {"-", "\u2013", "\u2014"}:
+                break
+            yield start, end + 1
+
+
 def _title_matches(
     heading: str,
     title: str,
@@ -711,11 +723,14 @@ def _title_matches(
     if downloadable:
         normalized = _FILE_SIZE_NOTE.sub("", normalized.rstrip())
     site_words = _title_words(site)
-    parts = [_title_words(part) for part in _TITLE_BREAK.split(normalized)]
+    pieces = _TITLE_BREAK.split(normalized)
+    parts = [_title_words(part) for part in pieces[::2]]
     if len(parts) > 1 and site_words and parts[0] == site_words:
         parts = parts[1:]
+        pieces = pieces[2:]
     elif len(parts) > 1 and site_words and parts[-1] == site_words:
         parts = parts[:-1]
+        pieces = pieces[:-2]
     words = [word for part in parts for word in part]
     if label and label == words:
         return True
@@ -744,8 +759,20 @@ def _title_matches(
     # Download wording can move around the subject or into a separate title part.
     download_action = downloadable and label[-2:] == ["to", "download"] and "download" in words
     ordered_label = label[:-2] if download_action else label
-    ordered = bool(
-        _ORDERED_TITLE_WORDS.intersection(ordered_label) or _HEADING_DASH.search(heading)
+    dash_count = len(_HEADING_DASH.findall(heading))
+    ordered_words = _ORDERED_TITLE_WORDS.intersection(ordered_label)
+    ordered = bool(ordered_words or dash_count)
+    label_starts_with_endpoint = (
+        len(ordered_label) > 1
+        and ordered_label[0] == "a"
+        and ordered_label[1] in _ORDERED_TITLE_WORDS
+    )
+    year_range = _YEAR_RANGE.search(heading) if dash_count == 1 and not ordered_words else None
+    year_subject = _title_words(_YEAR_RANGE.sub(" ", heading)) if year_range else []
+    ordered_subject = (
+        ordered_label[1:]
+        if ordered_label and ordered_label[0] in _TITLE_ARTICLES and not label_starts_with_endpoint
+        else ordered_label
     )
 
     def same_order(part: list[str]) -> bool:
@@ -754,27 +781,37 @@ def _title_matches(
         # Allow an omitted "to" while retaining the content order and the
         # position and spelling of any directional or comparison words supplied.
         subject_words = (
-            ordered_label[1:]
-            if ordered_label and ordered_label[0] in _TITLE_ARTICLES
-            else ordered_label
+            ordered_subject if "to" in part else [word for word in ordered_subject if word != "to"]
         )
-        if "to" not in part:
-            subject_words = [word for word in subject_words if word != "to"]
         candidate = [word for word in part if not (download_action and word == "download")]
-        if candidate and candidate[0] in _TITLE_ARTICLES:
+        if (
+            candidate
+            and candidate[0] in _TITLE_ARTICLES
+            and not (candidate[0] == "a" and ordered_subject[:1] == ["a"])
+        ):
             candidate = candidate[1:]
         return subject_words == candidate
 
     subject = Counter(word for word in label if word not in _TITLE_JOINERS)
-    for index, part in enumerate(parts):
+    for start, end in _title_part_spans(pieces[1::2], dash_count):
+        part = [word for extra in parts[start:end] for word in extra]
+        outside = {word for extra in (*parts[:start], *parts[end:]) for word in extra}
+        # An ordered year pair can move intact if the remaining subject keeps its order.
+        if year_range and year_subject and not subject.keys() & outside:
+            raw_part = "".join(pieces[2 * start : 2 * end - 1])
+            other_range = _YEAR_RANGE.search(raw_part)
+            if (
+                other_range
+                and other_range.groups() == year_range.groups()
+                and _title_words(_YEAR_RANGE.sub(" ", raw_part)) == year_subject
+            ):
+                return True
         if download_action and part[-2:] == ["to", "download"]:
             part = [*part[:-2], "download"]
         core = [word for word in part if word not in _TITLE_JOINERS]
         if subject and Counter(core) == subject and same_order(part):
             # A second label sharing the subject may name a competing item.
-            if not any(
-                other != index and subject.keys() & set(extra) for other, extra in enumerate(parts)
-            ):
+            if not subject.keys() & outside:
                 return True
         if downloadable and (len(parts) > 1 or ordered or download_action):
             # Named downloads can corroborate a label with a promotional lead-in. Any
@@ -788,9 +825,7 @@ def _title_matches(
                 and same_order([word for word in part if word not in lead])
                 and subject <= Counter(word for word in words if word not in _TITLE_JOINERS)
                 and Counter(shared) <= subject
-                and not any(
-                    other != index and set(shared) & set(extra) for other, extra in enumerate(parts)
-                )
+                and not set(shared) & outside
             ):
                 return True
     return False
