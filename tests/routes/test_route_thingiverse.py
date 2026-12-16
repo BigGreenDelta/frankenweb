@@ -7,13 +7,16 @@ tests, commit 7ec3d32).
 
 import asyncio
 import json
+import tomllib
 from dataclasses import replace
 
 import pytest
-from routefakes import context
+from routefakes import CORPUS, context
 from test_core import _core
 
 from frankenweb import chains
+from frankenweb.cache import Cache
+from frankenweb.corpus.score import failures
 from frankenweb.engines.base import Captured, EngineReply, ReplyStatus
 from frankenweb.engines.fakes import FakeBrowser
 from frankenweb.envelope.types import Links, Table
@@ -268,7 +271,7 @@ def test_answers_for_another_thing_or_a_bad_status_are_ignored():
         _api("/api/v2/things/42/complete", other),
     )
     res = run(br)
-    assert res.status == "ok" and res.title == "Test Holder"
+    assert res.status == "partial" and res.title == "Test Holder"
     assert res.warnings == ["file sizes missing: the page's file list request did not answer"]
 
 
@@ -277,7 +280,7 @@ def test_bad_json_is_skipped():
         "https://www.thingiverse.com/api/v2/things/42/complete", 200, "application/json", b"{nope"
     )
     res = run(browser(bad, _api("/api/v2/things/42/complete", THING)))
-    assert res.status == "ok"
+    assert res.status == "partial"
 
 
 @pytest.mark.parametrize(
@@ -333,3 +336,96 @@ def test_failed_page_and_unrelated_file_lists() -> None:
     wrong = _api("/api/things/42/files", [{"name": "wrong", "thing_id": 420}])
     res = run(browser(valid, wrong, _api("/api/things/42/files", FILES)))
     assert "wrong" not in res.markdown and "AA-Base.stl" in res.markdown
+
+
+@pytest.mark.parametrize("data", ["recorded", "blocked", "files-only", "incomplete", "complete"])
+def test_public_listing_resource_response(paths: Paths, data: str) -> None:
+    public_page = {
+        "@context": "https://schema.org/",
+        "@type": "Product",
+        "url": URL,
+        "mpn": "42",
+        "name": "Test Holder",
+        "description": "A printable test holder with three slots. " * 15,
+        "mainEntityOfPage": {
+            "@type": "CreativeWork",
+            "url": URL,
+            "author": {"name": "maker1", "url": "https://www.thingiverse.com/maker1"},
+            "license": "https://creativecommons.org/licenses/by/4.0/",
+            "interactionStatistic": [
+                {"interactionType": "https://schema.org/LikeAction", "userInteractionCount": 24},
+                {"interactionType": "https://schema.org/CommentAction", "userInteractionCount": 0},
+            ],
+        },
+    }
+    if data in {"recorded", "blocked", "files-only"}:
+        captures = [_api("/api/v2/auth/view", {}, status=403)]
+        if data == "files-only":
+            captures.append(_api("/api/things/42/files", FILES))
+    else:
+        detail = {**THING, "description_html": public_page["description"], "details_parts": []}
+        captures = [
+            _api("/api/v2/things/42/complete", detail),
+            _api("/api/things/42/files", FILES if data == "complete" else FILES[:1]),
+        ]
+    br = browser(*captures)
+    assert isinstance(br.reply, EngineReply)
+    br.reply = replace(
+        br.reply,
+        html=f'<script type="application/ld+json">{json.dumps(public_page)}</script>',
+    )
+    manifest = tomllib.loads((CORPUS.parent / "corpus.toml").read_text())
+    original = next(case for case in manifest["case"] if case["id"] == "thingiverse-benchy")
+    url = URL
+    case = {**original, "expect": {**original["expect"], "must_contain": ["Test Holder"]}}
+    if data == "recorded":
+        case = original
+        url = original["url"]
+        br.reply = replace(
+            br.reply,
+            final_url=url,
+            html=(CORPUS / original["id"] / "00.html").read_text(),
+        )
+    router, recorder = _core(paths)
+    router.chains = replace(
+        chains.http_only([]),
+        sites=(chains.Site("www.thingiverse.com/thing:*", route=tv.NAME, browser=br.id),),
+    )
+    router.slots[br.id] = chains.Slot(br, "free")
+    router.routes[tv.NAME] = tv.ThingiverseRoute()
+    router.cache = Cache(paths.cache, router.chains)
+    try:
+
+        async def fetch_pair():
+            first, result = await router.fetch_envelope(url)
+            cached, _ = await router.fetch_envelope(url)
+            return first, result, cached
+
+        env, result, cached = asyncio.run(fetch_pair())
+        assert (
+            set(failures(case, env, result.attempts, None))
+            == {
+                "recorded": {"status", "file-list", "counts"},
+                "blocked": {"status", "file-list", "counts"},
+                "files-only": {"status", "counts"},
+                "incomplete": {"status"},
+                "complete": set(),
+            }[data]
+        )
+        assert br.calls == [url] and env.cost.cost_class == "free" and env.cost.credits == 0
+        assert cached.from_cache and cached.engine == env.engine and cached.status == env.status
+        assert cached.markdown == env.markdown and cached.blocks == env.blocks
+        designer = "CreativeTools" if data == "recorded" else "maker1"
+        assert f"Designer:** [{designer}]" in env.markdown
+        if data == "recorded":
+            assert "Likes " in env.markdown
+            assert not any(isinstance(block, Links) for block in env.blocks)
+        elif data == "blocked":
+            assert "Likes 24, Comments 0" in env.markdown
+            assert not any(isinstance(block, Links) for block in env.blocks)
+        else:
+            assert "AA-Base.stl" in env.markdown
+            assert ("big.stl" in env.markdown) == (data in {"complete", "files-only"})
+    finally:
+        router.cache.close()
+        recorder.close()
