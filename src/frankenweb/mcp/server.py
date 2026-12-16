@@ -11,6 +11,7 @@ import mcp_types as types
 from mcp.server.lowlevel import Server
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.exceptions import MCPError
+from pydantic import HttpUrl, ValidationError
 from starlette.applications import Starlette
 from starlette.datastructures import Headers
 from starlette.responses import Response
@@ -48,8 +49,47 @@ class Access:
         await self.app(scope, receive, send)
 
 
+def _settings_url() -> str | None:
+    url = os.environ.get("FW_SETTINGS_URL", "")
+    # Reject ambiguous spellings before the browser URL parser can normalize them.
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    match = re.fullmatch(
+        rf"https?://(?P<host>{label}(?:\.{label})*\.?|\[[a-f0-9:.]+\])(?::[0-9]+)?"
+        r"(?:/(?:[a-z0-9._~!$&'()*+,;=:@/-]|%(?![01][0-9a-f]|7f)[0-9a-f]{2})*)?",
+        url,
+        re.ASCII | re.IGNORECASE,
+    )
+    if match is None:
+        return None
+    try:
+        parsed = HttpUrl(url)
+    except ValidationError:
+        return None
+    if parsed.host in {"0.0.0.0", "[::]"} or parsed.port == 0:  # noqa: S104
+        return None
+    # The URL parser can reinterpret octal, hexadecimal and shortened IPv4 addresses.
+    if (
+        parsed.host
+        and parsed.host != match["host"]
+        and re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", parsed.host)
+    ):
+        return None
+    return url
+
+
 def application(core: Core, routes: list[Route], bearer: AccessKey | None) -> Starlette:
     jobs = Jobs(core)
+    instructions = "Read pages with crawl. See skill://web/SKILL.md for formats and paging."
+    catalog = TOOLS.copy()
+    settings_url = _settings_url()
+    if settings_url:
+        instructions += (
+            "\n\nOpen the settings page in the user's browser only when asked.\n" + settings_url
+        )
+        crawl = catalog["crawl"]
+        catalog["crawl"] = crawl.model_copy(
+            update={"description": f"{crawl.description}\nSettings page {settings_url}"}
+        )
     files = {SCHEMA_URI: ("Envelope", "application/schema+json", json.dumps(envelope_schema()))}
     skills = {}
     for name in ("web", "login"):
@@ -72,7 +112,7 @@ def application(core: Core, routes: list[Route], bearer: AccessKey | None) -> St
         )
 
     async def tools(ctx: Context, params: Any) -> types.ListToolsResult:
-        return types.ListToolsResult(tools=list(TOOLS.values()))
+        return types.ListToolsResult(tools=list(catalog.values()))
 
     async def resources(ctx: Context, params: Any) -> types.ListResourcesResult:
         return types.ListResourcesResult(
@@ -106,7 +146,8 @@ def application(core: Core, routes: list[Route], bearer: AccessKey | None) -> St
         "web",
         version=__version__,
         lifespan=jobs.lifespan,
-        instructions="Read pages with crawl. See skill://web/SKILL.md for formats and paging.",
+        instructions=instructions,
+        website_url=settings_url,
         on_list_tools=tools,
         on_list_resources=resources,
         on_read_resource=read,

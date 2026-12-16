@@ -42,6 +42,7 @@ services:
     environment:
       SEARXNG_URL: "${SEARXNG_URL:-}"
       FW_MCP_ALLOWED_HOSTS: "${FW_MCP_ALLOWED_HOSTS:-}"
+      FW_SETTINGS_URL: "${FW_SETTINGS_URL:-}"
       # Concurrent Docling conversions (1 to 16). Unset or empty means 1. Each slot
       # can use up to 2 GiB of address space and 4 parser threads, plus one for the probe.
       DOCLING_WORKERS: "${DOCLING_WORKERS:-}"

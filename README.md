@@ -60,6 +60,18 @@ podman exec frankenweb_web_1 fw secrets status --check
 ## The web MCP server
 
 Connect via Streamable HTTP on `/mcp`. The eight names stay the same.
+
+Set `FW_SETTINGS_URL` for the `web` service to advertise the settings page URL
+that desktop clients can reach, for example `http://192.0.2.10:9561`.
+Use an absolute HTTP(S) URL without credentials, a query, or a fragment.
+Leave it unset to omit the link. The URL is independent of the settings
+site's bind address and allowed origins.
+
+Try asking your desktop agent, "Open the frankenweb settings page in my browser."
+The link is in MCP server metadata and initialize instructions. Clients that
+only see tools can read it in the `crawl` description via `tools/list`.
+Clients without browser controls can show the link for you to open.
+
 Use `crawl`, `crawl_site`, `search`, `reddit_posts` and `reddit_thread` with
 a required `format` of `markdown`, `json` or both as a list. Remove
 `output_format`. Both views arrive as separate text blocks, Markdown first.

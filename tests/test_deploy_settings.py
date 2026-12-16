@@ -64,6 +64,14 @@ def render(env: dict[str, str] | None = None, text: str = COMPOSE) -> str:
     return VAR.sub(sub, text)
 
 
+def test_settings_discovery_url_is_passed_to_web() -> None:
+    url = "http://192.0.2.10:9561"
+    stack = services(render({"FW_SETTINGS_URL": url}))
+    assert f'FW_SETTINGS_URL: "{url}"' in stack["web"]
+    assert "FW_SETTINGS_URL" not in stack["settings"]
+    assert 'FW_SETTINGS_URL: ""' in services(render())["web"]
+
+
 def host_ports(env: dict[str, str] | None = None) -> list[tuple[str, str, str]]:
     """(service, host address, host port) of every published port in the render."""
     out = []
