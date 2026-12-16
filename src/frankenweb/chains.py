@@ -2097,7 +2097,9 @@ class Runner:
                     if recovering:
                         return end_recovery(reason)
                     return limited(name, eid, reason)
-                capture_bytes = len((reply.html or reply.markdown).encode())
+                capture_bytes = len((reply.html or reply.markdown).encode()) + sum(
+                    len(capture.body) for capture in reply.captured
+                )
                 kind = None if shape == "document" else judge.reply_kind(reply)
                 t = replace(self.thresholds, min_chars=min_chars)
                 report = None
@@ -2203,10 +2205,9 @@ class Runner:
                             evidence.state == "present"
                             and (
                                 field not in report.fields
+                                or report.fields[field].state != "present"
+                                or type(evidence.value) is not type(report.fields[field].value)
                                 or evidence.value != report.fields[field].value
-                                or not set(evidence.observations).issubset(
-                                    report.fields[field].observations
-                                )
                             )
                             for field, evidence in original.fields.items()
                         )

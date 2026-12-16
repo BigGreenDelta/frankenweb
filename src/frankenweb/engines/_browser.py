@@ -200,6 +200,9 @@ class PageBrowser:
         public_reads: list[asyncio.Task] = []
         hit: set[int] = set()
         remaining = MAX_CAPTURE_BYTES
+        retained_bytes = snapshot_bytes = 0
+        recovery_limited = False
+        recovering = bool(opts.recovery_selector)
         reading = asyncio.Lock()
         listening = True
         capture_limited = False
@@ -255,7 +258,7 @@ class PageBrowser:
                     return
 
                 async def read() -> None:
-                    nonlocal remaining
+                    nonlocal remaining, retained_bytes, recovery_limited
                     # Check the budget in arrival order and never ask the
                     # driver for several potentially large bodies at once.
                     async with reading:
@@ -284,6 +287,10 @@ class PageBrowser:
                                 return
                         if which and size is not None and size > remaining:
                             return
+                        allowance = opts.max_bytes - snapshot_bytes - retained_bytes
+                        if recovering and size is not None and size > allowance:
+                            recovery_limited = True
+                            return
                         try:
                             body = await response.body()
                         except Exception:  # noqa: BLE001 - redirects can have no body
@@ -291,10 +298,17 @@ class PageBrowser:
                         if which and len(body) > remaining:
                             remaining = 0
                             return
+                        if (
+                            recovering
+                            and len(body) > opts.max_bytes - snapshot_bytes - retained_bytes
+                        ):
+                            recovery_limited = True
+                            return
                         if public and not which and not payloads.safe_text(body):
                             return
                         if which:
                             remaining -= len(body)
+                        retained_bytes += len(body)
                         captured.append(
                             Captured(
                                 response.url,
@@ -330,12 +344,13 @@ class PageBrowser:
             if opts.recovery_probe is not None and code == 200:
                 original_url = page.url or url
                 html = await page.content()
+                snapshot_bytes = len(html.encode())
                 remaining_s = deadline - time.monotonic() - 0.2
                 if remaining_s <= 0:
                     recovery_note = "deadline reached"
-                elif len(html.encode()) <= opts.max_bytes and await opts.recovery_probe(
-                    html, original_url, tuple(captured), remaining_s
-                ):
+                elif recovery_limited or snapshot_bytes + retained_bytes > opts.max_bytes:
+                    recovery_note = "response size limit"
+                elif await opts.recovery_probe(html, original_url, tuple(captured), remaining_s):
                     try:
                         # Save time for the second snapshot and the core's final assessment.
                         wait_s = deadline - time.monotonic() - 0.2
@@ -350,7 +365,8 @@ class PageBrowser:
                         )
                     else:
                         candidate = await page.content()
-                        if len(html.encode()) + len(candidate.encode()) > opts.max_bytes:
+                        snapshot_bytes += len(candidate.encode())
+                        if snapshot_bytes + retained_bytes > opts.max_bytes:
                             recovery_note = "response size limit"
                         elif page.url != original_url:
                             return EngineReply(
@@ -365,6 +381,11 @@ class PageBrowser:
                 await asyncio.wait([*reads, *public_reads], timeout=_left_ms(deadline) / 1000)
             _left_ms(deadline)
             html = html or await page.content()
+            if recovering and (
+                recovery_limited
+                or (snapshot_bytes or len(html.encode())) + retained_bytes > opts.max_bytes
+            ):
+                recovery_note = "response size limit"
             headers = (resp.headers or {}) if resp is not None else {}
             status = reply_status(code)
             if len(html) > opts.max_bytes or len(html.encode()) > opts.max_bytes:
