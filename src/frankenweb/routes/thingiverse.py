@@ -19,12 +19,12 @@ from datetime import datetime
 from html import escape
 from typing import Any
 from unicodedata import category
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import urlparse
 
 from lxml import etree
 from lxml.html import fromstring
 
-from ..engines.base import BrowserOpts, Captured, ResponseMatch
+from ..engines.base import BrowserOpts, Captured, CaptureVerdict, ResponseMatch
 from ..envelope.types import LinkItem, Links, Table
 from ..extraction import FieldName, Observation, ResourceFile, resource_file
 from ..payloads import MAX_SCAN, public_observations, safe_url
@@ -130,7 +130,7 @@ def _zip_names(thing: dict) -> tuple[list[str], bool]:
     names: list[str] = []
     expected = str(thing.get("id"))
     for row in rows:
-        if not _file_list([row], expected):
+        if not _file_row(row, expected):
             continue
         name = " ".join(row["name"].split())
         if not any(category(char) in {"Cc", "Cf", "Cs"} for char in name):
@@ -257,13 +257,6 @@ def thing_blocks(thing: dict, files: list | None) -> list:
     return blocks
 
 
-def _json(c: Captured) -> Any:
-    try:
-        return json.loads(c.body.decode("utf-8", "replace"))
-    except ValueError, RecursionError:
-        return None
-
-
 def _complete(value: Any, expected: str) -> bool:
     if not isinstance(value, dict) or value.get("error") or value.get("errors"):
         return False
@@ -277,15 +270,29 @@ def _complete(value: Any, expected: str) -> bool:
     )
 
 
-def _file_list(value: Any, expected: str) -> bool:
-    return isinstance(value, list) and all(
+def _file_row(row: Any, expected: str) -> bool:
+    return bool(
         isinstance(row, dict)
         and isinstance(row.get("name"), str)
         and row["name"].strip()
         and str(row.get("thing_id", expected)) == expected
         and not row.get("error")
-        for row in value
     )
+
+
+def _capture_data(capture: Captured, expected: str, *, detail: bool) -> tuple[CaptureVerdict, Any]:
+    try:
+        value = json.loads(capture.body.decode("utf-8", errors="replace"))
+    except ValueError, RecursionError:
+        return "invalid-json", None
+    if detail:
+        return ("valid", value) if _complete(value, expected) else ("invalid-shape", None)
+    if not isinstance(value, list):
+        return "invalid-shape", None
+    rows = [row for row in value if _file_row(row, expected)]
+    if len(rows) == len(value):
+        return "valid", rows
+    return ("partial", rows) if rows else ("invalid-shape", None)
 
 
 def _public_listing(
@@ -422,31 +429,60 @@ class ThingiverseRoute:
         found = thing_id(ctx.url) or ""
         complete_path = f"/api/v2/things/{found}/complete"
         files_path = f"/api/things/{found}/files"
-        assert ctx.browser is not None  # needs browser: the runner checks
+        complete = ResponseMatch(
+            complete_path,
+            "",
+            SITE,
+            "thingiverse-detail",
+            lambda capture: _capture_data(capture, found, detail=True)[0],
+        )
+        file_list = ResponseMatch(
+            files_path,
+            "",
+            SITE,
+            "thingiverse-files",
+            lambda capture: _capture_data(capture, found, detail=False)[0],
+        )
+        view = ResponseMatch("/api/v2/auth/view", "", SITE, "thingiverse-view")
+        listing = ResponseMatch(f"/thing:{found}", "", SITE, "thingiverse-listing")
+
+        def challenge_label(url: str) -> str | None:
+            return next(
+                (
+                    match.label
+                    for match in (listing, view, complete, file_list)
+                    if match.matches_url(url)
+                ),
+                None,
+            )
+
         opts = BrowserOpts(
             timeout_s=ctx.timeout_s,
             wait=ctx.opts.wait,
-            capture=(ResponseMatch(complete_path, ""), ResponseMatch(files_path, "")),
+            capture=(complete, file_list),
             capture_ms=WAIT_MS,
+            capture_finish_reserve_s=0.2,
+            capture_challenge=challenge_label,
             public_payloads=not ctx.session,
         )
-        reply = await ctx.run_page(opts)
+        reply = await ctx.run_page(opts, within_route_deadline=True)
+        if reply.error == "capture-access-stop":
+            return RouteResult(
+                "final", ctx.browser_id, reason="page access stopped", block=True, no_cache=True
+            )
         thing = files = None
-        for c in reply.captured:
-            try:
-                parts = urlsplit(c.url)
-            except ValueError:
+        files_partial = False
+        for capture in reply.captured:
+            if capture.status != 200:
                 continue
-            if c.status != 200 or f"{parts.scheme}://{parts.netloc.lower()}" != SITE:
-                continue
-            if parts.path == complete_path and thing is None:
-                value = _json(c)
-                if _complete(value, found):
-                    thing = value
-            elif parts.path == files_path and files is None:
-                value = _json(c)
-                if _file_list(value, found):
-                    files = value
+            if thing is None and complete.matches_url(capture.url):
+                _, thing = _capture_data(capture, found, detail=True)
+            elif (files is None or files_partial) and file_list.matches_url(capture.url):
+                verdict, rows = _capture_data(capture, found, detail=False)
+                if verdict == "valid" and (rows or files is None):
+                    files, files_partial = rows, False
+                elif verdict == "partial" and files is None:
+                    files, files_partial = rows, True
         if (
             reply.status != "ok"
             or reply.http_status != 200
@@ -470,7 +506,9 @@ class ThingiverseRoute:
             warnings.append("file sizes missing: the page's file list request did not answer")
         elif zip_names:
             warnings.append("the page's file list is empty, but the ZIP listing names files")
-        elif _count(declared) and len(files) != declared:
+        if files_partial:
+            warnings.append("the file list has rows the route could not read")
+        if files is not None and not zip_names and _count(declared) and len(files) != declared:
             warnings.append("the file list does not match the published file count")
         if zip_rejected:
             warnings.append("the ZIP listing has rows the route could not read")

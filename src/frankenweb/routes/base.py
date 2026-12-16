@@ -16,7 +16,7 @@ stay in memory, never in a log, a reply, a reason or the cache.
 
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 from ..engines.base import (
@@ -85,8 +85,7 @@ class RouteContext:
     thresholds: Thresholds = field(default_factory=Thresholds)
     pacer: Pacer | None = None
     resolved: Session | SessionError | None = field(default=None, repr=False)
-    # The route's limit while route.run runs, set by the core. Only get(page=True)
-    # reads it.
+    # The route's limit while route.run runs, set by the core.
     limit: asyncio.Timeout | None = field(default=None, repr=False)
 
     def _check_session(self) -> None:
@@ -107,16 +106,30 @@ class RouteContext:
         return await self.sessions.get(self.session) if self.sessions else None
 
     async def run_page(
-        self, opts: BrowserOpts, action: PageAction | None = None, *, authenticated: bool = False
+        self,
+        opts: BrowserOpts,
+        action: PageAction | None = None,
+        *,
+        authenticated: bool = False,
+        within_route_deadline: bool = False,
     ) -> EngineReply:
         if self.browser is None:
             raise RuntimeError("no browser")
-        if self.pacer:
-            await self.pacer.wait(self.url)
+        waited = await self.pacer.wait(self.url) if self.pacer else 0.0
         # A token can change while waiting for this host. Region defaults
         # alone are public and may still be sent after a failed session read.
         if authenticated:
             self._check_session()
+        if within_route_deadline:
+            # Start the browser with the time left after pacing so its capture
+            # finish reserve fits inside the route's deadline.
+            remaining = opts.timeout_s - waited
+            when = self.limit.when() if self.limit is not None else None
+            if when is not None:
+                remaining = min(remaining, when - asyncio.get_running_loop().time())
+            if remaining <= 0:
+                raise TimeoutError
+            opts = replace(opts, timeout_s=remaining)
         return _checked(await self.browser.run_page(self.url, opts, action))
 
     async def get(
