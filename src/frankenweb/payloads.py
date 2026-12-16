@@ -53,6 +53,7 @@ _SIGNING_KEY = re.compile(
     r"api[-_]?key|access[-_]?key|key-pair-id)(?:$|[-_])",
     re.I,
 )
+_PARAMETER_BOUNDARY = re.compile(r"\.|(?<=[a-z])(?=[A-Z])")
 _OPAQUE_ATTACHMENT_DIRECTORY = re.compile(r"[0-9a-f]{64}", re.I)
 
 
@@ -163,7 +164,11 @@ def _public_path(path: str) -> str:
 
 
 def _signing_parameter(pair: str) -> bool:
-    return bool(_SIGNING_KEY.search(unquote(pair.partition("=")[0])))
+    name = unquote(pair.partition("=")[0])
+    # Keep existing case-insensitive matches when a name uses mixed casing.
+    return bool(
+        _SIGNING_KEY.search(name) or _SIGNING_KEY.search(_PARAMETER_BOUNDARY.sub("-", name))
+    )
 
 
 def _private_link(parts: SplitResult) -> bool:
