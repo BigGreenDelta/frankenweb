@@ -32,11 +32,13 @@ import time
 import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 from urllib.parse import quote, urlparse
 
-from .. import judge
+from .. import extraction, judge
 from ..engines.base import Cookies, EngineReply, request_cookies
+from ..envelope import budget
 from ..envelope.types import Block, Price, ProductFacts, VariantRow, Variants
 from ..sessions import SITES, has_login_cookie
 from . import product_facts
@@ -650,6 +652,33 @@ class AmazonRoute:
                 reason="document",
                 cut_document=reply.cut_document,
             )
+        if reply.http_status not in judge.FINAL_STATUSES:
+            reason = ""
+            location = ""
+            destination = reply.redirect_to or reply.final_url
+            if extraction.login_redirect(ctx.url, destination):
+                reason = "login required"
+                location = extraction.login_location(ctx.url, destination)
+            elif "<form" in reply.html.casefold():
+                try:
+                    check = await asyncio.to_thread(
+                        budget.run,
+                        partial(
+                            extraction.inspect_html,
+                            reply.html,
+                            reply.final_url,
+                            extraction.Intent(),
+                        ),
+                        ctx.timeout_s,
+                    )
+                except budget.LimitExceeded:
+                    return RouteResult("final", ctx.fetcher_id, reason="route evidence limit")
+                if check.page.kind == "access_barrier":
+                    reason = check.page.reasons[0]
+            if reason:
+                return RouteResult(
+                    "final", ctx.fetcher_id, reason=reason, block=True, final_url=location
+                )
         if ctx.opts.stop_on_block and _challenge(reply):
             return RouteResult("blocked", ctx.fetcher_id, reason="product blocked", tried=tried)
         if not _same_product(ctx.url, reply.final_url):

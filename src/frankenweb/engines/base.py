@@ -131,6 +131,10 @@ class BrowserOpts:
     observe: Callable[[str, Cookies], Callable[[EngineReply], None]] | None = field(
         default=None, repr=False, compare=False
     )
+    recovery_selector: str = ""
+    recovery_probe: Callable[[str, str, tuple[Captured, ...], float], Awaitable[bool]] | None = (
+        field(default=None, repr=False, compare=False)
+    )
 
 
 @dataclass(frozen=True)
@@ -161,6 +165,8 @@ class EngineReply:
     cut_document: Literal["pdf", "office"] | None = None
     public: bool = False
     capture_limited: bool = False
+    recovery_note: str = ""
+    redirect_to: str = field(default="", repr=False)
 
 
 @dataclass(frozen=True)

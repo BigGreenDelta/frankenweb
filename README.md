@@ -87,6 +87,31 @@ The result reports the page type and each field's state and sources. Unresolved
 required fields produce a partial result when the reader has usable content.
 `max_response_bytes` caps the combined UTF-8 output blocks for a single result.
 
+The reader checks the HTML and eligible responses from the current page load
+before trying recovery. An unresolved required field with a loading signal can
+advance from HTTP to one configured free local browser attempt. The browser
+checks its initial snapshot before waiting for matching content. The original
+read deadline and byte budget cover recovery. Recovery stops after that attempt,
+or sooner on a confirmed login or CAPTCHA, unavailable evidence or a limit.
+The result reports the unresolved fields and why recovery stopped. Optional
+gaps require no recovery. Attachment reads require explicit payload selection.
+
+There are no extraction hints enabled by default. A local `[[site]]` entry in
+`chains.local.toml` can name the primary file container for pages whose markup
+does not identify its file links to the shared reader:
+
+```toml
+[[site]]
+match = "catalog.example/items/*"
+files_container = "part-list"
+```
+
+Use a unique HTML ID in the page's primary content. The hint applies when files
+are required and the shared readers have no file evidence. The container must
+hold actual named file records or explicitly declare that it is busy. A stale
+ID leaves shared extraction in place. Local site entries take precedence, so
+include the existing chain, browser, session or route options when replacing a rule.
+
 When a read includes **Available on request**, pass its `result` and one item
 `id` to MCP `read_payload` or HTTP `POST /v0/read_payload`, with an explicit
 `format`. Use the same MCP session or stateless caller identity. Clients sharing

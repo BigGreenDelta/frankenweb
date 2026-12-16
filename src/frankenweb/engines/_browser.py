@@ -324,12 +324,47 @@ class PageBrowser:
                     await asyncio.sleep(min(POLL_S, max(0, until - time.monotonic())))
             if action is not None:
                 await action(page)
+            html = ""
+            recovery_note = ""
+            code = resp.status if resp is not None else None
+            if opts.recovery_probe is not None and code == 200:
+                original_url = page.url or url
+                html = await page.content()
+                remaining_s = deadline - time.monotonic() - 0.2
+                if remaining_s <= 0:
+                    recovery_note = "deadline reached"
+                elif len(html.encode()) <= opts.max_bytes and await opts.recovery_probe(
+                    html, original_url, tuple(captured), remaining_s
+                ):
+                    try:
+                        # Save time for the second snapshot and the core's final assessment.
+                        wait_s = deadline - time.monotonic() - 0.2
+                        if wait_s <= 0:
+                            raise TimeoutError
+                        await page.wait_for_selector(opts.recovery_selector, timeout=wait_s * 1000)
+                    except Exception as exc:  # noqa: BLE001 - messages can hold page data
+                        recovery_note = (
+                            "deadline reached"
+                            if type(exc).__name__ == "TimeoutError"
+                            else "readiness unavailable"
+                        )
+                    else:
+                        candidate = await page.content()
+                        if len(html.encode()) + len(candidate.encode()) > opts.max_bytes:
+                            recovery_note = "response size limit"
+                        elif page.url != original_url:
+                            return EngineReply(
+                                "failed", code, original_url, recovery_note="page changed"
+                            )
+                        else:
+                            html = candidate
+                if page.url != original_url:
+                    return EngineReply("failed", code, original_url, recovery_note="page changed")
             listening = False
             if reads or public_reads:
                 await asyncio.wait([*reads, *public_reads], timeout=_left_ms(deadline) / 1000)
             _left_ms(deadline)
-            html = await page.content()
-            code = resp.status if resp is not None else None
+            html = html or await page.content()
             headers = (resp.headers or {}) if resp is not None else {}
             status = reply_status(code)
             if len(html) > opts.max_bytes or len(html.encode()) > opts.max_bytes:
@@ -345,6 +380,7 @@ class PageBrowser:
                 captured=list(captured),
                 capture_limited=capture_limited,
                 wall_s=time.monotonic() - start,
+                recovery_note=recovery_note,
             )
             if finish:
                 finish(reply)

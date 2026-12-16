@@ -72,6 +72,7 @@ from . import judge, logs, payloads
 from .engines.base import (
     BrowserOpts,
     BrowserProvider,
+    Captured,
     Converter,
     Cookies,
     DocParser,
@@ -119,7 +120,7 @@ TOP_KEYS = {"schema", "steps", "convert", "chain", "site", "cache", "session", "
 STEP_KEYS = {"engines", "proxy", "when"}
 CONVERT_KEYS = {"main_content", "converter"}
 CHAIN_KEYS = {"steps", "min_chars"}
-SITE_KEYS = {"match", "chain", "route", "browser", "session"}
+SITE_KEYS = {"match", "chain", "route", "browser", "session", "files_container"}
 # A session name: what a caller can give as RequestOpts.session (/v0/fetch checks it).
 SESSION_NAME_RE = re.compile(r"[a-z0-9_-]{1,40}")
 CACHE_KEYS = {"default_ttl_s", "max_bytes", "rule"}
@@ -160,6 +161,7 @@ class Site:
     route: str = ""  # S2.2
     browser: str = ""  # engine id that plays the browser step on this site
     session: str = ""  # S2.3: site_sessions name
+    files_container: str = ""  # ID of the primary file list, when generic markup is ambiguous
 
     def matches(self, url: str) -> bool:
         parts = urlsplit(url)
@@ -447,6 +449,9 @@ def parse(
         if not isinstance(match, str) or not match:
             raise ChainError(f"{where}: match is required (a glob over host and path)")
         chain = _steps_ref(table["chain"], f"{where}.chain") if "chain" in table else None
+        files_container = _str(table.get("files_container", ""), f"{where}.files_container")
+        if files_container and not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}", files_container):
+            raise ChainError(f"{where}.files_container must be a simple HTML ID")
         sites.append(
             Site(
                 match,
@@ -454,6 +459,7 @@ def parse(
                 _str(table.get("route", ""), f"{where}.route"),
                 _str(table.get("browser", ""), f"{where}.browser"),
                 _session_name(table.get("session", ""), f"{where}.session"),
+                files_container,
             )
         )
 
@@ -712,6 +718,7 @@ def _conversion_page(reply: EngineReply, mask: logs.CookieMask | None) -> Engine
         reply,
         captured=[],
         error="",
+        redirect_to="",
         markdown="" if reply.html else reply.markdown,
         raw=None if reply.html or reply.markdown else reply.raw,
     )
@@ -761,6 +768,7 @@ def _read_page(
     keep_duplicates: bool,
     intent: extraction_mod.Intent,
     discover_payloads: bool,
+    site: Site | None,
 ) -> tuple[
     str,
     str,
@@ -777,7 +785,10 @@ def _read_page(
         report = None
         if shape != "document" and reply.html and _is_html(reply.content_type):
             observed = tuple(reply.captured)
-            report = extraction_mod.inspect_html(reply.html, reply.final_url, intent, observed)
+            hint = site.files_container if site and site.matches(reply.final_url) else ""
+            report = extraction_mod.inspect_html(
+                reply.html, reply.final_url, intent, observed, files_container=hint
+            )
             if (
                 report.page.kind == "access_barrier"
                 and reply.http_status not in judge.FINAL_STATUSES
@@ -791,6 +802,16 @@ def _read_page(
         elif shape != "document" and reply.markdown:
             page = extraction_mod.Classification("unknown", "low", ("HTML structure unavailable",))
             report = extraction_mod.assess(page, intent, {})
+        if reply.status != "ok":
+            return (
+                "",
+                "",
+                [],
+                warnings,
+                judge.judge(reply, "", "", shape, thresholds),
+                report,
+                discovery,
+            )
         title, md, html, blocks = convert_blocks(
             reply, main, converter, warnings, keep_duplicates=keep_duplicates
         )
@@ -801,6 +822,17 @@ def _read_page(
         verdict = judge.judge(
             reply, md, html, shape, thresholds, ignore_login_prompt=readable_article
         )
+        if (
+            verdict.kind == "ok"
+            and report
+            and report.page.kind == "unknown"
+            and judge.empty_script_mount(html)
+        ):
+            page = replace(report.page, reasons=("empty scripted app mount",))
+            report = extraction_mod.assess(
+                page, intent, {}, ("body", "main p, article p, #app p, #root p")
+            )
+            verdict = judge.Verdict("shell", page.reasons[0])
         return title, md, blocks, warnings, verdict, report, discovery
     except budget.LimitExceeded, MemoryError:
         raise
@@ -1028,14 +1060,13 @@ def _apply_evidence(result: ChainResult, opts: RequestOpts) -> None:
         result.status not in {"ok", "partial"}
         or not report
         or not report.gaps
-        or (opts.intent is None and report.page.kind != "resource")
+        or (opts.intent is None and report.page.kind == "unknown" and not report.ready)
     ):
         return
-    useful = bool(result.markdown.strip()) or any(
-        evidence.state == "present" for evidence in report.fields.values()
+    useful = any(evidence.state == "present" for evidence in report.fields.values()) or (
+        bool(result.markdown.strip()) and (report.page.kind != "unknown" or report.ready is None)
     )
-    if result.status == "ok":
-        result.status = "partial" if useful else "error"
+    result.status = "partial" if useful else "error"
     result.warnings.append(
         "Required evidence unresolved: "
         + ", ".join(f"{name} ({report.fields[name].state})" for name in report.gaps)
@@ -1258,6 +1289,10 @@ class Runner:
         opts: RequestOpts | None = None,
         cookies: Cookies | None = None,
         deadline: float | None = None,
+        recovery_selector: str = "",
+        recovery_bytes: int = budget.MAX_BYTES,
+        recovery_probe: Callable[[str, str, tuple[Captured, ...], float], Awaitable[bool]]
+        | None = None,
     ) -> EngineReply:
         opts = opts or RequestOpts()
         wait = opts.wait
@@ -1284,6 +1319,9 @@ class Runner:
                 wait=wait,
                 cookies=jar,
                 public_payloads=not cookies and not proxy and not opts.session,
+                recovery_selector=recovery_selector,
+                max_bytes=recovery_bytes,
+                recovery_probe=recovery_probe,
             )
             return await eng.run_page(url, browser_opts)
         if isinstance(eng, Fetcher):
@@ -1712,6 +1750,12 @@ class Runner:
         challenge_url: str | None = None
         declined: str | None = None
         ran: set[str] = set()
+        recover_from: _Got | None = None
+        recovery_selector = ""
+        recovery_field: extraction_mod.FieldName | None = None
+        recovery_bytes = budget.MAX_BYTES
+        recovery_attempt: Attempt | None = None
+        intent = opts.intent or extraction_mod.Intent()
 
         def finish(status: Status, got: _Got | None, step: str = "", **kw: Any) -> ChainResult:
             kw.setdefault("final_url", url)
@@ -1739,8 +1783,46 @@ class Runner:
                 return finish("partial", fallback)
             return finish("error", None, step=step, engine_id=engine_id)
 
+        def end_recovery(reason: str) -> ChainResult:
+            assert recover_from is not None
+            if recovery_attempt is not None:
+                recovery_attempt.reason = reason
+            warnings.append(f"Recovery for {recovery_field}: {reason}")
+            return finish("partial", recover_from)
+
+        async def probe(
+            html: str, final_url: str, observed: tuple[Captured, ...], remaining: float
+        ) -> bool:
+            assert recover_from is not None
+            if final_url != recover_from.reply.final_url:
+                return False
+            hint = site.files_container if site and site.matches(final_url) else ""
+            observed = (
+                payloads.public_observations(final_url, list(observed))[:32]
+                if not cookies and not opts.session
+                else ()
+            )
+            job = bind(
+                extraction_mod.inspect_html,
+                html,
+                final_url,
+                recovery_intent,
+                observed,
+                files_container=hint,
+            )
+            report = await asyncio.to_thread(budget.run, job, remaining)
+            return (
+                report.page.kind != "access_barrier"
+                and recovery_field in report.gaps
+                and report.fields[recovery_field].state == "missing"
+            )
+
+        recovery_intent = intent
         while queue:
             name = queue.pop(0)
+            recovering = recover_from is not None
+            if recovering and name not in RENDERED_STEPS:
+                continue
             if doc_kind and local_docs and name != "docs":
                 continue
             ran.add(name)
@@ -1785,6 +1867,10 @@ class Runner:
                     attempts.append(Attempt(name, eid, "skipped", reason="engine not loaded"))
                     continue
                 slot = self.engines[eid]
+                if recovering and (
+                    proxy or slot.cost != "free" or not isinstance(slot.engine, BrowserProvider)
+                ):
+                    continue
                 reading = name == "docs" and local_docs
                 if reading and slot.cost != "free":
                     attempts.append(Attempt(name, eid, "skipped", reason="local documents only"))
@@ -1869,6 +1955,8 @@ class Runner:
                 started = time.monotonic()
                 attempt = Attempt(name, eid, "error")
                 attempts.append(attempt)
+                if recovering:
+                    recovery_attempt = attempt
                 if guarded is not None:
                     attempt.cost_class = "metered" if slot.cost == "metered" else "paid"
                 credits: float | None = None
@@ -1877,10 +1965,11 @@ class Runner:
                     # reply, an extensionless URL is an ordinary page: its HTTP or
                     # VPN step, pacing included, keeps the step timeout. Time it
                     # spent still counts once the reply turns out a document.
-                    remaining = deadline - started if reading else timeout_s
-                    if reading and remaining <= 0:
+                    bounded = reading or recovering
+                    remaining = deadline - started if bounded else timeout_s
+                    if bounded and remaining <= 0:
                         raise TimeoutError
-                    async with asyncio.timeout(remaining if reading else None):
+                    async with asyncio.timeout(remaining if bounded else None):
                         reply = await self._call(
                             step,
                             slot,
@@ -1890,7 +1979,10 @@ class Runner:
                             doc_bytes,
                             opts,
                             cookies,
-                            deadline=deadline if reading else None,
+                            deadline=deadline if bounded else None,
+                            recovery_selector=recovery_selector,
+                            recovery_bytes=recovery_bytes,
+                            recovery_probe=probe if recovering and opts.wait is None else None,
                         )
                     credits = reply.credits
                 except asyncio.CancelledError:
@@ -1905,6 +1997,12 @@ class Runner:
                     if reading and isinstance(exc, TimeoutError):
                         attempt.reason = "document deadline"
                         return limited(name, eid, attempt.reason)
+                    if recovering:
+                        return end_recovery(
+                            "deadline reached"
+                            if isinstance(exc, TimeoutError)
+                            else "browser unavailable"
+                        )
                     attempt.reason = type(exc).__name__
                     warnings.append(f"{eid}: {type(exc).__name__}")
                     blocked_seen = True
@@ -1918,6 +2016,36 @@ class Runner:
                             attempt.credits = max(0.0, amount)
                 wall = reply.wall_s or (time.monotonic() - started)
                 attempt.wall_s = wall
+                destination_url = reply.redirect_to or reply.final_url
+                if (
+                    reply.http_status not in judge.FINAL_STATUSES
+                    and destination_url
+                    and extraction_mod.login_redirect(url, destination_url)
+                ):
+                    report = extraction_mod.access_barrier(
+                        "login required", "HTTP authentication redirect"
+                    )
+                    attempt.outcome, attempt.reason = "blocked", "login required"
+                    warnings.append(attempt.reason)
+                    evidence = replace(
+                        reply,
+                        final_url=extraction_mod.login_location(url, destination_url),
+                        html="",
+                        captured=[],
+                        redirect_to="",
+                    )
+                    got = _Got(
+                        name,
+                        eid,
+                        evidence,
+                        "",
+                        "",
+                        judge.Verdict("challenge", attempt.reason),
+                        [],
+                        report,
+                        payloads.Discovery(),
+                    )
+                    return finish("blocked", got)
                 if not reading and reply.cut_document is not None:
                     # A successful final response named a document, then its transfer
                     # ran out. Never read the cut bytes, fetch again or ask the guard:
@@ -1947,19 +2075,22 @@ class Runner:
                 if _oversized(reply):
                     reason = "response size limit"
                     attempt.reason = reason
+                    if recovering:
+                        return end_recovery(reason)
                     return limited(name, eid, reason)
+                capture_bytes = len((reply.html or reply.markdown).encode())
                 kind = None if shape == "document" else judge.reply_kind(reply)
                 t = replace(self.thresholds, min_chars=min_chars)
                 report = None
                 discovery = payloads.Discovery()
                 try:
-                    if kind or reply.status != "ok":
+                    if kind or (reply.status != "ok" and not reply.html):
                         title, md, blocks = "", "", []
                         verdict = judge.judge(reply, "", "", shape, t)
                     else:
                         observed = (
                             payloads.public_observations(reply.final_url, reply.captured)
-                            if not cookies and not opts.session
+                            if not cookies and not opts.session and not proxy
                             else ()
                         )
                         reply = await asyncio.to_thread(_conversion_page, reply, mask)
@@ -1973,11 +2104,14 @@ class Runner:
                             shape,
                             t,
                             opts.keep_duplicates,
-                            opts.intent or extraction_mod.Intent(),
-                            not cookies and not opts.session,
+                            recovery_intent if recovering else intent,
+                            not cookies and not opts.session and not proxy,
+                            site,
                         )
-                        seconds = deadline - time.monotonic() if reading else timeout_s
-                        if reading and seconds <= 0:
+                        seconds = (
+                            deadline - time.monotonic() if reading or recovering else timeout_s
+                        )
+                        if (reading or recovering) and seconds <= 0:
                             raise budget.LimitExceeded
                         (
                             title,
@@ -1992,6 +2126,10 @@ class Runner:
                 except budget.LimitExceeded:
                     reason = "conversion resource limit"
                     attempt.reason = reason
+                    if recovering:
+                        return end_recovery(
+                            "deadline reached" if time.monotonic() >= deadline else reason
+                        )
                     return limited(name, eid, reason)
                 except Exception as exc:
                     # A main-content bug is the core's failure, not this engine's: it
@@ -2017,7 +2155,92 @@ class Runner:
                     return finish("blocked", replace(got, reply=replace(reply, html="")))
                 if (opts.stop_on_block or reading) and verdict.kind == "challenge":
                     return finish("blocked", None, final_url=reply.final_url or url)
-                if verdict.kind == "ok":
+                if recovering:
+                    assert recover_from and recover_from.extraction
+                    attempt.reason = f"recovery for {recovery_field}"
+                    if verdict.kind == "challenge":
+                        warnings.append(verdict.reason)
+                        return finish("blocked", None, step=name, engine_id=eid)
+                    original = recover_from.extraction
+                    if reply.recovery_note:
+                        return end_recovery(reply.recovery_note)
+                    if time.monotonic() >= deadline:
+                        return end_recovery("deadline reached")
+                    if capture_bytes > recovery_bytes:
+                        return end_recovery("response size limit")
+                    if reply.final_url != recover_from.reply.final_url:
+                        return end_recovery("page changed")
+                    if not report or verdict.kind in {"document", "binary", "not_found", "failed"}:
+                        return end_recovery("evidence unavailable")
+                    if recovery_field not in report.fields:
+                        return end_recovery("no progress")
+                    if report.fields[recovery_field].state == "unavailable":
+                        return end_recovery("evidence unavailable")
+                    if (
+                        report.fields[recovery_field].state != "present"
+                        or (original.item and original.item != report.item)
+                        or (original.page.kind not in {"unknown", report.page.kind})
+                        or any(
+                            evidence.state == "present"
+                            and (
+                                field not in report.fields
+                                or evidence.value != report.fields[field].value
+                                or not set(evidence.observations).issubset(
+                                    report.fields[field].observations
+                                )
+                            )
+                            for field, evidence in original.fields.items()
+                        )
+                        or not set(original.required).issubset(report.required)
+                    ):
+                        return end_recovery("no progress")
+                    reason = "attempt limit" if report.gaps else "resolved"
+                    warnings.append(f"Recovery for {recovery_field}: {reason}")
+                    attempt.outcome = "partial" if report.gaps else "ok"
+                    return finish(attempt.outcome, got)
+                if (
+                    report
+                    and report.gaps
+                    and verdict.kind in {"ok", "shell", "thin"}
+                    and (opts.intent is not None or report.page.kind != "unknown" or report.ready)
+                ):
+                    if any(report.fields[field].state == "unavailable" for field in report.gaps):
+                        warnings.append("Recovery stopped: required evidence unavailable")
+                        return finish("partial", got)
+                    ready = report.ready
+                    if (
+                        ready
+                        and ready[0] in report.gaps
+                        and report.fields[ready[0]].state == "missing"
+                        and shape == "http"
+                        and name == "http"
+                        and not proxy
+                        and reply.final_url == url
+                        and not blocked_seen
+                        and any(s in RENDERED_STEPS for s in queue)
+                    ):
+                        recover_from = got
+                        recovery_field, recovery_selector = ready
+                        recovery_intent = replace(intent, required=report.required)
+                        recovery_bytes -= capture_bytes
+                        if recovery_bytes <= 0:
+                            return end_recovery("response size limit")
+                        if time.monotonic() >= deadline:
+                            return end_recovery("deadline reached")
+                        break
+                    warnings.append("Recovery stopped: no eligible action for required evidence")
+                    result = finish("partial", got)
+                    if verdict.kind == "shell" and not any(s in RENDERED_STEPS for s in queue):
+                        result.warnings.append(
+                            f"Incomplete page: {verdict.reason}; "
+                            "this chain has no step that renders pages"
+                        )
+                    return result
+                if verdict.kind == "ok" or (
+                    verdict.kind == "thin" and report and report.required and not report.gaps
+                ):
+                    if verdict.kind == "thin":
+                        warnings.append("short page: no step returned more than this")
                     return finish("ok", got)
                 if verdict.kind == "not_found":
                     # A real "not found" is an answer, not a bot wall: stop here.
@@ -2087,6 +2310,8 @@ class Runner:
                     best = got
                     after_block = blocked_seen
 
+        if recover_from is not None:
+            return end_recovery("no eligible free local browser")
         if best is None and shell is None and redirect is not None:
             partial = best = redirect
         if best is not None and best is partial and shell is not None:

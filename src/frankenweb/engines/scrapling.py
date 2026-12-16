@@ -134,7 +134,13 @@ class HttpEngine:
             else str(body)
         )
         return EngineReply(
-            reply_status(status), status, final, ctype or "text/html", html=html, wall_s=wall
+            reply_status(status),
+            status,
+            final,
+            ctype or "text/html",
+            html=html,
+            wall_s=wall,
+            redirect_to=str(headers.get("location", "")) if 300 <= status < 400 else "",
         )
 
     async def _public_payload(self, url: str, opts: FetchOpts) -> EngineReply:

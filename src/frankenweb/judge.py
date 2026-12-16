@@ -546,6 +546,16 @@ def script_app(html: str, *, include_redirects: bool = False) -> str | None:
     return verdict.reason if verdict and verdict.kind == "shell" else None
 
 
+def empty_script_mount(html: str) -> bool:
+    """Tell an empty primary app mount from a short server-rendered page."""
+    if "<script" not in html.lower():
+        return False
+    scripts = _AppPage.parse(html)
+    return bool(
+        scripts.count and scripts.strong and not scripts.strong_filled and not scripts.prose
+    )
+
+
 def _script_verdict(
     scripts: _AppPage, html: str, markdown_chars: int | None = None
 ) -> Verdict | None:

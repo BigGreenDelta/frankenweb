@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 from typing import Any, Literal, cast
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from lxml import etree
 from lxml.html import HtmlElement, HTMLParser, fromstring
@@ -36,6 +36,7 @@ type FieldName = (
         "byline",
         "published",
         "entries",
+        "quotes",
         "next_page",
         "barrier",
         "preview",
@@ -76,12 +77,25 @@ class Entry:
 
 
 @dataclass(frozen=True)
+class Quote:
+    text: str
+
+
+@dataclass(frozen=True)
 class ReplyRef:
     post_id: str
     parent_id: str
 
 
-type Value = str | int | bool | tuple[ResourceFile, ...] | tuple[Entry, ...] | tuple[ReplyRef, ...]
+type Value = (
+    str
+    | int
+    | bool
+    | tuple[ResourceFile, ...]
+    | tuple[Entry, ...]
+    | tuple[ReplyRef, ...]
+    | tuple[Quote, ...]
+)
 
 
 @dataclass(frozen=True)
@@ -162,6 +176,8 @@ class PageExtraction:
     required: tuple[FieldName, ...]
     optional: tuple[FieldName, ...]
     fields: dict[FieldName, Evidence]
+    ready: tuple[FieldName, str] | None = None
+    item: str = ""
 
     @property
     def gaps(self) -> tuple[FieldName, ...]:
@@ -202,9 +218,55 @@ _METRIC_LINE = re.compile(
 _FILE_NAME = re.compile(r"\.[a-z0-9]{1,12}$", re.I)
 _LOGIN = re.compile(r"\b(?:log in|login|sign in|sign-in|authentication required)\b", re.I)
 _CAPTCHA_PROMPT = re.compile(r"\b(?:verify (?:that )?you are human|captcha verification)\b", re.I)
+_QUOTE_SELECTOR = "blockquote, .quote .text"
+_FILE_SELECTOR = "table:has(caption) td a[href], a[download], [data-file-id]"
 _MAX_RECORDS = 64
 _MAX_TEXT = 512
 _MAX_STRUCTURED_BYTES = 64 * 1024
+
+
+def login_redirect(url: str, destination: str) -> bool:
+    """A same-origin authentication redirect carrying a return destination."""
+    try:
+        source = urlsplit(url)
+        target = urlsplit(resolve(url, destination))
+        if (target.scheme, target.netloc) != (
+            source.scheme,
+            source.netloc,
+        ) or target.path == source.path:
+            return False
+        if target.path.rstrip("/").rsplit("/", 1)[-1].casefold() not in {
+            "login",
+            "signin",
+            "sign-in",
+            "log-in",
+        }:
+            return False
+        query = parse_qs(target.query, max_num_fields=64)
+        for name in ("return_to", "openid.return_to"):
+            for value in query.get(name, ()):
+                back = urlsplit(resolve(url, value))
+                if (back.scheme, back.netloc) == (
+                    source.scheme,
+                    source.netloc,
+                ) and back.path != target.path:
+                    return True
+    except ValueError:
+        pass
+    return False
+
+
+def login_location(url: str, destination: str) -> str:
+    """Report the login endpoint without the return query or any parameters."""
+    return resolve(url, destination).partition("?")[0].partition("#")[0]
+
+
+def access_barrier(reason: str, source: str) -> PageExtraction:
+    return assess(
+        Classification("access_barrier", "high", (reason,)),
+        Intent(),
+        {"barrier": [Observation(reason, source)]},
+    )
 
 
 def parse_intent(value: Any) -> Intent:
@@ -212,7 +274,10 @@ def parse_intent(value: Any) -> Intent:
         raise ValueError("intent must contain kind or required fields")
     kind = value.get("kind")
     required = value.get("required", [])
-    allowed = {name for contract in _CONTRACTS.values() for group in contract for name in group}
+    allowed = {
+        "quotes",
+        *(name for contract in _CONTRACTS.values() for group in contract for name in group),
+    }
     if kind is not None and (not isinstance(kind, str) or kind not in _CONTRACTS):
         raise ValueError("unknown intent kind")
     if (
@@ -235,6 +300,8 @@ def publish(report: PageExtraction) -> Extraction:
                     records.append(EvidenceRecord(name, href, file_id))
                 case Entry(name, href):
                     records.append(EvidenceRecord(name, href))
+                case Quote(text):
+                    records.append(EvidenceRecord(text))
                 case ReplyRef(post_id, parent_id):
                     records.append(EvidenceRecord("", id=post_id, parent_id=parent_id))
         return records
@@ -342,10 +409,17 @@ def _metadata(tree: HtmlElement, base: str, heading: str) -> tuple[PageKind, dic
     return candidates[0] if len(candidates) == 1 else ("unknown", {})
 
 
-def _files(content: HtmlElement, tables: list[HtmlElement], base: str) -> tuple[ResourceFile, ...]:
+def _files(
+    content: HtmlElement,
+    tables: list[HtmlElement],
+    base: str,
+    hinted: bool = False,
+) -> tuple[ResourceFile, ...]:
     files: dict[ResourceFile, None] = {}
     anchors = [link for table in tables for link in table.xpath(".//td//a[@href]")][:_MAX_RECORDS]
     explicit = content.xpath(".//a[@download] | .//*[@data-file-id]")[:_MAX_RECORDS]
+    if hinted:
+        anchors = content.xpath(".//a[@href]")[:_MAX_RECORDS]
     for node in (*explicit, *anchors):
         if node.xpath(".//a[@download]"):
             continue  # The child link is the record; the parent can carry its ID.
@@ -484,15 +558,22 @@ def assess(
     page: Classification,
     intent: Intent,
     observations: dict[FieldName, list[Observation]],
+    ready: tuple[FieldName, str] | None = None,
+    item: str = "",
 ) -> PageExtraction:
     """Apply intent to the observations from this reply's primary item."""
     access = page.kind == "access_barrier"
     required, optional = _CONTRACTS[page.kind if access else intent.kind or page.kind]
     if not access:
+        if intent.kind is None:
+            if page.kind == "unknown" and ready is not None:
+                required = (ready[0],)
+            elif page.kind == "listing" and "quotes" in observations:
+                required = ("quotes",)
         required = tuple(dict.fromkeys((*required, *intent.required)))
     optional = tuple(name for name in optional if name not in required)
     fields = {name: reconcile(tuple(observations.get(name, ()))) for name in (*required, *optional)}
-    return PageExtraction(page, required, optional, fields)
+    return PageExtraction(page, required, optional, fields, ready, item)
 
 
 def inspect_html(
@@ -501,6 +582,7 @@ def inspect_html(
     intent: Intent,
     observed: tuple[Captured, ...] = (),
     primary: dict[FieldName, list[Observation]] | None = None,
+    files_container: str = "",
 ) -> PageExtraction:
     """Read HTML structure and matching metadata without fetching or rendering."""
     try:
@@ -534,15 +616,12 @@ def inspect_html(
         if media == "application/json" or media.endswith("+json"):
             label = urlsplit(capture.url).path
             structured.extend(_structured(capture.body, base, heading, f"observed:{label}"))
-    for node in content.xpath(".//script"):
+    scripts = content.xpath(".//script")
+    for node in scripts:
         node.drop_tree()
     substantive = _body(content)
     if reason := _barrier(content, heading, substantive):
-        return assess(
-            Classification("access_barrier", "high", (reason,)),
-            intent,
-            {"barrier": [Observation(reason, _source(content))]},
-        )
+        return access_barrier(reason, _source(content))
 
     observations = _metrics(content)
     for name, entries in (primary or {}).items():
@@ -564,6 +643,24 @@ def inspect_html(
 
     tables = _labelled_file_tables(content)
     files = _files(content, tables, base)
+    quotes = tuple(
+        dict.fromkeys(
+            Quote(text)
+            for node in content.xpath(
+                ".//blockquote | "
+                ".//*[contains(concat(' ', normalize-space(@class), ' '), ' quote ')]"
+                "//*[contains(concat(' ', normalize-space(@class), ' '), ' text ')]"
+            )[:_MAX_RECORDS]
+            if (text := _string(_text(node)))
+        )
+    )
+    # A named, empty quote mount plus scripts suggests what is still loading.
+    # This is readiness evidence only. It supplies no quote or page classification.
+    quote_mount = bool(scripts) and any(
+        not _text(node)
+        and re.search(r"quote.*(?:placeholder|list|results)", node.get("id", ""), re.I)
+        for node in content.xpath(".//*[@id]")
+    )
     entries = _entries(content, base)
     root_post = content.xpath(".//article[@id][.//p]")[0:1]
     replies = tuple(
@@ -577,6 +674,33 @@ def inspect_html(
     if files:
         add("files", files, "html:download records")
     _structured_fields(structured, base, observations)
+    ready: tuple[FieldName, str] | None = None
+    baseline = assess(Classification("unknown", "low", ()), intent, observations)
+    if files_container and (intent.kind == "resource" or "files" in baseline.required or tables):
+        if reconcile(tuple(observations.get("files", ()))).state == "missing":
+            nodes = content.xpath(".//*[@id=$name]", name=files_container)
+            if content.get("id") == files_container:
+                nodes.insert(0, content)
+            if len(nodes) == 1:
+                if located := _files(nodes[0], [], base, hinted=True):
+                    add("files", located, _source(nodes[0]))
+                elif nodes[0].get("aria-busy") == "true":
+                    ready = ("files", f"#{files_container} a[href]")
+    if not ready and tables and not observations.get("files"):
+        ready = ("files", _FILE_SELECTOR)
+    if len(quotes) >= 2 or (quotes and "quotes" in intent.required):
+        add("quotes", quotes, "html:quote text")
+    elif quote_mount:
+        ready = ("quotes", _QUOTE_SELECTOR)
+    elif (
+        not ready
+        and not substantive
+        and (
+            content.get("aria-busy") == "true"
+            or content.xpath(".//main[@aria-busy='true'] | .//article[@aria-busy='true']")
+        )
+    ):
+        ready = ("body", "main p, article p, [role='main'] p")
     if len(entries) >= 2 or (kind == "listing" and entries) or "no results" in empty:
         add("entries", entries, "html:item links" if entries else "html:empty results")
     if root_post and (replies or "no replies" in empty or kind == "discussion"):
@@ -624,10 +748,16 @@ def inspect_html(
         page = Classification(kind, "medium", ("matching structured metadata",))
     elif heading and substantive and (content.tag == "article" or content.xpath(".//article")):
         page = Classification("article", "high", ("article heading and paragraphs",))
-    elif "entries" in observations:
+    elif "entries" in observations or "quotes" in observations:
         page = Classification(
-            "listing", "medium", ("distinct item links or explicit empty results",)
+            "listing",
+            "medium",
+            (
+                "distinct quote text"
+                if "quotes" in observations
+                else "distinct item links or explicit empty results",
+            ),
         )
     else:
         page = Classification("unknown", "low", ("insufficient page structure",))
-    return assess(page, intent, observations)
+    return assess(page, intent, observations, ready, heading or _string(metadata.get("name")))
