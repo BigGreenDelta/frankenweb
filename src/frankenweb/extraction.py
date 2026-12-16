@@ -2,6 +2,9 @@
 
 import json
 import re
+import unicodedata
+from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal, cast
@@ -11,7 +14,7 @@ from lxml import etree
 from lxml.html import HtmlElement, HTMLParser, fromstring
 
 from .engines.base import Captured
-from .envelope.types import EvidenceRecord, ExtractedField, Extraction
+from .envelope.types import EvidenceAlternative, EvidenceRecord, ExtractedField, Extraction
 from .envelope.urls import resolve
 
 type PageKind = Literal[
@@ -221,6 +224,7 @@ _LOGIN = re.compile(r"\b(?:log in|login|sign in|sign-in|authentication required)
 _CAPTCHA_PROMPT = re.compile(r"\b(?:verify (?:that )?you are human|captcha verification)\b", re.I)
 _QUOTE_SELECTOR = "blockquote, .quote .text"
 _FILE_SELECTOR = "table:has(caption) td a[href], a[download], [data-file-id]"
+_HIDDEN_STYLE = re.compile(r"(?:^|;)(?:display:none|visibility:hidden)(?:!important)?(?:;|$)")
 _MAX_RECORDS = 64
 _MAX_TEXT = 512
 _MAX_STRUCTURED_BYTES = 64 * 1024
@@ -307,19 +311,30 @@ def publish(report: PageExtraction) -> Extraction:
                     records.append(EvidenceRecord("", id=post_id, parent_id=parent_id))
         return records
 
+    def field(item: Evidence) -> ExtractedField:
+        alternatives = (
+            [
+                EvidenceAlternative(obs.value, obs.source)
+                for obs in dict.fromkeys(item.observations)
+                if not isinstance(obs.value, tuple)
+                and (item.state == "conflicting" or obs.value != item.value)
+            ][:4]
+            if item.state == "conflicting" or isinstance(item.resolved, str)
+            else []
+        )
+        return ExtractedField(
+            item.state,
+            list(dict.fromkeys(obs.source for obs in item.observations))[:4],
+            wire(item.value),
+            alternatives,
+        )
+
     return Extraction(
         report.page.kind,
         report.page.confidence,
         list(report.page.reasons),
         list(report.required),
-        {
-            name: ExtractedField(
-                item.state,
-                list(dict.fromkeys(obs.source for obs in item.observations))[:4],
-                wire(item.value),
-            )
-            for name, item in report.fields.items()
-        },
+        {name: field(item) for name, item in report.fields.items()},
     )
 
 
@@ -379,9 +394,12 @@ _SCHEMA_KINDS: dict[str, PageKind] = {
 }
 
 
-def _metadata(tree: HtmlElement, base: str, heading: str) -> tuple[PageKind, dict[str, Any]]:
+def _metadata(
+    tree: HtmlElement, base: str, headings: tuple[str, ...], site: str
+) -> tuple[PageKind, dict[str, Any], list[str]]:
     """Select only a single primary JSON-LD record, never sidebar recommendations."""
     candidates: list[tuple[PageKind, dict[str, Any]]] = []
+    bound_names: list[str] = []
     for script in tree.xpath("//script[@type='application/ld+json']")[:_MAX_RECORDS]:
         try:
             doc = json.loads(script.text or "")
@@ -406,9 +424,26 @@ def _metadata(tree: HtmlElement, base: str, heading: str) -> tuple[PageKind, dic
                 target = _string(node.get("url"))
                 if target and resolve(base, target) != base:
                     continue
-                if (name and name.casefold() == heading.casefold()) or (target and not heading):
-                    candidates.append((kinds.pop(), node))
-    return candidates[0] if len(candidates) == 1 else ("unknown", {})
+                if target and name and name not in bound_names:
+                    bound_names.append(name)
+                kind = kinds.pop()
+                if (target and not headings) or (
+                    name
+                    and any(
+                        _title_matches(
+                            heading,
+                            name,
+                            site if target else "",
+                            False,
+                            product=kind == "product" or not target,
+                            exact_subject=True,
+                        )
+                        for heading in headings
+                    )
+                ):
+                    candidates.append((kind, node))
+    kind, record = candidates[0] if len(candidates) == 1 else ("unknown", {})
+    return kind, record, bound_names
 
 
 def _files(
@@ -574,6 +609,9 @@ def assess(
     observations: dict[FieldName, list[Observation]],
     ready: tuple[FieldName, str] | None = None,
     item: str = "",
+    *,
+    identity: Evidence | None = None,
+    heading: Evidence | None = None,
 ) -> PageExtraction:
     """Apply intent to the observations from this reply's primary item."""
     access = page.kind == "access_barrier"
@@ -585,9 +623,314 @@ def assess(
             elif page.kind == "listing" and "quotes" in observations:
                 required = ("quotes",)
         required = tuple(dict.fromkeys((*required, *intent.required)))
-    optional = tuple(name for name in optional if name not in required)
-    fields = {name: reconcile(tuple(observations.get(name, ()))) for name in (*required, *optional)}
+    fields = {name: reconcile(tuple(values)) for name, values in observations.items()}
+    if identity is not None:
+        fields["identity"] = identity
+    if heading is not None:
+        fields["heading"] = heading
+    disagreements = (
+        name
+        for name, field in fields.items()
+        if field.state == "conflicting" or isinstance(field.resolved, str)
+    )
+    optional = tuple(
+        name for name in dict.fromkeys((*optional, *disagreements)) if name not in required
+    )
+    fields = {name: fields.get(name, Evidence("missing")) for name in (*required, *optional)}
     return PageExtraction(page, required, optional, fields, ready, item)
+
+
+_TITLE_JOINERS = {"a", "an", "and", "for", "of", "the", "to"}
+_TITLE_ARTICLES = {"a", "an", "the"}
+_ORDERED_TITLE_WORDS = {
+    "to",
+    "from",
+    "via",
+    "versus",
+    "vs",
+    "against",
+    "than",
+    "vers",
+    "contre",
+    "из",
+    "к",
+    "против",
+    "<",
+    ">",
+    "=",
+}
+_PROMOTIONAL_LEAD_INS = {
+    "free",
+    "gratuit",
+    "gratuite",
+    "бесплатный",
+    "бесплатная",
+    "бесплатные",
+    "бесплатно",
+}
+_TITLE_BREAK = re.compile(r"(\s*[|·•]\s*|:\s+|\s+[-\u2013\u2014]\s+)")
+_HEADING_DASH = re.compile(r"(?<=\w)(?:\s+-\s+|\s*[\u2013\u2014]\s*)(?=\w)")
+_YEAR_RANGE = re.compile(r"(?<![\w.])([0-9]{4})\s*[-\u2013\u2014]\s*([0-9]{4})(?![\w.])")
+_FILE_SIZE_NOTE = re.compile(r"\s+\((?:[a-z]{1,8},\s*)?\d+(?:[.,]\d+)?\s*[kmgt]?i?b\)$")
+_HIDDEN_HEADING_CLASSES = {"sr-only", "visually-hidden"}
+
+
+def _title_words(value: str) -> list[str]:
+    value = unicodedata.normalize("NFKC", value).casefold()
+    value = re.sub(r"(?<=\w)['\u2019](?=\w)", "", value)
+    # Keep combining marks and dots inside versions or decimal numbers.
+    return "".join(
+        char
+        if char.isalnum()
+        or unicodedata.category(char).startswith("M")
+        or (
+            char == "."
+            and index
+            and value[index - 1].isalnum()
+            and value[index + 1 : index + 2].isdigit()
+        )
+        else f" {char} "
+        if char in "<>="
+        else " "
+        for index, char in enumerate(value)
+    ).split()
+
+
+def _title_part_spans(separators: list[str], dash_count: int) -> Iterator[tuple[int, int]]:
+    """Yield single parts and spans joined by no more dashes than the heading uses."""
+    for start in range(len(separators) + 1):
+        yield start, start + 1
+        for end in range(start + 1, min(len(separators) + 1, start + dash_count + 1)):
+            if separators[end - 1].strip() not in {"-", "\u2013", "\u2014"}:
+                break
+            yield start, end + 1
+
+
+def _title_matches(
+    heading: str,
+    title: str,
+    site: str,
+    downloadable: bool,
+    *,
+    product: bool = False,
+    exact_subject: bool = False,
+) -> bool:
+    """Look for the same subject within a metadata label and its decoration."""
+    label = _title_words(heading)
+    if label and label == _title_words(title):
+        return True
+    normalized = unicodedata.normalize("NFKC", title).casefold()
+    if downloadable:
+        normalized = _FILE_SIZE_NOTE.sub("", normalized.rstrip())
+    site_words = _title_words(site)
+    pieces = _TITLE_BREAK.split(normalized)
+    parts = [_title_words(part) for part in pieces[::2]]
+    if len(parts) > 1 and site_words and parts[0] == site_words:
+        parts = parts[1:]
+        pieces = pieces[2:]
+    elif len(parts) > 1 and site_words and parts[-1] == site_words:
+        parts = parts[:-1]
+        pieces = pieces[:-2]
+    words = [word for part in parts for word in part]
+    if label and label == words:
+        return True
+    if product:
+        # A separate qualifier can encode a variant even when it shares no words
+        # with the product name. Only strip a declared site name on products.
+        return False
+    if [word for word in label if any(map(str.isdigit, word))] != [
+        word for word in words if any(map(str.isdigit, word))
+    ]:
+        return False
+    # Match the complete heading across delimiters before interpreting separate
+    # pieces as decorations. A decoration cannot repeat part of the subject.
+    for start in range(len(parts)):
+        matched: list[str] = []
+        for end in range(start, len(parts)):
+            matched.extend(parts[end])
+            if matched != label[: len(matched)]:
+                break
+            if matched == label and not set(label).intersection(
+                word for extra in (*parts[:start], *parts[end + 1 :]) for word in extra
+            ):
+                return True
+    if exact_subject:
+        return False
+    # Download wording can move around the subject or into a separate title part.
+    download_action = downloadable and label[-2:] == ["to", "download"] and "download" in words
+    ordered_label = label[:-2] if download_action else label
+    dash_count = len(_HEADING_DASH.findall(heading))
+    ordered_words = _ORDERED_TITLE_WORDS.intersection(ordered_label)
+    ordered = bool(ordered_words or dash_count)
+    label_starts_with_endpoint = (
+        len(ordered_label) > 1
+        and ordered_label[0] == "a"
+        and ordered_label[1] in _ORDERED_TITLE_WORDS
+    )
+    year_range = _YEAR_RANGE.search(heading) if dash_count == 1 and not ordered_words else None
+    year_subject = _title_words(_YEAR_RANGE.sub(" ", heading)) if year_range else []
+    ordered_subject = (
+        ordered_label[1:]
+        if ordered_label and ordered_label[0] in _TITLE_ARTICLES and not label_starts_with_endpoint
+        else ordered_label
+    )
+
+    def same_order(part: list[str]) -> bool:
+        if not ordered:
+            return not _ORDERED_TITLE_WORDS.intersection(part)
+        # Allow an omitted "to" while retaining the content order and the
+        # position and spelling of any directional or comparison words supplied.
+        subject_words = (
+            ordered_subject if "to" in part else [word for word in ordered_subject if word != "to"]
+        )
+        candidate = [word for word in part if not (download_action and word == "download")]
+        if (
+            candidate
+            and candidate[0] in _TITLE_ARTICLES
+            and not (candidate[0] == "a" and ordered_subject[:1] == ["a"])
+        ):
+            candidate = candidate[1:]
+        # A leading "A" may still be an article when the candidate keeps the full remainder.
+        return subject_words == candidate or (
+            label_starts_with_endpoint and candidate == ordered_subject[1:]
+        )
+
+    subject = Counter(word for word in label if word not in _TITLE_JOINERS)
+    for start, end in _title_part_spans(pieces[1::2], dash_count):
+        part = [word for extra in parts[start:end] for word in extra]
+        outside = {word for extra in (*parts[:start], *parts[end:]) for word in extra}
+        # An ordered year pair can move intact if the remaining subject keeps its order.
+        if year_range and year_subject and not subject.keys() & outside:
+            raw_part = "".join(pieces[2 * start : 2 * end - 1])
+            other_range = _YEAR_RANGE.search(raw_part)
+            if (
+                other_range
+                and other_range.groups() == year_range.groups()
+                and _title_words(_YEAR_RANGE.sub(" ", raw_part)) == year_subject
+            ):
+                return True
+        if download_action and part[-2:] == ["to", "download"]:
+            part = [*part[:-2], "download"]
+        core = [word for word in part if word not in _TITLE_JOINERS]
+        if subject and Counter(core) == subject and same_order(part):
+            # A second label sharing the subject may name a competing item.
+            if not subject.keys() & outside:
+                return True
+        if downloadable and (len(parts) > 1 or ordered or download_action):
+            # Named downloads can corroborate a label with a promotional lead-in. Any
+            # remaining subject words must appear in the adjacent metadata.
+            shared = [word for word in core if word in subject]
+            lead = core[: -len(shared)]
+            if (
+                len(set(shared)) >= 2
+                and core[-len(shared) :] == shared
+                and all(word in _PROMOTIONAL_LEAD_INS for word in lead)
+                and same_order([word for word in part if word not in lead])
+                and subject <= Counter(word for word in words if word not in _TITLE_JOINERS)
+                and Counter(shared) <= subject
+                and not set(shared) & outside
+            ):
+                return True
+    return False
+
+
+def _visible_heading(node: HtmlElement) -> bool:
+    for element in (node, *node.iterancestors()):
+        style = re.sub(r"\s+", "", element.get("style", "")).casefold()
+        if (
+            "hidden" in element.attrib
+            or element.get("aria-hidden") == "true"
+            or _HIDDEN_STYLE.search(style)
+            or _HIDDEN_HEADING_CLASSES.intersection(element.get("class", "").split())
+        ):
+            return False
+    return True
+
+
+def _heading_candidates(
+    content: HtmlElement, bound_titles: dict[str, None], site: str, downloadable: bool
+) -> list[tuple[HtmlElement, HtmlElement, str]]:
+    candidates: list[tuple[HtmlElement, HtmlElement, str]] = []
+    page_headers: list[tuple[HtmlElement, HtmlElement, str]] = []
+    for node in content.xpath(".//h1[not(ancestor::*[@role='banner'])]")[:_MAX_RECORDS]:
+        if not _visible_heading(node):
+            continue
+        # Keep the tails of hidden descendants while reading the visible label.
+        for child in node.xpath(".//*"):
+            if child.getparent() is not None and not _visible_heading(child):
+                child.drop_tree()
+        label = _string(_text(node))
+        if not label:
+            continue
+        if headers := node.xpath("ancestor::header[parent::body]"):
+            if node.xpath("ancestor::a") or headers[0].xpath(".//nav | .//h1//a"):
+                continue
+            if _title_words(label) == _title_words(site) or not (
+                downloadable
+                or any(_title_matches(label, title, site, False) for title in bound_titles)
+            ):
+                continue
+            page_headers.append((node, content, label))
+            continue
+        scope = next(
+            (
+                parent
+                for parent in node.iterancestors()
+                if parent.tag in {"main", "article", "section"}
+            ),
+            content,
+        )
+        candidates.append((node, scope, label))
+    return candidates or page_headers
+
+
+def _subordinate_heading(scope: HtmlElement, preceding_scopes: set[HtmlElement]) -> bool:
+    if scope.tag != "section":
+        return False
+    for parent in scope.iterancestors():
+        if parent in preceding_scopes:
+            return True
+        if parent.tag == "article":
+            break
+    return False
+
+
+def _title_evidence(
+    observations: tuple[Observation, ...],
+    heading: Observation | None,
+    site: str,
+    downloadable: bool,
+    *,
+    product: bool,
+) -> Evidence:
+    evidence = reconcile(observations)
+    if (
+        evidence.state == "conflicting"
+        and heading
+        and isinstance(label := heading.value, str)
+        and len(label) < _MAX_TEXT
+        and label.casefold()
+        not in {"home", "welcome", "untitled", "download", "downloads", "files", site.casefold()}
+        and all(
+            obs.value == label
+            or (
+                obs.source in {"html:og:title", "html:title", "json-ld:name", "json-ld:primary"}
+                and isinstance(obs.value, str)
+                and len(obs.value) < _MAX_TEXT
+                and _title_matches(
+                    label,
+                    obs.value,
+                    site,
+                    downloadable,
+                    product=product,
+                    exact_subject=obs.source.startswith("json-ld:"),
+                )
+            )
+            for obs in observations
+        )
+    ):
+        return Evidence("present", observations, label)
+    return evidence
 
 
 def inspect_html(
@@ -608,7 +951,9 @@ def inspect_html(
             else Classification("unknown", "low", ("unreadable HTML",))
         )
         return assess(page, intent, primary or {})
-    mains = tree.xpath("//main | //*[@role='main']")
+    mains = tree.xpath(
+        "(//main | //*[@role='main'])[not(ancestor-or-self::*[@hidden or @aria-hidden='true'])]"
+    )
     content = mains[0] if len(mains) == 1 else tree
     # Exclude navigation, hidden templates, and subordinate content when looking
     # for evidence. The original HTML still goes to the established converter.
@@ -617,25 +962,82 @@ def inspect_html(
         ".//noscript | .//*[@hidden or @aria-hidden='true']"
     ):
         node.drop_tree()
-    head = content.find(".//h1")
-    heading = _string(_text(head)) if head is not None else ""
-    kind, metadata = _metadata(tree, base, heading)
-    meta_title = tree.xpath("//head/meta[@property='og:title']/@content")[:1]
-    meta_url = tree.xpath("//head/meta[@property='og:url']/@content")[:1]
+    meta_titles = tree.xpath("//head/meta[@property='og:title']/@content")[:_MAX_RECORDS]
+    meta_urls = tree.xpath("//head/meta[@property='og:url']/@content")[:2]
+    site_names = tree.xpath("//head/meta[@property='og:site_name']/@content")[:2]
+    site = _string(site_names[0]) if len(site_names) == 1 else ""
+    bound_titles = (
+        dict.fromkeys(map(_string, meta_titles))
+        if len(meta_urls) == 1 and resolve(base, meta_urls[0]) == base
+        else {}
+    )
+    tables = _labelled_file_tables(content)
+    files = _files(content, tables, base)
+    candidates = _heading_candidates(content, bound_titles, site, bool(files))
+    kind, metadata, bound_names = _metadata(
+        tree, base, tuple(label for _, _, label in candidates), site
+    )
+    product = kind == "product" or intent.kind == "product"
+    alternate_headings: tuple[Observation, ...] = ()
+    if len(candidates) > 1:
+        structured_label = _string(metadata.get("headline")) or _string(metadata.get("name"))
+        separate_scopes = len({scope for _, scope, _ in candidates}) > 1
+        og_title = next(iter(bound_titles)) if len(bound_titles) == 1 else ""
+        supported = {
+            node
+            for node, _, label in candidates
+            if (
+                structured_label
+                and _title_matches(
+                    label, structured_label, site, False, product=product, exact_subject=True
+                )
+            )
+            or (
+                og_title
+                and (
+                    _title_words(label) == _title_words(og_title)
+                    or (
+                        separate_scopes
+                        and _title_matches(
+                            label, og_title, site, False, product=product, exact_subject=True
+                        )
+                    )
+                )
+            )
+        }
+        # Uncorroborated subsections under a preceding heading describe a part
+        # of that item. Nested articles can describe separate items.
+        scopes: set[HtmlElement] = set()
+        relevant: list[tuple[HtmlElement, HtmlElement, str]] = []
+        for node, scope, label in candidates:
+            if node in supported or not _subordinate_heading(scope, scopes):
+                relevant.append((node, scope, label))
+                scopes.add(scope)
+        candidates = relevant
+        if len(supported) == 1:
+            alternate_headings = tuple(
+                Observation(label, _source(node))
+                for node, _, label in candidates
+                if node not in supported
+            )
+            candidates = [candidate for candidate in candidates if candidate[0] in supported]
+        elif len(candidates) > 1:
+            kind, metadata = "unknown", {}
+    headings = [Observation(label, _source(node)) for node, _, label in candidates]
+    heading = candidates[0][2] if len(candidates) == 1 else ""
     structured = [("json-ld:primary", metadata)] if metadata else []
-    for script in tree.xpath("//script[@type='application/json']")[:8]:
-        structured.extend(_structured(script.text or "", base, heading, _source(script)))
-    for capture in observed:
-        media = capture.content_type.partition(";")[0].strip().lower()
-        if media == "application/json" or media.endswith("+json"):
-            label = urlsplit(capture.url).path
-            structured.extend(_structured(capture.body, base, heading, f"observed:{label}"))
+    if len(headings) < 2:
+        for script in tree.xpath("//script[@type='application/json']")[:8]:
+            structured.extend(_structured(script.text or "", base, heading, _source(script)))
+        for capture in observed:
+            media = capture.content_type.partition(";")[0].strip().lower()
+            if media == "application/json" or media.endswith("+json"):
+                label = urlsplit(capture.url).path
+                structured.extend(_structured(capture.body, base, heading, f"observed:{label}"))
     scripts = content.xpath(".//script")
     for node in scripts:
         node.drop_tree()
     substantive = _body(content)
-    tables = _labelled_file_tables(content)
-    files = _files(content, tables, base)
     entries = _entries(content, base)
     if reason := _barrier(content, heading, substantive, substantive or bool(files or entries)):
         return access_barrier(reason, _source(content))
@@ -647,16 +1049,34 @@ def inspect_html(
     def add(name: FieldName, value: Value, source: str) -> None:
         observations.setdefault(name, []).append(Observation(value, source))
 
-    if heading:
-        add("identity", heading, _source(head))
-        add("heading", heading, _source(head))
+    if headings:
+        for name in ("identity", "heading"):
+            observations.setdefault(name, [])[0:0] = headings
+        # An explicitly page-bound structured name can disagree with the heading
+        # without donating the other item's files, price or metrics.
+        for name in bound_names[:_MAX_RECORDS]:
+            if name != heading:
+                add("identity", name, "json-ld:name")
     elif name := _string(metadata.get("name")):
         add("identity", name, "json-ld:name")
     if substantive:
         add("body", True, _source(content))
-    if meta_title and meta_url and resolve(base, meta_url[0]) == base:
-        if name := _string(meta_title[0]):
-            add("identity", name, "html:og:title")
+    for title in bound_titles:
+        if title:
+            add("identity", title, "html:og:title")
+    if heading and len(doc_titles := tree.xpath("//head/title/text()")[:2]) == 1:
+        title = _string(doc_titles[0])
+        if title != heading and (
+            title in bound_titles
+            or _title_matches(
+                heading,
+                title,
+                site,
+                bool(files),
+                product=product,
+            )
+        ):
+            add("identity", title, "html:title")
 
     quotes = tuple(
         dict.fromkeys(
@@ -709,8 +1129,7 @@ def inspect_html(
         if {record.name for record in links} == names:
             add("files", links, "html:download links named in distribution")
     ready: tuple[FieldName, str] | None = None
-    baseline = assess(Classification("unknown", "low", ()), intent, observations)
-    if files_container and (intent.kind == "resource" or "files" in baseline.required or tables):
+    if files_container and (intent.kind == "resource" or "files" in intent.required or tables):
         if reconcile(tuple(observations.get("files", ()))).state == "missing":
             nodes = content.xpath(".//*[@id=$name]", name=files_container)
             if content.get("id") == files_container:
@@ -827,4 +1246,25 @@ def inspect_html(
         )
     else:
         page = Classification("unknown", "low", ("insufficient page structure",))
-    return assess(page, intent, observations, ready, heading or _string(metadata.get("name")))
+    identity = _title_evidence(
+        tuple(observations.get("identity", ())),
+        headings[0] if heading and len(mains) <= 1 else None,
+        site,
+        bool(files),
+        product=product,
+    )
+    heading_evidence = None
+    if alternate_headings:
+        heading_evidence = Evidence("present", (*headings, *alternate_headings), heading)
+        identity = Evidence(
+            identity.state, (*identity.observations, *alternate_headings), identity.value
+        )
+    return assess(
+        page,
+        intent,
+        observations,
+        ready,
+        heading or _string(metadata.get("name")),
+        identity=identity,
+        heading=heading_evidence,
+    )
