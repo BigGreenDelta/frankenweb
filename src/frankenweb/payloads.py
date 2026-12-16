@@ -8,7 +8,7 @@ import secrets
 import time
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field, replace
-from urllib.parse import unquote, urlsplit
+from urllib.parse import SplitResult, unquote, urlsplit
 
 from lxml import etree
 from lxml.html import HTMLParser, fromstring, tostring
@@ -24,13 +24,15 @@ MAX_ITEMS = 5
 MAX_LIST_BYTES = 1024
 MAX_RESULTS = 128
 MAX_AGE = 300
+_PERSONAL_IDENTIFIER = r"\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|\b[0-9]{3}-[0-9]{2}-[0-9]{4}\b"
 _PRIVATE = re.compile(
     r"\b(?:authorization|bearer|cookie|credential|password|secret|token|signature|"
     r"private|personal|customer|account|e-?mail|phone|address|login|session|"
     r"ssn|passport|postcode|birth|first.name|last.name|api.key|access.key)\b|"
-    r"\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|\b[0-9]{3}-[0-9]{2}-[0-9]{4}\b",
+    + _PERSONAL_IDENTIFIER,
     re.I,
 )
+_PRIVATE_PATH = re.compile(r"(?:^|/)private(?:/|$)|" + _PERSONAL_IDENTIFIER, re.I)
 _DECORATIVE = re.compile(
     r"\b(?:pixel|tracker|tracking|analytics|beacon|favicon|sprite)\b|"
     r"\.(?:m?js|css|woff2?|ttf|ico)(?:$|/)",
@@ -44,7 +46,7 @@ _ATTACHMENT_SUFFIXES = frozenset(
     "m4a mkv mov mp3 mp4 obj ods odt ogg parquet pdf ply png ppt pptx rar stl svg "
     "tar tiff tsv wav webm webp xls xlsx xz zip geojson".split()
 )
-_LINK_URL = re.compile(r"(?:https?://|(?<![\w/])/)[^\s<>\x22\x27)\]\\]+", re.I)
+_LINK_URL = re.compile(r"(?:https?://|(?<![\w/])/)[^\s<>\x22\x27)\]\\\x60]+", re.I)
 _SIGNING_KEY = re.compile(
     r"(?:sig|signature|token|auth|credential|password|secret|api[-_]?key|"
     r"access[-_]?key|x-amz-.+|x-goog-.+|key-pair-id)(?:$|[-_])",
@@ -138,35 +140,73 @@ def attachment_name(url: str) -> bool:
     return bool(stem) and suffix in _ATTACHMENT_SUFFIXES
 
 
-def private_link(url: str, *, attachment: bool = False) -> bool:
+def _signing_parameter(pair: str) -> bool:
+    return bool(_SIGNING_KEY.match(unquote(pair.partition("=")[0])))
+
+
+def _private_link(parts: SplitResult) -> bool:
+    return bool(
+        "@" in parts.netloc or any(_signing_parameter(pair) for pair in parts.query.split("&"))
+    )
+
+
+def public_location(url: str) -> str:
+    """Keep the request or redirect location while removing credentials."""
     try:
         parts = urlsplit(url)
     except ValueError:
-        return True
-    path = unquote(parts.path)
-    return bool(
-        parts.username
-        or parts.password
-        or any(
-            _SIGNING_KEY.match(unquote(pair.partition("=")[0])) for pair in parts.query.split("&")
-        )
-        or (
-            (attachment or attachment_name(url))
-            and (
-                parts.query
-                or _PRIVATE.search(path.replace("_", "-"))
-                or re.search(r"[a-zA-Z0-9_-]{32,}", path)
-            )
-        )
+        return ""
+    if not _private_link(parts):
+        return url
+    query = "&".join(
+        pair.partition("=")[0] + "=" if _signing_parameter(pair) else pair
+        for pair in parts.query.split("&")
     )
+    return parts._replace(netloc=parts.netloc.rsplit("@", 1)[-1], query=query).geturl()
 
 
 def strip_private_links(text: str, base: str, private_targets: frozenset[str]) -> str:
     def replace_link(match: re.Match[str]) -> str:
-        url = match[0]
-        return "" if resolve(base, url) in private_targets or private_link(url) else url
+        raw = match[0]
+        url = raw.rstrip("*")
+        if match.start() and text[match.start() - 1] == "_":
+            url = url.rstrip("_")
+        suffix = raw[len(url) :]
+        try:
+            parts = urlsplit(url)
+            if (
+                resolve(base, url) in private_targets
+                or _private_link(parts)
+                or (attachment_name(url) and _PRIVATE_PATH.search(unquote(parts.path)))
+            ):
+                return suffix
+        except ValueError:
+            return suffix
+        return raw
 
     return _LINK_URL.sub(replace_link, text)
+
+
+def _exclude_attachment(url: str) -> tuple[bool, bool]:
+    """Return the list exclusion and whether the body also needs redaction."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return True, True
+    path = unquote(parts.path)
+    # An explicitly marked download with an opaque path can carry private query data.
+    private = bool(
+        _private_link(parts)
+        or _PRIVATE_PATH.search(path)
+        or (parts.query and not attachment_name(url))
+    )
+    excluded = bool(
+        private
+        or parts.query
+        or _PRIVATE.search(path.replace("_", "-"))
+        or re.search(r"[a-zA-Z0-9_-]{32,}", path)
+    )
+    return excluded, private
 
 
 @dataclass(frozen=True)
@@ -223,8 +263,12 @@ def discover(
         url = resolve(base, raw)
         if not url.startswith(("https://", "http://")) or url == base:
             return
-        if private_link(url, attachment=True):
-            private.add(url)
+        excluded, redact = _exclude_attachment(url)
+        if excluded:
+            if redact:
+                private.add(url)
+            else:
+                targets.add(url)
             return
         targets.add(url)
         if (

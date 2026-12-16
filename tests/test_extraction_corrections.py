@@ -15,7 +15,7 @@ from test_web_mcp import HEAD, rpc
 
 from frankenweb import cache, chains, extraction
 from frankenweb.engines.base import Captured, EngineReply, FetchOpts
-from frankenweb.engines.fakes import FakeBrowser
+from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.envelope import budget
 from frankenweb.envelope.render import parse_options, render
 from frankenweb.paths import Paths
@@ -266,6 +266,100 @@ def test_signed_and_private_attachment_urls_stay_out_of_shared_results(paths: Pa
         for target in ("synthetic-hidden", "synthetic-signing", "/private/map.csv"):
             assert target not in json.dumps(stored.envelope)
         assert source.urls == [URL]
+    finally:
+        router.cache.close()
+        recorder.close()
+
+
+@pytest.mark.parametrize("with_query", [False, True])
+def test_public_urls_survive_fresh_and_cached_reads(paths: Paths, with_query: bool) -> None:
+    origin = "https://example.test"
+    query = "?limit=5" if with_query else ""
+    request_url = origin + "/data/index.json" + query
+    final_url = origin + "/data/current.json" + query
+    image = origin + "/images/plot.png?w=640"
+    guide = origin + "/docs/customer-guide.pdf"
+    pdf = guide + "?v=2"
+    asset = origin + "/images/" + "12abcdef" * 5 + ".png"
+    inline = origin + "/api/data.json?limit=5"
+    metadata = json.dumps(
+        {
+            "@type": "Dataset",
+            "name": "Orchard inventory",
+            "distribution": {
+                "@type": "DataDownload",
+                "name": "Customer guide",
+                "contentUrl": guide,
+            },
+        }
+    )
+    body = (
+        f'<script type="application/ld+json">{metadata}</script>'
+        "<main><article><h1>Orchard inventory</h1><p>"
+        + "The inventory tracks fruit trees and their seasonal yields. "
+        * 12
+        + f"</p><p><img src='{image}' alt='Yield plot'></p>"
+        f"<p><a href='{image}'>View plot</a> <a href='{asset}'>Thumbnail</a></p>"
+        f"<p><a download href='{pdf}'>Customer guide</a></p>"
+        f"<p><a href='{guide}'>Guide without a version</a></p>"
+        f"<p>Run <code>curl {inline}</code> to list the first five entries.</p>"
+        f"<p><strong>{origin}/preview?sig=synthetic-marker</strong></p>"
+        f"<p>Run <code>curl {origin}/preview?sig=synthetic-marker</code> to preview.</p>"
+        "<p><a href='https://reader:synthetic-marker@example.test/data'>Private link</a></p>"
+        "<p><a download href='/docs/orchard.csv'>Orchard CSV</a></p></article></main>"
+    )
+    source = FakeFetcher("http", reply=reply(body, final_url))
+    router, recorder = _core(paths, source)
+    router.main_content = None
+    router.cache = cache.Cache(paths.cache, chains.http_only(["http"]))
+    try:
+        with TestClient(authenticated(router)) as web:
+            for hit in (False, True):
+                response = web.post(
+                    "/v0/fetch", json={"url": request_url, "format": ["markdown", "json"]}
+                )
+                assert response.status_code == 200, response.text
+                markdown, raw = response.json()["blocks"]
+                result = doc(raw)
+                assert result["from_cache"] == hit
+                assert result["url"] == request_url and result["final_url"] == final_url
+                assert all(link in markdown for link in (image, pdf, asset)), markdown
+                assert f"`curl {inline}`" in markdown
+                assert "`curl ` to preview" in markdown
+                assert "****" in markdown
+                assert "synthetic-marker" not in markdown + raw
+                assert all(link in json.dumps(result["blocks"]) for link in (image, pdf, asset))
+                files = result["extraction"]["fields"]["files"]["value"]
+                assert any(file["href"] == guide for file in files)
+                listing = result.get("available_on_request")
+                if with_query:
+                    assert not listing
+                else:
+                    assert [item["name"] for item in listing["items"]] == ["orchard.csv"]
+        assert source.calls == [request_url]
+    finally:
+        router.cache.close()
+        recorder.close()
+
+
+def test_signed_locations_keep_public_url_parts_in_cache(paths: Paths) -> None:
+    request_url = "https://example.test/data?limit=5&sig=synthetic-request"
+    final_url = "https://example.test/current?token=synthetic-final&limit=5"
+    page = reply("<main><h1>Orchard inventory</h1><p>Published data.</p></main>", final_url)
+    source = FakeFetcher("http", reply=page)
+    router, recorder = _core(paths, source)
+    router.cache = cache.Cache(paths.cache, chains.http_only(["http"]))
+    try:
+        with TestClient(authenticated(router)) as web:
+            for hit in (False, True):
+                response = web.post("/v0/fetch", json={"url": request_url, "format": "json"})
+                raw = response.json()["blocks"][0]
+                result = doc(raw)
+                assert result["from_cache"] == hit
+                assert result["url"] == "https://example.test/data?limit=5&sig="
+                assert result["final_url"] == "https://example.test/current?token=&limit=5"
+                assert "synthetic-" not in raw
+        assert source.calls == [request_url]
     finally:
         router.cache.close()
         recorder.close()

@@ -493,8 +493,8 @@ class Core:
             def public(text: str) -> str:
                 return payloads.strip_private_links(clean(text), base, private)
 
-            url = public(url)
-            res.final_url = public(res.final_url)
+            url = payloads.public_location(clean(url))
+            res.final_url = payloads.public_location(clean(res.final_url))
             res.title = public(res.title)
             res.blocks = _clean_block(res.blocks, public, clean if cookies else None)
             res.content_type = clean(res.content_type)
