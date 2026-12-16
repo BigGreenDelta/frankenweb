@@ -167,3 +167,50 @@ def test_cdp(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     opts.cdp_session = 1
     assert browser.collect(opts, SITES["amazon"]) == jar(marker)
     assert marker not in str(capsys.readouterr())
+
+
+def test_guided_login_discovery(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(capture.hardening, "no_dumps", lambda: True)
+
+    def list_names(*args: str) -> list[dict[str, str]]:
+        match args:
+            case ("vault", "list"):
+                return [{"name": "Test Vault", "id": "vault-id"}]
+            case ("item", "list", "--vault", "Test Vault"):
+                return [{"title": "Shop Login", "id": "item-id"}]
+            case _:
+                pytest.fail(f"Unexpected discovery call {args}")
+
+    monkeypatch.setattr(capture, "op", list_names)
+    monkeypatch.setattr(browser, "collect", lambda *_: pytest.fail("Discovery opened a browser"))
+    with pytest.raises(SystemExit) as help_exit:
+        capture.login(["capture", "--help"])
+    assert help_exit.value.code == 0
+    assert "--site {" + ",".join(SITES) + "}" in capsys.readouterr().out
+
+    assert capture.login(["vaults"]) == 0
+    assert json.loads(capsys.readouterr().out) == ["Test Vault"]
+    assert capture.login(["items", "--vault", "Test Vault"]) == 0
+    assert json.loads(capsys.readouterr().out) == ["Shop Login"]
+
+
+@pytest.mark.parametrize("new_vault", [False, True])
+def test_guided_login_launch_arguments(monkeypatch: pytest.MonkeyPatch, new_vault: bool) -> None:
+    def launch(args: argparse.Namespace) -> int:
+        assert (args.action, args.site, args.vault, args.item) == (
+            "capture",
+            "amazon",
+            "Test Vault",
+            "Shop Login",
+        )
+        assert args.new_vault is new_vault
+        assert not args.headless and not args.accept_unconfirmed
+        return 0
+
+    monkeypatch.setattr(capture, "run", launch)
+    args = ["capture", "--site", "amazon", "--vault", "Test Vault", "--item", "Shop Login"]
+    if new_vault:
+        args.append("--new-vault")
+    assert capture.login(args) == 0
