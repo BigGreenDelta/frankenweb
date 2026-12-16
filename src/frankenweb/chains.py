@@ -1820,6 +1820,22 @@ class Runner:
             warnings.append(f"Recovery for {recovery_field}: {reason}")
             return finish("partial", recover_from)
 
+        def fetcher_can_render_body() -> bool:
+            fetcher = False
+            for name in queue:
+                if name not in RENDERED_STEPS or name in skip:
+                    continue
+                step = self.chains.steps[name]
+                if self._proxy(step) or (step.when == "blocked_seen" and not blocked_seen):
+                    continue
+                for eid in self._slots(step, site)[0]:
+                    slot = self.engines[eid]
+                    if slot.cost == "free":
+                        if isinstance(slot.engine, BrowserProvider):
+                            return False
+                        fetcher |= isinstance(slot.engine, Fetcher)
+            return fetcher
+
         async def probe(
             html: str, final_url: str, observed: tuple[Captured, ...], remaining: float
         ) -> bool:
@@ -1864,7 +1880,14 @@ class Runner:
             if name == "http" and spa_route:
                 attempts.append(Attempt(name, "", "skipped", reason="a hash route needs a browser"))
                 continue
-            if name == "stealth" and best and not blocked_seen and not partial and not shell:
+            if (
+                name == "stealth"
+                and best
+                and not blocked_seen
+                and not http_shell_seen
+                and not partial
+                and not shell
+            ):
                 attempts.append(
                     Attempt(name, "", "skipped", reason="page is short but not blocked")
                 )
@@ -2259,15 +2282,19 @@ class Runner:
                         and not blocked_seen
                         and any(s in RENDERED_STEPS for s in queue)
                     ):
-                        recover_from = got
-                        recovery_field, recovery_selector = ready
-                        recovery_intent = replace(intent, required=report.required)
-                        recovery_bytes -= capture_bytes
-                        if recovery_bytes <= 0:
-                            return end_recovery("response size limit")
-                        if time.monotonic() >= deadline:
-                            return end_recovery("deadline reached")
-                        break
+                        if ready[0] == "body" and fetcher_can_render_body():
+                            # Keep ordinary rendering available for a loading shell.
+                            http_shell_seen = True
+                        else:
+                            recover_from = got
+                            recovery_field, recovery_selector = ready
+                            recovery_intent = replace(intent, required=report.required)
+                            recovery_bytes -= capture_bytes
+                            if recovery_bytes <= 0:
+                                return end_recovery("response size limit")
+                            if time.monotonic() >= deadline:
+                                return end_recovery("deadline reached")
+                            break
                     if verdict.kind == "ok" or (verdict.kind == "thin" and not thin_can_render):
                         warnings.append(
                             "Recovery stopped: no eligible action for required evidence"

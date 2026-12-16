@@ -2,12 +2,13 @@
 
 import asyncio
 import json
+from dataclasses import replace
 
 import pytest
 from test_recovery import URL, app, reply
 
 from frankenweb import chains, extraction
-from frankenweb.engines.fakes import FakeBrowser
+from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.paths import Paths
 
 
@@ -61,6 +62,28 @@ def test_thin_listing_uses_the_configured_browser(paths: Paths) -> None:
     assert source.calls == driver.calls == [URL]
     assert result.status == "ok" and result.step == "browser"
     assert len(env["extraction"]["fields"]["entries"]["value"]) == 40
+
+
+@pytest.mark.parametrize("rendered", [False, True])
+@pytest.mark.parametrize("step", ["browser", "stealth"])
+def test_loading_shell_uses_configured_fetcher_renderer(
+    paths: Paths, rendered: bool, step: str
+) -> None:
+    shell = "<main><h1>Garden guide</h1><div aria-busy='true'>Loading...</div></main>"
+    body = "Plant native shrubs near the pond to shelter nesting birds. " * 24
+    full = f"<main><article><h1>Garden guide</h1><p>{body}</p></article></main>"
+    driver = FakeFetcher(step, reply=reply(full if rendered else shell))
+    router, source = app(paths, reply(shell))
+    assert router.chains is not None
+    router.chains.steps[step] = replace(router.chains.steps[step], engines=(step,))
+    router.slots[step] = chains.Slot(driver, "free")
+    env, result = asyncio.run(router.fetch(URL, timeout_s=5))
+    assert source.calls == driver.calls == [URL]
+    if rendered:
+        assert result.step == step
+        assert result.status == "ok" and "nesting birds" in env["markdown"]
+    else:
+        assert result.status != "ok" and "Loading..." in env["markdown"]
 
 
 @pytest.mark.parametrize("banner", ["header", 'div role="banner"'])
