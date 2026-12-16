@@ -226,13 +226,17 @@ def test_generic_or_ambiguous_visible_heading_stays_unresolved(headings: str) ->
 
 
 @pytest.mark.parametrize("require_identity", [False, True])
+@pytest.mark.parametrize(
+    ("heading", "title"),
+    [("Mapping the North Coast", "Mapping the South Coast"), ("Oak to Elm", "Elm to Oak")],
+)
 def test_article_exposes_identity_conflict_outside_default_contract(
-    paths: Paths, require_identity: bool
+    paths: Paths, require_identity: bool, heading: str, title: str
 ) -> None:
     markup = (
         f'<head><meta property="og:url" content="{URL}">'
-        '<meta property="og:title" content="Mapping the South Coast"></head>'
-        "<main><article><h1>Mapping the North Coast</h1><p>"
+        f'<meta property="og:title" content="{title}"></head>'
+        f"<main><article><h1>{heading}</h1><p>"
         + "The map marks the public path from the harbour to the north shore. " * 20
         + "</p></article></main>"
     )
@@ -244,7 +248,7 @@ def test_article_exposes_identity_conflict_outside_default_contract(
         result = doc(web.post("/v0/fetch", json=args).json()["blocks"][0])
     report = result["extraction"]
     assert report["kind"] == "article"
-    assert report["fields"]["heading"]["value"] == "Mapping the North Coast"
+    assert report["fields"]["heading"]["value"] == heading
     assert report["fields"]["identity"]["state"] == "conflicting"
     assert ("identity" in report["required"]) == require_identity
     assert result["status"] == ("partial" if require_identity else "ok")
@@ -305,7 +309,11 @@ def test_general_title_reconciliation_for_named_downloads(
         ("resource", "Pump Manual v1.2", "Pump Manual v1.3 | Example Docs", ""),
         ("resource", "Pump Report 4", "Pump Report 4 | 2026", ""),
         ("resource", "North Pump Manual", "North Pump Manual | South Pump Manual", ""),
+        ("resource", "Oak to Elm Route", "Elm to Oak Route | Example Docs", ""),
+        ("resource", "Copper versus Brass", "Brass versus Copper | Example Docs", ""),
+        ("resource", "Pump Manual", "Regional Pump Manual | Example Docs", ""),
         ("resource", "Pump Manual", "Pump Manual | Example Docs", "Valve Manual"),
+        ("resource", "Pump Manual v1.2", "Pump Manual v1.2", "Pump Manual v1.3"),
         ("product", "Blue Kettle", "Blue Kettle | Large", "Blue Kettle"),
     ],
 )
@@ -342,6 +350,154 @@ def test_subject_conflicts_keep_required_identity_unresolved(
     assert identity["value"] is None and browser.calls == [URL]
     if structured_name and structured_name != heading:
         assert {"value": structured_name, "source": "json-ld:name"} in identity["alternatives"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "heading", "alternate", "alternate_source", "site"),
+    [
+        ("resource", "Tables: Costs", "Tables: Costs | Example Archive", "html:og:title", ""),
+        ("resource", "Guide: Assembly", "Guide: Assembly - Example Archive", "html:title", ""),
+        ("resource", "Material Index", "Material Index.", "json-ld:name", ""),
+        ("resource", "Material Index", "Material Index | Example Archive", "json-ld:name", ""),
+        ("product", "Lamp: Brass", "Lamp: Brass | Example Shop", "html:og:title", "Example Shop"),
+        ("article", "Design: Lighting", "Design: Lighting | Example News", "html:og:title", ""),
+    ],
+)
+def test_decorated_page_and_bound_names_preserve_visible_title(
+    paths: Paths, kind: str, heading: str, alternate: str, alternate_source: str, site: str
+) -> None:
+    head = f'<meta property="og:site_name" content="{site}">' if site else ""
+    if alternate_source == "html:og:title":
+        head += (
+            f'<meta property="og:url" content="{URL}">'
+            f'<meta property="og:title" content="{alternate}">'
+        )
+    elif alternate_source == "html:title":
+        head += f"<title>{alternate}</title>"
+    if alternate_source == "json-ld:name":
+        metadata = {"@type": "Dataset", "url": URL, "name": alternate, "license": "Example terms"}
+        head += f'<script type="application/ld+json">{json.dumps(metadata)}</script>'
+    elif kind == "product":
+        metadata = {
+            "@type": "Product",
+            "name": heading,
+            "sku": "L-8",
+            "offers": {"@type": "Offer", "price": "25", "priceCurrency": "GBP"},
+        }
+        head += f'<script type="application/ld+json">{json.dumps(metadata)}</script>'
+
+    content = f"<h1>{heading}</h1>"
+    if kind == "resource":
+        content += '<a download="index.txt" href="/index.txt">Index</a>'
+    elif kind == "product":
+        content += "<p>" + "The lamp has an adjustable shade and a brass base. " * 12 + "</p>"
+    elif kind == "article":
+        content = "<article>" + content + "<p>" + "The review covers the lighting. " * 20
+        content += "</p></article>"
+    markup = f"<head>{head}</head><main>{content}</main>"
+    page = EngineReply("ok", 200, URL, "text/html", html=markup)
+    router, source = app(paths, page)
+    browser = FakeBrowser("browser", reply=page)
+    router.slots["browser"] = chains.Slot(browser, "free")
+    assert router.chains is not None
+    router.cache = cache.Cache(paths.cache, router.chains)
+    with TestClient(authenticated(router)) as web:
+        args = {"url": URL, "format": "json", "intent": {"kind": kind}}
+        first = doc(web.post("/v0/fetch", json=args | {"fresh": True}).json()["blocks"][0])
+        hit = doc(web.post("/v0/fetch", json=args).json()["blocks"][0])
+    assert first["status"] == "ok" and first["title"] == heading
+    assert hit["from_cache"] and hit["extraction"] == first["extraction"]
+    report = first["extraction"]
+    assert ("identity" in report["required"]) == (kind != "article")
+    identity = report["fields"]["identity"]
+    assert identity["state"] == "present" and identity["value"] == heading
+    assert {"value": alternate, "source": alternate_source} in identity["alternatives"]
+    if alternate_source == "json-ld:name":
+        assert report["fields"]["licence"]["value"] == "Example terms"
+    assert source.calls == [URL] and browser.calls == []
+
+
+@pytest.mark.parametrize(
+    ("scopes", "signal"),
+    [
+        (("article",), "metadata"),
+        (("article",), "og"),
+        (("section",), "og"),
+        (("article",), ""),
+        (("article", "section"), ""),
+    ],
+)
+def test_corroboration_precedes_heading_scope_filter(
+    paths: Paths, scopes: tuple[str, ...], signal: str
+) -> None:
+    category = "Bulletins"
+    heading = "Workshop opens"
+    head = ""
+    if signal == "metadata":
+        head = (
+            '<script type="application/ld+json">'
+            f'{{"@type":"Article","headline":"{heading}"}}</script>'
+        )
+    elif signal == "og":
+        head = (
+            f'<meta property="og:url" content="{URL}">'
+            f'<meta property="og:title" content="{heading} | Example News">'
+            '<meta property="og:site_name" content="Example News">'
+        )
+    content = f"<h1>{heading}</h1><p>{'The new workshop serves the neighborhood. ' * 20}</p>"
+    for scope in reversed(scopes):
+        content = f"<{scope}>{content}</{scope}>"
+    markup = f"<head>{head}</head><main><h1>{category}</h1>{content}</main>"
+    page = EngineReply("ok", 200, URL, "text/html", html=markup)
+    router, source = app(paths, page)
+    browser = FakeBrowser("browser", reply=page)
+    router.slots["browser"] = chains.Slot(browser, "free")
+    assert router.chains is not None
+    router.cache = cache.Cache(paths.cache, router.chains)
+    with TestClient(authenticated(router)) as web:
+        args = {
+            "url": URL,
+            "format": "json",
+            "intent": {"kind": "article", "required": ["identity"]},
+        }
+        first = doc(web.post("/v0/fetch", json=args | {"fresh": True}).json()["blocks"][0])
+        hit = doc(web.post("/v0/fetch", json=args).json()["blocks"][0])
+    report = first["extraction"]
+    assert set(report["required"]) == {"heading", "body", "identity"}
+    assert report["fields"]["body"]["state"] == "present"
+    assert first["status"] == ("ok" if signal else "partial")
+    for field in ("heading", "identity"):
+        evidence = report["fields"][field]
+        assert evidence["state"] == ("present" if signal else "conflicting")
+        assert evidence["value"] == (heading if signal else None)
+        assert {"value": category, "source": "html:/html/body/main/h1"} in evidence["alternatives"]
+        if not signal:
+            assert {"value": heading, "source": f"html:/html/body/main/{'/'.join(scopes)}/h1"} in (
+                evidence["alternatives"]
+            )
+    assert hit["from_cache"] and hit["extraction"] == report and source.calls == [URL]
+    assert browser.calls == []
+
+
+def test_thin_resource_still_renders_when_a_required_field_is_missing(paths: Paths) -> None:
+    heading = "Index: Materials"
+    body = f'<main><h1>{heading}</h1><a download="index.txt" href="/index.txt">Index</a></main>'
+    initial = EngineReply("ok", 200, URL, "text/html", html=body)
+    metadata = {"@type": "Dataset", "url": URL, "name": heading, "license": "Example terms"}
+    script = f'<script type="application/ld+json">{json.dumps(metadata)}</script>'
+    rendered = EngineReply("ok", 200, URL, "text/html", html=script + body)
+    router, source = app(paths, initial)
+    browser = FakeBrowser("browser", reply=rendered)
+    router.slots["browser"] = chains.Slot(browser, "free")
+    with TestClient(authenticated(router)) as web:
+        args = {"url": URL, "format": "json", "intent": {"required": ["licence"]}, "fresh": True}
+        result = doc(web.post("/v0/fetch", json=args).json()["blocks"][0])
+    assert result["status"] == "ok"
+    report = result["extraction"]
+    assert set(report["required"]) == {"identity", "files", "licence"}
+    assert report["fields"]["identity"]["value"] == heading
+    assert report["fields"]["licence"]["value"] == "Example terms"
+    assert source.calls == [URL] and browser.calls == [URL]
 
 
 @pytest.mark.parametrize("section", ["section", "aside"])
