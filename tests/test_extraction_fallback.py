@@ -96,6 +96,7 @@ OFFER = {"@type": "Offer", "price": "25.50", "priceCurrency": "GBP"}
         ("base", [OFFER], "base", "present", "25.50"),
         ("", OFFER, None, "present", "25.50"),
         ("", [OFFER, OFFER], None, "present", "25.50"),
+        ("", [OFFER, {**OFFER, "price": 25.5}], None, "present", "25.50"),
         ("", [OFFER, {**OFFER, "price": "39"}], None, "conflicting", None),
         ("", [OFFER, {**OFFER, "priceCurrency": "EUR"}], None, "missing", None),
         ("", [OFFER, {"@type": "Offer"}], None, "missing", None),

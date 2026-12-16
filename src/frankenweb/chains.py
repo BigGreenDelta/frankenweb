@@ -2381,8 +2381,9 @@ class Runner:
                     if renderers
                     else "this chain has no step that renders pages"
                 )
-                warnings.append(f"Incomplete page: {best.verdict.reason}; {why}{note}")
-                return finish("partial", best)
+                result = finish("partial", best)
+                result.warnings.append(f"Incomplete page: {best.verdict.reason}; {why}{note}")
+                return result
             # A short page is the page (example.com): ok, with a warning that no step
             # returned more. After a shell verdict, or on a hash route, it may be a
             # render that came too early; after a block it may be a block page the

@@ -3,6 +3,7 @@
 import json
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Literal, cast
 from urllib.parse import parse_qs, urlsplit
 
@@ -784,13 +785,16 @@ def inspect_html(
                 and re.fullmatch(r"[0-9]{1,15}(?:\.[0-9]{1,6})?", str(price))
                 for price in prices
             ):
-                amounts = tuple(dict.fromkeys(map(str, prices)))
+                amounts: dict[Decimal, str] = {}
+                for price in prices:
+                    amount = str(price)
+                    amounts.setdefault(Decimal(amount), amount)
                 if (
                     len(amounts) > 1
                     or len(prices) == 1
                     or (valid_currencies and len(set(currencies)) == 1)
                 ):
-                    for amount in amounts:
+                    for amount in amounts.values():
                         add("price", amount, "json-ld:offers.price")
             if valid_currencies:
                 for currency in currencies:
