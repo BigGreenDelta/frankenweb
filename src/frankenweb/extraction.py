@@ -790,7 +790,10 @@ def _title_matches(
             and not (candidate[0] == "a" and ordered_subject[:1] == ["a"])
         ):
             candidate = candidate[1:]
-        return subject_words == candidate
+        # A leading "A" may still be an article when the candidate keeps the full remainder.
+        return subject_words == candidate or (
+            label_starts_with_endpoint and candidate == ordered_subject[1:]
+        )
 
     subject = Counter(word for word in label if word not in _TITLE_JOINERS)
     for start, end in _title_part_spans(pieces[1::2], dash_count):
