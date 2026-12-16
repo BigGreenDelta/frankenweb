@@ -7,7 +7,8 @@ Those calls carry a token the page gets for itself, and Cloudflare turns them aw
 from a plain headless browser. The route opens the thing page in the site's stealth
 browser, keeps the JSON answers to two of the page's own requests
 (/api/v2/things/<id>/complete and /api/things/<id>/files) and writes them out. It
-sends no request of its own and uses no account or API key.
+sends no request of its own and uses no account or API key. The public listing's
+JSON-LD supports a partial answer when the detail request is unavailable.
 """
 
 import asyncio
@@ -15,13 +16,18 @@ import json
 import re
 from dataclasses import replace
 from datetime import datetime
+from html import escape
 from typing import Any
+from unicodedata import category
 from urllib.parse import urlparse, urlsplit
+
+from lxml import etree
+from lxml.html import fromstring
 
 from ..engines.base import BrowserOpts, Captured, ResponseMatch
 from ..envelope.types import LinkItem, Links, Table
 from ..extraction import FieldName, Observation, ResourceFile, resource_file
-from ..payloads import MAX_SCAN, public_observations
+from ..payloads import MAX_SCAN, public_observations, safe_url
 from ._html import inline, to_markdown
 from .base import Need, RouteContext, RouteResult
 
@@ -115,18 +121,33 @@ def _part_markdown(part: dict) -> str:
     return f"## {head}\n\n" + joiner.join(rows)
 
 
+def _zip_names(thing: dict) -> tuple[list[str], bool]:
+    """Return readable ZIP names and whether any rows were rejected."""
+    zip_data = thing.get("zip_data")
+    rows = zip_data.get("files") if isinstance(zip_data, dict) else None
+    if not isinstance(rows, list):
+        return [], False
+    names: list[str] = []
+    expected = str(thing.get("id"))
+    for row in rows:
+        if not _file_list([row], expected):
+            continue
+        name = " ".join(row["name"].split())
+        if not any(category(char) in {"Cc", "Cf", "Cs"} for char in name):
+            names.append(name)
+    return names, len(names) != len(rows)
+
+
 def _files(thing: dict, files: list | None) -> list[tuple[str, str, str]]:
-    """(name, link, size) per file; the zip listing when the file list did not answer."""
-    out = []
-    for item in files or []:
-        if isinstance(item, dict) and item.get("name"):
-            out.append(
-                (str(item["name"]), str(item.get("public_url") or ""), _size(item.get("size")))
-            )
-    if not out:
-        zipped = (thing.get("zip_data") or {}).get("files") or []
-        out = [(str(f["name"]), "", "") for f in zipped if isinstance(f, dict) and f.get("name")]
-    return out
+    """(name, link, size) per file, with names from the ZIP when needed."""
+    if not files:
+        names, _ = _zip_names(thing)
+        return [(name, "", "") for name in names]
+    return [
+        (str(item["name"]), str(item.get("public_url") or ""), _size(item.get("size")))
+        for item in files
+        if isinstance(item, dict) and item.get("name")
+    ]
 
 
 COUNTS = (
@@ -138,6 +159,10 @@ COUNTS = (
     ("Files", "file_count"),
     ("Downloads", "download_count"),
 )
+
+
+def _count(value: Any) -> bool:
+    return type(value) is int and 0 <= value < 10**15
 
 
 def thing_markdown(thing: dict, files: list | None, url: str) -> str:
@@ -155,7 +180,7 @@ def thing_markdown(thing: dict, files: list | None, url: str) -> str:
         lines.append(f"- **Published:** {_date(thing['created_at'])}")
     if thing.get("license"):
         lines.append(f"- **Licence:** {thing['license']}")
-    stats = [f"{label} {thing[key]:,}" for label, key in COUNTS if isinstance(thing.get(key), int)]
+    stats = [f"{label} {thing[key]:,}" for label, key in COUNTS if _count(thing.get(key))]
     if stats:
         lines.append(f"- **Stats:** {', '.join(stats)}")
     flags = [
@@ -201,11 +226,15 @@ def thing_markdown(thing: dict, files: list | None, url: str) -> str:
     lines += [f"\n{section}" for section in others]
 
     rows = [
-        f"- [{n}]({link})" + (f" ({size})" if size else "") if link else f"- {n}"
+        f"- [{n}]({link})" + (f" ({size})" if size else "")
+        if link
+        else "- " + re.sub(r"([\\\[\]<>&*_\x60])", r"\\\1", n)
         for n, link, size in _files(thing, files)
     ]
     if rows:
         lines += ["", f"## Files ({len(rows)})", "", *rows]
+        if not files:
+            lines += ["", "Source: ZIP listing in the detail response."]
     return "\n".join(lines).strip() + "\n"
 
 
@@ -215,7 +244,7 @@ def thing_blocks(thing: dict, files: list | None) -> list:
     links = [LinkItem(n, link) for n, link, _ in _files(thing, files) if link]
     if links:
         blocks.append(Links(links))
-    counts = [[label, str(thing[key])] for label, key in COUNTS if isinstance(thing.get(key), int)]
+    counts = [[label, str(thing[key])] for label, key in COUNTS if _count(thing.get(key))]
     if counts:
         blocks.append(Table("Stats", ["Count", "Value"], counts))
     for part in thing.get("details_parts") or []:
@@ -243,7 +272,7 @@ def _complete(value: Any, expected: str) -> bool:
         return False
     description = value.get("description_html")
     return bool(
-        any(type(value.get(key)) is int for _, key in COUNTS)
+        any(_count(value.get(key)) for _, key in COUNTS)
         or (isinstance(description, str) and description.strip())
     )
 
@@ -259,26 +288,116 @@ def _file_list(value: Any, expected: str) -> bool:
     )
 
 
+def _public_listing(
+    html: str, url: str, expected: str
+) -> tuple[dict, dict[FieldName, list[Observation]]]:
+    """Project the listing's own Product metadata into the route's display fields."""
+    if not html:
+        return {}, {}
+    try:
+        page = fromstring(html)
+    except ValueError, etree.ParserError:
+        return {}, {}
+
+    listings = []
+    for script in page.iter("script"):
+        if script.get("type") != "application/ld+json" or not script.text:
+            continue
+        if len(script.text) > 256_000:
+            continue
+        try:
+            product = json.loads(script.text)
+        except ValueError, RecursionError:
+            continue
+        if (
+            isinstance(product, dict)
+            and product.get("@type") == "Product"
+            and product.get("url") == url
+            and str(product.get("mpn")) == expected
+        ):
+            listings.append(product)
+            if len(listings) > 1:
+                return {}, {}
+    if not listings:
+        return {}, {}
+
+    product = listings[0]
+    work = product.get("mainEntityOfPage")
+    name, description = product.get("name"), product.get("description")
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or not isinstance(description, str)
+        or not description.strip()
+        or not isinstance(work, dict)
+        or work.get("url") != url
+    ):
+        return {}, {}
+    thing: dict[str, Any] = {
+        "name": " ".join(name.split())[:512],
+        "public_url": url,
+        "description_html": "<p>" + escape(description).replace("\n", "<br>") + "</p>",
+    }
+    evidence: dict[FieldName, list[Observation]] = {
+        "identity": [Observation(thing["name"], "json-ld:primary/name")]
+    }
+    if isinstance(author := work.get("author"), dict) and isinstance(author.get("name"), str):
+        link = author.get("url")
+        thing["creator"] = {
+            "name": " ".join(author["name"].split())[:512],
+            "public_url": safe_url(url, link) if isinstance(link, str) else "",
+        }
+    if isinstance(published := work.get("datePublished"), str):
+        thing["created_at"] = published[:64]
+    if isinstance(licence := work.get("license"), str) and licence.strip():
+        thing["license"] = " ".join(licence.split())[:512]
+        evidence["licence"] = [
+            Observation(thing["license"], "json-ld:primary/mainEntityOfPage/license")
+        ]
+
+    interactions = work.get("interactionStatistic")
+    if isinstance(interactions, list):
+        for action, key in (("LikeAction", "like_count"), ("CommentAction", "comment_count")):
+            counts = {
+                row["userInteractionCount"]
+                for row in interactions[:MAX_SCAN]
+                if isinstance(row, dict)
+                and row.get("interactionType") == f"https://schema.org/{action}"
+                and _count(row.get("userInteractionCount"))
+            }
+            if len(counts) == 1:
+                thing[key] = counts.pop()
+        if "like_count" in thing:
+            evidence["likes"] = [
+                Observation(
+                    thing["like_count"], "json-ld:primary/mainEntityOfPage/interactionStatistic"
+                )
+            ]
+    return thing, evidence
+
+
 def _evidence(
-    thing: dict, files: list | None, url: str, complete_path: str, files_path: str
+    thing: dict | None, files: list | None, url: str, complete_path: str, files_path: str
 ) -> dict[FieldName, list[Observation]]:
     """Project the route's existing verified records into common evidence types."""
-    fields: dict[FieldName, list[Observation]] = {
-        "identity": [Observation(thing["name"].strip()[:512], f"observed:{complete_path}/name")]
-    }
-    keys: dict[FieldName, str] = {
-        "likes": "like_count",
-        "collects": "collect_count",
-        "downloads": "download_count",
-        "file_count": "file_count",
-    }
-    for field, key in keys.items():
-        if type(count := thing.get(key)) is int and 0 <= count < 10**15:
-            fields[field] = [Observation(count, f"observed:{complete_path}/{key}")]
-    if isinstance(licence := thing.get("license"), str) and licence.strip():
-        fields["licence"] = [
-            Observation(licence.strip()[:512], f"observed:{complete_path}/license")
-        ]
+    fields: dict[FieldName, list[Observation]] = {}
+    if thing is not None:
+        fields = {
+            "identity": [Observation(thing["name"].strip()[:512], f"observed:{complete_path}/name")]
+        }
+        keys: dict[FieldName, str] = {
+            "likes": "like_count",
+            "collects": "collect_count",
+            "downloads": "download_count",
+            "file_count": "file_count",
+        }
+        for field, key in keys.items():
+            if _count(count := thing.get(key)):
+                fields[field] = [Observation(count, f"observed:{complete_path}/{key}")]
+        if isinstance(licence := thing.get("license"), str) and licence.strip():
+            fields["licence"] = [
+                Observation(licence.strip()[:512], f"observed:{complete_path}/license")
+            ]
     records: list[ResourceFile] = []
     for entry in (files or [])[:MAX_SCAN]:
         record = resource_file(url, entry.get("name"), entry.get("public_url"), entry.get("id"))
@@ -332,24 +451,59 @@ class ThingiverseRoute:
             reply.status != "ok"
             or reply.http_status != 200
             or self.target(reply.final_url) != ctx.url
-            or thing is None
         ):
             code = reply.http_status
             why = f"HTTP {code}" if code and code >= 400 else "the page sent no thing data"
             status = "blocked" if reply.status == "blocked" else "failed"
             return RouteResult(status, ctx.browser_id, reason=why)
         warnings = []
+        evidence = _evidence(thing, files, ctx.url, complete_path, files_path)
+        if thing is None:
+            thing, fields = await asyncio.to_thread(_public_listing, reply.html, ctx.url, found)
+            if not thing:
+                return RouteResult("failed", ctx.browser_id, reason="the page sent no thing data")
+            evidence.update(fields)
+            warnings.append("the page's detail request did not answer")
+        zip_names, zip_rejected = _zip_names(thing) if not files else ([], False)
+        declared = thing.get("file_count")
         if files is None:
             warnings.append("file sizes missing: the page's file list request did not answer")
+        elif zip_names:
+            warnings.append("the page's file list is empty, but the ZIP listing names files")
+        elif _count(declared) and len(files) != declared:
+            warnings.append("the file list does not match the published file count")
+        if zip_rejected:
+            warnings.append("the ZIP listing has rows the route could not read")
+        if zip_names:
+            evidence["files"] = [
+                Observation(
+                    tuple(ResourceFile(name) for name in zip_names),
+                    f"observed:{complete_path}/zip_data/files",
+                )
+            ]
+        if zip_names or zip_rejected:
+            if not _count(declared):
+                warnings.append("the published file count is missing")
+            elif declared != len(zip_names):
+                qualifier = " readable names" if zip_rejected else ""
+                warnings.append(
+                    f"the published file count ({declared}) differs from the ZIP listing "
+                    f"({len(zip_names)}{qualifier})"
+                )
+                thing = {key: value for key, value in thing.items() if key != "file_count"}
+        if any(
+            not _count(thing.get(key)) for key in ("like_count", "collect_count", "download_count")
+        ):
+            warnings.append("some listing counts are missing")
         return RouteResult(
-            "ok",
+            "partial" if warnings else "ok",
             ctx.browser_id,
             title=str(thing.get("name") or ""),
             markdown=await asyncio.to_thread(thing_markdown, thing, files, ctx.url),
             blocks=await asyncio.to_thread(thing_blocks, thing, files),
             warnings=warnings,
             final_url=ctx.url,
-            evidence=_evidence(thing, files, ctx.url, complete_path, files_path),
+            evidence=evidence,
             evidence_page=replace(
                 reply,
                 final_url=ctx.url,

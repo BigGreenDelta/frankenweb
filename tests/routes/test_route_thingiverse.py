@@ -7,13 +7,16 @@ tests, commit 7ec3d32).
 
 import asyncio
 import json
+import tomllib
 from dataclasses import replace
 
 import pytest
-from routefakes import context
+from routefakes import CORPUS, context
 from test_core import _core
 
 from frankenweb import chains
+from frankenweb.cache import Cache
+from frankenweb.corpus.score import failures
 from frankenweb.engines.base import Captured, EngineReply, ReplyStatus
 from frankenweb.engines.fakes import FakeBrowser
 from frankenweb.envelope.types import Links, Table
@@ -170,6 +173,65 @@ def run(br: FakeBrowser, url: str = URL):
     return asyncio.run(tv.ThingiverseRoute().run(ctx))
 
 
+@pytest.mark.parametrize("capture_empty", [True, False], ids=["empty-capture", "missing-capture"])
+@pytest.mark.parametrize(
+    ("names_survive", "count"),
+    [(True, 2), (True, 3), (False, 0), (False, 2)],
+    ids=["mixed-matching", "mixed-mismatch", "all-rejected-zero", "all-rejected-mismatch"],
+)
+def test_zip_fallback_reports_unreadable_rows(
+    capture_empty: bool, names_survive: bool, count: int
+) -> None:
+    complete_path = "/api/v2/things/42/complete"
+    rows: list[object] = [
+        {"name": "null\x00byte.stl"},
+        {"name": "zero\u200bwidth.stl"},
+        {"name": "lone\ud800surrogate.stl"},
+        {"name": " \t\u00a0 "},
+        {"name": "other.stl", "thing_id": 7},
+        {"name": 17},
+        None,
+    ]
+    if names_survive:
+        rows += [
+            {"name": "  hull\u00a0v2.stl ", "public_url": "https://www.thingiverse.com/download:9"},
+            {"name": "Deck\u202f上\tv2.stl", "size": 1024},
+        ]
+    detail = {**THING, "file_count": count, "zip_data": {"files": rows}}
+    captures = [_api(complete_path, detail)]
+    if capture_empty:
+        captures.append(_api("/api/things/42/files", []))
+    result = run(browser(*captures))
+
+    assert result.status == "partial"
+    assert "the ZIP listing has rows the route could not read" in result.warnings
+    assert result.markdown is not None
+    result.markdown.encode("utf-8")
+    assert "download:9" not in result.markdown
+    assert not any(isinstance(block, Links) for block in result.blocks)
+    stats = next(block for block in result.blocks if isinstance(block, Table))
+    readable_count = 2 if names_survive else 0
+    if count == readable_count:
+        assert ["Files", str(count)] in stats.rows
+    else:
+        assert not any(row[0] == "Files" for row in stats.rows)
+        assert (
+            f"the published file count ({count}) differs from the ZIP listing "
+            f"({readable_count} readable names)"
+        ) in result.warnings
+    if names_survive:
+        assert "## Files (2)\n\n- hull v2.stl\n- Deck 上 v2.stl\n" in result.markdown
+        [observation] = result.evidence["files"]
+        assert observation.source == f"observed:{complete_path}/zip_data/files"
+        assert observation.value == (
+            tv.ResourceFile("hull v2.stl"),
+            tv.ResourceFile("Deck 上 v2.stl"),
+        )
+    else:
+        assert "## Files (" not in result.markdown
+        assert "files" not in result.evidence
+
+
 def test_run_writes_the_captured_answers():
     br = browser(
         _api("/api/v2/things/42/complete", THING), _api("/api/things/42/files?page=1", FILES)
@@ -268,8 +330,11 @@ def test_answers_for_another_thing_or_a_bad_status_are_ignored():
         _api("/api/v2/things/42/complete", other),
     )
     res = run(br)
-    assert res.status == "ok" and res.title == "Test Holder"
-    assert res.warnings == ["file sizes missing: the page's file list request did not answer"]
+    assert res.status == "partial" and res.title == "Test Holder"
+    assert res.warnings == [
+        "file sizes missing: the page's file list request did not answer",
+        "the published file count (2) differs from the ZIP listing (1)",
+    ]
 
 
 def test_bad_json_is_skipped():
@@ -277,7 +342,7 @@ def test_bad_json_is_skipped():
         "https://www.thingiverse.com/api/v2/things/42/complete", 200, "application/json", b"{nope"
     )
     res = run(browser(bad, _api("/api/v2/things/42/complete", THING)))
-    assert res.status == "ok"
+    assert res.status == "partial"
 
 
 @pytest.mark.parametrize(
@@ -333,3 +398,188 @@ def test_failed_page_and_unrelated_file_lists() -> None:
     wrong = _api("/api/things/42/files", [{"name": "wrong", "thing_id": 420}])
     res = run(browser(valid, wrong, _api("/api/things/42/files", FILES)))
     assert "wrong" not in res.markdown and "AA-Base.stl" in res.markdown
+
+
+@pytest.mark.parametrize("data", ["recorded", "blocked", "files-only", "incomplete", "complete"])
+def test_public_listing_resource_response(paths: Paths, data: str) -> None:
+    public_page = {
+        "@context": "https://schema.org/",
+        "@type": "Product",
+        "url": URL,
+        "mpn": "42",
+        "name": "Test Holder",
+        "description": "A printable test holder with three slots. " * 15,
+        "mainEntityOfPage": {
+            "@type": "CreativeWork",
+            "url": URL,
+            "author": {"name": "maker1", "url": "https://www.thingiverse.com/maker1"},
+            "license": "https://creativecommons.org/licenses/by/4.0/",
+            "interactionStatistic": [
+                {"interactionType": "https://schema.org/LikeAction", "userInteractionCount": 24},
+                {"interactionType": "https://schema.org/CommentAction", "userInteractionCount": 0},
+            ],
+        },
+    }
+    if data in {"recorded", "blocked", "files-only"}:
+        captures = [_api("/api/v2/auth/view", {}, status=403)]
+        if data == "files-only":
+            captures.append(_api("/api/things/42/files", FILES))
+    else:
+        detail = {**THING, "description_html": public_page["description"], "details_parts": []}
+        captures = [
+            _api("/api/v2/things/42/complete", detail),
+            _api("/api/things/42/files", FILES if data == "complete" else FILES[:1]),
+        ]
+    br = browser(*captures)
+    assert isinstance(br.reply, EngineReply)
+    br.reply = replace(
+        br.reply,
+        html=f'<script type="application/ld+json">{json.dumps(public_page)}</script>',
+    )
+    manifest = tomllib.loads((CORPUS.parent / "corpus.toml").read_text())
+    original = next(case for case in manifest["case"] if case["id"] == "thingiverse-benchy")
+    url = URL
+    case = {**original, "expect": {**original["expect"], "must_contain": ["Test Holder"]}}
+    if data == "recorded":
+        case = original
+        url = original["url"]
+        br.reply = replace(
+            br.reply,
+            final_url=url,
+            html=(CORPUS / original["id"] / "00.html").read_text(),
+        )
+    router, recorder = _core(paths)
+    router.chains = replace(
+        chains.http_only([]),
+        sites=(chains.Site("www.thingiverse.com/thing:*", route=tv.NAME, browser=br.id),),
+    )
+    router.slots[br.id] = chains.Slot(br, "free")
+    router.routes[tv.NAME] = tv.ThingiverseRoute()
+    router.cache = Cache(paths.cache, router.chains)
+    try:
+
+        async def fetch_pair():
+            first, result = await router.fetch_envelope(url)
+            cached, _ = await router.fetch_envelope(url)
+            return first, result, cached
+
+        env, result, cached = asyncio.run(fetch_pair())
+        assert (
+            set(failures(case, env, result.attempts, None))
+            == {
+                "recorded": {"status", "file-list", "counts"},
+                "blocked": {"status", "file-list", "counts"},
+                "files-only": {"status", "counts"},
+                "incomplete": {"status"},
+                "complete": set(),
+            }[data]
+        )
+        assert br.calls == [url] and env.cost.cost_class == "free" and env.cost.credits == 0
+        assert cached.from_cache and cached.engine == env.engine and cached.status == env.status
+        assert cached.markdown == env.markdown and cached.blocks == env.blocks
+        designer = "CreativeTools" if data == "recorded" else "maker1"
+        assert f"Designer:** [{designer}]" in env.markdown
+        if data == "recorded":
+            assert "Likes " in env.markdown
+            assert not any(isinstance(block, Links) for block in env.blocks)
+        elif data == "blocked":
+            assert "Likes 24, Comments 0" in env.markdown
+            assert not any(isinstance(block, Links) for block in env.blocks)
+        else:
+            assert "AA-Base.stl" in env.markdown
+            assert ("big.stl" in env.markdown) == (data in {"complete", "files-only"})
+    finally:
+        router.cache.close()
+        recorder.close()
+
+
+@pytest.mark.parametrize(
+    ("count", "source", "expected_failures"),
+    [
+        (None, "zip", {"status"}),
+        (2, "zip", {"status"}),
+        (0, "zip", {"status"}),
+        (3, "zip", {"status"}),
+        (0, "empty", {"file-list"}),
+        (2, "files", set()),
+    ],
+    ids=["missing-count", "matching-count", "zero-count", "wrong-count", "empty", "files"],
+)
+def test_empty_file_capture_with_detail(
+    paths: Paths, count: int | None, source: str, expected_failures: set[str]
+) -> None:
+    manifest = tomllib.loads((CORPUS.parent / "corpus.toml").read_text())
+    case = next(case for case in manifest["case"] if case["id"] == "thingiverse-benchy")
+    url = case["url"]
+    found = url.rsplit(":", 1)[1]
+    complete_path = f"/api/v2/things/{found}/complete"
+    files_path = f"/api/things/{found}/files"
+    detail = {
+        **THING,
+        "id": int(found),
+        "name": "3DBenchy",
+        "public_url": url,
+        "description_html": "<p>" + "A printable model for testing a 3D printer. " * 15 + "</p>",
+        "details_parts": [],
+        "zip_data": {
+            "files": []
+            if source == "empty"
+            else [
+                {
+                    "name": "zip-hull.stl",
+                    "size": 1024,
+                    "public_url": "https://www.thingiverse.com/download:9",
+                },
+                {"name": "zip-deck.stl"},
+                {"name": 17},
+                {"name": " "},
+            ]
+        },
+    }
+    if count is None:
+        detail.pop("file_count")
+    else:
+        detail["file_count"] = count
+    br = browser(_api(complete_path, detail), _api(files_path, FILES if source == "files" else []))
+    assert isinstance(br.reply, EngineReply)
+    br.reply = replace(br.reply, final_url=url, html=(CORPUS / case["id"] / "00.html").read_text())
+    router, recorder = _core(paths)
+    router.chains = replace(
+        chains.http_only([]),
+        sites=(chains.Site("www.thingiverse.com/thing:*", route=tv.NAME, browser=br.id),),
+    )
+    router.slots[br.id] = chains.Slot(br, "free")
+    router.routes[tv.NAME] = tv.ThingiverseRoute()
+    try:
+        env, result = asyncio.run(router.fetch_envelope(url))
+        assert br.calls == [url]
+        assert set(failures(case, env, result.attempts, None)) == expected_failures
+        if source == "zip":
+            assert "## Files (2)\n\n- zip-hull.stl\n- zip-deck.stl\n" in env.markdown
+            assert "ZIP listing" in env.markdown and "download:9" not in env.markdown
+            assert not any(isinstance(block, Links) for block in env.blocks)
+            assert env.status == "partial"
+            assert any("empty" in warning and "ZIP" in warning for warning in env.warnings)
+            stats = next(block for block in env.blocks if isinstance(block, Table))
+            assert (["Files", "2"] in stats.rows) == (count == 2)
+            assert all(row[0] != "Files" or row[1] == "2" for row in stats.rows)
+            assert all(f"Files {n}" not in env.markdown for n in (0, 3))
+            if count is None:
+                assert any("file count is missing" in warning for warning in env.warnings)
+            elif count != 2:
+                assert any(f"published file count ({count})" in warning for warning in env.warnings)
+            [observation] = run(br, url).evidence["files"]
+            assert observation.source == f"observed:{complete_path}/zip_data/files"
+            assert observation.value == (
+                tv.ResourceFile("zip-hull.stl"),
+                tv.ResourceFile("zip-deck.stl"),
+            )
+        elif source == "empty":
+            assert env.status == "ok" and "Files 0" in env.markdown
+            assert "## Files (" not in env.markdown and not env.warnings
+        else:
+            assert env.status == "ok" and "## Files (2)" in env.markdown
+            assert "zip-hull.stl" not in env.markdown and not env.warnings
+            assert any(isinstance(block, Links) for block in env.blocks)
+    finally:
+        recorder.close()
