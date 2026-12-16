@@ -86,6 +86,8 @@ def _clean_block(
     value: Any, clean: Callable[[str], str], cookie_mask: logs.CookieMask | None = None
 ) -> Any:
     """Redact nested route data while preserving the block types."""
+    if isinstance(clean, logs.CookieMask):
+        cookie_mask = clean
     if isinstance(value, str):
         return clean(value)
     if isinstance(value, list):
@@ -532,8 +534,11 @@ class Core:
             def store_page() -> cache_mod.Hit | None:
                 doc = to_json(env)
                 # Traversal exclusions belong to the cached page. Capability IDs belong to callers.
-                doc["_attachment_targets"] = sorted(res.discovered.targets)
-                return cache.put(keys[res.cache_variant], doc) if eligible() else None
+                if not eligible():
+                    return None
+                return cache.put(
+                    keys[res.cache_variant], doc, attachment_targets=res.discovered.targets
+                )
 
             stored = await asyncio.to_thread(store_page)
             if stored is not None:
@@ -633,12 +638,8 @@ class Core:
     def _from_cache(
         self, hit: cache_mod.Hit, notes: list[str], started: float, variant: str, requested_url: str
     ) -> tuple[Envelope, chains_mod.ChainResult]:
-        document = dict(hit.envelope)
-        targets = document.pop("_attachment_targets", [])
         try:
-            if not isinstance(targets, list) or not all(isinstance(url, str) for url in targets):
-                raise cache_mod.EntryGone
-            env = restore_cursor(document)
+            env = restore_cursor(hit.envelope)
         except cursor_mod.CursorExpired:
             raise cache_mod.EntryGone from None
         if env.status not in cache_mod.CACHED_STATUSES:
@@ -672,7 +673,7 @@ class Core:
             cache_variant=variant,
             cache_ref=hit.ref,
             cache_age_s=round(hit.age_s, 3),
-            discovered=payloads.Discovery(targets=frozenset(targets)),
+            discovered=payloads.Discovery(targets=hit.attachment_targets),
         )
         return env, res
 
