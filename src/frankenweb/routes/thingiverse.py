@@ -465,7 +465,7 @@ class ThingiverseRoute:
             capture_challenge=challenge_label,
             public_payloads=not ctx.session,
         )
-        reply = await ctx.run_page(opts)
+        reply = await ctx.run_page(opts, within_route_deadline=True)
         if reply.error == "capture-access-stop":
             return RouteResult(
                 "final", ctx.browser_id, reason="page access stopped", block=True, no_cache=True

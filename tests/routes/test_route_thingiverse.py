@@ -26,6 +26,7 @@ from frankenweb.engines.base import Captured, EngineContext, EngineReply, ReplyS
 from frankenweb.engines.fakes import FakeBrowser
 from frankenweb.envelope.types import Links, Table
 from frankenweb.extraction import Intent
+from frankenweb.pacing import Pacer
 from frankenweb.paths import Paths
 from frankenweb.routes import thingiverse as tv
 
@@ -609,7 +610,7 @@ class CaptureReplay(ReplayPage):
         self.listener = _
 
     async def advance(self, seconds: float) -> None:
-        self.now = round(self.now + seconds, 6)
+        self.now += seconds
         while self.pending and self.pending[0] <= round(self.now - 10, 6):
             _, capture, headers = self.pending
 
@@ -847,3 +848,62 @@ def test_mixed_files_keep_same_thing_rows(has_zip: bool) -> None:
     )
     assert "Likes 58,468" in result.markdown and "Collects 12" in result.markdown
     assert "Downloads 1,200" in result.markdown
+
+
+@pytest.mark.parametrize("gap_s", [0.0, 0.19, 0.2, 0.8, 15.0])
+def test_paced_capture_shares_chain_route_deadline(
+    monkeypatch: pytest.MonkeyPatch, gap_s: float
+) -> None:
+    detail = _api("/api/v2/things/42/complete", {**THING, "zip_data": None})
+    files = _api("/api/things/42/files", {"unexpected": []})
+    page = CaptureReplay([(0.1, detail, {}), (4.2, files, {})], navigation_s=4)
+    engine = _replay_browser(monkeypatch, page)
+    conf = replace(
+        chains.http_only([]),
+        sites=(
+            chains.Site("www.thingiverse.com/thing:*", chain=(), route=tv.NAME, browser=engine.id),
+        ),
+    )
+
+    async def run_paced() -> tuple[chains.ChainResult, float]:
+        loop = asyncio.get_running_loop()
+        paced_s = 0.0
+
+        def clock() -> float:
+            return page.now + paced_s
+
+        async def wait(seconds: float) -> None:
+            nonlocal paced_s
+            paced_s += seconds
+            # Give the loop a turn to enforce any deadline reached in the queue.
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+
+        monkeypatch.setattr(loop, "time", clock)
+        pacer = Pacer((gap_s, gap_s), clock=clock, sleep=wait)
+        await pacer.wait(URL)  # Another request to this host has just started.
+        runner = chains.Runner(
+            conf,
+            {engine.id: chains.Slot(engine, "free")},
+            None,
+            routes={tv.NAME: tv.ThingiverseRoute()},
+            pacer=pacer,
+        )
+        started = clock()
+        result = await runner.run(URL, 15.0)
+        return result, clock() - started
+
+    result, elapsed = asyncio.run(run_paced())
+
+    [attempt] = result.attempts
+    assert attempt.step == f"route:{tv.NAME}"
+    if gap_s == 15.0:
+        assert result.status == "error" and attempt.reason == "TimeoutError"
+        assert page.navigations == []
+        assert elapsed == pytest.approx(15.0)
+    else:
+        assert result.status == attempt.outcome == "partial"
+        assert "Likes 58,468" in result.markdown and "Downloads 1,200" in result.markdown
+        assert any("file sizes missing" in warning for warning in result.warnings)
+        assert page.closed and page.delivered == [200, 200]
+        assert elapsed == pytest.approx(14.8)
