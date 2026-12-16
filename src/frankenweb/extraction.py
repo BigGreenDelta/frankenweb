@@ -517,8 +517,10 @@ def _body(content: HtmlElement) -> bool:
     return sum(len(_text(p)) for p in content.xpath(".//p[not(ancestor::form)]")) >= 80
 
 
-def _barrier(content: HtmlElement, heading: str, substantive: bool) -> str:
+def _barrier(content: HtmlElement, heading: str, substantive: bool, readable: bool) -> str:
     for form in content.xpath(".//form")[:_MAX_RECORDS]:
+        if readable and form.xpath("ancestor::header | ancestor::*[@role='banner']"):
+            continue
         text = _text(form)
         if form.xpath(".//input[@type='password']") and _LOGIN.search(f"{heading} {text}"):
             if not substantive or re.search(
@@ -631,12 +633,15 @@ def inspect_html(
     for node in scripts:
         node.drop_tree()
     substantive = _body(content)
-    if reason := _barrier(content, heading, substantive):
+    tables = _labelled_file_tables(content)
+    files = _files(content, tables, base)
+    entries = _entries(content, base)
+    if reason := _barrier(content, heading, substantive, substantive or bool(files or entries)):
         return access_barrier(reason, _source(content))
 
     observations = _metrics(content)
-    for name, entries in (primary or {}).items():
-        observations.setdefault(name, []).extend(entries)
+    for name, values in (primary or {}).items():
+        observations.setdefault(name, []).extend(values)
 
     def add(name: FieldName, value: Value, source: str) -> None:
         observations.setdefault(name, []).append(Observation(value, source))
@@ -652,8 +657,6 @@ def inspect_html(
         if name := _string(meta_title[0]):
             add("identity", name, "html:og:title")
 
-    tables = _labelled_file_tables(content)
-    files = _files(content, tables, base)
     quotes = tuple(
         dict.fromkeys(
             Quote(text)
@@ -672,7 +675,6 @@ def inspect_html(
         and re.search(r"quote.*(?:placeholder|list|results)", node.get("id", ""), re.I)
         for node in content.xpath(".//*[@id]")
     )
-    entries = _entries(content, base)
     root_post = content.xpath(".//article[@id][.//p]")[0:1]
     replies = tuple(
         ReplyRef(_string(node.get("id")), _string(node.get("data-parent-id")))
@@ -756,22 +758,43 @@ def inspect_html(
         for node in content.xpath(".//meta[@itemprop='sku']")[:_MAX_RECORDS]:
             if selected := _string(node.get("content")):
                 add("variant", selected, _source(node))
-        offer = metadata.get("offers")
         variant = reconcile(tuple(observations.get("variant", ())))
-        if (
-            sku
-            and variant.value == sku
-            and isinstance(offer, dict)
-            and "Offer" in _schema_type(offer)
-        ):
-            price = offer.get("price")
-            currency = _string(offer.get("priceCurrency"))
-            if type(price) in {str, int, float} and re.fullmatch(
-                r"[0-9]{1,15}(?:\.[0-9]{1,6})?", str(price)
+        raw_offers = metadata.get("offers")
+        offers = raw_offers if isinstance(raw_offers, list) else [raw_offers]
+        individual = [
+            offer
+            for offer in offers[:_MAX_RECORDS]
+            if isinstance(offer, dict)
+            and "Offer" in (types := _schema_type(offer))
+            and "AggregateOffer" not in types
+        ]
+        if variant.state != "conflicting" and individual and len(individual) == len(offers):
+            selected_offers = [
+                offer
+                for offer in individual
+                if not variant.value
+                or not (offer_sku := _string(offer.get("sku")))
+                or offer_sku == variant.value
+            ]
+            prices = [offer.get("price") for offer in selected_offers]
+            currencies = [_string(offer.get("priceCurrency")) for offer in selected_offers]
+            valid_currencies = all(re.fullmatch(r"[A-Z]{3}", currency) for currency in currencies)
+            if all(
+                type(price) in {str, int, float}
+                and re.fullmatch(r"[0-9]{1,15}(?:\.[0-9]{1,6})?", str(price))
+                for price in prices
             ):
-                add("price", str(price), "json-ld:offers.price")
-            if re.fullmatch(r"[A-Z]{3}", currency):
-                add("currency", currency, "json-ld:offers.priceCurrency")
+                amounts = tuple(dict.fromkeys(map(str, prices)))
+                if (
+                    len(amounts) > 1
+                    or len(prices) == 1
+                    or (valid_currencies and len(set(currencies)) == 1)
+                ):
+                    for amount in amounts:
+                        add("price", amount, "json-ld:offers.price")
+            if valid_currencies:
+                for currency in currencies:
+                    add("currency", currency, "json-ld:offers.priceCurrency")
 
     if observations.get("files"):
         page = Classification("resource", "high", ("named download records",))

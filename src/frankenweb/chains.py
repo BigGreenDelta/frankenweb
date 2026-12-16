@@ -820,6 +820,17 @@ def _read_page(
             reply, md, html, shape, thresholds, ignore_login_prompt=readable_article
         )
         if (
+            verdict.kind == "thin"
+            and not verdict.free_only
+            and report
+            and not report.gaps
+            and report.page.kind == "resource"
+            and (files := report.fields.get("files"))
+            and {item.source for item in files.observations}
+            >= {"json-ld:primary/distribution", "html:download links named in distribution"}
+        ):
+            verdict = judge.Verdict("ok", "corroborated download records")
+        if (
             verdict.kind == "ok"
             and report
             and report.page.kind == "unknown"
@@ -2218,6 +2229,15 @@ class Runner:
                     warnings.append(f"Recovery for {recovery_field}: {reason}")
                     attempt.outcome = "partial" if report.gaps else "ok"
                     return finish(attempt.outcome, got)
+                thin_can_render = verdict.kind == "thin" and any(
+                    step_name in RENDERED_STEPS
+                    and step_name not in skip
+                    and any(
+                        engine in self.engines
+                        for engine in self._slots(self.chains.steps[step_name], site)[0]
+                    )
+                    for step_name in queue
+                )
                 if (
                     report
                     and report.gaps
@@ -2248,16 +2268,17 @@ class Runner:
                         if time.monotonic() >= deadline:
                             return end_recovery("deadline reached")
                         break
-                    warnings.append("Recovery stopped: no eligible action for required evidence")
-                    result = finish("partial", got)
-                    if verdict.kind == "shell" and not any(s in RENDERED_STEPS for s in queue):
-                        result.warnings.append(
-                            f"Incomplete page: {verdict.reason}; "
-                            "this chain has no step that renders pages"
+                    if verdict.kind == "ok" or (verdict.kind == "thin" and not thin_can_render):
+                        warnings.append(
+                            "Recovery stopped: no eligible action for required evidence"
                         )
-                    return result
+                        return finish("partial", got)
                 if verdict.kind == "ok" or (
-                    verdict.kind == "thin" and report and report.required and not report.gaps
+                    verdict.kind == "thin"
+                    and report
+                    and report.required
+                    and not report.gaps
+                    and (shape == "rendered" or not thin_can_render)
                 ):
                     if verdict.kind == "thin":
                         warnings.append("short page: no step returned more than this")
