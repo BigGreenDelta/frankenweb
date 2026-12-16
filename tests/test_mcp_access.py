@@ -15,7 +15,9 @@ from typing import Any
 from urllib.parse import parse_qs
 
 import pytest
+from httpx2 import Client
 from test_corpus_runner import POLICY
+from test_mcp_settings_discovery import LAN_URL, initialize, tools
 
 from frankenweb import control, corpus, store, supervisor
 from frankenweb.corpus import runner
@@ -112,6 +114,7 @@ min_chars=0
         port = sock.getsockname()[1]
     url = f"http://127.0.0.1:{port}/mcp"
     monkeypatch.setenv("FW_RUN", str(paths.run))
+    monkeypatch.setenv("FW_SETTINGS_URL", LAN_URL)
     monkeypatch.setenv(FD, "9999")
     assert FD not in supervisor.engine_env([FD])
     # Use the development interpreter against the synthetic generations.
@@ -180,6 +183,18 @@ sys.exit(core.main(["--require-mcp-handoff","--port",sys.argv[1],"--generation",
         assert cli("secrets", "load-mcp").returncode == 0
         assert not launcher._token
         assert cli("secrets", "load-mcp", stdin=b"different").returncode != 0
+        with Client(
+            base_url=f"http://127.0.0.1:{port}",
+            trust_env=False,
+            headers={
+                "accept": "application/json, text/event-stream",
+                "authorization": "Bearer " + token.decode(),
+            },
+        ) as web:
+            assert LAN_URL in tools(web)["crawl"]["description"]
+            handshake = initialize(web)
+            assert handshake["serverInfo"]["websiteUrl"] == LAN_URL
+            assert LAN_URL in handshake["instructions"]
         assert probe.check(url, token, one) == one
         search = ("mcp-check", "--server", url, "--search")
         assert cli(*search).returncode != 0
