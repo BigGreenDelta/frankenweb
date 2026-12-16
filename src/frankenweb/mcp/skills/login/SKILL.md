@@ -1,15 +1,50 @@
 ---
 name: login
-description: Guide a person through capturing or refreshing a named site session.
+description: Guide someone at their desktop through signing in to a supported site or refreshing its saved login.
+argument-hint: "[site]"
 ---
 
-Ask which supported site to use, then confirm the vault and item with the
-person. They can list names locally with `uv run site-login vaults` and
-`uv run site-login items --vault VAULT`. Confirm before creating or replacing
-anything. Have the person run `uv run site-login --site SITE --vault VAULT
---item ITEM` on their own desktop and complete login themselves.
+# Guided site login
 
-Only the reference belongs in local session configuration. Never request or
-paste cookies, passwords, tokens or browser state. Check site_sessions for
-the configured name and pass that name as storage_state to crawl. Check
-warnings for an expired session before using the result.
+Use the installed `site-login` helper on the user's desktop, or run it as
+`uv run site-login` from a Frankenweb checkout on that desktop. Ask one
+question at a time with the client's clickable question tool (such as
+`AskUserQuestion`) and wait for each answer. Include Cancel at every step.
+Cancel, dismissal or a missing answer ends the flow without launching login.
+If you cannot run commands on the user's interactive desktop or cannot ask
+clickable questions, explain which capability is missing and stop.
+
+1. Run `site-login capture --help` and take the supported site names from
+   `--site`. Use a supplied site argument if it matches a supported name
+   case-insensitively. Otherwise explain any unknown argument and ask
+   "Which site do you want to sign in to?" with the supported names.
+2. Run `site-login vaults` and ask "Which vault should hold the login?"
+   using the returned names. Offer "New vault" and ask for its name in a
+   separate question if chosen. If the name already exists, ask the user
+   to choose the existing vault or enter a different name.
+3. For an existing vault, run `site-login items --vault VAULT` and ask
+   "Which item should hold the login?" Offer the returned titles and
+   "New item". Offer only "New item" for a new vault. Ask for a new title
+   separately and check it against the listed titles. If it already exists,
+   ask the user to choose the existing item or enter a different title.
+   Where the client limits choices, let the user page through the names.
+   If a title is ambiguous, ask for a different destination.
+4. Ask "Open the sign-in browser?" with "Start login" and "Cancel".
+   Show the site, vault and item in the confirmation. State if the helper
+   will create the vault or item or update the login field of an existing
+   item. Wait for the explicit "Start login" answer for that destination.
+
+After confirmation, run `site-login capture --site SITE --vault VAULT --item ITEM`
+on the same desktop. Add `--new-vault` only for a confirmed new vault.
+Pass each chosen name as one literal argument. Tell the user to finish
+signing in themselves in the window the helper opens. Leave all browser
+interaction to them. Report whether the helper succeeded using its exit
+status. Refreshing a login uses the same flow, with the existing item
+selected.
+
+Use only the helper's help and name listings for discovery. Keep passwords,
+codes, cookies, browser state and raw helper output out of the conversation
+and any recordings. Leave router configuration alone. If discovery fails
+or the desktop or vault client is unavailable, explain the blocker and
+stop. If the helper fails or the window closes before completion, report
+the failure and get a fresh confirmation before any retry.
