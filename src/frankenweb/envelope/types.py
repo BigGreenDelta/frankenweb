@@ -140,6 +140,56 @@ BLOCK_TYPES = ("product_facts", "variants", "table", "links", "images")
 ENVELOPE_SCHEMA_VERSION = 1
 
 
+@dataclass(frozen=True)
+class EvidenceRecord:
+    name: str
+    href: str = ""
+    id: str = ""
+    parent_id: str = ""
+
+
+@dataclass(frozen=True)
+class ExtractedField:
+    state: Literal["present", "missing", "unavailable", "conflicting"]
+    sources: list[str]
+    value: str | int | bool | list[EvidenceRecord] | None
+
+
+@dataclass(frozen=True)
+class Extraction:
+    kind: str
+    confidence: str
+    reasons: list[str]
+    required: list[str]
+    fields: dict[str, ExtractedField]
+
+
+@dataclass(frozen=True)
+class PayloadItem:
+    id: str
+    name: str
+    availability: Literal["observed", "metadata_only", "linked"]
+    content_type: str
+    size: int | None = None
+
+
+@dataclass(frozen=True)
+class AvailablePayloads:
+    result: str
+    items: list[PayloadItem]
+    omitted: int
+    scan_limited: bool = False
+
+
+@dataclass(frozen=True)
+class PayloadProvenance:
+    result: str
+    id: str
+    source: str
+    captured_at: str
+    parser: str
+
+
 @dataclass
 class Envelope:
     url: str
@@ -164,6 +214,9 @@ class Envelope:
     warnings: list[str] = field(default_factory=list)
     markdown: str = ""
     blocks: list[Block] = field(default_factory=list)
+    extraction: Extraction | None = None
+    available_on_request: AvailablePayloads | None = None
+    payload: PayloadProvenance | None = None
 
 
 @dataclass

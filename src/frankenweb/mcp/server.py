@@ -19,7 +19,7 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .. import __version__
-from ..core import Core
+from ..core import Core, payload_session_prefix
 from ..envelope.schema import SCHEMA_URI, envelope_schema
 from .access import AccessKey
 from .catalog import TOOLS, Object
@@ -29,13 +29,15 @@ SKILLS = "io.modelcontextprotocol/skills"
 
 
 class Access:
-    def __init__(self, app: ASGIApp, bearer: AccessKey | None) -> None:
+    def __init__(self, app: ASGIApp, bearer: AccessKey | None, core: Core) -> None:
         self.app = app
         self.key = bearer or AccessKey()
+        self.core = core
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
-            values = Headers(scope=scope).getlist("authorization")
+            headers = Headers(scope=scope)
+            values = headers.getlist("authorization")
             if len(values) != 1 or not self.key.accepts(values[0].encode("latin-1")):
                 await Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})(
                     scope, receive, send
@@ -46,6 +48,16 @@ class Access:
                 scope,
                 headers=[(k, v) for k, v in scope["headers"] if k.lower() != b"authorization"],
             )
+            sid = headers.get("mcp-session-id")
+            if sid and scope["method"] == "DELETE" and scope["path"] == "/mcp":
+
+                async def finish(message: Any) -> None:
+                    if message["type"] == "http.response.start" and 200 <= message["status"] < 300:
+                        self.core.payload_inventory.close_scope(payload_session_prefix(sid))
+                    await send(message)
+
+                await self.app(scope, receive, finish)
+                return
         await self.app(scope, receive, send)
 
 
@@ -169,5 +181,5 @@ def application(core: Core, routes: list[Route], bearer: AccessKey | None) -> St
                 raise ValueError("Expected exact MCP host names")
             security.allowed_hosts.append(host.strip())
     app = server.streamable_http_app(custom_starlette_routes=routes, transport_security=security)
-    app.add_middleware(Access, bearer=bearer)
+    app.add_middleware(Access, bearer=bearer, core=core)
     return app

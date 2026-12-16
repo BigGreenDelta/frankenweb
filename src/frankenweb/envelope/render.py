@@ -9,8 +9,9 @@ Request options (parse_options), all checked strictly:
 
 - format, required: "markdown", "json", or ["markdown", "json"]. Both give two text
   blocks, the Markdown first.
-- max_chars: 1 to 20,000,000 characters of the Markdown body only. Use fields
-  to exclude blocks. The page ends at a block boundary
+- max_chars: 1 to 20,000,000 characters of the Markdown body. Oversize extracted
+  evidence is omitted with a warning. Use fields to exclude blocks.
+  The page ends at a block boundary
   (sections.cut); truncated says more is left, next_cursor points at it.
 - cursor: a next_cursor from an earlier answer: the next page of the same result.
 - fields: which parts come back: "meta", "body", "blocks", or "blocks.<type>".
@@ -41,7 +42,17 @@ from typing import Any, Literal
 from ..stats import tokens_est
 from . import cursor as cursor_mod
 from . import sections as sections_mod
-from .types import BLOCK_TYPES, ENVELOPE_SCHEMA_VERSION, Cost, Cursor, Envelope
+from .types import (
+    BLOCK_TYPES,
+    ENVELOPE_SCHEMA_VERSION,
+    Cost,
+    Cursor,
+    Envelope,
+    Images,
+    Links,
+    Table,
+    Variants,
+)
 
 type Format = Literal["markdown", "json"]
 FORMATS: tuple[Format, ...] = ("markdown", "json")
@@ -66,7 +77,7 @@ FRONT_MATTER = (
     "cost",
     "warnings",
 )
-OPTION_KEYS = ("format", "max_chars", "cursor", "fields", "sections")
+OPTION_KEYS = ("format", "max_chars", "cursor", "fields", "sections", "max_response_bytes")
 LIST_MAX = 32  # entries in fields or sections
 NAME_MAX = 200
 PAGE_MAX = 20_000_000
@@ -85,6 +96,7 @@ class RenderOpts:
     fields: tuple[str, ...] | None = None  # None: everything
     sections: tuple[str, ...] | None = None
     cursor_variant: str = ""
+    max_response_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -162,7 +174,10 @@ def parse_options(body: Mapping[str, Any]) -> RenderOpts:
     sections = body.get("sections")
     if sections is not None:
         sections = _str_list(sections, "sections")
-    return RenderOpts(formats, max_chars, cursor, fields, sections)
+    limit = body.get("max_response_bytes")
+    if limit is not None and (type(limit) is not int or not 1024 <= limit <= PAGE_MAX):
+        raise InputError("max_response_bytes must be an integer from 1024 to 20000000")
+    return RenderOpts(formats, max_chars, cursor, fields, sections, max_response_bytes=limit)
 
 
 # ---------------------------------------------------------------- JSON shape
@@ -171,6 +186,9 @@ def parse_options(body: Mapping[str, Any]) -> RenderOpts:
 def to_json(env: Envelope) -> dict[str, Any]:
     """The JSON envelope of plan 8.2: asdict, with Cost.cost_class as "class"."""
     out = asdict(env)
+    for name in ("extraction", "available_on_request", "payload"):
+        if out[name] is None:
+            del out[name]
     cost = out["cost"]
     out["cost"] = {"class": cost.pop("cost_class"), **cost}
     return out
@@ -188,6 +206,9 @@ def _value(tp: Any, raw: Any, where: str, complete: bool) -> Any:
         members = [a for a in args if a is not type(None)]
         if len(members) == 1:
             return _value(members[0], raw, where, complete)
+        for member in members:
+            if member is type(raw) or (type(raw) is list and typing.get_origin(member) is list):
+                return _value(member, raw, where, complete)
         kinds = {_literal_type(m): m for m in members}
         if (
             not isinstance(raw, dict)
@@ -240,7 +261,8 @@ def _object(cls: type, raw: Any, where: str, complete: bool) -> Any:
         raise ValueError(f"{where}: unknown keys {unknown}")
     # Validate before construction. Defaults would hide missing data such
     # as the price source or a variant's identifier on a cached page.
-    if complete and (missing := json_names.keys() - raw.keys()):
+    additive = {"extraction", "available_on_request", "payload"} if cls is Envelope else set()
+    if complete and (missing := json_names.keys() - raw.keys() - additive):
         raise ValueError(f"{where}: missing keys {sorted(missing)}")
     kw = {
         json_names[k]: _value(hints[json_names[k]], v, f"{where}.{k}", complete)
@@ -374,6 +396,32 @@ def _shown(block: dict[str, Any], named: set[str], body: str) -> bool:
     return True
 
 
+def _evidence_markdown(evidence: dict[str, Any]) -> str:
+    rows = []
+    for name, observation in evidence["fields"].items():
+        if observation["state"] == "missing" and name not in evidence["required"]:
+            continue
+        value = observation["value"]
+        sources = ", ".join(observation["sources"])
+        if isinstance(value, list) and value:
+            for index, record in enumerate(value):
+                rows.append(
+                    [
+                        name if index == 0 else "",
+                        observation["state"] if index == 0 else "",
+                        {key: item for key, item in record.items() if item},
+                        sources if index == 0 else "",
+                    ]
+                )
+        else:
+            rows.append([name, observation["state"], "[]" if value == [] else value, sources])
+    return (
+        "\n## Extracted evidence\n\n" + _table(["Field", "State", "Value", "Source"], rows)
+        if rows
+        else ""
+    )
+
+
 def _markdown(doc: dict[str, Any], named: set[str], body: str) -> str:
     # next_cursor only when there is a next page.
     meta = [k for k in FRONT_MATTER if k in doc and (k != "next_cursor" or doc[k])]
@@ -390,10 +438,97 @@ def _markdown(doc: dict[str, Any], named: set[str], body: str) -> str:
     # append a newline to the body itself. It may end halfway through a word.
     if shown and len(parts) > 1 and parts[-2] and not parts[-2].endswith("\n"):
         parts[-1] = "\n" + parts[-1]
+    if evidence := doc.get("extraction"):
+        if table := _evidence_markdown(evidence):
+            parts.append(table)
+    if available := doc.get("available_on_request"):
+        lines = ["\n## Available on request", f"Result `{available['result']}`"]
+        for item in available["items"]:
+            media = f" | {item['content_type']}" if item["content_type"] else ""
+            size = f" | {item['size']} B" if item["size"] is not None else ""
+            lines.append(
+                f"- `{item['id']}` {_cell(item['name'])} | {item['availability']}{media}{size}"
+            )
+        if available["omitted"] or available["scan_limited"]:
+            qualifier = "At least " if available["scan_limited"] else ""
+            lines.append(f"{qualifier}{available['omitted']} omitted.")
+        parts.append("\n".join(lines))
+    if payload := doc.get("payload"):
+        parts.append(
+            f"\nPayload `{payload['result']}/{payload['id']}` | {_cell(payload['source'])}"
+            f" | {payload['captured_at']} | {payload['parser']}"
+        )
     return "\n".join(parts)
 
 
 # ---------------------------------------------------------------- render
+
+
+def _render_bounded(env: Envelope, opts: RenderOpts, entry: str | None, limit: int) -> Rendered:
+    view = dataclasses.replace(opts, max_response_bytes=None)
+
+    def answer(result: Envelope, page: RenderOpts) -> Rendered:
+        return _render_view(result, page, entry, evidence_chars=opts.max_chars)
+
+    initial = answer(env, view)
+
+    def fits(result: Rendered) -> bool:
+        return sum(len(text.encode()) for text in result.texts) <= limit
+
+    if fits(initial):
+        return initial
+    reduced = dataclasses.replace(
+        env,
+        blocks=[],
+        truncated=True,
+        warnings=[*env.warnings, "Response limited by max_response_bytes"],
+    )
+    minimum = dataclasses.replace(view, max_chars=1)
+    if not fits(answer(reduced, minimum)):
+        reduced.extraction = None
+    while not fits(answer(reduced, minimum)):
+        listing = reduced.available_on_request
+        if listing is None:
+            raise InputError("Selected result metadata exceeds max_response_bytes")
+        reduced.available_on_request = (
+            dataclasses.replace(listing, items=listing.items[:-1], omitted=listing.omitted + 1)
+            if listing.items
+            else None
+        )
+    size = max(1, min(initial.chars, limit))
+    while True:
+        bounded = dataclasses.replace(view, max_chars=size)
+        result = answer(reduced, bounded)
+        if fits(result):
+            break
+        size = max(1, size // 2)
+
+    for block in env.blocks:
+        whole = dataclasses.replace(reduced, blocks=[*reduced.blocks, block])
+        candidate = answer(whole, bounded)
+        if fits(candidate):
+            reduced, result = whole, candidate
+            continue
+        if isinstance(block, (Table, Variants)):
+            key, records = "rows", block.rows
+        elif isinstance(block, (Links, Images)):
+            key, records = "items", block.items
+        else:
+            break
+        low, high = 1, len(records) - 1
+        while low <= high:
+            count = (low + high) // 2
+            prefix = dataclasses.replace(block, **{key: records[:count]})
+            candidate = answer(
+                dataclasses.replace(reduced, blocks=[*reduced.blocks, prefix]), bounded
+            )
+            if fits(candidate):
+                result = candidate
+                low = count + 1
+            else:
+                high = count - 1
+        break
+    return result
 
 
 def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendered:
@@ -403,6 +538,15 @@ def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendere
     Raises cursor.CursorExpired when opts.cursor pages through another entry or an
     older copy of this one, and cursor.BadCursor when it was made for other sections.
     """
+    limit = opts.max_response_bytes
+    if limit is not None:
+        return _render_bounded(env, opts, entry, limit)
+    return _render_view(env, opts, entry, evidence_chars=opts.max_chars)
+
+
+def _render_view(
+    env: Envelope, opts: RenderOpts, entry: str | None, *, evidence_chars: int | None
+) -> Rendered:
     full = env.markdown
     warnings = list(env.warnings)
     body = full
@@ -428,19 +572,36 @@ def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendere
     if more and entry is not None and env.cached_at:
         next_cursor = cursor_mod.encode(Cursor(entry, env.cached_at, end, skey))
 
+    truncated = env.truncated or more
     doc = to_json(env)
     doc.update(
         markdown=page,
         chars=len(page),
         chars_total=len(full),
-        truncated=more,
+        truncated=truncated,
         next_cursor=next_cursor,
         warnings=warnings,
     )
     keep, kinds = _keys(opts.fields)
     if start > 0 and opts.fields is None:
-        keep.discard("blocks")  # the first page had them
+        keep -= {"blocks", "extraction", "available_on_request"}
     doc = {k: v for k, v in doc.items() if k in keep}
+    if (
+        evidence_chars is not None
+        and (evidence := doc.get("extraction"))
+        and (
+            (
+                "json" in opts.formats
+                and len(json.dumps(evidence, ensure_ascii=False)) > evidence_chars
+            )
+            or ("markdown" in opts.formats and len(_evidence_markdown(evidence)) > evidence_chars)
+        )
+    ):
+        del doc["extraction"]
+        warnings.append("Extracted evidence omitted by max_chars")
+        truncated = True
+        if "truncated" in doc:
+            doc["truncated"] = True
     if "blocks" in doc and kinds is not None:
         doc["blocks"] = [b for b in doc["blocks"] if b["type"] in kinds]
 
@@ -465,4 +626,6 @@ def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendere
     if "tokens_est" in doc:
         doc["tokens_est"] = est
         first = texts()
-    return Rendered(first, opts.formats, len(page), len(full), more, next_cursor, est, warnings)
+    return Rendered(
+        first, opts.formats, len(page), len(full), truncated, next_cursor, est, warnings
+    )

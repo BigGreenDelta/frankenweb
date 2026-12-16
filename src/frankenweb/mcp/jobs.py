@@ -18,7 +18,7 @@ from mcp.shared.exceptions import MCPError
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from .. import cache, chains, stats
-from ..core import Core, client_label, session_label
+from ..core import Core, client_label, payload_session_prefix, session_label
 from ..envelope import cursor
 from ..envelope.render import InputError
 from ..routes.aliexpress import item_id
@@ -104,6 +104,12 @@ class Job:
         self.task: asyncio.Task[None] | None = None
         self.timer: asyncio.TimerHandle | None = None
         self.inv = Invocation(core, call, self.progress)
+        headers = ctx.request.headers if ctx.request else {}
+        scope = headers.get("x-fw-payload-scope", "")
+        peer = ctx.request.client if ctx.request else None
+        self.inv.payload_owner = payload_session_prefix(
+            headers.get("mcp-session-id", "")
+        ) + session_label(json.dumps([self.owner, scope, peer.host if peer else ""]))
         caps = ctx.session.client_capabilities
         if (
             caps

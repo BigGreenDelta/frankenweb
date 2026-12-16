@@ -20,6 +20,7 @@ import time
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from .. import payloads
 from .base import (
     BrowserOpts,
     Captured,
@@ -196,10 +197,15 @@ class PageBrowser:
         )
         captured: list[Captured] = []
         reads: list[asyncio.Task] = []
+        public_reads: list[asyncio.Task] = []
         hit: set[int] = set()
         remaining = MAX_CAPTURE_BYTES
+        retained_bytes = snapshot_bytes = 0
+        recovery_limited = False
+        recovering = bool(opts.recovery_selector)
         reading = asyncio.Lock()
         listening = True
+        capture_limited = False
 
         def exhausted() -> bool:
             return len(reads) >= MAX_CAPTURES or remaining <= 0
@@ -225,43 +231,99 @@ class PageBrowser:
             # Response hook and task registration follow the maintainer's
             # crawler/site_routes.py changes in fork commit 7ec3d32.
             def on_response(response: Any) -> None:
-                if not listening or exhausted():
+                nonlocal capture_limited
+                if not listening:
                     return
-                ctype = str((response.headers or {}).get("content-type", ""))
+                headers = response.headers or {}
+                ctype = str(headers.get("content-type", ""))
                 which = [i for i, m in enumerate(opts.capture) if matches(m, response.url, ctype)]
-                if not which:
+                public = (
+                    opts.public_payloads
+                    and not cookies
+                    and response.status == 200
+                    and response.url != url
+                    and bool(payloads.safe_url(url, response.url))
+                    and payloads.public_cache_control(headers.get("cache-control", ""))
+                    and payloads.public_variation(headers.get("vary", ""))
+                    and "set-cookie" not in headers
+                    and response.request.method == "GET"
+                    and response.request.resource_type not in {"script", "stylesheet", "font"}
+                )
+                if not which and not public:
+                    return
+                if not which and len(public_reads) >= MAX_CAPTURES:
+                    capture_limited = True
+                    return
+                if which and exhausted():
                     return
 
                 async def read() -> None:
-                    nonlocal remaining
+                    nonlocal remaining, retained_bytes, recovery_limited
                     # Check the budget in arrival order and never ask the
                     # driver for several potentially large bodies at once.
                     async with reading:
-                        if remaining <= 0:
+                        if which and remaining <= 0:
                             return
                         length = (response.headers or {}).get("content-length")
+                        size = None
                         if length is not None:
                             try:
-                                if int(length) > remaining:
-                                    return
+                                size = int(length)
                             except ValueError:
                                 return
+                        if public and not which:
+                            media = payloads.media_type(ctype)
+                            if (
+                                size is None
+                                or not 0 < size <= payloads.MAX_BODY
+                                or headers.get("content-encoding", "identity") != "identity"
+                                or not payloads.text_media(media)
+                            ):
+                                captured.append(
+                                    Captured(
+                                        response.url, response.status, ctype, public=True, size=size
+                                    )
+                                )
+                                return
+                        if which and size is not None and size > remaining:
+                            return
+                        allowance = opts.max_bytes - snapshot_bytes - retained_bytes
+                        if recovering and size is not None and size > allowance:
+                            recovery_limited = True
+                            return
                         try:
                             body = await response.body()
                         except Exception:  # noqa: BLE001 - redirects can have no body
                             body = b""
-                        if len(body) > remaining:
+                        if which and len(body) > remaining:
                             remaining = 0
                             return
-                        remaining -= len(body)
+                        if (
+                            recovering
+                            and len(body) > opts.max_bytes - snapshot_bytes - retained_bytes
+                        ):
+                            recovery_limited = True
+                            return
+                        if public and not which and not payloads.safe_text(body):
+                            return
+                        if which:
+                            remaining -= len(body)
+                        retained_bytes += len(body)
                         captured.append(
-                            Captured(response.url, response.status, ctype, body[: opts.max_bytes])
+                            Captured(
+                                response.url,
+                                response.status,
+                                ctype,
+                                body[: opts.max_bytes],
+                                public=public,
+                                size=size,
+                            )
                         )
                         hit.update(which)
 
-                reads.append(asyncio.ensure_future(read()))
+                (reads if which else public_reads).append(asyncio.ensure_future(read()))
 
-            if opts.capture:
+            if opts.capture or opts.public_payloads:
                 page.on("response", on_response)
             finish = opts.observe(url, await context.cookies(url)) if opts.observe else None
             resp = await page.goto(url, wait_until="domcontentloaded", timeout=_left_ms(deadline))
@@ -276,12 +338,54 @@ class PageBrowser:
                     await asyncio.sleep(min(POLL_S, max(0, until - time.monotonic())))
             if action is not None:
                 await action(page)
-            listening = False
-            if reads:
-                await asyncio.wait(reads, timeout=_left_ms(deadline) / 1000)
-            _left_ms(deadline)
-            html = await page.content()
+            html = ""
+            recovery_note = ""
             code = resp.status if resp is not None else None
+            if opts.recovery_probe is not None and code == 200:
+                original_url = page.url or url
+                html = await page.content()
+                snapshot_bytes = len(html.encode())
+                remaining_s = deadline - time.monotonic() - 0.2
+                if remaining_s <= 0:
+                    recovery_note = "deadline reached"
+                elif recovery_limited or snapshot_bytes + retained_bytes > opts.max_bytes:
+                    recovery_note = "response size limit"
+                elif await opts.recovery_probe(html, original_url, tuple(captured), remaining_s):
+                    try:
+                        # Save time for the second snapshot and the core's final assessment.
+                        wait_s = deadline - time.monotonic() - 0.2
+                        if wait_s <= 0:
+                            raise TimeoutError
+                        await page.wait_for_selector(opts.recovery_selector, timeout=wait_s * 1000)
+                    except Exception as exc:  # noqa: BLE001 - messages can hold page data
+                        recovery_note = (
+                            "deadline reached"
+                            if type(exc).__name__ == "TimeoutError"
+                            else "readiness unavailable"
+                        )
+                    else:
+                        candidate = await page.content()
+                        snapshot_bytes += len(candidate.encode())
+                        if snapshot_bytes + retained_bytes > opts.max_bytes:
+                            recovery_note = "response size limit"
+                        elif page.url != original_url:
+                            return EngineReply(
+                                "failed", code, original_url, recovery_note="page changed"
+                            )
+                        else:
+                            html = candidate
+                if page.url != original_url:
+                    return EngineReply("failed", code, original_url, recovery_note="page changed")
+            listening = False
+            if reads or public_reads:
+                await asyncio.wait([*reads, *public_reads], timeout=_left_ms(deadline) / 1000)
+            _left_ms(deadline)
+            html = html or await page.content()
+            if recovering and (
+                recovery_limited
+                or (snapshot_bytes or len(html.encode())) + retained_bytes > opts.max_bytes
+            ):
+                recovery_note = "response size limit"
             headers = (resp.headers or {}) if resp is not None else {}
             status = reply_status(code)
             if len(html) > opts.max_bytes or len(html.encode()) > opts.max_bytes:
@@ -295,7 +399,9 @@ class PageBrowser:
                 str(headers.get("content-type", "text/html")),
                 html=html,
                 captured=list(captured),
+                capture_limited=capture_limited,
                 wall_s=time.monotonic() - start,
+                recovery_note=recovery_note,
             )
             if finish:
                 finish(reply)
@@ -311,7 +417,7 @@ class PageBrowser:
             )
         finally:
             listening = False
-            for r in reads:
+            for r in [*reads, *public_reads]:
                 if not r.done():
                     r.cancel()
             try:

@@ -1,0 +1,830 @@
+"""Page evidence from one response, before the main-content selector runs."""
+
+import json
+import re
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any, Literal, cast
+from urllib.parse import parse_qs, urlsplit
+
+from lxml import etree
+from lxml.html import HtmlElement, HTMLParser, fromstring
+
+from .engines.base import Captured
+from .envelope.types import EvidenceRecord, ExtractedField, Extraction
+from .envelope.urls import resolve
+
+type PageKind = Literal[
+    "resource", "product", "discussion", "article", "listing", "access_barrier", "unknown"
+]
+type Metric = Literal["likes", "collects", "downloads", "file_count", "views", "votes", "total"]
+type FieldName = (
+    Literal[
+        "identity",
+        "files",
+        "licence",
+        "size",
+        "variant",
+        "price",
+        "currency",
+        "seller",
+        "delivery",
+        "root_post",
+        "replies",
+        "badges",
+        "heading",
+        "body",
+        "byline",
+        "published",
+        "entries",
+        "quotes",
+        "next_page",
+        "barrier",
+        "preview",
+        "rating",
+    ]
+    | Metric
+)
+type Confidence = Literal["high", "medium", "low"]
+type FieldState = Literal["present", "missing", "unavailable", "conflicting"]
+
+
+@dataclass(frozen=True)
+class Intent:
+    """Explicit requirements extend the selected page contract."""
+
+    kind: PageKind | None = None
+    required: tuple[FieldName, ...] = ()
+
+
+@dataclass(frozen=True)
+class Classification:
+    kind: PageKind
+    confidence: Confidence
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ResourceFile:
+    name: str
+    href: str = ""
+    file_id: str = ""
+
+
+@dataclass(frozen=True)
+class Entry:
+    title: str
+    href: str
+
+
+@dataclass(frozen=True)
+class Quote:
+    text: str
+
+
+@dataclass(frozen=True)
+class ReplyRef:
+    post_id: str
+    parent_id: str
+
+
+type Value = (
+    str
+    | int
+    | bool
+    | tuple[ResourceFile, ...]
+    | tuple[Entry, ...]
+    | tuple[ReplyRef, ...]
+    | tuple[Quote, ...]
+)
+
+
+@dataclass(frozen=True)
+class Observation:
+    """None records explicit unavailability. Absence of observations means missing."""
+
+    value: Value | None
+    source: str
+
+
+@dataclass(frozen=True)
+class Evidence:
+    state: FieldState
+    observations: tuple[Observation, ...] = ()
+    resolved: Value | None = None
+
+    @property
+    def value(self) -> Value | None:
+        return (
+            (self.resolved if self.resolved is not None else self.observations[0].value)
+            if self.state == "present"
+            else None
+        )
+
+
+def reconcile(observations: tuple[Observation, ...]) -> Evidence:
+    """Resolve a field within one item and one capture."""
+    if not observations:
+        return Evidence("missing")
+    files = _reconcile_files(observations)
+    if files is not None:
+        return Evidence("present", observations, files)
+    if any(
+        type(item.value) is not type(observations[0].value) or item.value != observations[0].value
+        for item in observations
+    ):
+        return Evidence("conflicting", observations)
+    return Evidence("unavailable" if observations[0].value is None else "present", observations)
+
+
+def _reconcile_files(observations: tuple[Observation, ...]) -> tuple[ResourceFile, ...] | None:
+    if len(observations) < 2:
+        return None
+    merged: dict[str, ResourceFile] = {}
+    for observation in observations:
+        records = observation.value
+        if not isinstance(records, tuple) or not records:
+            return None
+        indexed = {record.name: record for record in records if isinstance(record, ResourceFile)}
+        if len(indexed) != len(records):
+            return None
+        if not merged:
+            merged = indexed
+            continue
+        if merged.keys() != indexed.keys():
+            return None
+        for name, record in indexed.items():
+            previous = merged[name]
+            if (previous.href and record.href and previous.href != record.href) or (
+                previous.file_id and record.file_id and previous.file_id != record.file_id
+            ):
+                return None
+            merged[name] = ResourceFile(
+                name, previous.href or record.href, previous.file_id or record.file_id
+            )
+    return tuple(merged.values())
+
+
+@dataclass(frozen=True)
+class PageExtraction:
+    """Evidence for the primary item in a single engine reply.
+
+    Each instance belongs to its own capture, even when another reply has the
+    same URL. Never pool observations across attempts, redirects, or sessions.
+    """
+
+    page: Classification
+    required: tuple[FieldName, ...]
+    optional: tuple[FieldName, ...]
+    fields: dict[FieldName, Evidence]
+    ready: tuple[FieldName, str] | None = None
+    item: str = ""
+
+    @property
+    def gaps(self) -> tuple[FieldName, ...]:
+        return tuple(name for name in self.required if self.fields[name].state != "present")
+
+
+_CONTRACTS: dict[PageKind, tuple[tuple[FieldName, ...], tuple[FieldName, ...]]] = {
+    "resource": (
+        ("identity", "files"),
+        ("licence", "size", "file_count", "likes", "collects", "downloads", "views"),
+    ),
+    "product": (("identity", "variant", "price", "currency"), ("seller", "delivery", "rating")),
+    "discussion": (("root_post", "replies"), ("votes", "badges")),
+    "article": (("heading", "body"), ("byline", "published")),
+    "listing": (("entries",), ("total", "next_page")),
+    "access_barrier": (("barrier",), ("preview",)),
+    "unknown": ((), ()),
+}
+
+_METRICS: dict[str, Metric] = {
+    "likes": "likes",
+    "collects": "collects",
+    "downloads": "downloads",
+    "files": "file_count",
+    "file count": "file_count",
+    "views": "views",
+    "votes": "votes",
+    "total": "total",
+}
+_LABELS = "|".join(_METRICS)
+_NUMBER = r"(?:[0-9]{1,15}|[0-9]{1,3}(?:,[0-9]{3}){1,4})"
+_UNAVAILABLE = {"not available", "unavailable", "not disclosed", "hidden"}
+_METRIC_LINE = re.compile(
+    rf"({_LABELS})\s*:?\s+({_NUMBER}|{'|'.join(sorted(_UNAVAILABLE))})"
+    rf"|({_NUMBER})\s+({_LABELS})",
+    re.I,
+)
+_FILE_NAME = re.compile(r"\.[a-z0-9]{1,12}$", re.I)
+_LOGIN = re.compile(r"\b(?:log in|login|sign in|sign-in|authentication required)\b", re.I)
+_CAPTCHA_PROMPT = re.compile(r"\b(?:verify (?:that )?you are human|captcha verification)\b", re.I)
+_QUOTE_SELECTOR = "blockquote, .quote .text"
+_FILE_SELECTOR = "table:has(caption) td a[href], a[download], [data-file-id]"
+_MAX_RECORDS = 64
+_MAX_TEXT = 512
+_MAX_STRUCTURED_BYTES = 64 * 1024
+
+
+def login_redirect(url: str, destination: str) -> bool:
+    """A same-origin authentication redirect carrying a return destination."""
+    try:
+        source = urlsplit(url)
+        target = urlsplit(resolve(url, destination))
+        if (target.scheme, target.netloc) != (
+            source.scheme,
+            source.netloc,
+        ) or target.path == source.path:
+            return False
+        if target.path.rstrip("/").rsplit("/", 1)[-1].casefold() not in {
+            "login",
+            "signin",
+            "sign-in",
+            "log-in",
+        }:
+            return False
+        query = parse_qs(target.query, max_num_fields=64)
+        for name in ("return_to", "openid.return_to"):
+            for value in query.get(name, ()):
+                back = urlsplit(resolve(url, value))
+                if (back.scheme, back.netloc) == (
+                    source.scheme,
+                    source.netloc,
+                ) and back.path != target.path:
+                    return True
+    except ValueError:
+        pass
+    return False
+
+
+def login_location(url: str, destination: str) -> str:
+    """Report the login endpoint without the return query or any parameters."""
+    return resolve(url, destination).partition("?")[0].partition("#")[0]
+
+
+def access_barrier(reason: str, source: str) -> PageExtraction:
+    return assess(
+        Classification("access_barrier", "high", (reason,)),
+        Intent(),
+        {"barrier": [Observation(reason, source)]},
+    )
+
+
+def parse_intent(value: Any) -> Intent:
+    if not isinstance(value, dict) or value.keys() - {"kind", "required"}:
+        raise ValueError("intent must contain kind or required fields")
+    kind = value.get("kind")
+    required = value.get("required", [])
+    allowed = {
+        "quotes",
+        *(name for contract in _CONTRACTS.values() for group in contract for name in group),
+    }
+    if kind is not None and (not isinstance(kind, str) or kind not in _CONTRACTS):
+        raise ValueError("unknown intent kind")
+    if (
+        not isinstance(required, list)
+        or len(required) > len(allowed)
+        or any(not isinstance(name, str) or name not in allowed for name in required)
+    ):
+        raise ValueError("unknown or invalid required intent fields")
+    return Intent(cast(PageKind | None, kind), tuple(dict.fromkeys(required)))
+
+
+def publish(report: PageExtraction) -> Extraction:
+    def wire(value: Value | None) -> str | int | bool | list[EvidenceRecord] | None:
+        if not isinstance(value, tuple):
+            return value
+        records = []
+        for item in value:
+            match item:
+                case ResourceFile(name, href, file_id):
+                    records.append(EvidenceRecord(name, href, file_id))
+                case Entry(name, href):
+                    records.append(EvidenceRecord(name, href))
+                case Quote(text):
+                    records.append(EvidenceRecord(text))
+                case ReplyRef(post_id, parent_id):
+                    records.append(EvidenceRecord("", id=post_id, parent_id=parent_id))
+        return records
+
+    return Extraction(
+        report.page.kind,
+        report.page.confidence,
+        list(report.page.reasons),
+        list(report.required),
+        {
+            name: ExtractedField(
+                item.state,
+                list(dict.fromkeys(obs.source for obs in item.observations))[:4],
+                wire(item.value),
+            )
+            for name, item in report.fields.items()
+        },
+    )
+
+
+def _text(node: HtmlElement) -> str:
+    return " ".join(" ".join(node.itertext()).split())
+
+
+def _string(value: Any) -> str:
+    return value.strip()[:_MAX_TEXT] if isinstance(value, str) else ""
+
+
+def _source(node: HtmlElement) -> str:
+    return "html:" + node.getroottree().getpath(node)[-256:]
+
+
+def _labelled_file_tables(content: HtmlElement) -> list[HtmlElement]:
+    return [
+        table
+        for table in content.xpath(".//table[caption]")[:_MAX_RECORDS]
+        if re.search(r"\b(?:files|downloads)\b", _text(table.find("caption")), re.I)
+    ]
+
+
+def _target(base: str, href: str) -> str:
+    if not href or href.startswith("#"):
+        return ""
+    target = resolve(base, href)
+    parts = urlsplit(target)
+    if parts.scheme not in {"http", "https"} or parts.username or parts.password or parts.query:
+        return ""
+    return target
+
+
+def resource_file(base: str, name: Any, href: Any, file_id: Any) -> ResourceFile | None:
+    label = _string(name)
+    target = _target(base, _string(href))
+    identifier = _string(str(file_id)) if type(file_id) in {str, int} else ""
+    return ResourceFile(label, target, identifier) if label and (target or identifier) else None
+
+
+def _schema_type(node: dict[str, Any]) -> set[str]:
+    raw = node.get("@type", [])
+    values = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
+    return {name.rsplit("/", 1)[-1] for name in values if isinstance(name, str)}
+
+
+_SCHEMA_KINDS: dict[str, PageKind] = {
+    "Article": "article",
+    "NewsArticle": "article",
+    "BlogPosting": "article",
+    "Product": "product",
+    "DiscussionForumPosting": "discussion",
+    "ItemList": "listing",
+    "Dataset": "resource",
+    "DataDownload": "resource",
+    "MediaObject": "resource",
+}
+
+
+def _metadata(tree: HtmlElement, base: str, heading: str) -> tuple[PageKind, dict[str, Any]]:
+    """Select only a single primary JSON-LD record, never sidebar recommendations."""
+    candidates: list[tuple[PageKind, dict[str, Any]]] = []
+    for script in tree.xpath("//script[@type='application/ld+json']")[:_MAX_RECORDS]:
+        try:
+            doc = json.loads(script.text or "")
+        except ValueError, RecursionError:
+            continue
+        records = doc if isinstance(doc, list) else [doc]
+        for record in records[:_MAX_RECORDS]:
+            if not isinstance(record, dict):
+                continue
+            graph = record.get("@graph")
+            nodes = graph if isinstance(graph, list) else [record]
+            for node in nodes[:_MAX_RECORDS]:
+                if not isinstance(node, dict):
+                    continue
+                entity = node.get("mainEntity")
+                if isinstance(entity, dict) and _schema_type(entity):
+                    node = entity
+                kinds = {_SCHEMA_KINDS[t] for t in _schema_type(node) if t in _SCHEMA_KINDS}
+                if len(kinds) != 1:
+                    continue
+                name = _string(node.get("headline")) or _string(node.get("name"))
+                target = _string(node.get("url"))
+                if target and resolve(base, target) != base:
+                    continue
+                if (name and name.casefold() == heading.casefold()) or (target and not heading):
+                    candidates.append((kinds.pop(), node))
+    return candidates[0] if len(candidates) == 1 else ("unknown", {})
+
+
+def _files(
+    content: HtmlElement,
+    tables: list[HtmlElement],
+    base: str,
+    hinted: bool = False,
+) -> tuple[ResourceFile, ...]:
+    files: dict[ResourceFile, None] = {}
+    anchors = [link for table in tables for link in table.xpath(".//td//a[@href]")][:_MAX_RECORDS]
+    explicit = content.xpath(".//a[@download] | .//*[@data-file-id]")[:_MAX_RECORDS]
+    if hinted:
+        anchors = content.xpath(".//a[@href]")[:_MAX_RECORDS]
+    for node in (*explicit, *anchors):
+        if node.xpath(".//a[@download]"):
+            continue  # The child link is the record; the parent can carry its ID.
+        file_id = node.get("data-file-id", "") or node.getparent().get("data-file-id", "")
+        download = node.get("download")
+        name = _string(download) or _string(_text(node))
+        href = _target(base, node.get("href", "")) if node.tag == "a" else ""
+        if name and (file_id or href) and (_FILE_NAME.search(name) or download):
+            files[ResourceFile(name, href, _string(file_id))] = None
+    return tuple(files)[:_MAX_RECORDS]
+
+
+def _structured(
+    value: str | bytes, base: str, heading: str, source: str
+) -> list[tuple[str, dict[str, Any]]]:
+    """Only explicit page identity allows a nested state or response record to join."""
+    if len(value) > _MAX_STRUCTURED_BYTES:
+        return []
+    try:
+        root = json.loads(value)
+    except ValueError, RecursionError:
+        return []
+    queue = [(root, source)]
+    found = []
+    for record, location in queue:
+        if isinstance(record, dict):
+            name = _string(record.get("name")) or _string(record.get("title"))
+            url = _string(record.get("url"))
+            if url and resolve(base, url) == base and (not heading or name == heading):
+                found.append((location, record))
+            children = record.items()
+        elif isinstance(record, list):
+            children = enumerate(record)
+        else:
+            continue
+        for key, child in children:
+            if len(queue) >= _MAX_RECORDS:
+                break
+            if isinstance(child, dict | list) and re.fullmatch(r"[a-zA-Z0-9_@-]{1,32}", str(key)):
+                queue.append((child, f"{location}/{key}"[:256]))
+    return found
+
+
+def _structured_fields(
+    records: list[tuple[str, dict[str, Any]]],
+    base: str,
+    observations: dict[FieldName, list[Observation]],
+) -> None:
+    def add(key: FieldName, value: Value, source: str) -> None:
+        if len(items := observations.setdefault(key, [])) < _MAX_RECORDS:
+            items.append(Observation(value, source))
+
+    metric_keys: dict[str, FieldName] = {
+        "likes": "likes",
+        "collects": "collects",
+        "downloads": "downloads",
+        "fileCount": "file_count",
+        "views": "views",
+        "votes": "votes",
+    }
+    for source, record in records:
+        if name := _string(record.get("name")) or _string(record.get("title")):
+            add("identity", name, source)
+        for key, field in metric_keys.items():
+            count = record.get(key)
+            if type(count) is int and 0 <= count < 10**15:
+                add(field, count, f"{source}/{key}")
+        if licence := _string(record.get("license")):
+            add("licence", licence, f"{source}/license")
+        dataset = source == "json-ld:primary" and "Dataset" in _schema_type(record)
+        key = "distribution" if dataset else "files"
+        files = record.get(key)
+        if dataset and isinstance(files, dict):
+            files = [files]
+        if not isinstance(files, list) or not 0 < len(files) <= _MAX_RECORDS:
+            continue
+        named = []
+        for raw in files:
+            if not isinstance(raw, dict):
+                break
+            if dataset and "DataDownload" not in _schema_type(raw):
+                break
+            record_file = resource_file(
+                base, raw.get("name"), raw.get("contentUrl" if dataset else "url"), raw.get("id")
+            )
+            if record_file is None:
+                break
+            named.append(record_file)
+        else:
+            add("files", tuple(dict.fromkeys(named)), f"{source}/{key}")
+
+
+def _body(content: HtmlElement) -> bool:
+    return sum(len(_text(p)) for p in content.xpath(".//p[not(ancestor::form)]")) >= 80
+
+
+def _barrier(content: HtmlElement, heading: str, substantive: bool, readable: bool) -> str:
+    for form in content.xpath(".//form")[:_MAX_RECORDS]:
+        if readable and form.xpath("ancestor::header | ancestor::*[@role='banner']"):
+            continue
+        text = _text(form)
+        if form.xpath(".//input[@type='password']") and _LOGIN.search(f"{heading} {text}"):
+            if not substantive or re.search(
+                r"\b(?:sign|log) in to (?:read|view|continue)\b", text, re.I
+            ):
+                return "login required"
+    if not substantive and _CAPTCHA_PROMPT.search(heading or _text(content)[:256]):
+        if content.xpath(".//form | .//iframe[contains(@src, 'captcha')] | .//*[@data-sitekey]"):
+            return "CAPTCHA required"
+    return ""
+
+
+def _entries(content: HtmlElement, base: str) -> tuple[Entry, ...]:
+    entries = {}
+    for link in content.xpath(".//li/a[@href] | .//article//h2/a[@href]")[:_MAX_RECORDS]:
+        name, href = _string(_text(link)), _target(base, link.get("href", ""))
+        if name and href and href not in entries:
+            entries[href] = Entry(name, href)
+    return tuple(entries.values())
+
+
+def _number(raw: str) -> int | None:
+    return int(raw.replace(",", "")) if re.fullmatch(_NUMBER, raw) else None
+
+
+def _metrics(content: HtmlElement) -> dict[FieldName, list[Observation]]:
+    fields: dict[FieldName, list[Observation]] = {}
+
+    def record(label: str, raw: str, node: HtmlElement) -> None:
+        key = _METRICS.get(label.casefold())
+        count = _number(raw)
+        if key and (count is not None or raw.casefold() in _UNAVAILABLE):
+            if len(items := fields.setdefault(key, [])) < _MAX_RECORDS:
+                items.append(Observation(count, _source(node)))
+
+    for node in content.xpath(".//dt[following-sibling::*[1][self::dd]] | .//th"):
+        value = node.getnext()
+        if value is not None and value.tag in {"dd", "td"}:
+            record(_text(node).strip(" :"), _text(value), value)
+    for node in content.xpath(".//p | .//li | .//tr"):
+        match = _METRIC_LINE.fullmatch(_text(node))
+        if match:
+            record(match[1] or match[4], match[2] or match[3], node)
+    return fields
+
+
+def assess(
+    page: Classification,
+    intent: Intent,
+    observations: dict[FieldName, list[Observation]],
+    ready: tuple[FieldName, str] | None = None,
+    item: str = "",
+) -> PageExtraction:
+    """Apply intent to the observations from this reply's primary item."""
+    access = page.kind == "access_barrier"
+    required, optional = _CONTRACTS[page.kind if access else intent.kind or page.kind]
+    if not access:
+        if intent.kind is None:
+            if page.kind == "unknown" and ready is not None:
+                required = (ready[0],)
+            elif page.kind == "listing" and "quotes" in observations:
+                required = ("quotes",)
+        required = tuple(dict.fromkeys((*required, *intent.required)))
+    optional = tuple(name for name in optional if name not in required)
+    fields = {name: reconcile(tuple(observations.get(name, ()))) for name in (*required, *optional)}
+    return PageExtraction(page, required, optional, fields, ready, item)
+
+
+def inspect_html(
+    html: str,
+    base: str,
+    intent: Intent,
+    observed: tuple[Captured, ...] = (),
+    primary: dict[FieldName, list[Observation]] | None = None,
+    files_container: str = "",
+) -> PageExtraction:
+    """Read HTML structure and matching metadata without fetching or rendering."""
+    try:
+        tree = fromstring(html, parser=HTMLParser(no_network=True), base_url=base)
+    except etree.ParserError, ValueError:
+        page = (
+            Classification("resource", "high", ("named download records",))
+            if primary and primary.get("files")
+            else Classification("unknown", "low", ("unreadable HTML",))
+        )
+        return assess(page, intent, primary or {})
+    mains = tree.xpath("//main | //*[@role='main']")
+    content = mains[0] if len(mains) == 1 else tree
+    # Exclude navigation, hidden templates, and subordinate content when looking
+    # for evidence. The original HTML still goes to the established converter.
+    for node in content.xpath(
+        ".//nav | .//aside | .//footer | .//style | .//template | "
+        ".//noscript | .//*[@hidden or @aria-hidden='true']"
+    ):
+        node.drop_tree()
+    head = content.find(".//h1")
+    heading = _string(_text(head)) if head is not None else ""
+    kind, metadata = _metadata(tree, base, heading)
+    meta_title = tree.xpath("//head/meta[@property='og:title']/@content")[:1]
+    meta_url = tree.xpath("//head/meta[@property='og:url']/@content")[:1]
+    structured = [("json-ld:primary", metadata)] if metadata else []
+    for script in tree.xpath("//script[@type='application/json']")[:8]:
+        structured.extend(_structured(script.text or "", base, heading, _source(script)))
+    for capture in observed:
+        media = capture.content_type.partition(";")[0].strip().lower()
+        if media == "application/json" or media.endswith("+json"):
+            label = urlsplit(capture.url).path
+            structured.extend(_structured(capture.body, base, heading, f"observed:{label}"))
+    scripts = content.xpath(".//script")
+    for node in scripts:
+        node.drop_tree()
+    substantive = _body(content)
+    tables = _labelled_file_tables(content)
+    files = _files(content, tables, base)
+    entries = _entries(content, base)
+    if reason := _barrier(content, heading, substantive, substantive or bool(files or entries)):
+        return access_barrier(reason, _source(content))
+
+    observations = _metrics(content)
+    for name, values in (primary or {}).items():
+        observations.setdefault(name, []).extend(values)
+
+    def add(name: FieldName, value: Value, source: str) -> None:
+        observations.setdefault(name, []).append(Observation(value, source))
+
+    if heading:
+        add("identity", heading, _source(head))
+        add("heading", heading, _source(head))
+    elif name := _string(metadata.get("name")):
+        add("identity", name, "json-ld:name")
+    if substantive:
+        add("body", True, _source(content))
+    if meta_title and meta_url and resolve(base, meta_url[0]) == base:
+        if name := _string(meta_title[0]):
+            add("identity", name, "html:og:title")
+
+    quotes = tuple(
+        dict.fromkeys(
+            Quote(text)
+            for node in content.xpath(
+                ".//blockquote | "
+                ".//*[contains(concat(' ', normalize-space(@class), ' '), ' quote ')]"
+                "//*[contains(concat(' ', normalize-space(@class), ' '), ' text ')]"
+            )[:_MAX_RECORDS]
+            if (text := _string(_text(node)))
+        )
+    )
+    # A named, empty quote mount plus scripts suggests what is still loading.
+    # This is readiness evidence only. It supplies no quote or page classification.
+    quote_mount = bool(scripts) and any(
+        not _text(node)
+        and re.search(r"quote.*(?:placeholder|list|results)", node.get("id", ""), re.I)
+        for node in content.xpath(".//*[@id]")
+    )
+    root_post = content.xpath(".//article[@id][.//p]")[0:1]
+    replies = tuple(
+        ReplyRef(_string(node.get("id")), _string(node.get("data-parent-id")))
+        for node in content.xpath(".//*[@id and @data-parent-id]")[:_MAX_RECORDS]
+        if _text(node)
+    )
+    empty = {
+        _text(node).casefold().rstrip(".") for node in content.xpath(".//p | .//*[@role='status']")
+    }
+    if files:
+        add("files", files, "html:download records")
+    _structured_fields(structured, base, observations)
+    distributions = [
+        record
+        for observation in observations.get("files", ())
+        if observation.source == "json-ld:primary/distribution"
+        and isinstance(observation.value, tuple)
+        for record in observation.value
+        if isinstance(record, ResourceFile)
+    ]
+    if distributions and not files:
+        names = {record.name for record in distributions}
+        links = tuple(
+            dict.fromkeys(
+                ResourceFile(name, href)
+                for link in content.iter("a")
+                if (name := _string(_text(link))) in names
+                and (href := _target(base, link.get("href", "")))
+            )
+        )
+        if {record.name for record in links} == names:
+            add("files", links, "html:download links named in distribution")
+    ready: tuple[FieldName, str] | None = None
+    baseline = assess(Classification("unknown", "low", ()), intent, observations)
+    if files_container and (intent.kind == "resource" or "files" in baseline.required or tables):
+        if reconcile(tuple(observations.get("files", ()))).state == "missing":
+            nodes = content.xpath(".//*[@id=$name]", name=files_container)
+            if content.get("id") == files_container:
+                nodes.insert(0, content)
+            if len(nodes) == 1:
+                if located := _files(nodes[0], [], base, hinted=True):
+                    add("files", located, _source(nodes[0]))
+                elif nodes[0].get("aria-busy") == "true":
+                    ready = ("files", f"#{files_container} a[href]")
+    if not ready and tables and not observations.get("files"):
+        ready = ("files", _FILE_SELECTOR)
+    if len(quotes) >= 2 or (quotes and "quotes" in intent.required):
+        add("quotes", quotes, "html:quote text")
+    elif quote_mount:
+        ready = ("quotes", _QUOTE_SELECTOR)
+    elif (
+        not ready
+        and not substantive
+        and (
+            content.get("aria-busy") == "true"
+            or content.xpath(".//main[@aria-busy='true'] | .//article[@aria-busy='true']")
+            or any(
+                re.fullmatch(r"loading[.…\s]*", _text(node), re.I)
+                for node in content.xpath(".//*[@aria-busy='true']")
+            )
+        )
+    ):
+        ready = ("body", "main p, article p, [role='main'] p")
+    if len(entries) >= 2 or (kind == "listing" and entries) or "no results" in empty:
+        add("entries", entries, "html:item links" if entries else "html:empty results")
+    if root_post and (replies or "no replies" in empty or kind == "discussion"):
+        root = root_post[0]
+        add("root_post", _string(root.get("id")), _source(root))
+        known = {root.get("id"), *(reply.post_id for reply in replies)}
+        if replies and all(
+            reply.parent_id in known and reply.parent_id != reply.post_id for reply in replies
+        ):
+            add("replies", replies, "html:reply parent IDs")
+        elif not replies and "no replies" in empty:
+            add("replies", (), "html:empty replies")
+
+    if kind == "product":
+        sku = _string(metadata.get("sku"))
+        if sku:
+            add("variant", sku, "json-ld:sku")
+        for node in content.xpath(".//meta[@itemprop='sku']")[:_MAX_RECORDS]:
+            if selected := _string(node.get("content")):
+                add("variant", selected, _source(node))
+        variant = reconcile(tuple(observations.get("variant", ())))
+        raw_offers = metadata.get("offers")
+        offers = raw_offers if isinstance(raw_offers, list) else [raw_offers]
+        individual = [
+            offer
+            for offer in offers[:_MAX_RECORDS]
+            if isinstance(offer, dict)
+            and "Offer" in (types := _schema_type(offer))
+            and "AggregateOffer" not in types
+        ]
+        if variant.state != "conflicting" and individual and len(individual) == len(offers):
+            selected_offers = [
+                offer
+                for offer in individual
+                if not variant.value
+                or not (offer_sku := _string(offer.get("sku")))
+                or offer_sku == variant.value
+            ]
+            prices = [offer.get("price") for offer in selected_offers]
+            currencies = [_string(offer.get("priceCurrency")) for offer in selected_offers]
+            valid_currencies = all(re.fullmatch(r"[A-Z]{3}", currency) for currency in currencies)
+            if all(
+                type(price) in {str, int, float}
+                and re.fullmatch(r"[0-9]{1,15}(?:\.[0-9]{1,6})?", str(price))
+                for price in prices
+            ):
+                amounts: dict[Decimal, str] = {}
+                for price in prices:
+                    amount = str(price)
+                    amounts.setdefault(Decimal(amount), amount)
+                if (
+                    len(amounts) > 1
+                    or len(prices) == 1
+                    or (valid_currencies and len(set(currencies)) == 1)
+                ):
+                    for amount in amounts.values():
+                        add("price", amount, "json-ld:offers.price")
+            if valid_currencies:
+                for currency in currencies:
+                    add("currency", currency, "json-ld:offers.priceCurrency")
+
+    if observations.get("files"):
+        page = Classification("resource", "high", ("named download records",))
+    elif heading and tables:
+        page = Classification("resource", "medium", ("labelled file table",))
+    elif "root_post" in observations:
+        page = Classification("discussion", "high", ("thread root and reply structure",))
+    elif (
+        kind in {"article", "unknown"}
+        and heading
+        and substantive
+        and (content.tag == "article" or content.xpath(".//article"))
+    ):
+        page = Classification("article", "high", ("article heading and paragraphs",))
+    elif kind != "unknown":
+        page = Classification(kind, "medium", ("matching structured metadata",))
+    elif "entries" in observations or "quotes" in observations:
+        page = Classification(
+            "listing",
+            "medium",
+            (
+                "distinct quote text"
+                if "quotes" in observations
+                else "distinct item links or explicit empty results",
+            ),
+        )
+    else:
+        page = Classification("unknown", "low", ("insufficient page structure",))
+    return assess(page, intent, observations, ready, heading or _string(metadata.get("name")))

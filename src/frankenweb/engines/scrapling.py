@@ -5,7 +5,9 @@ import math
 import time
 from http.cookiejar import Cookie
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
+from ..payloads import public_cache_control, public_variation
 from .base import (
     Cookies,
     EngineContext,
@@ -23,7 +25,7 @@ _QUIET.disabled = True
 
 
 class HttpEngine:
-    caps = frozenset({"static_http", "tls_impersonation", "raw_bytes"})
+    caps = frozenset({"static_http", "tls_impersonation", "raw_bytes", "public_payload"})
 
     def __init__(self, ctx: EngineContext) -> None:
         self.id = ctx.engine_id
@@ -46,6 +48,8 @@ class HttpEngine:
         return Health(ok, f"HTTP {reply.http_status}" if not ok else "")
 
     async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+        if opts.public_address:
+            return await self._public_payload(url, opts)
         from scrapling.core.utils import reset_logger, set_logger
         from scrapling.fetchers import AsyncFetcher
 
@@ -130,7 +134,63 @@ class HttpEngine:
             else str(body)
         )
         return EngineReply(
-            reply_status(status), status, final, ctype or "text/html", html=html, wall_s=wall
+            reply_status(status),
+            status,
+            final,
+            ctype or "text/html",
+            html=html,
+            wall_s=wall,
+            redirect_to=str(headers.get("location", "")) if 300 <= status < 400 else "",
+        )
+
+    async def _public_payload(self, url: str, opts: FetchOpts) -> EngineReply:
+        """Use the same HTTP transport with redirects and proxy inheritance disabled."""
+        from curl_cffi import CurlOpt
+        from curl_cffi.curl import CURL_WRITEFUNC_ERROR
+        from curl_cffi.requests import AsyncSession
+        from curl_cffi.requests.exceptions import RequestException
+
+        parts = urlsplit(url)
+        port = 443 if parts.scheme == "https" else 80
+        address = opts.public_address
+        ip = f"[{address}]" if ":" in address else address
+        pin = f"{parts.hostname}:{port}:{ip}".encode("ascii")
+        body = bytearray()
+        oversized = False
+
+        def receive(chunk: bytes) -> int:
+            nonlocal oversized
+            if len(body) + len(chunk) > opts.max_bytes:
+                oversized = True
+                return CURL_WRITEFUNC_ERROR
+            body.extend(chunk)
+            return len(chunk)
+
+        try:
+            async with AsyncSession(
+                trust_env=False, curl_options={CurlOpt.RESOLVE: [pin], CurlOpt.NOPROXY: b"*"}
+            ) as client:
+                response = await client.get(
+                    url, allow_redirects=False, timeout=opts.timeout_s, content_callback=receive
+                )
+        except RequestException:
+            return EngineReply("too_large" if oversized else "failed", None, url)
+        status = response.status_code
+        headers = response.headers
+        media = headers.get("content-type", "")
+        public = (
+            status == 200
+            and public_cache_control(headers.get("cache-control", ""))
+            and public_variation(headers.get("vary", ""))
+            and "set-cookie" not in headers
+        )
+        return EngineReply(
+            reply_status(status),
+            status,
+            str(response.url),
+            media,
+            raw=bytes(body) if public else None,
+            public=public,
         )
 
 

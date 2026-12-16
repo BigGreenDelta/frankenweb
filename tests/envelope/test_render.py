@@ -106,7 +106,7 @@ PAGE = [False, True]
 
 
 def expected_keys(fields, second_page: bool) -> set[str]:
-    every = set(Envelope.__dataclass_fields__)
+    every = set(Envelope.__dataclass_fields__) - {"extraction", "available_on_request", "payload"}
     if fields is None:
         return every - ({"blocks"} if second_page else set())
     keep = {"url", "schema_version"}

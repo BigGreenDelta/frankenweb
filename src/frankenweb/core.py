@@ -40,14 +40,14 @@ from typing import Any
 
 from . import cache as cache_mod
 from . import chains as chains_mod
-from . import config, documents, hardening, judge, logs, store
+from . import config, documents, extraction, hardening, judge, logs, payloads, store
 from . import guard as guard_mod
 from . import routes as routes_mod
 from .corpus import proof
 from .engines.base import EngineContext, PageWait, roles_of
 from .envelope import cursor as cursor_mod
 from .envelope.render import InputError, RenderOpts, parse_options, render, restore_cursor, to_json
-from .envelope.types import Cost, EngineRef, Envelope
+from .envelope.types import Cost, EngineRef, Envelope, PayloadProvenance
 from .kinds import browsers, cargo
 from .mcp.access import FD, AccessKey
 from .pacing import Pacer
@@ -78,24 +78,36 @@ def session_label(raw: str) -> str:
     return hmac.new(SESSION_KEY, raw.encode(), hashlib.sha256).hexdigest()[:12]
 
 
-def _clean_block(value: Any, clean: logs.CookieMask) -> Any:
+def payload_session_prefix(sid: str) -> str:
+    return "mcp:" + (session_label(sid) or "stateless") + ":"
+
+
+def _clean_block(
+    value: Any, clean: Callable[[str], str], cookie_mask: logs.CookieMask | None = None
+) -> Any:
     """Redact nested route data while preserving the block types."""
+    if isinstance(clean, logs.CookieMask):
+        cookie_mask = clean
     if isinstance(value, str):
         return clean(value)
     if isinstance(value, list):
-        return [_clean_block(v, clean) for v in value]
+        return [_clean_block(v, clean, cookie_mask) for v in value]
     if isinstance(value, dict):
         return {
             clean(k): "<secret>"
-            if clean.matches(k, v) or (k == "value" and clean.matches(value.get("name"), v))
-            else _clean_block(v, clean)
+            if cookie_mask
+            and (
+                cookie_mask.matches(k, v)
+                or (k == "value" and cookie_mask.matches(value.get("name"), v))
+            )
+            else _clean_block(v, clean, cookie_mask)
             for k, v in value.items()
         }
     if is_dataclass(value) and not isinstance(value, type):
         return replace(
             value,
             **{
-                f.name: _clean_block(getattr(value, f.name), clean)
+                f.name: _clean_block(getattr(value, f.name), clean, cookie_mask)
                 for f in fields(value)
                 if f.name != "type"
             },
@@ -125,6 +137,7 @@ class Core:
     sessions: OpSessionStore | None = None
     pacer: Pacer | None = None
     generation_free: frozenset[str] = frozenset()
+    payload_inventory: payloads.Inventory = field(default_factory=payloads.Inventory, repr=False)
     _shutdown: AsyncExitStack = field(default_factory=AsyncExitStack, init=False)
 
     @classmethod
@@ -296,6 +309,7 @@ class Core:
             self._shutdown = pending.pop_all()
 
     async def stop(self) -> None:
+        self.payload_inventory = payloads.Inventory()
         await self._shutdown.aclose()
 
     def paid_ids(self) -> set[str]:
@@ -325,6 +339,7 @@ class Core:
         while True:
             if self.sessions is not None:
                 self.sessions.sweep()
+            self.payload_inventory.sweep()
             await asyncio.sleep(every_s)
 
     def runner(
@@ -373,6 +388,7 @@ class Core:
         *,
         scopes: set[tuple[str, str]] | None = None,
         on_session: Callable[[Session], None] | None = None,
+        payload_owner: str = "local",
     ) -> tuple[Envelope, chains_mod.ChainResult]:
         """(Envelope, the chain result): what the cache stores and render() reads."""
         started = time.monotonic()
@@ -411,7 +427,13 @@ class Core:
         variants = ("session", "") if site and site.route and applied else ("",)
         keys = {
             v: cache_mod.make_key(
-                url, applied, opts.ocr, opts.wait, v, keep_duplicates=opts.keep_duplicates
+                url,
+                applied,
+                opts.ocr,
+                opts.wait,
+                v,
+                keep_duplicates=opts.keep_duplicates,
+                intent=opts.intent,
             )
             for v in variants
         }
@@ -419,12 +441,15 @@ class Core:
         def eligible() -> bool:
             return not applied or bool(session and self.sessions and self.sessions.current(session))
 
+        # Public intent results have their own keys. Scoped intent evidence only
+        # lives in the active request, where the session is still authorized.
+        use_cache = opts.intent is None or not wanted
         if opts.cursor is not None:
             # A checksum protects against typos only. Authorize the key before
             # touching SQLite and check the returned session again after I/O.
             ref = opts.cursor.entry
             key = ref.partition(".")[0]
-            if self.cache is None or key not in keys.values() or not eligible():
+            if not use_cache or self.cache is None or key not in keys.values() or not eligible():
                 raise cache_mod.EntryGone
             variant = next(v for v, k in keys.items() if k == key)
             hit = await asyncio.to_thread(self.cache.entry, ref, opts.cursor.cached_at)
@@ -432,7 +457,7 @@ class Core:
             if not eligible():
                 raise cache_mod.EntryGone
             return result
-        if self.cache is not None and not opts.fresh and eligible():
+        if self.cache is not None and use_cache and not opts.fresh and eligible():
             for variant, key in keys.items():
                 hit = await asyncio.to_thread(self.cache.get, key)
                 if hit is None:
@@ -444,6 +469,10 @@ class Core:
                 except cache_mod.EntryGone:
                     continue
                 if eligible():
+                    if not wanted:
+                        result[0].available_on_request = self.payload_inventory.cached(
+                            payload_owner, hit.ref
+                        )
                     return result
         with logs.REDACTOR.protect(cookies or []) as clean:
             # Canonicalizing a product URL must never grant a route a session
@@ -457,16 +486,27 @@ class Core:
                 url, timeout_s, attempts, opts, cookies
             )
             # Sanitize engine-controlled fields before both serialization paths.
-            url = clean(url)
-            res.final_url = clean(res.final_url)
-            res.title = clean(res.title)
-            if cookies:
-                res.blocks = _clean_block(res.blocks, clean)
+            base = res.final_url or url
+            private = res.discovered.private_targets
+            res.discovered = replace(res.discovered, private_targets=frozenset())
+
+            def public(text: str) -> str:
+                return payloads.strip_private_links(clean(text), base, private)
+
+            url = payloads.public_location(clean(url))
+            res.final_url = payloads.public_location(clean(res.final_url))
+            res.title = public(res.title)
+            res.blocks = _clean_block(res.blocks, public, clean if cookies else None)
             res.content_type = clean(res.content_type)
-            res.markdown = clean(res.markdown)
-            res.warnings = [clean(w) for w in res.warnings]
+            res.markdown = public(res.markdown)
+            res.warnings = [public(w) for w in res.warnings]
             for attempt in res.attempts:
-                attempt.reason = clean(attempt.reason)
+                attempt.reason = public(attempt.reason)
+            evidence = (
+                _clean_block(extraction.publish(res.extraction), public, clean if cookies else None)
+                if res.extraction and (not wanted or opts.intent is not None)
+                else None
+            )
         env = Envelope(
             url=url,
             final_url=res.final_url or url,
@@ -480,26 +520,120 @@ class Core:
             blocks=res.blocks,
             cost=Cost(res.cost_class, round(time.monotonic() - started, 3), res.credits),
         )
+        env.extraction = evidence
         if res.engine_id:
             env.engine = EngineRef(res.engine_id, res.engine_version, self.generation, res.step)
         env.chars_total = env.chars = len(env.markdown)
         if self.cache is not None and res.no_cache:
             for key in keys.values():
                 await asyncio.to_thread(self.cache.discard, key)
-        elif self.cache is not None and eligible() and res.cache_variant in keys:
+        elif self.cache is not None and use_cache and eligible() and res.cache_variant in keys:
             # The whole envelope, before any cut or rendering, without this request's notes.
             cache = self.cache
 
             def store_page() -> cache_mod.Hit | None:
                 doc = to_json(env)
-                return cache.put(keys[res.cache_variant], doc) if eligible() else None
+                # Traversal exclusions belong to the cached page. Capability IDs belong to callers.
+                if not eligible():
+                    return None
+                return cache.put(
+                    keys[res.cache_variant], doc, attachment_targets=res.discovered.targets
+                )
 
             stored = await asyncio.to_thread(store_page)
             if stored is not None:
                 res.cache_ref = stored.ref
                 env.cached_at, env.expires_at = stored.cached_at, stored.expires_at
         env.warnings.extend(notes)
+        if (
+            not wanted
+            and env.status in {"ok", "partial"}
+            and (res.discovered.candidates or res.discovered.omitted or res.discovered.scan_limited)
+        ):
+            if env.expires_at:
+                ttl = dt.datetime.fromisoformat(env.expires_at).timestamp() - time.time()
+            else:
+                ttl = cache_mod.ttl_for(
+                    domain_of(env.final_url),
+                    env.content_type,
+                    plan.cache_rules,
+                    plan.cache_default_ttl_s,
+                )
+            env.available_on_request = self.payload_inventory.add(
+                res.discovered, payload_owner, res.cache_ref, ttl, env.fetched_at
+            )
         return env, res
+
+    async def read_payload(
+        self,
+        result: str,
+        item: str,
+        *,
+        owner: str = "local",
+        attempts: list[chains_mod.Attempt] | None = None,
+        approver: chains_mod.Approver | None = None,
+    ) -> Envelope:
+        """Select a single capability. The caller never supplies a fetch URL."""
+        attempts = [] if attempts is None else attempts
+        started = time.monotonic()
+        envelope = Envelope("frankenweb://payload", "frankenweb://payload", title="Payload")
+
+        def blocked(reason: str) -> Envelope:
+            envelope.status = "blocked"
+            envelope.warnings.append(reason)
+            cost, credits = chains_mod.total_cost(attempts)
+            envelope.cost = Cost(cost, time.monotonic() - started, credits)
+            return envelope
+
+        selected = self.payload_inventory.select(owner, result, item)
+        if selected is None:
+            return blocked("Payload expired, unknown, or outside this caller scope")
+        parent, candidate = selected
+        envelope.title = candidate.item.name
+        envelope.fetched_at = parent.captured_at
+        envelope.content_type = candidate.item.content_type
+        envelope.payload = PayloadProvenance(
+            result, item, candidate.url, parent.captured_at, "metadata"
+        )
+        body = candidate.body
+        runner = self.runner()
+
+        def current() -> bool:
+            return self.payload_inventory.select(owner, result, item) is not None
+
+        if candidate.item.availability == "linked":
+            reply, engine, reason = await runner.read_linked_payload(
+                candidate.url, attempts, chains_mod.RequestOpts(approver=approver), current
+            )
+            if reply is None:
+                return blocked(reason)
+            if not current():
+                return blocked("Payload expired")
+            body = reply.raw or b""
+            envelope.content_type = payloads.media_type(reply.content_type)
+            envelope.engine = EngineRef(
+                engine, runner.engines[engine].engine.version, self.generation, "http"
+            )
+        elif candidate.item.availability == "metadata_only":
+            return blocked("Only metadata was retained for this payload")
+        if envelope.content_type == "application/pdf":
+            markdown, parser = await runner.parse_payload_pdf(candidate.url, body, attempts)
+            blocks = []
+        else:
+            markdown, parser, blocks = await asyncio.to_thread(
+                payloads.preview, body, envelope.content_type
+            )
+        if not current():
+            return blocked("Payload expired")
+        envelope.payload = replace(envelope.payload, parser=parser)
+        envelope.markdown = markdown
+        envelope.blocks = [*blocks]
+        envelope.status = "ok" if parser != "opaque" else "partial"
+        if parser == "opaque":
+            envelope.warnings.append("Payload content is opaque. Only metadata is available.")
+        cost, credits = chains_mod.total_cost(attempts)
+        envelope.cost = Cost(cost, time.monotonic() - started, credits)
+        return envelope
 
     def _from_cache(
         self, hit: cache_mod.Hit, notes: list[str], started: float, variant: str, requested_url: str
@@ -539,6 +673,7 @@ class Core:
             cache_variant=variant,
             cache_ref=hit.ref,
             cache_age_s=round(hit.age_s, 3),
+            discovered=payloads.Discovery(targets=hit.attachment_targets),
         )
         return env, res
 
@@ -606,6 +741,31 @@ def make_app(
                 call.domain = domain_of(url)
             render_opts = parse_options(body)  # S2.4: format, max_chars, cursor, fields, sections
             call.format = "+".join(render_opts.formats)
+            peer = req.client.host if req.client else ""
+            owner = "http:" + session_label(
+                json.dumps(
+                    [
+                        peer,
+                        req.headers.get("mcp-session-id", ""),
+                        req.headers.get("x-fw-payload-scope", ""),
+                        call.client,
+                    ]
+                )
+            )
+            if req.url.path == "/v0/read_payload":
+                result, item = payload_selection(body)
+                call.tool = "read_payload"
+                attempts: list[chains_mod.Attempt] = []
+                env = await core.read_payload(result, item, owner=owner, attempts=attempts)
+                call.engines_tried = [a.stats() for a in attempts]
+                call.status, call.wall_s = env.status, env.cost.wall_s
+                call.cost_class, call.credits = env.cost.cost_class, env.cost.credits
+                if env.engine:
+                    call.winner, call.winner_version = env.engine.id, env.engine.version
+                output = render(env, render_opts)
+                call.chars = sum(len(t) for t in output.texts)
+                call.tokens_est = output.tokens_est
+                return JSONResponse({"blocks": output.texts, "formats": list(output.formats)})
             if not isinstance(url, str) or not url.startswith(("http://", "https://")):
                 raise InputError("url must be an http(s) URL")
             timeout = body.get("timeout", 15)
@@ -622,7 +782,9 @@ def make_app(
             return JSONResponse({"error": str(exc)}, status_code=422)
         attempts: list[chains_mod.Attempt] = []
         try:
-            return await _fetch_and_render(url, float(timeout), render_opts, call, attempts, opts)
+            return await _fetch_and_render(
+                url, float(timeout), render_opts, call, attempts, opts, owner
+            )
         except cache_mod.EntryGone, cursor_mod.CursorExpired:
             return expired(call)
         except (InputError, cursor_mod.BadCursor) as exc:
@@ -651,8 +813,9 @@ def make_app(
         call: Call,
         attempts: list[chains_mod.Attempt],
         opts: chains_mod.RequestOpts,
+        owner: str,
     ) -> JSONResponse:
-        env, res = await core.fetch_envelope(url, timeout, attempts, opts)
+        env, res = await core.fetch_envelope(url, timeout, attempts, opts, payload_owner=owner)
         # Structured attempts, never parsed from the labels: no reason text reaches the DB.
         call.engines_tried = [a.stats() for a in res.attempts]
         call.cost_class, call.credits = res.cost_class, res.credits
@@ -666,7 +829,11 @@ def make_app(
         call.wall_s = env.cost.wall_s
         return JSONResponse({"blocks": out.texts, "formats": list(out.formats)})
 
-    routes = [Route("/health", health), Route("/v0/fetch", fetch, methods=["POST"])]
+    routes = [
+        Route("/health", health),
+        Route("/v0/fetch", fetch, methods=["POST"]),
+        Route("/v0/read_payload", fetch, methods=["POST"]),
+    ]
 
     if admin:
         from .corpus.probe import case_route
@@ -747,6 +914,17 @@ def make_app(
     return application(core, routes, bearer)
 
 
+def payload_selection(body: dict[str, Any]) -> tuple[str, str]:
+    result, item = body.get("result"), body.get("id")
+    if body.keys() - {"result", "id", "format", "max_chars", "max_response_bytes"}:
+        raise InputError("Payload selection accepts one result and item ID plus format and limits")
+    if not isinstance(result, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{24}", result):
+        raise InputError("Expected an opaque payload result ID")
+    if not isinstance(item, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16}", item):
+        raise InputError("Expected an opaque payload item ID")
+    return result, item
+
+
 def request_opts(body: dict[str, Any]) -> chains_mod.RequestOpts:
     """fresh, session and ocr from a request body, strictly. No approver: an HTTP
     caller cannot answer a spending question (the MCP server asks its user, S2.5)."""
@@ -773,7 +951,13 @@ def request_opts(body: dict[str, Any]) -> chains_mod.RequestOpts:
             cursor = cursor_mod.decode(raw)
         except cursor_mod.BadCursor as exc:
             raise InputError(str(exc)) from None
-    return chains_mod.RequestOpts(session=session, fresh=fresh, ocr=ocr, wait=wait, cursor=cursor)
+    try:
+        intent = extraction.parse_intent(body["intent"]) if "intent" in body else None
+    except ValueError as exc:
+        raise InputError(str(exc)) from None
+    return chains_mod.RequestOpts(
+        session=session, fresh=fresh, ocr=ocr, wait=wait, cursor=cursor, intent=intent
+    )
 
 
 def configured_sessions() -> dict[str, str]:

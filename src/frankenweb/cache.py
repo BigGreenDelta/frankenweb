@@ -44,6 +44,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from .chains import CacheRule, Chains
 from .engines.base import PageWait
+from .extraction import Intent
 from .hosts import canonical_host, canonical_netloc, url_host
 
 LOG = logging.getLogger("frankenweb.cache")
@@ -98,9 +99,11 @@ def make_key(
     cache_variant: str = "",
     *,
     keep_duplicates: bool = False,
+    intent: Intent | None = None,
 ) -> str:
     """Opaque: nothing in it can be read back, and nothing secret goes into it."""
     parts = {
+        "reading_revision": 5,
         "url": normalize_url(url),
         "session": session,
         "variant": cache_variant,
@@ -110,6 +113,8 @@ def make_key(
     if keep_duplicates:
         # Older entries have already lost repeated paragraphs.
         parts["keep_duplicates"] = True
+    if intent is not None:
+        parts["intent"] = [intent.kind, list(intent.required)]
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
@@ -143,6 +148,7 @@ class Hit:
     expires_at: str
     age_s: float
     version: str = ""  # random per put
+    attachment_targets: frozenset[str] = frozenset()
 
     @property
     def ref(self) -> str:
@@ -202,8 +208,11 @@ class Cache:
         envelope = json.loads(zlib.decompress(body))
         if not isinstance(envelope, dict) or envelope.get("cached_at") != iso(cached_at):
             return None
+        targets = envelope.pop("_attachment_targets", [])
+        if not isinstance(targets, list) or not all(isinstance(url, str) for url in targets):
+            return None
         age = max(0.0, now - cached_at)
-        return Hit(key, envelope, iso(cached_at), iso(expires), age, version)
+        return Hit(key, envelope, iso(cached_at), iso(expires), age, version, frozenset(targets))
 
     def get(self, key: str) -> Hit | None:
         """A live entry for this key, or None. Any error is a miss."""
@@ -235,7 +244,13 @@ class Cache:
             raise EntryGone("cursor expired: the cached page is gone; ask again with fresh=true")
         return hit
 
-    def put(self, key: str, envelope: dict[str, Any]) -> Hit | None:
+    def put(
+        self,
+        key: str,
+        envelope: dict[str, Any],
+        *,
+        attachment_targets: frozenset[str] = frozenset(),
+    ) -> Hit | None:
         """Store an envelope; None when it is not cached (status, ttl 0 or an error)."""
         if envelope.get("status") not in CACHED_STATUSES:
             return None
@@ -245,19 +260,26 @@ class Cache:
         if ttl <= 0:
             return None
         try:
-            return self._put(key, envelope, host, ctype, ttl)
+            return self._put(key, envelope, host, ctype, ttl, attachment_targets)
         except Exception as exc:  # noqa: BLE001 - a broken cache stores nothing
             LOG.error("cache write failed: %s", type(exc).__name__)
             return None
 
     def _put(
-        self, key: str, envelope: dict[str, Any], host: str, ctype: str, ttl: int
+        self,
+        key: str,
+        envelope: dict[str, Any],
+        host: str,
+        ctype: str,
+        ttl: int,
+        attachment_targets: frozenset[str],
     ) -> Hit | None:
         version = secrets.token_hex(8)
         with self._lock:
             now = self.clock()
             stored = dict(envelope, from_cache=False, cached_at=iso(now), expires_at=iso(now + ttl))
-            body = zlib.compress(json.dumps(stored, ensure_ascii=False).encode())
+            record = dict(stored, _attachment_targets=sorted(attachment_targets))
+            body = zlib.compress(json.dumps(record, ensure_ascii=False).encode())
             if len(body) > self.max_bytes:
                 # It would push every other entry out and then itself: keep the rest.
                 self._conn.execute("DELETE FROM entries WHERE key = ?", (key,))
@@ -273,7 +295,7 @@ class Cache:
             (total,) = self._conn.execute("SELECT COALESCE(SUM(size), 0) FROM entries").fetchone()
         if total > self.max_bytes or self._puts % SWEEP_EVERY == 0:
             self.sweep()
-        return Hit(key, stored, iso(now), iso(now + ttl), 0.0, version)
+        return Hit(key, stored, iso(now), iso(now + ttl), 0.0, version, attachment_targets)
 
     def sweep(self) -> None:
         """Drop entries past their keep time and cursor grace, then the least recently

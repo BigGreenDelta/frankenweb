@@ -59,7 +59,7 @@ podman exec frankenweb_web_1 fw secrets status --check
 
 ## The web MCP server
 
-Connect via Streamable HTTP on `/mcp`. The eight names stay the same.
+Connect via Streamable HTTP on `/mcp`.
 
 Set `FW_SETTINGS_URL` for the `web` service to advertise the settings page URL
 that desktop clients can reach, for example `http://192.0.2.10:9561`.
@@ -72,7 +72,7 @@ The link is in MCP server metadata and initialize instructions. Clients that
 only see tools can read it in the `crawl` description via `tools/list`.
 Clients without browser controls can show the link for you to open.
 
-Use `crawl`, `crawl_site`, `search`, `reddit_posts` and `reddit_thread` with
+Use `crawl`, `crawl_site`, `search`, `reddit_posts`, `reddit_thread` and `read_payload` with
 a required `format` of `markdown`, `json` or both as a list. Remove
 `output_format`. Both views arrive as separate text blocks, Markdown first.
 The JSON schema is at `frankenweb://schema/envelope`. Multi-page batches use
@@ -90,7 +90,58 @@ and code. Unlike the legacy router, which removed identical sections
 even when short, `exact` keeps both copies of a repeated 39-character
 paragraph. Use `off` to keep every paragraph. Both views use the same
 cached page. Keep the mode unchanged when following a cursor. A batch
-preserves repeated URLs. Site traversal visits each URL once.
+preserves repeated URLs. Site traversal visits each URL once and skips
+discovered attachments and known file types such as PDF and ZIP.
+
+On `crawl`, `crawl_site` and HTTP `POST /v0/fetch`, pass an `intent` object
+to require particular evidence. For example, use
+`{"kind":"resource","required":["files","likes","collects","downloads"]}`.
+The result reports the page type and each field's state and sources. Unresolved
+required fields produce a partial result when the reader has usable content.
+`max_chars` limits the Markdown body and omits extracted evidence that exceeds
+the same character limit. Fetch the cached page with a larger limit to read
+that evidence. `max_response_bytes` caps the combined UTF-8 output blocks for a
+single result.
+
+The reader checks the HTML and eligible responses from the current page load
+before trying recovery. An unresolved required field with a loading signal can
+advance from HTTP to one configured free local browser attempt. The browser
+checks its initial snapshot before waiting for matching content. The original
+read deadline and byte budget cover recovery. Recovery stops after that attempt,
+or sooner on a confirmed login or CAPTCHA, unavailable evidence or a limit.
+The result reports the unresolved fields and why recovery stopped. Optional
+gaps require no recovery. Attachment reads require explicit payload selection.
+
+There are no extraction hints enabled by default. A local `[[site]]` entry in
+`chains.local.toml` can name the primary file container for pages whose markup
+does not identify its file links to the shared reader:
+
+```toml
+[[site]]
+match = "catalog.example/items/*"
+files_container = "part-list"
+```
+
+Use a unique HTML ID in the page's primary content. The hint applies when files
+are required and the shared readers have no file evidence. The container must
+hold actual named file records or explicitly declare that it is busy. A stale
+ID leaves shared extraction in place. Local site entries take precedence, so
+include the existing chain, browser, session or route options when replacing a rule.
+
+When a read includes **Available on request**, pass its `result` and one item
+`id` to MCP `read_payload` or HTTP `POST /v0/read_payload`, with an explicit
+`format`. Use the same MCP session or stateless caller identity. Clients sharing
+a bearer can supply a distinct `X-FW-Payload-Scope` header on both requests.
+The list includes up to five entries and reports omissions. IDs expire within five
+minutes or the parent cache TTL, whichever comes first. The inventory lives in
+process memory and is available on cached reads in the scope that captured it.
+
+An observed payload reads locally. A metadata-only selection explains what is
+available. A linked selection may make one bounded, same-origin transfer through
+an eligible HTTP engine. The spending guard still applies. The transfer requires
+a public response and rejects redirects. PDFs with verified signatures can use
+an available local document parser. Unknown formats return metadata, and archive
+contents stay opaque. Payload responses include their origin and parser.
 
 The catalog retains the existing argument types and defaults. The server
 applies limits before it schedules a job. Use nonempty text up to 4096

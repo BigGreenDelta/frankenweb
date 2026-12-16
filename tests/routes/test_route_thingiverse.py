@@ -7,13 +7,18 @@ tests, commit 7ec3d32).
 
 import asyncio
 import json
+from dataclasses import replace
 
 import pytest
 from routefakes import context
+from test_core import _core
 
+from frankenweb import chains
 from frankenweb.engines.base import Captured, EngineReply, ReplyStatus
 from frankenweb.engines.fakes import FakeBrowser
 from frankenweb.envelope.types import Links, Table
+from frankenweb.extraction import Intent
+from frankenweb.paths import Paths
 from frankenweb.routes import thingiverse as tv
 
 THING = {
@@ -179,6 +184,78 @@ def test_run_writes_the_captured_answers():
         "/api/things/42/files",
     ]
     assert opts.capture_ms == tv.WAIT_MS and not opts.cookies
+
+
+@pytest.mark.parametrize("downloads", [None, 1200])
+def test_route_publishes_required_capture_evidence(paths: Paths, downloads: int | None) -> None:
+    thing = dict(THING)
+    thing.pop("download_count")
+    if downloads is not None:
+        thing["download_count"] = downloads
+    files = [dict(row, id=i) for i, row in enumerate(FILES, 1)]
+    br = browser(_api("/api/v2/things/42/complete", thing), _api("/api/things/42/files", files))
+    router, rec = _core(paths)
+    router.chains = chains.http_only([])
+    router.chains = replace(
+        router.chains,
+        sites=(chains.Site("www.thingiverse.com/thing:*", route=tv.NAME, browser=br.id),),
+    )
+    router.slots[br.id] = chains.Slot(br, "free")
+    router.routes[tv.NAME] = tv.ThingiverseRoute()
+    try:
+        env, result = asyncio.run(
+            router.fetch_envelope(
+                URL,
+                opts=chains.RequestOpts(
+                    intent=Intent("resource", ("likes", "collects", "downloads"))
+                ),
+            )
+        )
+        assert result.step == "route:thingiverse"
+        assert env.status == ("partial" if downloads is None else "ok")
+        assert env.extraction is not None
+        fields = env.extraction.fields
+        assert fields["likes"].value == 58468 and fields["collects"].value == 12
+        assert fields["file_count"].value == 2 and fields["downloads"].value == downloads
+        assert fields["downloads"].state == ("missing" if downloads is None else "present")
+        assert isinstance(records := fields["files"].value, list)
+        assert [(r.name, r.id) for r in records] == [("AA-Base.stl", "1"), ("big.stl", "2")]
+        assert env.available_on_request is not None
+        assert len(env.available_on_request.items) == 2
+        assert len(br.opts) == 1
+    finally:
+        rec.close()
+
+
+@pytest.mark.parametrize("barrier", [False, True])
+def test_route_projects_licence_and_obeys_confirmed_wall(paths: Paths, barrier: bool) -> None:
+    br = browser(_api("/api/v2/things/42/complete", THING), _api("/api/things/42/files", FILES))
+    if barrier:
+        assert isinstance(br.reply, EngineReply)
+        br.reply = replace(
+            br.reply, html="<main><h1>Sign in</h1><form><input type='password'></form></main>"
+        )
+    router, recorder = _core(paths)
+    router.chains = replace(
+        chains.http_only([]),
+        sites=(chains.Site("www.thingiverse.com/thing:*", route=tv.NAME, browser=br.id),),
+    )
+    router.slots[br.id] = chains.Slot(br, "free")
+    router.routes[tv.NAME] = tv.ThingiverseRoute()
+    try:
+        opts = chains.RequestOpts(intent=Intent("resource", ("licence",)))
+        env, result = asyncio.run(router.fetch_envelope(URL, opts=opts))
+        assert env.extraction
+        assert br.calls == [URL] and len(result.attempts) == 1
+        if barrier:
+            assert env.status == result.attempts[0].outcome == "blocked"
+            assert env.extraction.fields["barrier"].value == "login required"
+            assert not (env.markdown or env.blocks or env.available_on_request)
+        else:
+            assert env.status == "ok"
+            assert env.extraction.fields["licence"].value == THING["license"]
+    finally:
+        recorder.close()
 
 
 def test_answers_for_another_thing_or_a_bad_status_are_ignored():

@@ -31,6 +31,7 @@ from ..engines.base import (
 )
 from ..envelope import budget
 from ..envelope.types import Block
+from ..extraction import FieldName, Observation
 from ..judge import Thresholds
 from ..sessions import Session as Session
 from ..sessions import SessionError as SessionError
@@ -229,6 +230,10 @@ class RouteResult:
     # a document (EngineReply.cut_document). The core ends the request there: no
     # other step, no guard and no enrichment.
     cut_document: Literal["pdf", "office"] | None = None
+    # Optional evidence already validated against the route's primary page capture.
+    # The runner reconciles it with shared readers before publishing the result.
+    evidence: dict[FieldName, list[Observation]] = field(default_factory=dict, repr=False)
+    evidence_page: EngineReply | None = field(default=None, repr=False)
 
 
 @runtime_checkable

@@ -189,16 +189,25 @@ def parameter(key: str, default: Any) -> dict:
 def test_catalog(web: TestClient) -> None:
     expected = json.loads(Path(__file__).with_name("mcp_baseline.json").read_text())
     tools = rpc(web, "tools/list")[-1]["result"]["tools"]
-    assert {t["name"] for t in tools} == set(expected)
+    assert {t["name"] for t in tools} == {*expected, "read_payload"}
     for tool in tools:
         assert "outputSchema" not in tool
-        old = expected[tool["name"]]
         schema = tool["inputSchema"]
         props = schema["properties"]
+        if tool["name"] == "read_payload":
+            assert set(props) == {"result", "id", "format", "max_chars", "max_response_bytes"}
+            assert set(schema["required"]) == {"result", "id", "format"}
+            assert schema["type"] == "object" and schema["additionalProperties"] is False
+            assert "default" not in props["format"] and SCHEMA_URI in tool["description"]
+            continue
+        old = expected[tool["name"]]
         if tool["name"] in TOOLS:
             old.pop("output_format", None)
             old.update(format={"required": True}, fresh=False)
-            assert set(props) - old.keys() == {"cursor", "max_chars", "fields", "sections"}
+            added = {"cursor", "max_chars", "fields", "sections", "max_response_bytes"}
+            if tool["name"] in {"crawl", "crawl_site"}:
+                added.add("intent")
+            assert set(props) - old.keys() == added
             assert "default" not in props["format"] and SCHEMA_URI in tool["description"]
         else:
             assert set(props) == old.keys()
@@ -238,7 +247,7 @@ def test_handshake(web: TestClient) -> None:
         == 202
     )
     request.update(id=2, method="tools/list", params={})
-    assert len(events(web.post("/mcp", headers=session, json=request))[-1]["result"]["tools"]) == 8
+    assert len(events(web.post("/mcp", headers=session, json=request))[-1]["result"]["tools"]) == 9
     assert web.post("/mcp", headers={"mcp-session-id": "other"}, json=request).status_code == 404
     request.update(
         id=3,
