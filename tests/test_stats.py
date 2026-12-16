@@ -1,4 +1,8 @@
+import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
 
 from frankenweb import stats
 
@@ -54,8 +58,6 @@ def test_schema_version_and_the_s1_boundary(tmp_path):
     assert fresh.execute("SELECT v FROM meta WHERE k = 'engines_tried_v2_from'").fetchone() is None
     fresh.close()
 
-    import sqlite3
-
     old = tmp_path / "s1.sqlite"
     conn = sqlite3.connect(old)
     conn.executescript(stats.SCHEMA)
@@ -67,7 +69,7 @@ def test_schema_version_and_the_s1_boundary(tmp_path):
     conn.close()
     before = time.time()
     conn = stats.connect(old)
-    assert conn.execute("PRAGMA user_version").fetchone() == (2,)
+    assert conn.execute("PRAGMA user_version").fetchone() == (stats.SCHEMA_VERSION,)
     (since,) = conn.execute("SELECT v FROM meta WHERE k = 'engines_tried_v2_from'").fetchone()
     assert float(since) >= before
     conn.close()
@@ -76,3 +78,48 @@ def test_schema_version_and_the_s1_boundary(tmp_path):
         since,
     )
     conn.close()
+
+
+def test_corpus_column_migrates_v2_and_preserves_old_writers(tmp_path: Path) -> None:
+    db = tmp_path / "stats.sqlite"
+    with closing(sqlite3.connect(db)) as legacy:
+        legacy.executescript(stats.SCHEMA)
+        legacy.execute("PRAGMA journal_mode=WAL")
+        legacy.execute("PRAGMA user_version=2")
+        legacy.execute("INSERT INTO calls (ts, tool, client) VALUES (1, 'crawl', 'corpus')")
+        legacy.commit()
+
+        def open_stats() -> int:
+            with closing(stats.connect(db)) as conn:
+                return conn.execute("PRAGMA user_version").fetchone()[0]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            opens = [pool.submit(open_stats) for _ in range(2)]
+            assert [result.result() for result in opens] == [stats.SCHEMA_VERSION] * 2
+
+        legacy.execute("INSERT INTO calls (ts, tool, client) VALUES (2, 'crawl', 'corpus')")
+        legacy.commit()
+        assert legacy.execute("SELECT ts, tool FROM calls ORDER BY id").fetchall() == [
+            (1, "crawl"),
+            (2, "crawl"),
+        ]
+
+    with closing(stats.connect(db)) as conn:
+        assert conn.execute("SELECT corpus_request_id FROM calls ORDER BY id").fetchall() == [
+            (None,),
+            (None,),
+        ]
+        request_id = "a" * 64
+        for _ in range(2):
+            stats.insert(
+                conn, stats.Call(tool="crawl", client="corpus", corpus_request_id=request_id)
+            )
+        lookup = "SELECT id FROM calls WHERE corpus_request_id = ?"
+        assert conn.execute(lookup, (request_id,)).fetchall() == [(3,), (4,)]
+        assert (
+            "calls_corpus_request_id"
+            in conn.execute(
+                f"EXPLAIN QUERY PLAN {lookup}",
+                (request_id,),  # noqa: S608
+            ).fetchone()[3]
+        )

@@ -7,6 +7,7 @@ import time
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -292,6 +293,7 @@ def case_route(core: Core, key: bytes | None = None, *, instance: bytes | None =
                 or body["id"] not in corpus.cases
             ):
                 return JSONResponse({}, 400)
+            call.corpus_request_id = sha256(body["nonce"].encode("ascii")).hexdigest()
             call.status = "error"
             if not instance or len(instance) != 32:
                 return JSONResponse({}, 503)

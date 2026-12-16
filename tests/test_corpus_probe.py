@@ -2,10 +2,13 @@
 
 import asyncio
 import json
+from contextlib import closing
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 from test_chains_corpus import BASE, CONV, MAIN, Replay
@@ -129,18 +132,95 @@ def test_free_only_and_private(paths: Paths) -> None:
     assert stage.get("/health").status_code == 404
     assert stage.post("/mcp").status_code == 404
     assert stage.post(PATH, json=request).status_code == 403
-    for wrong in ({"digest": "other"}, {"generation": "old"}, {"url": "https://bad.invalid"}):
+    for wrong in (
+        {"digest": "other"},
+        {"generation": "old"},
+        {"nonce": "A" * 64},
+        {"id": "unrecognized-case"},
+        {"url": "https://bad.invalid"},
+    ):
         assert private.post(PATH, json={**request, **wrong}).status_code == 400
     response = private.post(PATH, json=request)
     core.recorder.close()
     assert response.json()["failed"] == [] and response.json()["status"] == "blocked"
     assert len(http.calls) == 1 and not meter.calls and not last.calls
     rows = stats.recent(paths.stats_db, 10)
-    assert len(rows) == 5 and rows[0]["client"] == "corpus"
+    assert len(rows) == 7 and rows[0]["client"] == "corpus"
+    assert rows[0]["corpus_request_id"] == sha256(request["nonce"].encode("ascii")).hexdigest()
+    assert all(row["corpus_request_id"] is None for row in rows[1:])
+    assert all(
+        value not in json.dumps(rows)
+        for value in (request["nonce"], "bad.invalid", "unrecognized-case")
+    )
     assert "15704063" not in json.dumps(rows)
     assert any(a["step"] == "paid" and a["outcome"] == "skipped" for a in rows[0]["engines_tried"])
     asyncio.run(core.fetch(CASES[key]["url"]))
     assert meter.calls and last.calls
+
+
+def test_overlapping_case_requests_have_distinct_stats_ids(paths: Paths) -> None:
+    first, second = "python-docs-asyncio-task", "python-docs-stdtypes"
+    domain = "docs.python.org"
+
+    async def run() -> None:
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        replays = {CASES[key]["url"]: Replay(key) for key in (first, second)}
+
+        class PausedReplay(FakeFetcher):
+            async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+                if url == CASES[first]["url"] and not entered.is_set():
+                    entered.set()
+                    await release.wait()
+                return await replays[url].fetch(url, opts)
+
+        core = reader(paths, PausedReplay("http"))
+        recorder = core.recorder = stats.Recorder(paths.stats_db)
+        app = make_app(core, True, instance=bytes(32))
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+
+            async def submit(case: str, nonce: str) -> None:
+                response = await client.post(
+                    PATH,
+                    json={"id": case, "digest": CORPUS.digest, "generation": "gen", "nonce": nonce},
+                )
+                assert response.status_code == 200
+                result = response.json()
+                assert result["id"] == case and result["failed"] == []
+                assert "corpus_request_id" not in result
+
+            try:
+                async with asyncio.timeout(15), asyncio.TaskGroup() as requests:
+                    slow = requests.create_task(submit(first, "a" * 64))
+                    await entered.wait()
+                    await submit(second, "b" * 64)
+                    assert not slow.done()
+                    release.set()
+                ordinary = await client.post(
+                    "/v0/fetch",
+                    json={"url": CASES[first]["url"], "format": "json"},
+                    headers={"x-fw-client": "corpus"},
+                )
+                assert ordinary.status_code == 200
+            finally:
+                recorder.close()
+
+    asyncio.run(run())
+    with closing(stats.connect(paths.stats_db)) as conn:
+        rows = conn.execute(
+            "SELECT id, client, generation, domain, corpus_request_id FROM calls ORDER BY id"
+        ).fetchall()
+        dump = "\n".join(conn.iterdump())
+    fast_id = sha256(b"b" * 64).hexdigest()
+    slow_id = sha256(b"a" * 64).hexdigest()
+    assert [(client, gen, host, request_id) for _, client, gen, host, request_id in rows[:2]] == [
+        ("corpus", "gen", domain, fast_id),
+        ("corpus", "gen", domain, slow_id),
+    ]
+    assert len(rows) == len({row[0] for row in rows}) == 3
+    assert rows[2][1:] == ("corpus", "gen", domain, None)
+    for value in ("a" * 64, "b" * 64, CASES[first]["url"], CASES[second]["url"]):
+        assert value not in dump
 
 
 def test_change_during_fetch_stops_before_helpers(paths: Paths) -> None:
