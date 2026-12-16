@@ -3,7 +3,8 @@
 Stored: time, tool, format, domain (host only) and route, engines tried with
 outcome and latency, the winner and its version, generation, status, chars,
 estimated tokens, cache hit and entry age, cost, client (a short [a-z0-9._-] label,
-else "other") and session (a keyed hash per core process, never the raw id).
+else "other"), session (a keyed hash per core process), and for valid corpus
+case requests, a hash of the request nonce. Raw session ids and nonces are omitted.
 Never stored: page content, cookies or other session data, full URLs, queries.
 """
 
@@ -43,16 +44,16 @@ CREATE TABLE IF NOT EXISTS calls (
 CREATE INDEX IF NOT EXISTS calls_ts ON calls(ts);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 """
-# PRAGMA user_version of stats.sqlite. The calls table is the same in every version;
-# what changed is the JSON in engines_tried.
+# PRAGMA user_version of stats.sqlite.
 #   0/1 (S1): [{"engine", "outcome"}], outcome one of ok, blocked, not_found, error.
 #   2 (S2.1): [{"step", "engine", "outcome", "wall_s"}], one entry per chain step in
 #     the order it ran; engine is "" for a step skipped before any engine ran;
 #     outcome is a judge outcome (chains.Attempt). Bad requests are rows with status
 #     "bad_request".
+#   3: nullable corpus_request_id column and a partial lookup index.
 # A database older than 2 gets meta "engines_tried_v2_from" = the time it moved to 2:
 # rows before that time have the S1 shape.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 DEFAULT_RETENTION_DAYS = 180
 # Characters per token by output format, to be calibrated against a real tokenizer.
 CHARS_PER_TOKEN = {"markdown": 3.5, "json": 3.0}
@@ -91,6 +92,7 @@ class Call:
     session: str = ""
     wall_s: float = 0.0
     ts: float = field(default_factory=time.time)
+    corpus_request_id: str | None = None
 
 
 def connect(db: Path) -> sqlite3.Connection:
@@ -103,17 +105,27 @@ def connect(db: Path) -> sqlite3.Connection:
 
 
 def migrate(conn: sqlite3.Connection) -> None:
-    """Stamp the schema version; an older database records when its rows changed shape."""
+    """Upgrade stats atomically, including when multiple processes open it."""
     (version,) = conn.execute("PRAGMA user_version").fetchone()
     if version >= SCHEMA_VERSION:
         return
-    has_rows = conn.execute("SELECT 1 FROM calls LIMIT 1").fetchone() is not None
-    if version < 2 and has_rows:
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        (version,) = conn.execute("PRAGMA user_version").fetchone()
+        if version >= SCHEMA_VERSION:
+            return
+        if version < 2 and conn.execute("SELECT 1 FROM calls LIMIT 1").fetchone() is not None:
+            conn.execute(
+                "INSERT OR IGNORE INTO meta VALUES ('engines_tried_v2_from', ?)",
+                (str(time.time()),),
+            )
+        conn.execute("ALTER TABLE calls ADD COLUMN corpus_request_id TEXT")
+        # Retain duplicate evidence so consumers can reject ambiguous matches.
         conn.execute(
-            "INSERT OR IGNORE INTO meta VALUES ('engines_tried_v2_from', ?)", (str(time.time()),)
+            "CREATE INDEX calls_corpus_request_id ON calls(corpus_request_id) "
+            "WHERE corpus_request_id IS NOT NULL"
         )
-    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION:d}")
-    conn.commit()
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION:d}")
 
 
 def insert(conn: sqlite3.Connection, call: Call) -> None:

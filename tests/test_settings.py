@@ -503,6 +503,7 @@ SENTINELS: dict[str, Any] = {
     "credits": 2.75,
     "client": "client-j7k8",
     "session": "sess-l9z0",
+    "corpus_request_id": "a1b2c3d4" * 8,
     "wall_s": 7.654,
     "ts": time.time() - 86400,
     "engines_tried": [
