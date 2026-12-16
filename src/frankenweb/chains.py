@@ -1485,6 +1485,18 @@ class Runner:
                         result.status = "partial"
                         result.warnings.append("Route evidence exceeded the conversion limit")
                 else:
+                    if result.extraction.page.kind == "access_barrier":
+                        reason = result.extraction.page.reasons[0]
+                        attempts[-1].outcome, attempts[-1].reason = "blocked", reason
+                        return replace(
+                            result,
+                            status="blocked",
+                            title="",
+                            markdown="",
+                            blocks=[],
+                            warnings=[reason],
+                            no_cache=True,
+                        )
                     if opts.intent is not None:
                         _apply_evidence(result, opts)
             elif opts.intent is not None:

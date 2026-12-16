@@ -372,6 +372,7 @@ _SCHEMA_KINDS: dict[str, PageKind] = {
     "Product": "product",
     "DiscussionForumPosting": "discussion",
     "ItemList": "listing",
+    "Dataset": "resource",
     "DataDownload": "resource",
     "MediaObject": "resource",
 }
@@ -487,19 +488,29 @@ def _structured_fields(
             count = record.get(key)
             if type(count) is int and 0 <= count < 10**15:
                 add(field, count, f"{source}/{key}")
-        files = record.get("files")
+        if licence := _string(record.get("license")):
+            add("licence", licence, f"{source}/license")
+        dataset = source == "json-ld:primary" and "Dataset" in _schema_type(record)
+        key = "distribution" if dataset else "files"
+        files = record.get(key)
+        if dataset and isinstance(files, dict):
+            files = [files]
         if not isinstance(files, list) or not 0 < len(files) <= _MAX_RECORDS:
             continue
         named = []
         for raw in files:
             if not isinstance(raw, dict):
                 break
-            record_file = resource_file(base, raw.get("name"), raw.get("url"), raw.get("id"))
+            if dataset and "DataDownload" not in _schema_type(raw):
+                break
+            record_file = resource_file(
+                base, raw.get("name"), raw.get("contentUrl" if dataset else "url"), raw.get("id")
+            )
             if record_file is None:
                 break
             named.append(record_file)
         else:
-            add("files", tuple(dict.fromkeys(named)), f"{source}/files")
+            add("files", tuple(dict.fromkeys(named)), f"{source}/{key}")
 
 
 def _body(content: HtmlElement) -> bool:
@@ -674,6 +685,26 @@ def inspect_html(
     if files:
         add("files", files, "html:download records")
     _structured_fields(structured, base, observations)
+    distributions = [
+        record
+        for observation in observations.get("files", ())
+        if observation.source == "json-ld:primary/distribution"
+        and isinstance(observation.value, tuple)
+        for record in observation.value
+        if isinstance(record, ResourceFile)
+    ]
+    if distributions and not files:
+        names = {record.name for record in distributions}
+        links = tuple(
+            dict.fromkeys(
+                ResourceFile(name, href)
+                for link in content.iter("a")
+                if (name := _string(_text(link))) in names
+                and (href := _target(base, link.get("href", "")))
+            )
+        )
+        if {record.name for record in links} == names:
+            add("files", links, "html:download links named in distribution")
     ready: tuple[FieldName, str] | None = None
     baseline = assess(Classification("unknown", "low", ()), intent, observations)
     if files_container and (intent.kind == "resource" or "files" in baseline.required or tables):
@@ -698,6 +729,10 @@ def inspect_html(
         and (
             content.get("aria-busy") == "true"
             or content.xpath(".//main[@aria-busy='true'] | .//article[@aria-busy='true']")
+            or any(
+                re.fullmatch(r"loading[.…\s]*", _text(node), re.I)
+                for node in content.xpath(".//*[@aria-busy='true']")
+            )
         )
     ):
         ready = ("body", "main p, article p, [role='main'] p")
@@ -744,10 +779,15 @@ def inspect_html(
         page = Classification("resource", "medium", ("labelled file table",))
     elif "root_post" in observations:
         page = Classification("discussion", "high", ("thread root and reply structure",))
+    elif (
+        kind in {"article", "unknown"}
+        and heading
+        and substantive
+        and (content.tag == "article" or content.xpath(".//article"))
+    ):
+        page = Classification("article", "high", ("article heading and paragraphs",))
     elif kind != "unknown":
         page = Classification(kind, "medium", ("matching structured metadata",))
-    elif heading and substantive and (content.tag == "article" or content.xpath(".//article")):
-        page = Classification("article", "high", ("article heading and paragraphs",))
     elif "entries" in observations or "quotes" in observations:
         page = Classification(
             "listing",

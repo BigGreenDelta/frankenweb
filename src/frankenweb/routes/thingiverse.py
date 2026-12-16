@@ -275,6 +275,10 @@ def _evidence(
     for field, key in keys.items():
         if type(count := thing.get(key)) is int and 0 <= count < 10**15:
             fields[field] = [Observation(count, f"observed:{complete_path}/{key}")]
+    if isinstance(licence := thing.get("license"), str) and licence.strip():
+        fields["licence"] = [
+            Observation(licence.strip()[:512], f"observed:{complete_path}/license")
+        ]
     records: list[ResourceFile] = []
     for entry in (files or [])[:MAX_SCAN]:
         record = resource_file(url, entry.get("name"), entry.get("public_url"), entry.get("id"))
