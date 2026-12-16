@@ -90,14 +90,18 @@ and code. Unlike the legacy router, which removed identical sections
 even when short, `exact` keeps both copies of a repeated 39-character
 paragraph. Use `off` to keep every paragraph. Both views use the same
 cached page. Keep the mode unchanged when following a cursor. A batch
-preserves repeated URLs. Site traversal visits each URL once.
+preserves repeated URLs. Site traversal visits each URL once and skips
+discovered attachments and known file types such as PDF and ZIP.
 
 On `crawl`, `crawl_site` and HTTP `POST /v0/fetch`, pass an `intent` object
 to require particular evidence. For example, use
 `{"kind":"resource","required":["files","likes","collects","downloads"]}`.
 The result reports the page type and each field's state and sources. Unresolved
 required fields produce a partial result when the reader has usable content.
-`max_response_bytes` caps the combined UTF-8 output blocks for a single result.
+`max_chars` limits the Markdown body and omits extracted evidence that exceeds
+the same character limit. Fetch the cached page with a larger limit to read
+that evidence. `max_response_bytes` caps the combined UTF-8 output blocks for a
+single result.
 
 The reader checks the HTML and eligible responses from the current page load
 before trying recovery. An unresolved required field with a loading signal can

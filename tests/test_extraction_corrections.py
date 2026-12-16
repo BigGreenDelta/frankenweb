@@ -8,6 +8,7 @@ import pytest
 from public_app import authenticated
 from starlette.testclient import TestClient
 from test_core import _core
+from test_extraction_fallback import items
 from test_payloads import CSV_URL, URL, Source, doc
 from test_recovery import FILE, MODEL, ReplayPage, app, browser, html, reply
 from test_web_mcp import HEAD, rpc
@@ -16,6 +17,7 @@ from frankenweb import cache, chains, extraction
 from frankenweb.engines.base import Captured, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser
 from frankenweb.envelope import budget
+from frankenweb.envelope.render import parse_options, render
 from frankenweb.paths import Paths
 
 
@@ -81,9 +83,20 @@ def test_matching_article_metadata_keeps_structural_evidence(paths: Paths) -> No
 
 
 def test_cached_crawl_site_preserves_exclusions_without_capabilities(paths: Paths) -> None:
+    children = [
+        "/manual",
+        "/page.asp",
+        "/page.shtml",
+        "/index.cfm",
+        "/en/3.14",
+        "/library/v2.0",
+        "/user/john.smith",
+    ]
     page = reply(
         '<main><h1>Map room</h1><a download="map.csv" href="/export">Map export</a>'
-        '<a href="/manual">Reference manual</a></main>',
+        '<a href="/guide.pdf">PDF guide</a><a href="/map.zip">Archive</a>'
+        + "".join(f'<a href="{path}">Reference manual {path}</a>' for path in children)
+        + "</main>",
         URL,
     )
 
@@ -91,10 +104,11 @@ def test_cached_crawl_site_preserves_exclusions_without_capabilities(paths: Path
         async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
             if url == URL:
                 return await super().fetch(url, opts)
-            assert url == "https://models.example.test/manual"
+            assert url in targets
             self.urls.append(url)
             return reply("<h1>Reference manual</h1>", url)
 
+    targets = ["https://models.example.test" + path for path in children]
     source = Site(page)
     router, recorder = _core(paths, source)
     router.cache = cache.Cache(paths.cache, chains.http_only(["http"]))
@@ -106,16 +120,71 @@ def test_cached_crawl_site_preserves_exclusions_without_capabilities(paths: Path
                     "tools/call",
                     name="crawl_site",
                     client=client,
-                    arguments={"url": URL, "max_pages": 3, "max_depth": 1, "format": "json"},
+                    arguments={"url": URL, "max_pages": 12, "max_depth": 1, "format": "json"},
                 )[-1]["result"]
                 assert not result["isError"], result
-                root, manual = json.loads(result["content"][0]["text"])["results"]
+                root, *manuals = json.loads(result["content"][0]["text"])["results"]
                 assert root["from_cache"] == (client == "second")
                 assert bool(root.get("available_on_request")) == (client == "first")
-                assert manual["url"].endswith("/manual")
-        assert source.urls == [URL, "https://models.example.test/manual"]
+                assert [manual["url"] for manual in manuals] == targets
+        assert source.urls == [URL, *targets]
     finally:
         router.cache.close()
+        recorder.close()
+
+
+@pytest.mark.parametrize("format", ["markdown", "json", ["markdown", "json"]])
+def test_large_listing_evidence_respects_budgets_and_body_cursor(
+    paths: Paths, format: str | list[str]
+) -> None:
+    router, source = app(paths, reply(items(64), URL))
+    assert router.chains is not None
+    router.cache = cache.Cache(paths.cache, router.chains)
+    try:
+        env, result = asyncio.run(router.fetch_envelope(URL, 5, [], chains.RequestOpts()))
+        assert result.cache_ref and env.extraction
+        entries = env.extraction.fields["entries"].value
+        assert isinstance(entries, list) and len(entries) == 64
+        small = parse_options({"format": format, "max_chars": 500})
+        first = render(env, small, result.cache_ref)
+        assert first.chars <= 500 and first.truncated and first.next_cursor
+        assert "Extracted evidence omitted by max_chars" in first.warnings
+        assert all("## Extracted evidence" not in text for text in first.texts)
+        if "json" in small.formats:
+            assert "extraction" not in doc(first.texts[-1])
+        following = render(env, replace(small, cursor=first.next_cursor), result.cache_ref)
+        assert following.chars and following.next_cursor != first.next_cursor
+        assert "Extracted evidence omitted by max_chars" not in following.warnings
+        bounded = render(
+            env, parse_options({"format": format, "max_response_bytes": 4096}), result.cache_ref
+        )
+        assert sum(len(text.encode()) for text in bounded.texts) <= 4096
+        assert bounded.truncated and "Response limited by max_response_bytes" in bounded.warnings
+        complete = render(env, parse_options({"format": format}), result.cache_ref)
+        if "json" in small.formats:
+            assert len(doc(complete.texts[-1])["extraction"]["fields"]["entries"]["value"]) == 64
+        if "markdown" in small.formats:
+            assert "## Extracted evidence" in complete.texts[0]
+            assert "name: Garden tools for seasonal planting 63" in complete.texts[0]
+            assert "{'name':" not in complete.texts[0]
+        assert source.calls == [URL]
+    finally:
+        router.cache.close()
+
+
+def test_scan_limit_without_attachments_has_no_inventory(paths: Paths) -> None:
+    source = Source(reply(items(300), URL))
+    router, recorder = _core(paths, source)
+    try:
+        with TestClient(authenticated(router)) as web:
+            response = web.post("/v0/fetch", json={"url": URL, "format": ["markdown", "json"]})
+            assert response.status_code == 200, response.text
+            markdown, output = response.json()["blocks"]
+            assert "## Available on request" not in markdown
+            assert "available_on_request" not in doc(output)
+            assert not router.payload_inventory.parents
+        assert source.urls == [URL]
+    finally:
         recorder.close()
 
 

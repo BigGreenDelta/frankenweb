@@ -9,8 +9,9 @@ Request options (parse_options), all checked strictly:
 
 - format, required: "markdown", "json", or ["markdown", "json"]. Both give two text
   blocks, the Markdown first.
-- max_chars: 1 to 20,000,000 characters of the Markdown body only. Use fields
-  to exclude blocks. The page ends at a block boundary
+- max_chars: 1 to 20,000,000 characters of the Markdown body. Oversize extracted
+  evidence is omitted with a warning. Use fields to exclude blocks.
+  The page ends at a block boundary
   (sections.cut); truncated says more is left, next_cursor points at it.
 - cursor: a next_cursor from an earlier answer: the next page of the same result.
 - fields: which parts come back: "meta", "body", "blocks", or "blocks.<type>".
@@ -395,6 +396,32 @@ def _shown(block: dict[str, Any], named: set[str], body: str) -> bool:
     return True
 
 
+def _evidence_markdown(evidence: dict[str, Any]) -> str:
+    rows = []
+    for name, observation in evidence["fields"].items():
+        if observation["state"] == "missing" and name not in evidence["required"]:
+            continue
+        value = observation["value"]
+        sources = ", ".join(observation["sources"])
+        if isinstance(value, list) and value:
+            for index, record in enumerate(value):
+                rows.append(
+                    [
+                        name if index == 0 else "",
+                        observation["state"] if index == 0 else "",
+                        {key: item for key, item in record.items() if item},
+                        sources if index == 0 else "",
+                    ]
+                )
+        else:
+            rows.append([name, observation["state"], "[]" if value == [] else value, sources])
+    return (
+        "\n## Extracted evidence\n\n" + _table(["Field", "State", "Value", "Source"], rows)
+        if rows
+        else ""
+    )
+
+
 def _markdown(doc: dict[str, Any], named: set[str], body: str) -> str:
     # next_cursor only when there is a next page.
     meta = [k for k in FRONT_MATTER if k in doc and (k != "next_cursor" or doc[k])]
@@ -412,15 +439,8 @@ def _markdown(doc: dict[str, Any], named: set[str], body: str) -> str:
     if shown and len(parts) > 1 and parts[-2] and not parts[-2].endswith("\n"):
         parts[-1] = "\n" + parts[-1]
     if evidence := doc.get("extraction"):
-        rows = [
-            [name, field["state"], field["value"], ", ".join(field["sources"])]
-            for name, field in evidence["fields"].items()
-            if field["state"] != "missing" or name in evidence["required"]
-        ]
-        if rows:
-            parts.append(
-                "\n## Extracted evidence\n\n" + _table(["Field", "State", "Value", "Source"], rows)
-            )
+        if table := _evidence_markdown(evidence):
+            parts.append(table)
     if available := doc.get("available_on_request"):
         lines = ["\n## Available on request", f"Result `{available['result']}`"]
         for item in available["items"]:
@@ -446,7 +466,11 @@ def _markdown(doc: dict[str, Any], named: set[str], body: str) -> str:
 
 def _render_bounded(env: Envelope, opts: RenderOpts, entry: str | None, limit: int) -> Rendered:
     view = dataclasses.replace(opts, max_response_bytes=None)
-    initial = render(env, view, entry)
+
+    def answer(result: Envelope, page: RenderOpts) -> Rendered:
+        return _render_view(result, page, entry, evidence_chars=opts.max_chars)
+
+    initial = answer(env, view)
 
     def fits(result: Rendered) -> bool:
         return sum(len(text.encode()) for text in result.texts) <= limit
@@ -460,9 +484,9 @@ def _render_bounded(env: Envelope, opts: RenderOpts, entry: str | None, limit: i
         warnings=[*env.warnings, "Response limited by max_response_bytes"],
     )
     minimum = dataclasses.replace(view, max_chars=1)
-    if not fits(render(reduced, minimum, entry)):
+    if not fits(answer(reduced, minimum)):
         reduced.extraction = None
-    while not fits(render(reduced, minimum, entry)):
+    while not fits(answer(reduced, minimum)):
         listing = reduced.available_on_request
         if listing is None:
             raise InputError("Selected result metadata exceeds max_response_bytes")
@@ -474,14 +498,14 @@ def _render_bounded(env: Envelope, opts: RenderOpts, entry: str | None, limit: i
     size = max(1, min(initial.chars, limit))
     while True:
         bounded = dataclasses.replace(view, max_chars=size)
-        result = render(reduced, bounded, entry)
+        result = answer(reduced, bounded)
         if fits(result):
             break
         size = max(1, size // 2)
 
     for block in env.blocks:
         whole = dataclasses.replace(reduced, blocks=[*reduced.blocks, block])
-        candidate = render(whole, bounded, entry)
+        candidate = answer(whole, bounded)
         if fits(candidate):
             reduced, result = whole, candidate
             continue
@@ -495,8 +519,8 @@ def _render_bounded(env: Envelope, opts: RenderOpts, entry: str | None, limit: i
         while low <= high:
             count = (low + high) // 2
             prefix = dataclasses.replace(block, **{key: records[:count]})
-            candidate = render(
-                dataclasses.replace(reduced, blocks=[*reduced.blocks, prefix]), bounded, entry
+            candidate = answer(
+                dataclasses.replace(reduced, blocks=[*reduced.blocks, prefix]), bounded
             )
             if fits(candidate):
                 result = candidate
@@ -517,6 +541,12 @@ def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendere
     limit = opts.max_response_bytes
     if limit is not None:
         return _render_bounded(env, opts, entry, limit)
+    return _render_view(env, opts, entry, evidence_chars=opts.max_chars)
+
+
+def _render_view(
+    env: Envelope, opts: RenderOpts, entry: str | None, *, evidence_chars: int | None
+) -> Rendered:
     full = env.markdown
     warnings = list(env.warnings)
     body = full
@@ -554,8 +584,24 @@ def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendere
     )
     keep, kinds = _keys(opts.fields)
     if start > 0 and opts.fields is None:
-        keep -= {"blocks", "extraction", "available_on_request"}  # the first page had them
+        keep -= {"blocks", "extraction", "available_on_request"}
     doc = {k: v for k, v in doc.items() if k in keep}
+    if (
+        evidence_chars is not None
+        and (evidence := doc.get("extraction"))
+        and (
+            (
+                "json" in opts.formats
+                and len(json.dumps(evidence, ensure_ascii=False)) > evidence_chars
+            )
+            or ("markdown" in opts.formats and len(_evidence_markdown(evidence)) > evidence_chars)
+        )
+    ):
+        del doc["extraction"]
+        warnings.append("Extracted evidence omitted by max_chars")
+        truncated = True
+        if "truncated" in doc:
+            doc["truncated"] = True
     if "blocks" in doc and kinds is not None:
         doc["blocks"] = [b for b in doc["blocks"] if b["type"] in kinds]
 

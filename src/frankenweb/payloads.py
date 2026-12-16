@@ -39,6 +39,11 @@ _DECORATIVE = re.compile(
 _MIME = re.compile(r"[a-z0-9][a-z0-9.+-]{0,31}/[a-z0-9][a-z0-9.+-]{0,47}")
 _PATH = re.compile(r"/[a-zA-Z0-9._~:/-]{0,383}")
 _STRUCTURED = {"application/json", "application/xml", "text/xml", "text/html", "text/csv"}
+_ATTACHMENT_SUFFIXES = frozenset(
+    "7z 3mf aac avi bin bmp bz2 csv doc docx epub flac gif glb gltf gz jpeg jpg json "
+    "m4a mkv mov mp3 mp4 obj ods odt ogg parquet pdf ply png ppt pptx rar stl svg "
+    "tar tiff tsv wav webm webp xls xlsx xz zip geojson".split()
+)
 _LINK_URL = re.compile(r"(?:https?://|(?<![\w/])/)[^\s<>\x22\x27)\]\\]+", re.I)
 _SIGNING_KEY = re.compile(
     r"(?:sig|signature|token|auth|credential|password|secret|api[-_]?key|"
@@ -128,10 +133,9 @@ def public_observations(base: str, captures: list[Captured]) -> tuple[Captured, 
 
 
 def attachment_name(url: str) -> bool:
-    name = urlsplit(url).path.rsplit("/", 1)[-1].lower()
-    return bool(re.search(r"\.[a-z0-9]{1,12}$", name)) and not name.endswith(
-        (".html", ".htm", ".php", ".aspx", ".jsp")
-    )
+    name = unquote(urlsplit(url).path).rsplit("/", 1)[-1].lower()
+    stem, _, suffix = name.rpartition(".")
+    return bool(stem) and suffix in _ATTACHMENT_SUFFIXES
 
 
 def private_link(url: str, *, attachment: bool = False) -> bool:
@@ -320,7 +324,7 @@ class Inventory:
         self, discovery: Discovery, owner: str, ref: str | None, ttl: float, captured_at: str
     ) -> AvailablePayloads | None:
         self.sweep()
-        if ttl <= 0 or not (discovery.candidates or discovery.scan_limited):
+        if ttl <= 0 or not (discovery.candidates or discovery.omitted):
             return None
         if len(self.parents) >= MAX_RESULTS:
             self.forget(next(iter(self.parents)))
