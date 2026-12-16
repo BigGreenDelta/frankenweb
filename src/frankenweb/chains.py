@@ -825,6 +825,7 @@ def _read_page(
             and not verdict.incomplete_render
             and report
             and not report.gaps
+            and report.ready is None
             and report.page.kind == "resource"
             and (identity := report.fields.get("identity"))
             and isinstance(identity.value, str)
@@ -841,7 +842,7 @@ def _read_page(
                 for item in files.observations
             )
         ):
-            verdict = judge.Verdict("ok", "complete named download records")
+            verdict = judge.Verdict("ok", "resolved named download links")
         if (
             verdict.kind == "ok"
             and report

@@ -1,6 +1,7 @@
 """Offline field disagreements through Core, HTTP, MCP and payload selection."""
 
 import asyncio
+import json
 import socket
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ from test_recovery import URL, app
 from test_web_mcp import HEAD, call
 
 from frankenweb import cache, chains, extraction
-from frankenweb.engines.base import EngineContext, EngineReply
+from frankenweb.engines.base import Captured, EngineContext, EngineReply
 from frankenweb.engines.fakes import FakeBrowser
 from frankenweb.engines.scrapling import HttpEngine
 from frankenweb.paths import Paths
@@ -248,3 +249,185 @@ def test_article_exposes_identity_conflict_outside_default_contract(
     assert ("identity" in report["required"]) == require_identity
     assert result["status"] == ("partial" if require_identity else "ok")
     assert source.calls == [URL]
+
+
+@pytest.mark.parametrize(
+    ("heading", "title"),
+    [
+        ("Inspection Manual", "Inspection Manual | Example Docs"),
+        ("Inspection Manual", "Example Docs: Inspection Manual"),
+        ("Inspection Manual", "Inspection Manual · Example Docs"),
+        ("Inspection Manual", "Inspection Manual | docs.example"),
+        ("Inspection Manual", "Inspection Manual - Practical advice from Example Docs"),
+        ("Guide d’inspection", "Guide d'inspection - Des conseils avec Exemple Docs"),
+        ("Примеры CSV", "Бесплатные примеры CSV | Скачать"),
+        ("Inspection Manual", "Inspection Manual (TXT, 1 KB)"),
+        ("Inspection Manual", "Inspection Manual."),
+        ("Sample table files", "Free Sample Table Files | Download &amp; Preview"),
+        ("Manual for Pump Inspection", "Pump Inspection Manual"),
+        ("Sample table files for download", "Free Sample Table Files | Download &amp; Preview"),
+        ('Inspection Manual <span class="sr-only">(text file)</span>', "Inspection Manual"),
+    ],
+)
+def test_general_title_reconciliation_for_named_downloads(
+    paths: Paths, heading: str, title: str
+) -> None:
+    label = heading.partition(" <span")[0]
+    alternate = title.replace("&amp;", "&")
+    markup = (
+        f'<head><meta property="og:url" content="{URL}">'
+        f'<meta property="og:title" content="{title}"><title>{title}</title></head>'
+        f'<main><h1>{heading}</h1><a download="manual.txt" href="/manual.txt">File</a></main>'
+    )
+    page = EngineReply("ok", 200, URL, "text/html", html=markup)
+    router, source = app(paths, page)
+    browser = FakeBrowser("browser", reply=page)
+    router.slots["browser"] = chains.Slot(browser, "free")
+    assert router.chains is not None
+    router.cache = cache.Cache(paths.cache, router.chains)
+    with TestClient(authenticated(router)) as web:
+        args = {"url": URL, "format": "json", "intent": {"kind": "resource"}}
+        result = doc(web.post("/v0/fetch", json=args).json()["blocks"][0])
+        hit = doc(web.post("/v0/fetch", json=args).json()["blocks"][0])
+    assert result["status"] == "ok" and result["title"] == label
+    identity = result["extraction"]["fields"]["identity"]
+    assert identity["value"] == label and identity["state"] == "present"
+    if alternate != label:
+        assert {"value": alternate, "source": "html:og:title"} in identity["alternatives"]
+    assert hit["from_cache"] and hit["title"] == label
+    assert hit["extraction"] == result["extraction"]
+    assert source.calls == [URL] and browser.calls == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "heading", "title", "structured_name"),
+    [
+        ("resource", "Pump Manual v1.2", "Pump Manual v1.3 | Example Docs", ""),
+        ("resource", "Pump Report 4", "Pump Report 4 | 2026", ""),
+        ("resource", "North Pump Manual", "North Pump Manual | South Pump Manual", ""),
+        ("resource", "Pump Manual", "Pump Manual | Example Docs", "Valve Manual"),
+        ("product", "Blue Kettle", "Blue Kettle | Large", "Blue Kettle"),
+    ],
+)
+def test_subject_conflicts_keep_required_identity_unresolved(
+    paths: Paths, kind: str, heading: str, title: str, structured_name: str
+) -> None:
+    metadata = {
+        "@type": "Product" if kind == "product" else "Dataset",
+        "name": structured_name,
+        "url": URL,
+        "sku": "K-1",
+        "offers": {"@type": "Offer", "price": "19", "priceCurrency": "GBP"},
+    }
+    script = (
+        f'<script type="application/ld+json">{json.dumps(metadata)}</script>'
+        if structured_name
+        else ""
+    )
+    link = '<a download="export.txt" href="/export.txt">File</a>' if kind == "resource" else ""
+    markup = (
+        f'<head><meta property="og:url" content="{URL}">'
+        f'<meta property="og:title" content="{title}">{script}</head>'
+        f"<main><h1>{heading}</h1>{link}</main>"
+    )
+    page = EngineReply("ok", 200, URL, "text/html", html=markup)
+    router, _ = app(paths, page)
+    browser = FakeBrowser("browser", reply=page)
+    router.slots["browser"] = chains.Slot(browser, "free")
+    with TestClient(authenticated(router)) as web:
+        args = {"url": URL, "format": "json", "intent": {"kind": kind}}
+        result = doc(web.post("/v0/fetch", json=args).json()["blocks"][0])
+    identity = result["extraction"]["fields"]["identity"]
+    assert result["status"] == "partial" and identity["state"] == "conflicting"
+    assert identity["value"] is None and browser.calls == [URL]
+    if structured_name and structured_name != heading:
+        assert {"value": structured_name, "source": "json-ld:name"} in identity["alternatives"]
+
+
+@pytest.mark.parametrize("section", ["section", "aside"])
+@pytest.mark.parametrize(
+    "signal", ["product", "embedded", "observed", "file-conflict", "article", "article-jsonld"]
+)
+def test_subordinate_headings_preserve_primary_evidence(
+    paths: Paths, section: str, signal: str
+) -> None:
+    heading = "Harbour survey"
+    notes = f"<{section}><h1>Background</h1></{section}>"
+    paragraphs = "<p>" + "The survey describes the paths open to the public. " * 30 + "</p>"
+    content = f"<h1>{heading}</h1>{paragraphs}{notes}"
+    records = {"url": URL, "name": heading, "downloads": 3}
+    captured = []
+    script = ""
+    if signal == "product":
+        metadata = {
+            "@type": "Product",
+            "name": heading,
+            "sku": "H-3",
+            "offers": {"@type": "Offer", "price": "19", "priceCurrency": "GBP"},
+        }
+        script = f'<script type="application/ld+json">{json.dumps(metadata)}</script>'
+    elif signal in {"observed", "embedded", "file-conflict"}:
+        content += '<a download="survey.txt" href="/survey.txt">Survey</a>'
+        if signal == "file-conflict":
+            records["files"] = [{"name": "survey.txt", "url": "/different.txt"}]
+        if signal != "embedded":
+            captured.append(
+                Captured(
+                    f"{URL.rstrip('/')}/data",
+                    200,
+                    "application/json",
+                    json.dumps(records).encode(),
+                    public=True,
+                )
+            )
+        else:
+            script = f'<script type="application/json">{json.dumps(records)}</script>'
+    else:
+        content = f"<article><header><h1>{heading}</h1></header>{paragraphs}{notes}</article>"
+        if signal == "article-jsonld":
+            script = (
+                '<script type="application/ld+json">'
+                f'{{"@type":"Article","headline":"{heading}"}}</script>'
+            )
+    page = EngineReply(
+        "ok", 200, URL, "text/html", html=f"{script}<main>{content}</main>", captured=captured
+    )
+    router, _ = app(paths, page)
+    browser = FakeBrowser("browser", reply=page)
+    router.slots["browser"] = chains.Slot(browser, "free")
+    with TestClient(authenticated(router)) as web:
+        args = {"url": URL, "format": "json"}
+        result = doc(web.post("/v0/fetch", json=args).json()["blocks"][0])
+    report = result["extraction"]
+    if signal == "file-conflict":
+        assert result["status"] == "partial"
+        fields = report["fields"]["files"]
+        assert fields["state"] == "conflicting" and fields["value"] is None
+        assert fields["sources"][0] == "html:download records"
+        assert fields["sources"][1].startswith("observed:")
+        return
+    assert result["status"] == "ok" and browser.calls == []
+    if signal == "product":
+        assert report["kind"] == "product" and report["fields"]["price"]["value"] == "19"
+    elif signal in {"embedded", "observed"}:
+        assert report["kind"] == "resource" and report["fields"]["downloads"]["value"] == 3
+    else:
+        assert report["kind"] == "article" and report["fields"]["heading"]["value"] == heading
+
+
+@pytest.mark.parametrize("is_brand", [False, True])
+def test_standalone_page_header_distinguished_from_linked_site_brand(
+    paths: Paths, is_brand: bool
+) -> None:
+    heading = '<a href="/">Example Docs</a>' if is_brand else "Harbour survey"
+    markup = (
+        f"<html><body><header><h1>{heading}</h1></header>"
+        '<div><a download="survey.txt" href="/survey.txt">File</a></div></body></html>'
+    )
+    router, _ = app(paths, EngineReply("ok", 200, URL, "text/html", html=markup))
+    with TestClient(authenticated(router)) as web:
+        args = {"url": URL, "format": "json", "intent": {"kind": "resource"}}
+        result = doc(web.post("/v0/fetch", json=args).json()["blocks"][0])
+    identity = result["extraction"]["fields"]["identity"]
+    assert result["status"] == ("partial" if is_brand else "ok")
+    assert identity["value"] == (None if is_brand else heading)
