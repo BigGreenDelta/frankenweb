@@ -173,6 +173,65 @@ def run(br: FakeBrowser, url: str = URL):
     return asyncio.run(tv.ThingiverseRoute().run(ctx))
 
 
+@pytest.mark.parametrize("capture_empty", [True, False], ids=["empty-capture", "missing-capture"])
+@pytest.mark.parametrize(
+    ("names_survive", "count"),
+    [(True, 2), (True, 3), (False, 0), (False, 2)],
+    ids=["mixed-matching", "mixed-mismatch", "all-rejected-zero", "all-rejected-mismatch"],
+)
+def test_zip_fallback_reports_unreadable_rows(
+    capture_empty: bool, names_survive: bool, count: int
+) -> None:
+    complete_path = "/api/v2/things/42/complete"
+    rows: list[object] = [
+        {"name": "null\x00byte.stl"},
+        {"name": "zero\u200bwidth.stl"},
+        {"name": "lone\ud800surrogate.stl"},
+        {"name": " \t\u00a0 "},
+        {"name": "other.stl", "thing_id": 7},
+        {"name": 17},
+        None,
+    ]
+    if names_survive:
+        rows += [
+            {"name": "  hull\u00a0v2.stl ", "public_url": "https://www.thingiverse.com/download:9"},
+            {"name": "Deck\u202f上\tv2.stl", "size": 1024},
+        ]
+    detail = {**THING, "file_count": count, "zip_data": {"files": rows}}
+    captures = [_api(complete_path, detail)]
+    if capture_empty:
+        captures.append(_api("/api/things/42/files", []))
+    result = run(browser(*captures))
+
+    assert result.status == "partial"
+    assert "the ZIP listing has rows the route could not read" in result.warnings
+    assert result.markdown is not None
+    result.markdown.encode("utf-8")
+    assert "download:9" not in result.markdown
+    assert not any(isinstance(block, Links) for block in result.blocks)
+    stats = next(block for block in result.blocks if isinstance(block, Table))
+    readable_count = 2 if names_survive else 0
+    if count == readable_count:
+        assert ["Files", str(count)] in stats.rows
+    else:
+        assert not any(row[0] == "Files" for row in stats.rows)
+        assert (
+            f"the published file count ({count}) differs from the ZIP listing "
+            f"({readable_count} readable names)"
+        ) in result.warnings
+    if names_survive:
+        assert "## Files (2)\n\n- hull v2.stl\n- Deck 上 v2.stl\n" in result.markdown
+        [observation] = result.evidence["files"]
+        assert observation.source == f"observed:{complete_path}/zip_data/files"
+        assert observation.value == (
+            tv.ResourceFile("hull v2.stl"),
+            tv.ResourceFile("Deck 上 v2.stl"),
+        )
+    else:
+        assert "## Files (" not in result.markdown
+        assert "files" not in result.evidence
+
+
 def test_run_writes_the_captured_answers():
     br = browser(
         _api("/api/v2/things/42/complete", THING), _api("/api/things/42/files?page=1", FILES)

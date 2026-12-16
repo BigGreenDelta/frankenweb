@@ -18,6 +18,7 @@ from dataclasses import replace
 from datetime import datetime
 from html import escape
 from typing import Any
+from unicodedata import category
 from urllib.parse import urlparse, urlsplit
 
 from lxml import etree
@@ -120,22 +121,28 @@ def _part_markdown(part: dict) -> str:
     return f"## {head}\n\n" + joiner.join(rows)
 
 
-def _zip_names(thing: dict) -> list[str]:
+def _zip_names(thing: dict) -> tuple[list[str], bool]:
+    """Return readable ZIP names and whether any rows were rejected."""
     zip_data = thing.get("zip_data")
     rows = zip_data.get("files") if isinstance(zip_data, dict) else None
     if not isinstance(rows, list):
-        return []
-    return [
-        row["name"].strip()
-        for row in rows
-        if _file_list([row], str(thing.get("id"))) and row["name"].strip().isprintable()
-    ]
+        return [], False
+    names: list[str] = []
+    expected = str(thing.get("id"))
+    for row in rows:
+        if not _file_list([row], expected):
+            continue
+        name = " ".join(row["name"].split())
+        if not any(category(char) in {"Cc", "Cf", "Cs"} for char in name):
+            names.append(name)
+    return names, len(names) != len(rows)
 
 
 def _files(thing: dict, files: list | None) -> list[tuple[str, str, str]]:
     """(name, link, size) per file, with names from the ZIP when needed."""
     if not files:
-        return [(name, "", "") for name in _zip_names(thing)]
+        names, _ = _zip_names(thing)
+        return [(name, "", "") for name in names]
     return [
         (str(item["name"]), str(item.get("public_url") or ""), _size(item.get("size")))
         for item in files
@@ -457,7 +464,7 @@ class ThingiverseRoute:
                 return RouteResult("failed", ctx.browser_id, reason="the page sent no thing data")
             evidence.update(fields)
             warnings.append("the page's detail request did not answer")
-        zip_names = _zip_names(thing) if not files else []
+        zip_names, zip_rejected = _zip_names(thing) if not files else ([], False)
         declared = thing.get("file_count")
         if files is None:
             warnings.append("file sizes missing: the page's file list request did not answer")
@@ -465,6 +472,8 @@ class ThingiverseRoute:
             warnings.append("the page's file list is empty, but the ZIP listing names files")
         elif _count(declared) and len(files) != declared:
             warnings.append("the file list does not match the published file count")
+        if zip_rejected:
+            warnings.append("the ZIP listing has rows the route could not read")
         if zip_names:
             evidence["files"] = [
                 Observation(
@@ -472,12 +481,14 @@ class ThingiverseRoute:
                     f"observed:{complete_path}/zip_data/files",
                 )
             ]
+        if zip_names or zip_rejected:
             if not _count(declared):
                 warnings.append("the published file count is missing")
             elif declared != len(zip_names):
+                qualifier = " readable names" if zip_rejected else ""
                 warnings.append(
                     f"the published file count ({declared}) differs from the ZIP listing "
-                    f"({len(zip_names)})"
+                    f"({len(zip_names)}{qualifier})"
                 )
                 thing = {key: value for key, value in thing.items() if key != "file_count"}
         if any(
