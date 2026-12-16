@@ -53,18 +53,26 @@ def _settings_url() -> str | None:
     url = os.environ.get("FW_SETTINGS_URL", "")
     # Reject ambiguous spellings before the browser URL parser can normalize them.
     label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-    if not re.fullmatch(
-        rf"https?://(?:{label}(?:\.{label})*\.?|\[[a-f0-9:.]+\])(?::[0-9]+)?"
+    match = re.fullmatch(
+        rf"https?://(?P<host>{label}(?:\.{label})*\.?|\[[a-f0-9:.]+\])(?::[0-9]+)?"
         r"(?:/(?:[a-z0-9._~!$&'()*+,;=:@/-]|%(?![01][0-9a-f]|7f)[0-9a-f]{2})*)?",
         url,
         re.ASCII | re.IGNORECASE,
-    ):
+    )
+    if match is None:
         return None
     try:
         parsed = HttpUrl(url)
     except ValidationError:
         return None
     if parsed.host in {"0.0.0.0", "[::]"} or parsed.port == 0:  # noqa: S104
+        return None
+    # The URL parser can reinterpret octal, hexadecimal and shortened IPv4 addresses.
+    if (
+        parsed.host
+        and parsed.host != match["host"]
+        and re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", parsed.host)
+    ):
         return None
     return url
 

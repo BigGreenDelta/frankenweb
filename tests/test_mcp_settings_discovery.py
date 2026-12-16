@@ -41,47 +41,52 @@ def result(response: Response) -> dict[str, Any]:
 
 
 def initialize(web: Client) -> dict[str, Any]:
-    return result(
-        web.post(
-            "/mcp",
-            json=dict(
-                jsonrpc="2.0",
-                id=1,
-                method="initialize",
-                params=dict(
-                    protocolVersion="2025-11-25",
-                    clientInfo={"name": "reader", "version": "1"},
-                    capabilities={},
-                ),
+    response = web.post(
+        "/mcp",
+        json=dict(
+            jsonrpc="2.0",
+            id=1,
+            method="initialize",
+            params=dict(
+                protocolVersion="2025-11-25",
+                clientInfo={"name": "reader", "version": "1"},
+                capabilities={},
             ),
-        )
+        ),
     )
+    init = result(response)
+    session = {"mcp-session-id": response.headers["mcp-session-id"]}
+    initialized = web.post(
+        "/mcp", headers=session, json=dict(jsonrpc="2.0", method="notifications/initialized")
+    )
+    assert initialized.status_code == 202
+    web.headers.update(session)
+    return init
 
 
-def tools(web: Client) -> dict[str, dict[str, Any]]:
-    version = "2026-07-28"
+def tools(web: Client, version: str = "2026-07-28") -> dict[str, dict[str, Any]]:
+    headers = {"mcp-protocol-version": version}
+    params: dict[str, Any] = {}
+    if version == "2026-07-28":
+        headers["mcp-method"] = "tools/list"
+        params["_meta"] = {
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientInfo": {"name": "reader", "version": "1"},
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }
     listed = result(
         web.post(
             "/mcp",
-            headers={"mcp-protocol-version": version, "mcp-method": "tools/list"},
-            json=dict(
-                jsonrpc="2.0",
-                id=2,
-                method="tools/list",
-                params={
-                    "_meta": {
-                        "io.modelcontextprotocol/protocolVersion": version,
-                        "io.modelcontextprotocol/clientInfo": {"name": "reader", "version": "1"},
-                        "io.modelcontextprotocol/clientCapabilities": {},
-                    }
-                },
-            ),
+            headers=headers,
+            json=dict(jsonrpc="2.0", id=2, method="tools/list", params=params),
         )
     )
     return {tool["name"]: tool for tool in listed["tools"]}
 
 
-@pytest.mark.parametrize("url", [LAN_URL, "https://settings.example:8443/preferences/"])
+@pytest.mark.parametrize(
+    "url", [LAN_URL, "https://settings.example:8443/preferences/", "http://[2001:db8::10]:9561"]
+)
 def test_settings_discovery(paths: Paths, monkeypatch: pytest.MonkeyPatch, url: str) -> None:
     monkeypatch.setenv("FW_SETTINGS_URL", url)
     launcher = Launcher(paths, "localhost", 0)
@@ -93,8 +98,8 @@ def test_settings_discovery(paths: Paths, monkeypatch: pytest.MonkeyPatch, url: 
         with client(paths) as baseline:
             plain_init = initialize(baseline)
             plain_tools = tools(baseline)
-        advertised_tools = tools(configured)
         advertised_init = initialize(configured)
+        advertised_tools = tools(configured)
         assert advertised_init["serverInfo"] == {**plain_init["serverInfo"], "websiteUrl": url}
         assert advertised_init["instructions"].startswith(INSTRUCTIONS)
         assert url in advertised_init["instructions"]
@@ -125,6 +130,9 @@ def test_settings_discovery(paths: Paths, monkeypatch: pytest.MonkeyPatch, url: 
         "http://settings.example\\@example.test",
         "http://*.example:9561",
         "http://0.0.0.0:9561",
+        "http://192.0.2.010:9561",
+        "http://192.0.2:9561",
+        "http://0xc000020a:9561",
         "http://[0:0:0:0:0:0:0:0]:9561",
     ],
 )
@@ -138,6 +146,8 @@ def test_settings_discovery_omits_unusable_urls(
     monkeypatch.setenv("FW_SETTINGS_ORIGINS", LAN_URL)
     with client(paths) as web:
         init = initialize(web)
+        modern_description = tools(web)["crawl"]["description"]
+        legacy_description = tools(web, "2025-11-25")["crawl"]["description"]
+        assert "Settings page" not in modern_description + legacy_description
         assert "websiteUrl" not in init["serverInfo"]
         assert init["instructions"] == INSTRUCTIONS
-        assert "Settings page" not in tools(web)["crawl"]["description"]
