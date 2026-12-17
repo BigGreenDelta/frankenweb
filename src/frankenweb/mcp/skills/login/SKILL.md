@@ -45,10 +45,10 @@ selected.
 For `/web:login ebay`, choose the vault used for the AliExpress session
 and select or create `eBay session`. Run
 `site-login capture --site ebay --vault VAULT --item "eBay session"`.
-Tell the user to sign in on eBay UK first. The helper opens
-eBay US in the same window once it detects the UK sign-in. The user signs
-in there if prompted, and the helper saves automatically after it detects
-both sign-ins.
+The helper opens My eBay UK, which redirects to the UK sign-in page when
+signed out. Once it detects the UK sign-in, it opens My eBay US in the
+same window. Tell the user to sign in on both storefronts when prompted.
+The helper saves automatically after it detects both sign-ins.
 
 Use only the helper's help and name listings for discovery. Keep passwords,
 codes, cookies, browser state and raw helper output out of the conversation
