@@ -116,6 +116,10 @@ def driver_env(env: dict[str, str]) -> Generator[None]:
     mounts = Path("/proc/self/mounts").read_text().splitlines()
     if not any(line.split()[1:3] == [root, "tmpfs"] for line in mounts):
         raise ValueError("Expected temporary memory filesystem")
+    if not env.get("PLAYWRIGHT_BROWSERS_PATH"):
+        cache = os.environ.get("XDG_CACHE_HOME")
+        cache_path = Path(cache) if cache else Path.home() / ".cache"
+        env = {**env, "PLAYWRIGHT_BROWSERS_PATH": str(cache_path / "ms-playwright")}
     with tempfile.TemporaryDirectory(dir=root) as temp:
         saved = dict(os.environ)
         os.environ.clear()
