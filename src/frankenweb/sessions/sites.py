@@ -36,8 +36,8 @@ class SiteSpec:
     # A page on the main domain. Opening it after a login on a sister domain lets
     # the site carry the login over.
     home_url: str = ""
-    # Sites without a confirmed login cookie can confirm a signed-in header
-    # on each storefront in order during interactive capture.
+    # Signed-in-only pages to probe on each storefront in order during capture.
+    # The selector is a fallback when a probe cannot confirm sign-in.
     login_selector: str = ""
     login_pages: tuple[str, ...] = ()
 
@@ -78,8 +78,11 @@ SITES: dict[str, SiteSpec] = {
         title="eBay",
         login_url="https://signin.ebay.co.uk/signin/",
         domains=("ebay.co.uk", "ebay.com"),
-        login_selector='button#gh-ug, header#gh a[href*="signout" i]',
-        login_pages=("https://www.ebay.co.uk/", "https://www.ebay.com/"),
+        login_selector='button#gh-ug, header#gh a[href*="lgout=1" i]',
+        login_pages=(
+            "https://www.ebay.co.uk/mye/myebay/summary",
+            "https://www.ebay.com/mye/myebay/summary",
+        ),
     ),
 }
 

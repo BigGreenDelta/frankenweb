@@ -19,23 +19,53 @@ from ..sessions import SiteSpec, has_login_cookie
 type Cookies = list[dict[str, Any]]
 
 
+def signed_in_page(context: Any, url: str, domain: str, timeout: float) -> bool:
+    from playwright.sync_api import Error
+
+    # The browser context's request client shares its cookies and follows redirects
+    # without navigating the tab or depending on the page's CORS policy.
+    try:
+        response = context.request.get(url, timeout=timeout)
+    except Error:
+        return False
+    try:
+        host = url_host(response.url)
+        return (
+            response.ok
+            and (host == domain or host.endswith("." + domain))
+            and host != "signin." + domain
+            and urlsplit(response.url).path.rstrip("/") == urlsplit(url).path
+        )
+    finally:
+        response.dispose()
+
+
 def wait_for_storefronts(context: Any, page: Any, site: SiteSpec, deadline: float) -> Cookies:
     for index, url in enumerate(site.login_pages):
-        host = url_host(url)
+        domain = url_host(url).removeprefix("www.")
         if index:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError
             page.goto(url, wait_until="domcontentloaded", timeout=remaining * 1000)
-            print(f"Sign in on {host} if prompted.", flush=True)
-        while time.monotonic() < deadline:
+            print(f"Sign in on {domain} if prompted.", flush=True)
+        next_probe = 0.0
+        while (now := time.monotonic()) < deadline:
+            host = url_host(page.url)
             if (
-                url_host(page.url) == host
-                and page.locator(site.login_selector).count()
+                (host == domain or host.endswith("." + domain))
+                and host != "signin." + domain
                 and context.cookies(url)
             ):
-                break
-            page.wait_for_timeout(500)
+                if now >= next_probe:
+                    next_probe = now + 5
+                    if signed_in_page(context, url, domain, min(5, deadline - now) * 1000):
+                        break
+                if page.locator(site.login_selector).count():
+                    break
+            else:
+                next_probe = 0.0
+            page.wait_for_timeout(max(0, min(500, (deadline - time.monotonic()) * 1000)))
         else:
             raise TimeoutError
     if not all(context.cookies(url) for url in site.login_pages):

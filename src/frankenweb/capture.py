@@ -132,9 +132,11 @@ def run(args: argparse.Namespace) -> int:
         else:
             dest = destination(args)
         failure = "Browser capture failed. Check the Playwright browser installation and access."
+        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
         try:
             captured = browser.collect(args, site)
-        except TimeoutError:
+        except TimeoutError, PlaywrightTimeoutError:
             failure = "Sign-in was not confirmed before the capture deadline."
             raise
         failure = "Could not confirm login. Check that sign-in completed."
