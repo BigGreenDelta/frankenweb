@@ -43,10 +43,12 @@ status. Refreshing a login uses the same flow, with the existing item
 selected.
 
 For `/web:login ebay`, choose the vault used for the AliExpress session
-and select or create `eBay session`. Run the capture in an interactive
-terminal. In the capture browser, finish signing in on eBay UK, open
-`https://www.ebay.com/` in the same browser and sign in there if prompted.
-Then press Enter in the terminal to save both sets of cookies.
+and select or create `eBay session`. Run
+`site-login capture --site ebay --vault VAULT --item "eBay session"`.
+Tell the user to sign in on eBay UK first. The helper opens
+eBay US in the same window once it detects the UK sign-in. The user signs
+in there if prompted, and the helper saves automatically after it detects
+both sign-ins.
 
 Use only the helper's help and name listings for discovery. Keep passwords,
 codes, cookies, browser state and raw helper output out of the conversation

@@ -13,13 +13,70 @@ from urllib.parse import urlsplit
 
 import regex
 
+from ..hosts import url_host
 from ..sessions import SiteSpec, has_login_cookie
 
 type Cookies = list[dict[str, Any]]
 
 
+def signed_in_page(context: Any, url: str, domain: str, timeout: float) -> bool:
+    from playwright.sync_api import Error
+
+    # The browser context's request client shares its cookies and follows redirects
+    # without navigating the tab or depending on the page's CORS policy.
+    try:
+        response = context.request.get(url, timeout=timeout)
+    except Error:
+        return False
+    try:
+        host = url_host(response.url)
+        return (
+            response.ok
+            and (host == domain or host.endswith("." + domain))
+            and host != "signin." + domain
+            and urlsplit(response.url).path.rstrip("/") == urlsplit(url).path
+        )
+    finally:
+        response.dispose()
+
+
+def wait_for_storefronts(context: Any, page: Any, site: SiteSpec, deadline: float) -> Cookies:
+    for index, url in enumerate(site.login_pages):
+        domain = url_host(url).removeprefix("www.")
+        if index:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            page.goto(url, wait_until="domcontentloaded", timeout=remaining * 1000)
+            print(f"Sign in on {domain} if prompted.", flush=True)
+        next_probe = 0.0
+        while (now := time.monotonic()) < deadline:
+            host = url_host(page.url)
+            if (
+                (host == domain or host.endswith("." + domain))
+                and host != "signin." + domain
+                and context.cookies(url)
+            ):
+                if now >= next_probe:
+                    next_probe = now + 5
+                    if signed_in_page(context, url, domain, min(5, deadline - now) * 1000):
+                        break
+                if page.locator(site.login_selector).count():
+                    break
+            else:
+                next_probe = 0.0
+            page.wait_for_timeout(max(0, min(500, (deadline - time.monotonic()) * 1000)))
+        else:
+            raise TimeoutError
+    if not all(context.cookies(url) for url in site.login_pages):
+        raise TimeoutError
+    return context.cookies()
+
+
 def wait(context: Any, page: Any, args: argparse.Namespace, site: SiteSpec) -> Cookies:
     deadline = time.monotonic() + args.timeout
+    if site.login_pages and not args.completion_url:
+        return wait_for_storefronts(context, page, site, deadline)
     done = regex.compile(args.completion_url) if args.completion_url else None
     sister = None
     visited = False
@@ -102,12 +159,13 @@ def collect(args: argparse.Namespace, site: SiteSpec | None) -> Cookies | None:
             context = browser.new_context(accept_downloads=False)
             page = context.new_page()
             page.goto(args.start_url, wait_until="domcontentloaded")
-            if not args.completion_url and not site.login_cookies:
-                if args.action == "capture" and site.name == "ebay":
+            if not args.completion_url:
+                if site.login_pages and args.accept_unconfirmed:
                     input("Finish signing in on eBay UK and eBay US, then press Enter. ")
-                else:
+                    return [dict(cookie) for cookie in context.cookies()]
+                if not site.login_cookies and not site.login_pages:
                     input("Finish signing in, then press Enter. ")
-                return [dict(cookie) for cookie in context.cookies()]
+                    return [dict(cookie) for cookie in context.cookies()]
             return wait(context, page, args, site)
         finally:
             browser.close()

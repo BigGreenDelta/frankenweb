@@ -132,7 +132,13 @@ def run(args: argparse.Namespace) -> int:
         else:
             dest = destination(args)
         failure = "Browser capture failed. Check the Playwright browser installation and access."
-        captured = browser.collect(args, site)
+        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+        try:
+            captured = browser.collect(args, site)
+        except TimeoutError, PlaywrightTimeoutError:
+            failure = "Sign-in was not confirmed before the capture deadline."
+            raise
         failure = "Could not confirm login. Check that sign-in completed."
         cookies = live_cookies(site_cookies({"cookies": captured}, site))
         if not cookies or (
@@ -179,7 +185,11 @@ def login(argv: list[str] | None = None) -> int:
     p.add_argument("--item")
     p.add_argument("--field", default="storage_state")
     p.add_argument("--login-url", dest="start_url")
-    p.add_argument("--accept-unconfirmed", action="store_true")
+    p.add_argument(
+        "--accept-unconfirmed",
+        action="store_true",
+        help="Allow saving an unconfirmed login (eBay asks for Enter instead of polling)",
+    )
     p.add_argument("--headless", action="store_true")
     p.add_argument("--timeout", type=int, default=600)
     p.set_defaults(
