@@ -112,7 +112,7 @@ def test_ebay_capture(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def collect(args: argparse.Namespace, site: capture.SiteSpec) -> list[dict]:
         assert site is SITES["ebay"]
-        assert args.start_url.startswith("https://signin.ebay.co.uk/signin/")
+        assert args.start_url == "https://www.ebay.co.uk/mye/myebay/summary"
         assert not args.accept_unconfirmed
         return cookies
 
@@ -195,7 +195,9 @@ def test_sister_domain_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("us_sign_in", ["carried", "separate", "never", "header"])
 def test_ebay_waits_for_both_storefronts(monkeypatch: pytest.MonkeyPatch, us_sign_in: str) -> None:
     spec = SITES["ebay"]
-    uk, us = spec.login_pages
+    uk = "https://www.ebay.co.uk/mye/myebay/summary"
+    us = "https://www.ebay.com/mye/myebay/summary"
+    uk_sign_in = "https://signin.ebay.co.uk/ws/eBayISAPI.dll?SignIn"
     uk_account = "https://my.ebay.co.uk/account"
     now = 0.0
     cookies = [dict(name="cid", domain=f".{domain}", value="guest") for domain in spec.domains]
@@ -212,7 +214,7 @@ def test_ebay_waits_for_both_storefronts(monkeypatch: pytest.MonkeyPatch, us_sig
             disposed.append(self.url)
 
     class Tab:
-        url = spec.login_url
+        url = uk_sign_in
 
         @property
         def request(self) -> Any:
@@ -241,7 +243,7 @@ def test_ebay_waits_for_both_storefronts(monkeypatch: pytest.MonkeyPatch, us_sig
         def wait_for_timeout(self, ms: int) -> None:
             nonlocal now
             now += ms / 1000
-            if self.url == spec.login_url:
+            if self.url == uk_sign_in:
                 self.url = uk_account
 
         def goto(self, url: str, **kw: Any) -> None:
