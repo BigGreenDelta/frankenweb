@@ -96,8 +96,29 @@ def test_pipe_and_refusals(
         raise RuntimeError(marker)
 
     monkeypatch.setattr(capture, "op", fail)
+    capsys.readouterr()
     assert capture.login(["capture", *ARGS]) == 1
-    assert marker not in str(capsys.readouterr())
+    assert capsys.readouterr().err == (
+        "RuntimeError: Could not save the capture. "
+        "Check the destination and desktop vault access.\n"
+    )
+
+
+def test_login_browser_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from playwright.sync_api import Error
+
+    def fail(*args: Any) -> None:
+        raise Error("Executable doesn't exist. Private diagnostic: " + secrets.token_hex())
+
+    monkeypatch.setattr(browser, "collect", fail)
+    monkeypatch.setattr(capture.hardening, "no_dumps", lambda: True)
+    assert capture.login(ARGS) == 1
+    assert capsys.readouterr() == (
+        "",
+        "Error: Browser capture failed. Check the Playwright browser installation and access.\n",
+    )
 
 
 def test_sister_domain_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -129,7 +150,22 @@ def test_sister_domain_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
         browser.wait(tab, tab, args, spec)
 
 
-def test_cdp(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize(
+    ("override", "cache", "expected"),
+    [
+        (None, None, "/test-home/.cache/ms-playwright"),
+        (None, "/test-cache", "/test-cache/ms-playwright"),
+        ("/test-browsers", "/test-cache", "/test-browsers"),
+        ("0", None, "0"),
+    ],
+)
+def test_cdp(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    override: str | None,
+    cache: str | None,
+    expected: str,
+) -> None:
     from playwright import sync_api
 
     for endpoint in ("http://browser.test:9222", "ws://user@localhost:9222/", "file:///"):
@@ -137,10 +173,18 @@ def test_cdp(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
             browser.local_endpoint(endpoint)
     marker = secrets.token_hex()
     monkeypatch.setenv("DEBUG", marker)
+    monkeypatch.setenv("HOME", "/test-home")
+    for name, value in (("PLAYWRIGHT_BROWSERS_PATH", override), ("XDG_CACHE_HOME", cache)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
 
     class Driver:
         def __enter__(self) -> Any:
             assert marker not in str(os.environ)
+            assert os.environ["PLAYWRIGHT_BROWSERS_PATH"] == expected
+            assert Path(os.environ["XDG_CACHE_HOME"]).parent == Path("/dev/shm")
             self.chromium = self
             self.contexts = [self, self]
             self.pages = [marker]
