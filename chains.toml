@@ -198,6 +198,34 @@ browser = "patchright-stealth"
 session = "aliexpress"
 
 [[site]]
+match = "aliexpress.com/w/wholesale-*.html"
+route = "aliexpress-search"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "*.aliexpress.com/w/wholesale-*.html"
+route = "aliexpress-search"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "aliexpress.us/w/wholesale-*.html"
+route = "aliexpress-search"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
+match = "*.aliexpress.us/w/wholesale-*.html"
+route = "aliexpress-search"
+chain = []
+browser = "patchright-stealth"
+session = "aliexpress"
+
+[[site]]
 match = "thingiverse.com/thing:*"
 route = "thingiverse"
 browser = "patchright-stealth"

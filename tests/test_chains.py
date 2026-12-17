@@ -280,7 +280,7 @@ def test_ebay_reads_public_markup_after_http_block(url, fixture, fields):
     browser = FakeBrowser("patchright-stealth", reply=ok(html, url))
     result = run(chains.parse(BASE), slots(http, browser), url=url, routes=routes.load())
     assert "http: blocked (HTTP 403)" in result.tiers_tried
-    assert result.status == "ok" and result.step == "stealth"
+    assert result.status == "ok" and result.engine_id == "patchright-stealth"
     assert all(field in result.markdown for field in fields)
     assert all(
         text not in result.markdown
