@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import mcp_types as types
+import yaml
 from mcp.server.lowlevel import Server
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.exceptions import MCPError
@@ -107,13 +108,12 @@ def application(core: Core, routes: list[Route], bearer: AccessKey | None) -> St
     for name in ("web", "login"):
         uri = f"skill://{name}/SKILL.md"
         raw = (Path(__file__).parent / "skills" / name / "SKILL.md").read_bytes()
-        files[uri] = (name, "text/markdown", raw.decode())
-        front = dict(
-            line.split(": ", 1) for line in raw.decode().split("---")[1].strip().splitlines()
-        )
+        text = raw.decode()
+        files[uri] = (name, "text/markdown", text)
+        _, frontmatter, _ = text.split("---\n", 2)
         skills[uri] = dict(
             uri=uri,
-            frontmatter=front,
+            frontmatter=yaml.safe_load(frontmatter),
             resources=[
                 {
                     "uri": uri,
@@ -148,11 +148,13 @@ def application(core: Core, routes: list[Route], bearer: AccessKey | None) -> St
         if not modern(ctx):
             raise MCPError(-32601, "Method unavailable")
         if ctx.method == "skills/list":
-            return dict(resultType="complete", skills=list(skills.values()))
+            return dict(
+                resultType="complete", skills=list(skills.values()), ttlMs=0, cacheScope="private"
+            )
         uri = (ctx.params or {}).get("uri")
         if not isinstance(uri, str) or uri not in skills:
             raise MCPError(-32602, "Unknown skill")
-        return dict(resultType="complete", skill=skills[uri])
+        return dict(resultType="complete", skill=skills[uri], ttlMs=0, cacheScope="private")
 
     server: Server[dict[str, Any]] = Server(
         "web",

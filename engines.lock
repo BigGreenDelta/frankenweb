@@ -5,7 +5,7 @@ config_sha256 = "56f7061c99435e1b397e3ead4053937205368996df22ba02202964a138eb7eb
 
 [groups.core]
 source = "defaults"
-uv_lock_sha256 = "cd7a63f1ccd20731043daf279d81bafa1ae0b969ff2a67abaeeef1b12e2619b1"
+uv_lock_sha256 = "1a0c64b50493f31d8010fc68d4279788dd7d5a44972a0617e328d3feb2a273d0"
 requires_python = ">=3.14"
 
 [groups.searxncrawl]
