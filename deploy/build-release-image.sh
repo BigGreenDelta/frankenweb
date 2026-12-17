@@ -12,7 +12,7 @@ tag="$FW_REGISTRY_REPO:$revision"
 registry=${FW_REGISTRY_REPO%%/*}
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-mkdir "$work/context" "$work/auth"
+mkdir "$work/context" "$work/auth" "$work/build-auth"
 
 if [[ ${FW_REGISTRY_TOKEN_REF:-} == op://* && -n ${FW_REGISTRY_USER:-} ]]; then
     jq -n --arg host "$registry" '{credHelpers:{($host):"fw-release"}}' >"$work/auth/config.json"
@@ -30,7 +30,7 @@ elif [[ $registry != 127.0.0.1:* || -n ${FW_REGISTRY_TOKEN_REF:-}${FW_REGISTRY_U
 fi
 
 git --no-replace-objects archive "$revision" | tar -xf - -C "$work/context"
-time buildctl build --frontend dockerfile.v0 \
+time DOCKER_CONFIG="$work/build-auth" buildctl build --frontend dockerfile.v0 \
     --local "context=$work/context" --local "dockerfile=$work/context/deploy" \
     --opt filename=Containerfile --opt platform=linux/amd64 \
     --opt "label:org.opencontainers.image.revision=$revision" \
