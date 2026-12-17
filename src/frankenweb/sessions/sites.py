@@ -36,6 +36,10 @@ class SiteSpec:
     # A page on the main domain. Opening it after a login on a sister domain lets
     # the site carry the login over.
     home_url: str = ""
+    # Sites without a confirmed login cookie can confirm a signed-in header
+    # on each storefront in order during interactive capture.
+    login_selector: str = ""
+    login_pages: tuple[str, ...] = ()
 
     @property
     def login_domain(self) -> str:
@@ -72,9 +76,10 @@ SITES: dict[str, SiteSpec] = {
     "ebay": SiteSpec(
         name="ebay",
         title="eBay",
-        login_url="https://signin.ebay.co.uk/",
+        login_url="https://signin.ebay.co.uk/signin/",
         domains=("ebay.co.uk", "ebay.com"),
-        # The operator confirms sign-in until there is a verified login cookie.
+        login_selector='button#gh-ug, header#gh a[href*="signout" i]',
+        login_pages=("https://www.ebay.co.uk/", "https://www.ebay.com/"),
     ),
 }
 

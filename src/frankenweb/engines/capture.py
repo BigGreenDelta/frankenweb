@@ -13,13 +13,40 @@ from urllib.parse import urlsplit
 
 import regex
 
+from ..hosts import url_host
 from ..sessions import SiteSpec, has_login_cookie
 
 type Cookies = list[dict[str, Any]]
 
 
+def wait_for_storefronts(context: Any, page: Any, site: SiteSpec, deadline: float) -> Cookies:
+    for index, url in enumerate(site.login_pages):
+        host = url_host(url)
+        if index:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            page.goto(url, wait_until="domcontentloaded", timeout=remaining * 1000)
+            print(f"Sign in on {host} if prompted.", flush=True)
+        while time.monotonic() < deadline:
+            if (
+                url_host(page.url) == host
+                and page.locator(site.login_selector).count()
+                and context.cookies(url)
+            ):
+                break
+            page.wait_for_timeout(500)
+        else:
+            raise TimeoutError
+    if not all(context.cookies(url) for url in site.login_pages):
+        raise TimeoutError
+    return context.cookies()
+
+
 def wait(context: Any, page: Any, args: argparse.Namespace, site: SiteSpec) -> Cookies:
     deadline = time.monotonic() + args.timeout
+    if site.login_pages and not args.completion_url:
+        return wait_for_storefronts(context, page, site, deadline)
     done = regex.compile(args.completion_url) if args.completion_url else None
     sister = None
     visited = False
@@ -102,12 +129,13 @@ def collect(args: argparse.Namespace, site: SiteSpec | None) -> Cookies | None:
             context = browser.new_context(accept_downloads=False)
             page = context.new_page()
             page.goto(args.start_url, wait_until="domcontentloaded")
-            if not args.completion_url and not site.login_cookies:
-                if args.action == "capture" and site.name == "ebay":
+            if not args.completion_url:
+                if site.login_pages and args.accept_unconfirmed:
                     input("Finish signing in on eBay UK and eBay US, then press Enter. ")
-                else:
+                    return [dict(cookie) for cookie in context.cookies()]
+                if not site.login_cookies and not site.login_pages:
                     input("Finish signing in, then press Enter. ")
-                return [dict(cookie) for cookie in context.cookies()]
+                    return [dict(cookie) for cookie in context.cookies()]
             return wait(context, page, args, site)
         finally:
             browser.close()
