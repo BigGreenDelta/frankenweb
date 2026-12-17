@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import yaml
 from jsonschema import validate
 from starlette.testclient import TestClient
 
@@ -219,11 +220,26 @@ def test_catalog(web: TestClient) -> None:
             if key != "format":
                 actual = {k: v for k, v in props[key].items() if k not in ("title", "description")}
                 assert actual == parameter(key, value), (tool["name"], key)
-    skills = rpc(web, "skills/list")[-1]["result"]["skills"]
-    assert {s["frontmatter"]["name"] for s in skills} == {"login", "web"}
-    for s in skills:
-        assert rpc(web, "skills/get", uri=s["uri"])[-1]["result"]["skill"] == s
-        assert rpc(web, "resources/read", uri=s["uri"])[-1]["result"]["contents"][0]["text"]
+
+
+def test_skills_extension(web: TestClient) -> None:
+    discovery = rpc(web, "server/discover")[-1]["result"]
+    assert VERSION in discovery["supportedVersions"]
+    assert "io.modelcontextprotocol/skills" in discovery["capabilities"]["extensions"]
+    listing = rpc(web, "skills/list")[-1]["result"]
+    assert listing["resultType"] == "complete"
+    skills = listing["skills"]
+    assert {entry["frontmatter"]["name"] for entry in skills} == {"login", "web"}
+    for entry in skills:
+        uri = entry["uri"]
+        lookup = rpc(web, "skills/get", uri=uri)[-1]["result"]
+        assert lookup["resultType"] == "complete"
+        assert lookup["skill"] == entry
+        text = rpc(web, "resources/read", uri=uri)[-1]["result"]["contents"][0]["text"]
+        assert entry["frontmatter"] == yaml.safe_load(text.split("---", 2)[1])
+        for result in (listing, lookup):
+            assert result["ttlMs"] == 0
+            assert result["cacheScope"] == "private"
 
 
 def test_handshake(web: TestClient) -> None:
