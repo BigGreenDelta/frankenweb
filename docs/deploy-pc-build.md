@@ -1,5 +1,18 @@
 # Build release images on the PC
 
+## Code-only releases
+
+The private package's `document_ready.py:generation_inputs()` hashes the
+effective engine lock, the built core wheel and the document build hash. A
+routine change to packaged Python code changes the wheel and can pass with the
+same engine pins. A revision-only change with identical generation inputs fails
+the equality guard in `router-host.sh:main()` before staging.
+
+Supporting identical inputs requires a same-generation stage path. Verify the
+computed generation as usual, skip pointer activation and verify that current
+and previous retain the baseline pair. Keep the distinct-generation path for
+other releases. This affects rollback assumptions and needs separate review.
+
 ## Existing release path
 
 The production release package is maintained separately from this repository.
