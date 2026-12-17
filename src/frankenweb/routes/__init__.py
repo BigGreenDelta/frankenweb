@@ -16,6 +16,7 @@ from .base import (
     SessionError,
     SessionStore,
 )
+from .ebay import EbayRoute
 from .reddit import RedditRoute
 from .thingiverse import ThingiverseRoute
 
@@ -23,6 +24,7 @@ ROUTES: dict[str, type[Route]] = {
     AmazonRoute.name: AmazonRoute,
     AliExpressRoute.name: AliExpressRoute,
     AliExpressSearchRoute.name: AliExpressSearchRoute,
+    EbayRoute.name: EbayRoute,
     ThingiverseRoute.name: ThingiverseRoute,
     RedditRoute.name: RedditRoute,
 }

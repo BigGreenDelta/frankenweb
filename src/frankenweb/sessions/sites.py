@@ -69,6 +69,13 @@ SITES: dict[str, SiteSpec] = {
         # until a real login shows them.
         login_cookies=(("at-acbuk", ""), ("sess-at-acbuk", "")),
     ),
+    "ebay": SiteSpec(
+        name="ebay",
+        title="eBay",
+        login_url="https://signin.ebay.co.uk/",
+        domains=("ebay.co.uk", "ebay.com"),
+        # The operator confirms sign-in until there is a verified login cookie.
+    ),
 }
 
 

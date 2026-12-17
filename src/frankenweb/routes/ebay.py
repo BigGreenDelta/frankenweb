@@ -1,0 +1,200 @@
+"""Read listing details and result cards on eBay pages."""
+
+import asyncio
+import re
+from html import escape
+from urllib.parse import parse_qs, urljoin, urlsplit
+
+from lxml.etree import ParserError
+from lxml.html import HtmlElement, fromstring
+
+from .. import judge
+from ..engines.base import BrowserOpts, request_cookies
+from .base import Need, RouteContext, RouteResult, SessionError
+
+LOGIN_HINT = "Log in with /web:login ebay"
+_HOSTS = {"ebay.com", "www.ebay.com", "ebay.co.uk", "www.ebay.co.uk"}
+_ITEM_PATH = re.compile(r"/itm/(?:[^/]+/)?([0-9]{9,15})/?")
+_CONDITION = "New|Pre-Owned|Used|Open box|Refurbished|For parts or not working"
+_SOLD_DATE = re.compile(r"^(?:sold|ended)\s+(.+\d)\s*$", re.I)
+
+
+def _text(node: HtmlElement) -> str:
+    return " ".join(node.text_content().split())
+
+
+def _first(node: HtmlElement, selector: str) -> str:
+    return next((text for el in node.cssselect(selector) if (text := _text(el))), "")
+
+
+def _markdown(text: str) -> str:
+    return re.sub(r"([\\`*_[\]])", r"\\\1", escape(text, quote=False))
+
+
+def _item_id(url: str) -> str:
+    try:
+        parts = urlsplit(url)
+        if parts.scheme not in {"http", "https"} or parts.netloc.lower() not in _HOSTS:
+            return ""
+    except ValueError:
+        return ""
+    match = _ITEM_PATH.fullmatch(parts.path)
+    return match[1] if match else ""
+
+
+def _listing(page: HtmlElement, item_id: str) -> tuple[str, str] | None:
+    title = _first(page, "h1.x-item-title__mainTitle, .x-item-title h1")
+    if not title:
+        return None
+    details = (
+        ("Item ID", item_id),
+        ("Price", _first(page, ".x-price-primary")),
+        ("Condition", _first(page, ".x-item-condition-text")),
+        ("Seller", _first(page, ".x-sellercard-atf__info__about-seller .ux-textspans--BOLD")),
+        ("Shipping", _first(page, ".ux-labels-values--shipping .ux-labels-values__values-content")),
+    )
+    lines = [f"- {label}: {_markdown(value)}" for label, value in details if value]
+    return title, "\n".join([f"# {_markdown(title)}", "", *lines])
+
+
+def _card_link(card: HtmlElement, base: str) -> str:
+    for link in card.cssselect("a.s-card__link[href], a.s-item__link[href]"):
+        try:
+            url = urljoin(base, link.get("href", ""))
+        except ValueError:
+            continue
+        if item_id := _item_id(url):
+            return f"https://{urlsplit(url).netloc.lower()}/itm/{item_id}"
+    return ""
+
+
+def _search(page: HtmlElement, url: str, sold: bool) -> tuple[str, str] | None:
+    title = "eBay sold results" if sold else "eBay search results"
+    if re.match(r"^0\s+results?\b", _first(page, ".srp-controls__count-heading"), re.I):
+        return title, f"# {title}\n\nNo matching items."
+    lines: dict[str, str] = {}
+    for card in page.cssselect("li.s-item, li.s-card"):
+        link = _card_link(card, url)
+        name = _first(card, ".s-card__title, .s-item__title")
+        name = re.sub(r"^New Listing\s*|\s*Opens in a new window or tab$", "", name).strip()
+        if not link or not name or name == "Shop on eBay":
+            continue
+        item_id = _item_id(link)
+        captions = [
+            _text(el)
+            for el in card.cssselect(
+                ".s-card__caption .su-styled-text, .s-card__subtitle .su-styled-text, "
+                ".s-card__attribute-row .su-styled-text, .s-item__caption--signal"
+            )
+        ]
+        date = next((match[1] for text in captions if (match := _SOLD_DATE.match(text))), "")
+        condition = _first(card, ".s-card__condition, .s-item__subtitle .SECONDARY_INFO") or next(
+            (text for text in captions if re.match(rf"^(?:{_CONDITION})\b", text, re.I)), ""
+        )
+        shipping = _first(card, ".s-card__shipping, .s-item__shipping, .s-item__logisticsCost")
+        if not shipping:
+            shipping = next(
+                (
+                    text
+                    for text in captions
+                    if re.search(r"\b(?:shipping|delivery|postage)\b", text, re.I)
+                ),
+                "",
+            )
+        details = (
+            ("Price", _first(card, ".s-card__price, .s-item__price")),
+            ("Condition", condition),
+            ("Shipping", shipping),
+            ("Sold", date if sold else ""),
+        )
+        facts = "".join(f" | {label}: {_markdown(value)}" for label, value in details if value)
+        lines.setdefault(item_id, f"- [{_markdown(name)}]({link}) (item {item_id}){facts}")
+    if lines:
+        return title, "\n".join([f"# {title}", "", *lines.values()])
+    return None
+
+
+def read_page(html: str, url: str) -> tuple[str, str] | None:
+    """Return Markdown when the response contains the expected eBay page markup."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    if parts.scheme not in {"http", "https"} or parts.netloc.lower() not in _HOSTS:
+        return None
+    item_id = _item_id(url)
+    if not item_id and parts.path != "/sch/i.html":
+        return None
+    try:
+        page = fromstring(html)
+        if item_id:
+            return _listing(page, item_id)
+        params = parse_qs(parts.query, max_num_fields=128)
+    except ParserError, ValueError:
+        return None
+    return _search(page, url, sold="1" in params.get("LH_Sold", ()))
+
+
+class EbayRoute:
+    name = "ebay"
+    needs: frozenset[Need] = frozenset({"browser"})
+
+    def target(self, url: str) -> str | None:
+        parts = urlsplit(url)
+        if parts.scheme == "https" and parts.netloc.lower() in _HOSTS:
+            if parts.path == "/sch/i.html" or _item_id(url):
+                return url
+        return None
+
+    async def run(self, ctx: RouteContext) -> RouteResult:
+        store = ctx.sessions
+        if store is None or not store.configured(ctx.session):
+            return RouteResult("failed", reason="no saved session")
+        try:
+            session = await ctx.load_session()
+        except SessionError:
+            return RouteResult("failed", reason="session unavailable", no_cache=True)
+        cookies = request_cookies(ctx.url, store.cookies_for(session, ctx.url)) if session else []
+        if not cookies:
+            return RouteResult(
+                "failed", reason="no usable session", warnings=[LOGIN_HINT], no_cache=True
+            )
+        reply = await ctx.run_page(
+            BrowserOpts(timeout_s=ctx.timeout_s, wait=ctx.opts.wait, cookies=cookies),
+            authenticated=True,
+            within_route_deadline=True,
+        )
+        verdict = judge.judge(reply, reply.markdown, reply.html, "rendered", ctx.thresholds)
+        if (
+            verdict.kind == "challenge"
+            or reply.http_status in (401, 403, 429, 503)
+            or (
+                urlsplit(reply.final_url).hostname
+                in {
+                    "signin.ebay.co.uk",
+                    "signin.ebay.com",
+                }
+            )
+        ):
+            return RouteResult(
+                "final", ctx.browser_id, reason="session blocked", block=True, no_cache=True
+            )
+        if (
+            reply.status == "ok"
+            and reply.http_status not in judge.FINAL_STATUSES
+            and reply.final_url.startswith("https://")
+            and request_cookies(reply.final_url, cookies)
+        ):
+            page = await asyncio.to_thread(read_page, reply.html, reply.final_url)
+            if page:
+                title, markdown = page
+                return RouteResult(
+                    "ok",
+                    ctx.browser_id,
+                    title,
+                    markdown,
+                    final_url=reply.final_url,
+                    cache_variant="session",
+                    evidence_page=reply,
+                )
+        return RouteResult("failed", ctx.browser_id, reason="no eBay page details", no_cache=True)

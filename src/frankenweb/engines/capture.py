@@ -103,7 +103,10 @@ def collect(args: argparse.Namespace, site: SiteSpec | None) -> Cookies | None:
             page = context.new_page()
             page.goto(args.start_url, wait_until="domcontentloaded")
             if not args.completion_url and not site.login_cookies:
-                input("Finish signing in, then press Enter. ")
+                if args.action == "capture" and site.name == "ebay":
+                    input("Finish signing in on eBay UK and eBay US, then press Enter. ")
+                else:
+                    input("Finish signing in, then press Enter. ")
                 return [dict(cookie) for cookie in context.cookies()]
             return wait(context, page, args, site)
         finally:

@@ -13,7 +13,7 @@ from public_app import authenticated
 from starlette.testclient import TestClient
 
 from frankenweb import cache as cache_mod
-from frankenweb import chains, core, logs, stats
+from frankenweb import chains, core, logs, routes, stats
 from frankenweb.engines import fakes
 from frankenweb.engines.base import EngineContext, EngineReply
 from frankenweb.engines.html_to_markdown import Converter
@@ -96,6 +96,63 @@ def post(client: TestClient, **body):
     r = client.post("/v0/fetch", json={"format": "json", **body})
     assert r.status_code == 200, r.text
     return json.loads(r.json()["blocks"][0])
+
+
+@pytest.mark.parametrize(
+    "url, fixture, price",
+    [
+        ("https://www.ebay.co.uk/sch/i.html?_nkw=parts", "search", "£120.00"),
+        (
+            "https://www.ebay.co.uk/sch/i.html?_nkw=parts&LH_Sold=1&LH_Complete=1",
+            "sold",
+            "£98.00",
+        ),
+        ("https://www.ebay.com/itm/100000000005", "listing", "US $129.95"),
+    ],
+)
+def test_ebay_session_cache(paths, url: str, fixture: str, price: str) -> None:
+    repo = Path(__file__).resolve().parents[1]
+    plan = chains.load(replace(paths, defaults=repo), use_local=False, env={})
+    body = (repo / "tests" / "fixtures" / "ebay" / f"{fixture}.html").read_text()
+    http = fakes.FakeFetcher("scrapling-http", reply=ok(url, body))
+    browser = fakes.FakeBrowser("patchright-stealth", reply=ok(url, body.replace(price, "$55.50")))
+
+    class EbayReader(Reader):
+        def read(self, ref: str) -> bytes:
+            self.reads += 1
+            cookies = [
+                dict(name="example", value=CANARY, domain=f".{domain}")
+                for domain in ("ebay.co.uk", "ebay.com")
+            ]
+            return json.dumps({"cookies": cookies}).encode()
+
+    reader = EbayReader()
+    c, rec = make_core(paths, http, browser, reader=reader)
+    c.chains = plan
+    c.routes = routes.load()
+    c.cache = cache_mod.Cache(paths.cache, plan)
+    c.sessions = OpSessionStore({}, reader)
+    try:
+        guest, _ = asyncio.run(c.fetch(url))
+        assert price in guest["markdown"] and "/web:login ebay" in " ".join(guest["warnings"])
+        guest_hit, _ = asyncio.run(c.fetch(url))
+        assert guest_hit["from_cache"] and "/web:login ebay" in " ".join(guest_hit["warnings"])
+        c.sessions.refs.update(refs_from({"ebay": ("op://example/ebay/storage_state", ())}))
+        signed, result = asyncio.run(c.fetch(url))
+        assert "$55.50" in signed["markdown"] and not signed["from_cache"]
+        assert result.cache_variant == "session" and result.step == "route:ebay"
+        assert CANARY not in json.dumps(signed)
+        assert {cookie["domain"] for cookie in browser.opts[0].cookies or []} == {
+            "." + url.split("/")[2].removeprefix("www.")
+        }
+        signed_hit, _ = asyncio.run(c.fetch(url))
+        assert signed_hit["from_cache"] and "$55.50" in signed_hit["markdown"]
+        assert http.calls == [url] and browser.calls == [url] and reader.reads == 1
+        browser.reply = ok(url, "<h1>Verify you are human</h1><form><input></form>")
+        blocked, _ = asyncio.run(c.fetch(url, opts=chains.RequestOpts(fresh=True)))
+        assert blocked["status"] == "blocked" and http.calls == [url]
+    finally:
+        rec.close()
 
 
 def rows(paths, rec):

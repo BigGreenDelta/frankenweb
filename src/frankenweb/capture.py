@@ -137,6 +137,7 @@ def run(args: argparse.Namespace) -> int:
         cookies = live_cookies(site_cookies({"cookies": captured}, site))
         if not cookies or (
             args.action == "capture"
+            and site.login_cookies
             and not args.accept_unconfirmed
             and not has_login_cookie(cookies, site)
         ):

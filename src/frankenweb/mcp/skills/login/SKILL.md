@@ -42,6 +42,12 @@ interaction to them. Report whether the helper succeeded using its exit
 status. Refreshing a login uses the same flow, with the existing item
 selected.
 
+For `/web:login ebay`, choose the vault used for the AliExpress session
+and select or create `eBay session`. Run the capture in an interactive
+terminal. In the capture browser, finish signing in on eBay UK, open
+`https://www.ebay.com/` in the same browser and sign in there if prompted.
+Then press Enter in the terminal to save both sets of cookies.
+
 Use only the helper's help and name listings for discovery. Keep passwords,
 codes, cookies, browser state and raw helper output out of the conversation
 and any recordings. Leave router configuration alone. If discovery fails
