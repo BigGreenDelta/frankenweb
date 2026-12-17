@@ -100,21 +100,26 @@ def destination(args: argparse.Namespace) -> tuple[str, str, str] | int:
 
 
 def run(args: argparse.Namespace) -> int:
-    hardening.no_dumps()
+    failure = "Could not initialize capture."
     try:
+        hardening.no_dumps()
         if args.action == "vaults":
+            failure = "Could not list vaults. Check desktop vault access."
             print(json.dumps([v["name"] for v in op("vault", "list")]))
             return 0
         if args.action == "items":
+            failure = "Could not list items. Check the vault and desktop vault access."
             print(
                 json.dumps([i["title"] for i in op("item", "list", "--vault", label(args.vault))])
             )
             return 0
+        failure = "Check the site, destination and capture options."
         if not 1 <= args.timeout <= 3600:
             raise ValueError("Invalid timeout")
         if not args.cdp_url and (args.select or args.cdp_session is not None or args.list_sessions):
             raise ValueError("Expected CDP endpoint")
         if args.list_sessions:
+            failure = "Could not list browser sessions. Check the local browser endpoint."
             browser.collect(args, None)
             return 0
         if not args.start_url and args.site:
@@ -126,7 +131,10 @@ def run(args: argparse.Namespace) -> int:
             dest = vault, item, label(args.field)
         else:
             dest = destination(args)
-        cookies = live_cookies(site_cookies({"cookies": browser.collect(args, site)}, site))
+        failure = "Browser capture failed. Check the Playwright browser installation and access."
+        captured = browser.collect(args, site)
+        failure = "Could not confirm login. Check that sign-in completed."
+        cookies = live_cookies(site_cookies({"cookies": captured}, site))
         if not cookies or (
             args.action == "capture"
             and not args.accept_unconfirmed
@@ -135,9 +143,11 @@ def run(args: argparse.Namespace) -> int:
             raise ValueError("Missing login")
         state = json.dumps({"cookies": cookies, "origins": []}, allow_nan=False)
         if isinstance(dest, int):
+            failure = "Could not write the capture to the destination pipe."
             with os.fdopen(os.dup(dest), "wb") as pipe:
                 pipe.write(state.encode())
         else:
+            failure = "Could not save the capture. Check the destination and desktop vault access."
             vault, item, field = dest
             if args.new_vault:
                 vault = label(op("vault", "create", vault)["id"])
@@ -145,8 +155,12 @@ def run(args: argparse.Namespace) -> int:
         if args.verbose:
             print(json.dumps(describe(cookies, site)), file=sys.stderr)
         return 0
-    except Exception, KeyboardInterrupt:
-        print("Capture failed. Check site, login, destination and desktop access.", file=sys.stderr)
+    except KeyboardInterrupt:
+        print("KeyboardInterrupt: Capture cancelled.", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        # Browser and vault errors can contain credentials or other sensitive data.
+        print(f"{type(exc).__name__}: {failure}", file=sys.stderr)
         return 1
 
 
