@@ -796,6 +796,14 @@ def _read_page(
                 verdict = judge.Verdict("challenge", report.page.reasons[0])
                 return "", "", [], warnings, verdict, report, discovery
             discovery = _discover_payloads(reply, report, observed, discover_payloads)
+            if reply.status == "ok" and reply.http_status not in judge.FINAL_STATUSES:
+                from .routes.ebay import read_page
+
+                if ebay := read_page(reply.html, reply.final_url):
+                    title, md = ebay
+                    budget.check_size(md)
+                    verdict = judge.Verdict("ok", "read eBay page details")
+                    return title, md, [], warnings, verdict, report, discovery
         elif shape != "document" and reply.markdown:
             page = extraction_mod.Classification("unknown", "low", ("HTML structure unavailable",))
             report = extraction_mod.assess(page, intent, {})
