@@ -96,8 +96,29 @@ def test_pipe_and_refusals(
         raise RuntimeError(marker)
 
     monkeypatch.setattr(capture, "op", fail)
+    capsys.readouterr()
     assert capture.login(["capture", *ARGS]) == 1
-    assert marker not in str(capsys.readouterr())
+    assert capsys.readouterr().err == (
+        "RuntimeError: Could not save the capture. "
+        "Check the destination and desktop vault access.\n"
+    )
+
+
+def test_login_browser_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from playwright.sync_api import Error
+
+    def fail(*args: Any) -> None:
+        raise Error("Executable doesn't exist. Private diagnostic: " + secrets.token_hex())
+
+    monkeypatch.setattr(browser, "collect", fail)
+    monkeypatch.setattr(capture.hardening, "no_dumps", lambda: True)
+    assert capture.login(ARGS) == 1
+    assert capsys.readouterr() == (
+        "",
+        "Error: Browser capture failed. Check the Playwright browser installation and access.\n",
+    )
 
 
 def test_sister_domain_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
