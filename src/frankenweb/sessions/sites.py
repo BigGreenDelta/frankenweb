@@ -51,6 +51,8 @@ class SiteSpec:
         return any(host == d or host.endswith("." + d) for d in self.domains)
 
 
+_EBAY_UK_SUMMARY = "https://www.ebay.co.uk/mye/myebay/summary"
+
 SITES: dict[str, SiteSpec] = {
     "aliexpress": SiteSpec(
         name="aliexpress",
@@ -76,11 +78,12 @@ SITES: dict[str, SiteSpec] = {
     "ebay": SiteSpec(
         name="ebay",
         title="eBay",
-        login_url="https://signin.ebay.co.uk/signin/",
+        # My eBay redirects signed-out visitors to the storefront's sign-in.
+        login_url=_EBAY_UK_SUMMARY,
         domains=("ebay.co.uk", "ebay.com"),
         login_selector='button#gh-ug, header#gh a[href*="lgout=1" i]',
         login_pages=(
-            "https://www.ebay.co.uk/mye/myebay/summary",
+            _EBAY_UK_SUMMARY,
             "https://www.ebay.com/mye/myebay/summary",
         ),
     ),
