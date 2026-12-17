@@ -52,6 +52,7 @@ from .kinds import browsers, cargo
 from .mcp.access import FD, AccessKey
 from .pacing import Pacer
 from .paths import Paths, resolve
+from .routes.ebay import LOGIN_HINT
 from .secrets import OpError, SessionLocked, TokenHolder
 from .sessions import OpSessionStore, Session, SessionError, describe, refs_from
 from .stats import Call, Recorder, domain_of
@@ -404,7 +405,10 @@ class Core:
         cookies = None
         if wanted:
             if self.sessions is None or not self.sessions.configured(wanted):
-                notes.append(f"session {wanted} is not configured; fetched logged out")
+                if wanted == "ebay":
+                    notes.append(f"eBay session is missing. {LOGIN_HINT}.")
+                else:
+                    notes.append(f"session {wanted} is not configured; fetched logged out")
             else:
                 try:
                     session = await self.sessions.get(

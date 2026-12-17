@@ -1,5 +1,6 @@
-"""Read the listing details and result cards on public eBay pages."""
+"""Read listing details and result cards on eBay pages."""
 
+import asyncio
 import re
 from html import escape
 from urllib.parse import parse_qs, urljoin, urlsplit
@@ -7,6 +8,11 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 from lxml.etree import ParserError
 from lxml.html import HtmlElement, fromstring
 
+from .. import judge
+from ..engines.base import BrowserOpts, request_cookies
+from .base import Need, RouteContext, RouteResult, SessionError
+
+LOGIN_HINT = "Log in with /web:login ebay"
 _HOSTS = {"ebay.com", "www.ebay.com", "ebay.co.uk", "www.ebay.co.uk"}
 _ITEM_PATH = re.compile(r"/itm/(?:[^/]+/)?([0-9]{9,15})/?")
 _CONDITION = "New|Pre-Owned|Used|Open box|Refurbished|For parts or not working"
@@ -127,3 +133,68 @@ def read_page(html: str, url: str) -> tuple[str, str] | None:
     except ParserError, ValueError:
         return None
     return _search(page, url, sold="1" in params.get("LH_Sold", ()))
+
+
+class EbayRoute:
+    name = "ebay"
+    needs: frozenset[Need] = frozenset({"browser"})
+
+    def target(self, url: str) -> str | None:
+        parts = urlsplit(url)
+        if parts.scheme == "https" and parts.netloc.lower() in _HOSTS:
+            if parts.path == "/sch/i.html" or _item_id(url):
+                return url
+        return None
+
+    async def run(self, ctx: RouteContext) -> RouteResult:
+        store = ctx.sessions
+        if store is None or not store.configured(ctx.session):
+            return RouteResult("failed", reason="no saved session")
+        try:
+            session = await ctx.load_session()
+        except SessionError:
+            return RouteResult("failed", reason="session unavailable", no_cache=True)
+        cookies = request_cookies(ctx.url, store.cookies_for(session, ctx.url)) if session else []
+        if not cookies:
+            return RouteResult(
+                "failed", reason="no usable session", warnings=[LOGIN_HINT], no_cache=True
+            )
+        reply = await ctx.run_page(
+            BrowserOpts(timeout_s=ctx.timeout_s, wait=ctx.opts.wait, cookies=cookies),
+            authenticated=True,
+            within_route_deadline=True,
+        )
+        verdict = judge.judge(reply, reply.markdown, reply.html, "rendered", ctx.thresholds)
+        if (
+            verdict.kind == "challenge"
+            or reply.http_status in (401, 403, 429, 503)
+            or (
+                urlsplit(reply.final_url).hostname
+                in {
+                    "signin.ebay.co.uk",
+                    "signin.ebay.com",
+                }
+            )
+        ):
+            return RouteResult(
+                "final", ctx.browser_id, reason="session blocked", block=True, no_cache=True
+            )
+        if (
+            reply.status == "ok"
+            and reply.http_status not in judge.FINAL_STATUSES
+            and reply.final_url.startswith("https://")
+            and request_cookies(reply.final_url, cookies)
+        ):
+            page = await asyncio.to_thread(read_page, reply.html, reply.final_url)
+            if page:
+                title, markdown = page
+                return RouteResult(
+                    "ok",
+                    ctx.browser_id,
+                    title,
+                    markdown,
+                    final_url=reply.final_url,
+                    cache_variant="session",
+                    evidence_page=reply,
+                )
+        return RouteResult("failed", ctx.browser_id, reason="no eBay page details", no_cache=True)

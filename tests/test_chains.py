@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from frankenweb import chains, judge
+from frankenweb import chains, judge, routes
 from frankenweb.engines.base import EngineContext, EngineReply, Health
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.engines.html_to_markdown import Converter
@@ -278,8 +278,8 @@ def test_ebay_reads_public_markup_after_http_block(url, fixture, fields):
     blocked = EngineReply("blocked", 403, url, "text/html", html="<h1>Access denied</h1>")
     http = FakeFetcher("scrapling-http", reply=blocked)
     browser = FakeBrowser("patchright-stealth", reply=ok(html, url))
-    result = run(chains.parse(BASE), slots(http, browser), url=url)
-    assert result.tiers_tried[0] == "http: blocked (HTTP 403)"
+    result = run(chains.parse(BASE), slots(http, browser), url=url, routes=routes.load())
+    assert "http: blocked (HTTP 403)" in result.tiers_tried
     assert result.status == "ok" and result.step == "stealth"
     assert all(field in result.markdown for field in fields)
     assert all(
