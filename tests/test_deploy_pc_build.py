@@ -13,6 +13,7 @@ def test_release_uses_committed_context(tmp_path: Path) -> None:
         return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
 
     git("init", "-q")
+    git("config", "tar.umask", "0077")
     deploy = tmp_path / "deploy"
     deploy.mkdir()
     script = deploy / SCRIPT.name
@@ -37,6 +38,8 @@ for arg; do
     esac
 done
 [[ $(cat "$context/deploy/Containerfile") == 'FROM scratch' ]]
+[[ $(stat -c %a "$context/deploy") == 755 ]]
+[[ $(stat -c %a "$context/deploy/Containerfile") == 644 ]]
 [[ ! -e "$context/deploy/untracked" && $label == "$TEST_REVISION" ]]
 """,
         "op": """
@@ -57,7 +60,7 @@ printf '%s@%s\n' "$FW_REGISTRY_REPO" "$TEST_DIGEST" >"$5"
         path.chmod(0o700)
     digest = "sha256:" + "a" * 64
     result = subprocess.run(
-        [str(script), revision],
+        ["bash", "--noprofile", "--norc", str(script), revision],
         env={
             **os.environ,
             "BASH_ENV": "",

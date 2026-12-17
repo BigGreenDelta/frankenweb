@@ -18,8 +18,9 @@ other releases. This affects rollback assumptions and needs separate review.
 Use the approved private operator package with freshly bound candidate and
 recovery inputs. Complete its baseline checks and admission steps first. In
 the operator's Bash session, set `output` to that package's bound directory
-and `source` to the reviewed release checkout. Set `FW_REGISTRY_REPO` to the
-private registry image path without a tag, `FW_REGISTRY_USER` to its user and
+and `source` to the reviewed release checkout. Set `FW_REGISTRY_REPO` to
+`<private-registry-host>/docker-local/frankenweb` to match the host pull.
+Set `FW_REGISTRY_USER` to the registry user and
 `FW_REGISTRY_TOKEN_REF` to the scoped token's `op://` reference. Export those
 three settings and set `BUILDKIT_HOST` to the local rootless BuildKit socket.
 Run BuildKit with `--oci-max-parallelism "$(nproc)"`. Use a candidate revision

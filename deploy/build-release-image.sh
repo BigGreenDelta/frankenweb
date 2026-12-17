@@ -29,7 +29,8 @@ elif [[ $registry != 127.0.0.1:* || -n ${FW_REGISTRY_TOKEN_REF:-}${FW_REGISTRY_U
     exit 2
 fi
 
-git --no-replace-objects archive "$revision" | tar -xf - -C "$work/context"
+git --no-replace-objects -c tar.umask=0022 archive "$revision" |
+    tar -xpf - -C "$work/context"
 time DOCKER_CONFIG="$work/build-auth" buildctl build --frontend dockerfile.v0 \
     --local "context=$work/context" --local "dockerfile=$work/context/deploy" \
     --opt filename=Containerfile --opt platform=linux/amd64 \
