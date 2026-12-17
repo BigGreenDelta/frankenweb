@@ -104,7 +104,7 @@ def test_pipe_and_refusals(
     )
 
 
-def test_ebay_manual_capture(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ebay_capture(monkeypatch: pytest.MonkeyPatch) -> None:
     cookies = [
         dict(name="example", domain=f".{domain}", value="synthetic")
         for domain in ("ebay.co.uk", "ebay.com", "example.com")
@@ -112,7 +112,8 @@ def test_ebay_manual_capture(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def collect(args: argparse.Namespace, site: capture.SiteSpec) -> list[dict]:
         assert site is SITES["ebay"]
-        assert args.start_url == "https://signin.ebay.co.uk/"
+        assert args.start_url.startswith("https://signin.ebay.co.uk/signin/")
+        assert not args.accept_unconfirmed
         return cookies
 
     def save(vault: str, item: str, field: str, state: str, overwrite: bool) -> str:
@@ -146,6 +147,22 @@ def test_login_browser_failure(
     )
 
 
+def test_playwright_login_timeout(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+    def fail(*args: Any) -> None:
+        raise PlaywrightTimeoutError("Private navigation details")
+
+    monkeypatch.setattr(browser, "collect", fail)
+    monkeypatch.setattr(capture.hardening, "no_dumps", lambda: True)
+    assert capture.login(ARGS) == 1
+    assert capsys.readouterr().err == (
+        "TimeoutError: Sign-in was not confirmed before the capture deadline.\n"
+    )
+
+
 def test_sister_domain_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = SITES["aliexpress"]
     now = 0
@@ -173,6 +190,140 @@ def test_sister_domain_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     args.completion_url = "missing"
     with pytest.raises(TimeoutError):
         browser.wait(tab, tab, args, spec)
+
+
+@pytest.mark.parametrize("us_sign_in", ["carried", "separate", "never", "header"])
+def test_ebay_waits_for_both_storefronts(monkeypatch: pytest.MonkeyPatch, us_sign_in: str) -> None:
+    spec = SITES["ebay"]
+    uk, us = spec.login_pages
+    uk_account = "https://my.ebay.co.uk/account"
+    now = 0.0
+    cookies = [dict(name="cid", domain=f".{domain}", value="guest") for domain in spec.domains]
+    probes = []
+    disposed = []
+
+    class Response:
+        ok = True
+
+        def __init__(self, url: str) -> None:
+            self.url = url
+
+        def dispose(self) -> None:
+            disposed.append(self.url)
+
+    class Tab:
+        url = spec.login_url
+
+        @property
+        def request(self) -> Any:
+            return self
+
+        def get(self, url: str, *, timeout: float) -> Response:
+            assert 0 < timeout <= 7000
+            probes.append(url)
+            if url == uk or us_sign_in == "carried" or (us_sign_in == "separate" and now >= 5):
+                return Response(url)
+            return Response("https://signin.ebay.com/SignIn")
+
+        def cookies(self, url: str | None = None) -> list[dict]:
+            if url:
+                return [cookie for cookie in cookies if cookie["domain"][1:] in url]
+            return cookies
+
+        def locator(self, selector: str) -> Any:
+            assert "button#gh-ug" in selector
+            assert 'header#gh a[href*="lgout=1" i]' in selector
+            return self
+
+        def count(self) -> int:
+            return int(us_sign_in == "header" and self.url == us)
+
+        def wait_for_timeout(self, ms: int) -> None:
+            nonlocal now
+            now += ms / 1000
+            if self.url == spec.login_url:
+                self.url = uk_account
+
+        def goto(self, url: str, **kw: Any) -> None:
+            assert self.url == uk_account and probes == [uk]
+            assert url == us
+            self.url = url
+
+    tab = Tab()
+    monkeypatch.setattr(browser.time, "monotonic", lambda: now)
+    args = argparse.Namespace(timeout=7, completion_url=None, accept_unconfirmed=False)
+    if us_sign_in == "never":
+        with pytest.raises(TimeoutError):
+            browser.wait(tab, tab, args, spec)
+    else:
+        assert browser.wait(tab, tab, args, spec) == cookies
+        assert tab.url == us
+    assert probes == ([uk, us, us] if us_sign_in in {"separate", "never"} else [uk, us])
+    assert len(disposed) == len(probes)
+
+
+@pytest.mark.parametrize(
+    ("url", "ok"),
+    [
+        ("https://signin.ebay.co.uk/SignIn", True),
+        ("https://signin.ebay.com/SignIn", True),
+        ("https://www.ebay.co.uk/splashui/challenge", True),
+        ("https://www.ebay.co.uk/mye/myebay/summary", False),
+        ("https://example.com/mye/myebay/summary", True),
+    ],
+)
+def test_ebay_probe_requires_account_page(url: str, ok: bool) -> None:
+    response = argparse.Namespace(url=url, ok=ok, dispose=lambda: None)
+    context = argparse.Namespace(request=argparse.Namespace(get=lambda *args, **kw: response))
+    assert not browser.signed_in_page(context, SITES["ebay"].login_pages[0], "ebay.co.uk", 5000)
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_ebay_enter_requires_explicit_flag(monkeypatch: pytest.MonkeyPatch, manual: bool) -> None:
+    from playwright import sync_api
+
+    class Driver:
+        def __enter__(self) -> Any:
+            self.chromium = self
+            return self
+
+        def __exit__(self, *args: Any) -> None: ...
+        def launch(self, **kw: Any) -> Any:
+            return self
+
+        def new_context(self, **kw: Any) -> Any:
+            return self
+
+        def new_page(self) -> Any:
+            return self
+
+        def goto(self, url: str, **kw: Any) -> None:
+            assert url == SITES["ebay"].login_url
+
+        def close(self) -> None: ...
+        def cookies(self) -> list[dict]:
+            return []
+
+    def enter(prompt: str) -> str:
+        assert manual and "press Enter" in prompt
+        return ""
+
+    def wait(*args: Any) -> list[dict]:
+        assert not manual
+        return []
+
+    monkeypatch.setattr(sync_api, "sync_playwright", Driver)
+    monkeypatch.setattr("builtins.input", enter)
+    monkeypatch.setattr(browser, "wait", wait)
+    spec = SITES["ebay"]
+    args = argparse.Namespace(
+        cdp_url=None,
+        headless=True,
+        start_url=spec.login_url,
+        completion_url=None,
+        accept_unconfirmed=manual,
+    )
+    assert browser.collect(args, spec) == []
 
 
 @pytest.mark.parametrize(
