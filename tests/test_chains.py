@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from frankenweb import chains, judge
+from frankenweb import chains, judge, routes
 from frankenweb.engines.base import EngineContext, EngineReply, Health
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.engines.html_to_markdown import Converter
@@ -239,6 +239,62 @@ def test_http_ok_stops_the_chain():
     assert res.status == "ok" and res.step == "http" and res.engine_id == "h"
     assert res.title == "A" and "Part 3" in res.markdown and br.calls == []
     assert res.tiers_tried == ["http: ok"]
+
+
+@pytest.mark.parametrize(
+    ("url", "fixture", "fields"),
+    [
+        (
+            "https://www.ebay.co.uk/sch/i.html?_nkw=graphics+card",
+            "search",
+            (
+                "item 100000000001",
+                r"Graphics card \[tested\]",
+                "£120.00",
+                "Pre-Owned",
+                "Free delivery",
+            ),
+        ),
+        (
+            "https://www.ebay.co.uk/sch/i.html?_nkw=graphics+card&LH_Sold=1&LH_Complete=1",
+            "sold",
+            ("item 100000000004", "£98.00", "Used", "+£4.95 postage", "Sold: 12 Dec 2026"),
+        ),
+        (
+            "https://www.ebay.com/itm/100000000005",
+            "listing",
+            (
+                "Item ID: 100000000005",
+                "US $129.95",
+                "Used",
+                "Example Parts Shop",
+                "US $8.00 shipping",
+            ),
+        ),
+    ],
+)
+def test_ebay_reads_public_markup_after_http_block(url, fixture, fields):
+    html = (REPO / "tests" / "fixtures" / "ebay" / f"{fixture}.html").read_text()
+    blocked = EngineReply("blocked", 403, url, "text/html", html="<h1>Access denied</h1>")
+    http = FakeFetcher("scrapling-http", reply=blocked)
+    browser = FakeBrowser("patchright-stealth", reply=ok(html, url))
+    result = run(chains.parse(BASE), slots(http, browser), url=url, routes=routes.load())
+    assert "http: blocked (HTTP 403)" in result.tiers_tried
+    assert result.status == "ok" and result.engine_id == "patchright-stealth"
+    assert all(field in result.markdown for field in fields)
+    assert all(
+        text not in result.markdown
+        for text in ("Off-site advertisement", "New Listing", "Opens in a new window", "tracking=")
+    )
+
+
+def test_ebay_captcha_stops_before_browser():
+    url = "https://www.ebay.com/sch/i.html?_nkw=graphics+card"
+    html = "<main><h1>Verify you are human</h1><form><input name='answer'></form></main>"
+    http = FakeFetcher("scrapling-http", reply=ok(html, url))
+    browser = FakeBrowser("patchright-stealth", reply=ok())
+    result = run(chains.parse(BASE), slots(http, browser), url=url)
+    assert result.status == "blocked" and result.markdown == "" and browser.calls == []
 
 
 def test_short_page_skips_stealth_and_paid_and_is_ok_with_a_warning():

@@ -104,6 +104,31 @@ def test_pipe_and_refusals(
     )
 
 
+def test_ebay_manual_capture(monkeypatch: pytest.MonkeyPatch) -> None:
+    cookies = [
+        dict(name="example", domain=f".{domain}", value="synthetic")
+        for domain in ("ebay.co.uk", "ebay.com", "example.com")
+    ]
+
+    def collect(args: argparse.Namespace, site: capture.SiteSpec) -> list[dict]:
+        assert site is SITES["ebay"]
+        assert args.start_url == "https://signin.ebay.co.uk/"
+        return cookies
+
+    def save(vault: str, item: str, field: str, state: str, overwrite: bool) -> str:
+        assert (vault, item, field, overwrite) == ("Lab", "eBay session", "storage_state", True)
+        assert [c["domain"] for c in json.loads(state)["cookies"]] == [".ebay.co.uk", ".ebay.com"]
+        return "op://Lab/example/storage_state"
+
+    monkeypatch.setattr(browser, "collect", collect)
+    monkeypatch.setattr(capture, "save", save)
+    monkeypatch.setattr(capture.hardening, "no_dumps", lambda: True)
+    assert (
+        capture.login(["capture", "--site", "ebay", "--vault", "Lab", "--item", "eBay session"])
+        == 0
+    )
+
+
 def test_login_browser_failure(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

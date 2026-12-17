@@ -181,6 +181,12 @@ and create or update a concealed field. Use the printed reference in local
 session configuration. The MCP `storage_state` argument takes only a
 configured session name. Do not send paths, browser state or credentials.
 
+Use `/web:login ebay` for eBay UK and US. Save the login as `eBay session`
+in the vault used for the AliExpress session. In the capture browser, sign
+in on both sites before pressing Enter in the terminal. Put the reference
+printed by the helper in `chains.local.toml` as `[session.ebay]` with its
+`ref` set to that value.
+
 `uv run crawl-capture --help` lists the export options. Select the site
 with `--site` or an HTTPS `--start-url`. Use `--output op://VAULT/ITEM/FIELD`
 or a dedicated pipe such as `--output fd:3`. Files are refused. Export keeps
