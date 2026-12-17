@@ -854,6 +854,25 @@ def _with_region(cookies: Cookies) -> Cookies:
     return [*cookies, *region]
 
 
+async def load_session(ctx: RouteContext) -> tuple[Cookies | None, str, str]:
+    """Select live AliExpress cookies scoped to this page, or label the guest load."""
+    store, name = ctx.sessions, ctx.session
+    if store is None or not name or not store.configured(name):
+        return None, NO_SESSION, ""
+    try:
+        session = await ctx.load_session()
+    except SessionError as exc:
+        return None, SESSION_ERROR, str(exc)
+    if session is None:
+        return None, SESSION_ERROR, ""
+    if session.state != "logged_in":
+        return None, EXPIRED, session.why
+    cookies = request_cookies(ctx.url, _site_cookies(store.cookies_for(session, ctx.url) or []))
+    if not _login_marker(cookies):
+        return None, EXPIRED, "no login cookie for this item"
+    return cookies, LOGGED_IN, ""
+
+
 class DescriptionBlocked(Exception):
     pass
 
@@ -867,26 +886,6 @@ class AliExpressRoute:
 
     def target(self, url: str) -> str | None:
         return canonical_url(url)
-
-    async def _session(self, ctx: RouteContext) -> tuple[Cookies | None, str, str]:
-        """The session cookies to use, the state word and why there are none. A session
-        whose login cookies ran out is not used: the page loads logged out, labelled
-        expired."""
-        store, name = ctx.sessions, ctx.session
-        if store is None or not name or not store.configured(name):
-            return None, NO_SESSION, ""
-        try:
-            session = await ctx.load_session()
-        except SessionError as exc:
-            return None, SESSION_ERROR, str(exc)
-        if session is None:
-            return None, SESSION_ERROR, ""
-        if session.state != "logged_in":
-            return None, EXPIRED, session.why
-        cookies = request_cookies(ctx.url, _site_cookies(store.cookies_for(session, ctx.url) or []))
-        if not _login_marker(cookies):
-            return None, EXPIRED, "no login cookie for this item"
-        return cookies, LOGGED_IN, ""
 
     async def _load(self, ctx: RouteContext, cookies: Cookies | None) -> Load:
         assert ctx.browser is not None  # needs browser: the runner checks
@@ -987,7 +986,7 @@ class AliExpressRoute:
     async def run(self, ctx: RouteContext) -> RouteResult:
         deadline = time.monotonic() + ctx.timeout_s
         pid = item_id(ctx.url) or ""
-        cookies, state, why = await self._session(ctx)
+        cookies, state, why = await load_session(ctx)
         try:
             load = await self._load(ctx, cookies)
         except Exception as exc:  # noqa: BLE001 - the type only: never a cookie
