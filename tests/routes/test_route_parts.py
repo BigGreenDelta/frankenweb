@@ -136,7 +136,7 @@ def test_failures_cap_and_budget():
         urls[1]: "download failed or image too large",
         urls[2]: "download failed: OSError",
         urls[3]: "OCR failed: not a readable image",
-        urls[4]: "OCR failed: RuntimeError",
+        urls[4]: "OCR failed: RuntimeError: model broke",
         urls[5]: "over the 5-image safety cap",
     }
     assert list(res.texts) == [urls[0]]
@@ -253,14 +253,14 @@ def test_failed_ocr_import_cannot_shadow_typing_in_spawned_converters(
     assert spec and spec.origin == sys.modules["typing"].__file__
 
 
-def test_parse_runs_in_the_pool_and_reports_type_names_only():
+def test_parse_runs_in_the_pool_and_reports_exception_details():
     e = engine(OCR_WORKERS="2")
     seen: list[bytes] = []
 
     def recognise(data: bytes, deadline: float | None) -> list[str]:
         seen.append(data)
         if data == b"bad":
-            raise ValueError("secret detail")
+            raise ValueError("invalid image bytes")
         return ["Line one", "Line two"]
 
     e.recognise = recognise
@@ -274,32 +274,42 @@ def test_parse_runs_in_the_pool_and_reports_type_names_only():
 
     ok, bad, text = asyncio.run(go())
     assert (ok.status, ok.markdown) == ("ok", "Line one\nLine two")
-    assert (bad.status, bad.error) == ("failed", "ValueError")
+    assert (bad.status, bad.error) == ("failed", "ValueError: invalid image bytes")
     assert (text.status, text.error) == ("failed", "not an image")
     assert seen == [b"img", b"bad"]
 
 
-def test_real_recognition_on_a_drawn_image():
-    cv2 = pytest.importorskip("cv2")
-    np = pytest.importorskip("numpy")
-    pytest.importorskip("rapidocr_onnxruntime")
+@pytest.mark.parametrize("image_format", ["PNG", "AVIF"])
+def test_real_recognition_on_a_drawn_image(image_format: str):
+    from io import BytesIO
+
+    import cv2
+    import numpy as np
+    from PIL import Image
+
     image = np.full((120, 900, 3), 255, np.uint8)
     cv2.putText(image, "Size chart 40 cm", (20, 80), cv2.FONT_HERSHEY_SIMPLEX, 2, (0, 0, 0), 4)
-    ok, png = cv2.imencode(".png", image)
-    assert ok
+    # AliExpress negotiates RGB AVIF even for URLs ending in .jpg.
+    encoded = BytesIO()
+    Image.fromarray(image).save(encoded, format=image_format)
     e = engine(OCR_WORKERS="1", OCR_THREADS="2")
+    url = "https://img.test/a.jpg"
+
+    async def download(_: str) -> bytes:
+        return encoded.getvalue()
 
     async def go():
         try:
-            return await e.parse(png.tobytes(), "image/png", "https://img.test/a"), await e.health()
+            return await ocr.read_images([url], download, e), await e.health()
         finally:
             await e.stop()
 
-    reply, health = asyncio.run(go())
-    assert health.ok and reply.status == "ok", reply.error
-    assert "40" in reply.markdown and "chart" in reply.markdown.lower()
+    result, health = asyncio.run(go())
+    assert health.ok and not result.skipped, result.skipped
+    text = "\n".join(result.texts[url])
+    assert "40" in text and "chart" in text.lower()
     bad = asyncio.run(engine().parse(b"not an image", "image/png", "https://img.test/b"))
-    assert (bad.status, bad.error) == ("failed", "ValueError")
+    assert (bad.status, bad.error) == ("failed", "ValueError: not a readable image")
 
 
 # ---------------------------------------------------------------- http cookies
