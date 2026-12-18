@@ -74,7 +74,13 @@ def _mime(data: bytes) -> str:
         return "image/webp"
     if data.startswith(b"GIF8"):
         return "image/gif"
+    if data[4:8] == b"ftyp" and data[8:12] in (b"avif", b"avis"):
+        return "image/avif"
     return "image/jpeg"
+
+
+def _failure(reason: str) -> str:
+    return f"OCR failed: {' '.join(reason.split())[:160]}"
 
 
 @dataclass
@@ -159,12 +165,14 @@ async def read_images(
                 skipped[url] = over
                 return
             except Exception as exc:  # noqa: BLE001
-                skipped[url] = f"OCR failed: {type(exc).__name__}"
+                detail = str(exc).strip()
+                reason = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+                skipped[url] = _failure(reason)
                 return
         finally:
             slots.release()
         if reply.status != "ok":
-            skipped[url] = f"OCR failed: {reply.error[:60] or reply.status}"
+            skipped[url] = _failure(reply.error or reply.status)
             return
         texts[url] = clean([ln.strip() for ln in reply.markdown.splitlines() if ln.strip()])
 

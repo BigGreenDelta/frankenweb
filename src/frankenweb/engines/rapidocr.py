@@ -30,6 +30,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from typing import Any
 
 from .base import EngineContext, EngineReply, Health, ParseOpts
@@ -81,7 +82,17 @@ def _be(data: bytes, at: int, n: int) -> int:
 
 def image_size(data: bytes) -> tuple[int, int] | None:
     """(width, height) from the image header, without decoding: PNG, JPEG, GIF, WebP
-    and BMP. None for anything else or a header that is cut short."""
+    AVIF and BMP. None for anything else or a header that is cut short."""
+    if data[4:8] == b"ftyp" and data[8:12] in (b"avif", b"avis", b"mif1", b"msf1"):
+        from PIL import Image
+
+        # Read the AVIF metadata without decoding the pixels. The usual OCR
+        # size and slice limits still apply before OpenCV decodes the image.
+        try:
+            with Image.open(BytesIO(data), formats=("AVIF",)) as image:
+                return image.size
+        except OSError:
+            return None
     if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
         return _be(data, 16, 4), _be(data, 20, 4)
     if data[:6] in (b"GIF87a", b"GIF89a") and len(data) >= 10:
@@ -298,7 +309,9 @@ class RapidOcr:
         except ImageLimitError as exc:
             return EngineReply("failed", None, url, mime, error=str(exc))
         except Exception as exc:  # noqa: BLE001 - one unreadable image is that image's failure
-            return EngineReply("failed", None, url, mime, error=type(exc).__name__)
+            detail = str(exc).strip()
+            error = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+            return EngineReply("failed", None, url, mime, error=error)
         return EngineReply(
             "ok",
             200,

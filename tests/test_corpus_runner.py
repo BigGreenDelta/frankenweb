@@ -383,7 +383,7 @@ def test_pace_and_stop(stop_at: int, monkeypatch: pytest.MonkeyPatch) -> None:
     if stop_at:
         assert report["error"] == "aliexpress-slider" and len(waits) == stop_at
     else:
-        assert waits == [0, 5, 5, 5, 0, 3]
+        assert waits == [0, 20, 20, 20, 0, 3]
         assert all(r["regressions"] == ["blocks"] for r in report["cases"])
 
 

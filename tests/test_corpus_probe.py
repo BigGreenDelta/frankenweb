@@ -24,6 +24,8 @@ from frankenweb.envelope.types import (
     Cost,
     EngineRef,
     Envelope,
+    ImageItem,
+    Images,
     Price,
     ProductFacts,
     VariantRow,
@@ -334,6 +336,22 @@ def test_sessions_and_prices(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> N
     assert failures(signed, env, [], None) == ["blocks"]
     env.markdown = aliexpress.session_line(aliexpress.NO_SESSION)
     assert check(env, guest["expect"]["checks"][0], None)
+
+
+def test_description_image_check_requires_ocr_text() -> None:
+    case = CASES["aliexpress-description-ocr"]
+    image = ImageItem("https://img.test/a.jpg", "description image 1", "")
+    env = Envelope(
+        "",
+        "",
+        status="ok",
+        engine=EngineRef("e", "v", "gen", "route:aliexpress-item"),
+        markdown="OCR: 1 of 1 description images",
+        blocks=[Images([image])],
+    )
+    assert failures(case, env, [], None) == ["description-image-ocr"]
+    with_text = replace(env, blocks=[Images([replace(image, ocr="Size chart")])])
+    assert not failures(case, with_text, [], None)
 
 
 @pytest.mark.parametrize("record", ["metered", "paid", "free-remote", None, "free"])
