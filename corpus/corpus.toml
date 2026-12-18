@@ -12,7 +12,7 @@ schema = 1
 free_steps_only = true        # the paid step is never called by the corpus
 max_live_runs_per_day = 2
 stop_on = ["aliexpress-slider", "amazon-soft-block"]   # stop the run, never retry
-pace_s = { default = 2.0, "aliexpress.com" = 5.0, "amazon.co.uk" = 3.0 }
+pace_s = { default = 2.0, "aliexpress.com" = 20.0, "amazon.co.uk" = 3.0 }
 
 # ---------------------------------------------------------------- plain article
 
@@ -409,6 +409,19 @@ min_chars = 1500
 must_contain = ["GBP"]
 blocks = [{ type = "variants", min_rows = 2, priced = true, currency = "GBP" }]
 checks = [{ name = "whose-prices-line", value = "new-shopper" }, { name = "sku-table", min = 2 }]
+winners = ["route:aliexpress-item"]
+cost = "free"
+
+[[case]]
+id = "aliexpress-description-ocr"
+kind = "aliexpress-product"
+url = "https://www.aliexpress.com/item/1005006235087082.html"
+args = { ocr = true }
+live_only = true
+live_only_reason = "Check current description images served by the seller CDN"
+[case.expect]
+status = ["ok"]
+checks = [{ name = "description-image-ocr" }]
 winners = ["route:aliexpress-item"]
 cost = "free"
 

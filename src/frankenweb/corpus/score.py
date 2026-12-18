@@ -9,7 +9,16 @@ from ..chains import Attempt
 from ..envelope.blocks import markdown_tables
 from ..envelope.render import RenderOpts, render
 from ..envelope.sections import headings
-from ..envelope.types import Block, EngineRef, Envelope, Links, ProductFacts, Table, Variants
+from ..envelope.types import (
+    Block,
+    EngineRef,
+    Envelope,
+    Images,
+    Links,
+    ProductFacts,
+    Table,
+    Variants,
+)
 from . import DEFAULT_BUDGET, Case
 
 
@@ -101,6 +110,8 @@ def check(env: Envelope, spec: dict, entry: str | None) -> bool:
                 isinstance(b, Variants) and len(skus & {r.sku for r in b.rows if r.sku}) >= minimum
                 for b in env.blocks
             )
+        case "description-image-ocr":
+            return any(i.ocr.strip() for b in env.blocks if isinstance(b, Images) for i in b.items)
         case "comment-depth":
             return any(
                 len(line) - len(line.lstrip(" ")) >= 2 * minimum

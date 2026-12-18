@@ -17,6 +17,7 @@ CHECKS = {
     "not-page-frame",
     "whose-prices-line",
     "sku-table",
+    "description-image-ocr",
     "comment-depth",
     "post-count",
     "story-count",
@@ -51,7 +52,11 @@ def valid_args(case: Case) -> bool:
         return False
     match case.get("tool", "crawl"):
         case "crawl":
-            return not args
+            return not args or (
+                case["kind"] == "aliexpress-product"
+                and set(args) == {"ocr"}
+                and type(args["ocr"]) is bool
+            )
         case "reddit_thread":
             return set(args) == {"comment_limit", "max_depth"} and all(
                 type(n) is int and n > 0 for n in args.values()

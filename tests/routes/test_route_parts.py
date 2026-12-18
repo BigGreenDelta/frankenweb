@@ -1,13 +1,14 @@
 """The route helpers: HTML fragments, the OCR page rules, the RapidOCR engine, http cookies."""
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
 from frankenweb.engines import rapidocr, scrapling
 from frankenweb.engines.base import Cookies, EngineContext, EngineReply, ParseOpts, request_cookies
 from frankenweb.engines.fakes import FakeDocParser
-from frankenweb.routes import _html, ocr
+from frankenweb.routes import _html, aliexpress, ocr
 
 # ---------------------------------------------------------------- HTML fragments
 
@@ -293,7 +294,8 @@ def test_real_recognition_on_a_drawn_image(image_format: str):
     encoded = BytesIO()
     Image.fromarray(image).save(encoded, format=image_format)
     e = engine(OCR_WORKERS="1", OCR_THREADS="2")
-    url = "https://img.test/a.jpg"
+    capture = Path(__file__).with_name("fixtures") / "aliexpress" / "description-ocr.html"
+    url = aliexpress.description_images(capture.read_text())[0]
 
     async def download(_: str) -> bytes:
         return encoded.getvalue()

@@ -169,6 +169,7 @@ Named checks:
 | `not-page-frame` | an Amazon page frame without the product never passes as the page |
 | `whose-prices-line` | the AliExpress sheet says whose prices it shows; `value` is `logged-in` or `new-shopper` |
 | `sku-table` | the AliExpress SKU table has at least `min` rows |
+| `description-image-ocr` | at least one AliExpress description image has OCR text. The case requests OCR with `args = { ocr = true }` |
 | `comment-depth` | the Reddit comment tree reaches depth `min` |
 | `post-count` | a Reddit listing has at least `min` posts |
 | `story-count` | a listing page has at least `min` stories |

@@ -24,6 +24,7 @@ from frankenweb.engines._browser import PageBrowser
 from frankenweb.engines.base import BrowserOpts, EngineContext, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.engines.firecrawl_local import Answer, FirecrawlLocal
+from frankenweb.engines.rapidocr import RapidOcr
 from frankenweb.envelope.blocks import markdown_tables
 from frankenweb.envelope.types import EngineRef, Envelope, Table
 from frankenweb.paths import Paths
@@ -486,12 +487,27 @@ def listing(url: str) -> EngineReply:
     return EngineReply("ok", 200, url, "application/atom+xml", raw=feed.encode())
 
 
+class OcrDesc(Desc):
+    async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+        if "desc.htm" in url:
+            raw = (FIX / "description-ocr.html").read_bytes()
+            return EngineReply("ok", 200, url, "text/html", raw=raw)
+        raw = (FIX / "description-ocr.avif").read_bytes()
+        return EngineReply("ok", 200, url, "image/avif", raw=raw)
+
+
 def item_browser(key: str) -> tuple[Desc, PageBrowser]:
     pid = aliexpress.item_id(CASES[key]["url"])
     assert pid
-    capture = pdp_capture(pid)
+    if key == "aliexpress-description-ocr":
+        body = pdp_capture(A).body.replace(A.encode(), pid.encode())
+        capture = pdp_capture(pid, body=body)
+        http = OcrDesc(pid)
+    else:
+        capture = pdp_capture(pid)
+        http = Desc(pid)
     api = Api({"responses": [(0, Response(capture.url, body=capture.body))]})
-    return Desc(pid), browser_engine(api)
+    return http, browser_engine(api)
 
 
 def producers(key: str) -> tuple[FakeFetcher, FakeBrowser]:
@@ -544,6 +560,9 @@ def test_all_cases_through_both_producers(
         docs.observed = observed
         for engine in (docs, browser):
             core.slots[engine.id] = chains.Slot(engine, "free")
+        ocr = RapidOcr(EngineContext("rapidocr", "1.4.4"), env={"OCR_THREADS": "2"})
+        if key == "aliexpress-description-ocr":
+            core.slots[ocr.id] = chains.Slot(ocr, "free")
         core.tokens.set(b"synthetic")
 
         def read(ref: str) -> bytes:
@@ -553,16 +572,21 @@ def test_all_cases_through_both_producers(
         monkeypatch.setattr(core.tokens, "read", read)
         core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
         challenge = runner.Challenge(body["generation"].encode().ljust(32), body)
-        result = asyncio.run(
-            probe(
-                core,
-                CASES[key],
-                stats.Call("crawl"),
-                [],
-                challenge,
-                document_reader="firecrawl-local",
-            )
-        )
+
+        async def run_probe() -> dict:
+            try:
+                return await probe(
+                    core,
+                    CASES[key],
+                    stats.Call("crawl"),
+                    [],
+                    challenge,
+                    document_reader="firecrawl-local",
+                )
+            finally:
+                await ocr.stop()
+
+        result = asyncio.run(run_probe())
         if isinstance(http, Replay):
             assert not http.unknown, key
         return 200, result
@@ -571,7 +595,7 @@ def test_all_cases_through_both_producers(
     candidate = runner.Endpoint(fetch, b"new".ljust(32))
     live = runner.Endpoint(fetch, b"old".ljust(32))
     runner.compare(CORPUS, report, candidate, live, stop)
-    assert len(CASES) == 37
+    assert len(CASES) == 38
     assert seen == [(k, g) for k in CASES for g in ("new", "old")], report.get("error")
     assert reads == ["aliexpress-item-a"] * 2 + ["aliexpress-item-b"] * 2
     failed = {

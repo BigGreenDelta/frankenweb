@@ -83,6 +83,8 @@ def checked_engine(
     for name in ("fetch", "run_page", "parse", "parse_until"):
         if method := getattr(engine, name, None):
             setattr(view, name, checked(name, method))
+    if hasattr(engine, "parallel"):
+        view.parallel = engine.parallel
     return view
 
 
@@ -146,7 +148,10 @@ async def probe(
         or call.domain == "www.amazon.co.uk"
     )
     opts = chains.RequestOpts(
-        fresh=True, session="" if session == "none" else session, stop_on_block=shop
+        fresh=True,
+        session="" if session == "none" else session,
+        stop_on_block=shop,
+        ocr=case.get("args", {}).get("ocr", False),
     )
     started = time.monotonic()
     profile = (
