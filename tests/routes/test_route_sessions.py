@@ -439,7 +439,7 @@ def test_alias_cannot_gain_cookie_access_through_canonicalization(paths: Paths) 
 
 def test_private_session_ocr_keys_and_locked_cursor(paths: Paths) -> None:
     reader = Reader(ali.COOKIES)
-    browser = ali.Browser(ali.page(ali.marked_pdp(ali.A)))
+    browser = ali.Browser(ali.page(ali.pdp_capture(ali.A)))
     runner, _ = ali.shipped_runner(browser)
     parser = ali.OcrParser("ocr", markdown="Fixture image text")
     runner.engines["ocr"] = chains.Slot(parser, "free")
@@ -546,7 +546,7 @@ def test_private_description_masks_before_parse_limit(
     marker = "synthetic-session-reference"
     login = [dict(ali.COOKIES[0], value=marker)]
     url = ali.url(ali.A)
-    browser = ali.Browser(ali.page(ali.marked_pdp(ali.A)), after=login)
+    browser = ali.Browser(ali.page(ali.pdp_capture(ali.A)), after=login)
     runner, http = ali.shipped_runner(browser)
     body = "<p>Visible " + marker
     monkeypatch.setattr(ali.ae, "DESC_PARSE_CHARS", len(body) - 1)

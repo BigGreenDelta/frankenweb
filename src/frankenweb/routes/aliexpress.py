@@ -550,7 +550,9 @@ def item_markdown(
     price = _price_text(item.get("price") or {}, logged_in)
     shown = [shown_price(v, logged_in)[0] for v in variants]
     shown = [s for s in shown if s is not None]
-    cur = (item.get("price") or {}).get("currency") or (variants[0]["currency"] if variants else "")
+    cur = (item.get("price") or {}).get("currency") or (
+        variants[0].get("currency", "") if variants else ""
+    )
     if len(set(shown)) > 1:
         span = (
             f"{money(min(shown), cur)} - {money(max(shown), cur)} across {len(variants)} variants"
@@ -676,7 +678,9 @@ def item_blocks(item: dict, logged_in: bool, images: list[dict], texts: dict) ->
     blocks: list[Block] = []
     variants = item.get("variants") or []
     head_price, _ = shown_price(item.get("price") or {}, logged_in)
-    cur = (item.get("price") or {}).get("currency") or (variants[0]["currency"] if variants else "")
+    cur = (item.get("price") or {}).get("currency") or (
+        variants[0].get("currency", "") if variants else ""
+    )
     availability = ""
     if len(variants) == 1:
         only = variants[0]
