@@ -498,13 +498,23 @@ def _build(
 # --- verify, gc ------------------------------------------------------------------
 
 
-def verify(paths: Paths, genid: str | None = None) -> list[str]:
-    """Rehash every tree of a generation against what sync recorded (offline)."""
+def verify(paths: Paths, genid: str | None = None, *, engines: set[str] | None = None) -> list[str]:
+    """Rehash the generation or the selected engines' artifacts (offline)."""
     try:
         doc = resolved(paths, genid)
     except (OSError, ValueError) as exc:
         return [f"resolved.json unreadable: {type(exc).__name__}"]
     problems = []
+    browser_ids = set(doc.get("browsers", {}).get("entries", {}))
+    installed = doc["engines"]
+    if engines is not None:
+        for missing in sorted(engines - installed.keys() - browser_ids):
+            problems.append(f"{missing}: not in this generation")
+        installed = {eid: e for eid, e in installed.items() if eid in engines}
+        for eid, e in installed.items():
+            if e.get("kind") == "cargo" and "tree_sha256" not in e:
+                problems.append(f"{eid}: missing local build")
+    groups = {e.get("group") for e in installed.values()}
     try:
         check_dirs(paths)  # a tree reached through a link is not the store's
     except StoreError as exc:
@@ -519,6 +529,8 @@ def verify(paths: Paths, genid: str | None = None) -> list[str]:
         elif pypi.python_tree(pdir) != py["tree_sha256"]:
             problems.append("interpreter changed since sync")
     for group, info in doc["groups"].items():
+        if engines is not None and group not in groups:
+            continue
         venv = Path(info["venv"])
         if not venv.is_dir():
             problems.append(f"group {group}: {venv} is missing")
@@ -526,7 +538,7 @@ def verify(paths: Paths, genid: str | None = None) -> list[str]:
             problems.append(f"group {group}: venv changed since sync")
         elif py is not None and not pypi.link_ok(venv, Path(py["path"])):
             problems.append(f"group {group}: venv does not use the pinned interpreter")
-    for eid, e in doc["engines"].items():
+    for eid, e in installed.items():
         if "tree_sha256" in e:
             p = Path(e["path"])
             if e.get("kind") == "cargo" and not plain_dir(p):
@@ -535,7 +547,7 @@ def verify(paths: Paths, genid: str | None = None) -> list[str]:
                 problems.append(f"{eid}: {p} is missing")
             elif tree_sha256(p) != e["tree_sha256"]:
                 problems.append(f"{eid}: install changed since sync")
-    if "browsers" in doc:
+    if "browsers" in doc and (engines is None or browser_ids & engines):
         b = doc["browsers"]
         problems += browsers.verify_registry(Path(b["path"]), b["revisions"])
     wheel = doc["core_wheel"]
