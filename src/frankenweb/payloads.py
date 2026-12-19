@@ -520,9 +520,9 @@ class Inventory:
             return download
         return None
 
-    def finish(self, token: str, download: Download, *, complete: bool) -> None:
+    def finish(self, token: str, download: Download) -> None:
         if self.downloads.get(token) is download:
-            if complete or not download.valid(time.monotonic()):
+            if not download.valid(time.monotonic()):
                 del self.downloads[token]
             else:
                 download.busy = False

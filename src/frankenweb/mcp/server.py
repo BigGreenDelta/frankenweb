@@ -54,14 +54,6 @@ async def download_file(
         for start in range(0, len(download.body), 256 * 1024):
             yield memoryview(download.body)[start : start + 256 * 1024]
 
-    complete = False
-
-    async def finish_body(message: Any) -> None:
-        nonlocal complete
-        await send(message)
-        if message["type"] == "http.response.body" and not message.get("more_body", False):
-            complete = True
-
     filename = quote(download.item.name, safe="")
     headers.update(
         {
@@ -72,10 +64,10 @@ async def download_file(
     )
     try:
         await StreamingResponse(chunks(), headers=headers, media_type=download.item.content_type)(
-            scope, receive, finish_body
+            scope, receive, send
         )
     finally:
-        inventory.finish(token, download, complete=complete)
+        inventory.finish(token, download)
 
 
 class Access:

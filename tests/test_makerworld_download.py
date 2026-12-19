@@ -139,12 +139,11 @@ def test_signed_in_download_is_offered_as_a_caller_scoped_payload(
     assert response.headers["content-length"] == str(size)
     assert response.headers["content-type"] == media
     assert response.headers["content-disposition"].startswith("attachment; filename*=UTF-8''")
-    assert web.get(download["url"]).status_code == 404
-    pending = select()["download"]["url"]
+    assert web.get(download["url"]).content == response.content
     assert seen == ([url] if mode == "direct" else [url, CDN])
     vault._loaded = False
     assert select()["status"] == "blocked"
-    assert web.get(pending).status_code == 404
+    assert web.get(download["url"]).status_code == 404
 
 
 def test_large_download_explains_the_reported_size(reader, monkeypatch) -> None:

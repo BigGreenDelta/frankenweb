@@ -40,7 +40,8 @@ def test_download_expires_ten_minutes_after_link_creation(
             download = doc(raw)["download"]
             now.value = 599
             assert web.get(payloads.DOWNLOAD_PATH).status_code == 404
-            assert inventory.downloads
+            assert web.get(download["url"]).content == BODY
+            assert web.get(download["url"]).content == BODY
             now.value = 600
             assert web.get(download["url"]).status_code == 404
             assert not inventory.downloads and not inventory.parents
@@ -96,6 +97,5 @@ def test_interrupted_stream_can_retry_but_cannot_be_claimed_concurrently() -> No
 
         await download_file(inventory, scope, receive, collect)
         assert b"".join(parts) == body and len(parts) > 2
-        assert not inventory.downloads
 
     asyncio.run(run())
