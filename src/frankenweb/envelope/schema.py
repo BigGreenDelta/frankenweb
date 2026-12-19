@@ -6,7 +6,7 @@ the tools carry no outputSchema.
 
 The schema describes the JSON format as render() returns it: Cost.cost_class is
 "class", and because fields can leave parts out, only "url" and "schema_version"
-are required at the top. Every block requires all its fields.
+are required at the top. Block fields are required except optional offer details.
 """
 
 import dataclasses
@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from .types import (
     ENVELOPE_SCHEMA_VERSION,
+    OPTIONAL_OFFER_FIELDS,
     Block,
     Cost,
     Envelope,
@@ -76,7 +77,12 @@ class _Builder:
             "type": "object",
             "properties": props,
             "required": (
-                [name for name in props if (cls, name) != (ExtractedField, "alternatives")]
+                [
+                    name
+                    for name in props
+                    if (cls, name) != (ExtractedField, "alternatives")
+                    and name not in OPTIONAL_OFFER_FIELDS.get(cls, ())
+                ]
                 if required is None
                 else list(required)
             ),
