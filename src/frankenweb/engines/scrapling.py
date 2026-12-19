@@ -7,7 +7,7 @@ from http.cookiejar import Cookie
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from ..payloads import public_cache_control, public_variation
+from ..payloads import cache_directives, public_variation
 from .base import (
     Cookies,
     EngineContext,
@@ -178,9 +178,10 @@ class HttpEngine:
         status = response.status_code
         headers = response.headers
         media = headers.get("content-type", "")
+        # This selected payload is read once and its bytes are never cached.
         public = (
             status == 200
-            and public_cache_control(headers.get("cache-control", ""))
+            and "private" not in cache_directives(headers.get("cache-control", ""))
             and public_variation(headers.get("vary", ""))
             and "set-cookie" not in headers
         )

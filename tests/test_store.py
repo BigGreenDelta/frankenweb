@@ -239,6 +239,16 @@ def test_verify_detects_changed_tree(paths, fake_engines):
     assert any("changed" in p for p in store.verify(paths, res.genid))
 
 
+def test_verify_selected_engine_includes_its_group(paths, fake_engines):
+    lock.make(paths, local=False)
+    store.sync(paths)
+    assert store.verify(paths, engines={"http"}) == []
+    assert store.verify(paths, engines={"bin"}) == ["bin: not in this generation"]
+    venv = Path(store.resolved(paths)["groups"]["core"]["venv"])
+    (venv / "unexpected").touch()
+    assert store.verify(paths, engines={"http"}) == ["group core: venv changed since sync"]
+
+
 def test_use_unknown_and_no_previous(paths, make_gen):
     with pytest.raises(store.StoreError, match="no previous"):
         store.use(paths, "previous")

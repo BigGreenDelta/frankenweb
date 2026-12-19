@@ -283,19 +283,16 @@ def test_write_calls_are_refused_and_touch_nothing(paths, monkeypatch):
     a = api_mod.AdminAPI(launcher, sock_of(paths))
     a.start()
     try:
-        assert set(api_mod.WRITE_CALLS) >= {
+        for path in (
             "/v0/updates/check",
             "/v0/lock/dry-run",
             "/v0/apply",
             "/v0/use",
             "/v0/rollback",
             "/v0/config",
-        }
-        for path in api_mod.WRITE_CALLS:
-            code, body = ask(sock_of(paths), "POST", path, body=b'{"target": "previous"}')
-            assert code == 501, path
-            assert body["refused"] is True and body["ok"] is False
-            assert ask(sock_of(paths), "GET", path)[0] == 405
+        ):
+            assert ask(sock_of(paths), "POST", path, body=b'{"target": "previous"}')[0] == 404
+            assert ask(sock_of(paths), "GET", path)[0] == 404
     finally:
         a.stop()
     assert touched == []

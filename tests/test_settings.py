@@ -1,7 +1,6 @@
-"""The settings site (S3.1, S3.2): access checks, CSRF, escaping and the stats pages."""
+"""The settings site (S3.1, S3.2): access checks, escaping and the stats pages."""
 
 import http.client
-import re
 import socket
 import threading
 import time
@@ -113,28 +112,6 @@ def req(
         return resp.status, {k.lower(): v for k, v in resp.getheaders()}, resp.read().decode()
     finally:
         conn.close()
-
-
-def session(site: srv.SettingsSite) -> tuple[str, str]:
-    """A cookie and the token the site embeds for it, as a browser would get them."""
-    code, hdrs, page = req(site, "GET", "/engines")
-    assert code == 200
-    cookie = re.match(r"fw_csrf=([0-9a-f]{32});", hdrs["set-cookie"])
-    assert cookie
-    token = re.search(r'name="csrf" value="([0-9a-f]{64})"', page)
-    assert token
-    return cookie.group(1), token.group(1)
-
-
-def post(site, path, form: str, cookie: str | None, origin: str | None = "default", **extra):
-    headers = {"Content-Type": "application/x-www-form-urlencoded", **extra}
-    if origin == "default":
-        origin = f"http://127.0.0.1:{site.port}"
-    if origin is not None:
-        headers["Origin"] = origin
-    if cookie is not None:
-        headers["Cookie"] = f"fw_csrf={cookie}"
-    return req(site, "POST", path, headers, form.encode())
 
 
 # --- bind ----------------------------------------------------------------------
@@ -272,7 +249,7 @@ def test_pages_answer_on_an_allowed_host_with_security_headers(stack):
     site, _ = stack
     code, hdrs, page = req(site, "GET", "/")
     assert code == 200
-    assert "HttpOnly" in hdrs["set-cookie"] and "SameSite=Strict" in hdrs["set-cookie"]
+    assert "set-cookie" not in hdrs
     assert "frame-ancestors 'none'" in hdrs["content-security-policy"]
     assert hdrs["x-frame-options"] == "DENY"
     assert hdrs["referrer-policy"] == "same-origin"
@@ -293,118 +270,15 @@ def test_any_other_host_is_refused_on_every_path(stack, host, path):
     assert "frankenweb</strong>" not in page
 
 
-def test_bad_host_or_origin_never_reaches_the_admin_api(stack):
+def test_settings_are_read_only(stack):
     site, posts = stack
-    cookie, token = session(site)
-    form = f"csrf={token}"
-    port = site.port
-    cases = [
-        dict(origin=None),
-        dict(origin="null"),
-        dict(origin="http://evil.example"),
-        dict(origin=f"http://127.0.0.1:{port}.evil.example"),
-        dict(origin=f"https://127.0.0.1:{port}"),
-        dict(origin=f"http://127.0.0.1:{port}", **{"Sec-Fetch-Site": "cross-site"}),
-    ]
-    for case in cases:
-        code, _, page = post(site, "/actions/rollback", form, cookie, **case)
-        assert code == 403, case
-    conn_host = req(
-        site,
-        "POST",
-        "/actions/rollback",
-        {"Origin": f"http://127.0.0.1:{port}", "Cookie": f"fw_csrf={cookie}"},
-        form.encode(),
-        host="evil.example",
-    )
-    assert conn_host[0] == 403
-    assert posts == []
-    code, _, page = post(site, "/actions/rollback", form, cookie)
-    assert code == 200
-    assert posts == ["/v0/rollback"]
-    assert "Not done:" in page and "arrives with S3.3" in page
-
-
-# --- CSRF --------------------------------------------------------------------------
-def test_csrf_token_is_required_and_bound_to_the_cookie(stack):
-    site, posts = stack
-    cookie, token = session(site)
-    other_cookie, other_token = session(site)
-    assert other_cookie != cookie
-    bad = [
-        ("", cookie),
-        ("csrf=", cookie),
-        (f"csrf={token[:-1]}0" if token[-1] != "0" else f"csrf={token[:-1]}1", cookie),
-        (f"csrf={other_token}", cookie),
-        (f"csrf={token}", None),
-        (f"csrf={token}", other_cookie),
-        (f"csrf={token}", "not-hex"),
-    ]
-    for form, ck in bad:
-        body = "&".join(x for x in (form, "engine=http") if x)
-        code, _, page = post(site, "/actions/check-updates", body, ck)
-        assert code == 403, (form, ck)
-        assert "CSRF" in page
-    assert posts == []
-    code, _, page = post(site, "/actions/check-updates", f"csrf={token}&engine=http", cookie)
-    assert code == 200 and posts == ["/v0/updates/check"]
-
-
-def test_tokens_from_another_process_do_not_work(stack, paths):
-    site, posts = stack
-    cookie, _ = session(site)
-    other = srv.SettingsSite(srv.AdminClient("/nonexistent/admin.sock"), port=0)
-    try:
-        forged = other.token_for(cookie)
-    finally:
-        other.server.server_close()
-    code, _, _ = post(site, "/actions/rollback", f"csrf={forged}", cookie)
-    assert code == 403 and posts == []
-
-
-def test_every_form_on_every_page_carries_the_token(stack):
-    site, _ = stack
-    cookie, token = session(site)
-    seen_forms = 0
     for path in ("/", "/engines", "/usage", "/calls"):
-        code, _, page = req(site, "GET", path, {"Cookie": f"fw_csrf={cookie}"})
-        assert code == 200, path
-        forms = re.findall(r"<form\b.*?</form>", page, re.S)
-        for f in forms:
-            assert 'method="post"' in f
-            assert f'<input type="hidden" name="csrf" value="{token}">' in f, (path, f)
-        seen_forms += len(forms)
-    assert seen_forms >= 3  # two engines plus rollback
-
-
-def test_form_posts_are_strict(stack):
-    site, posts = stack
-    cookie, token = session(site)
-    origin = f"http://127.0.0.1:{site.port}"
-    good = {"Origin": origin, "Cookie": f"fw_csrf={cookie}"}
-    form = f"csrf={token}".encode()
-    assert req(site, "POST", "/actions/rollback", good, form)[0] == 415
-    ctype = {**good, "Content-Type": "application/x-www-form-urlencoded"}
-    # refused on the header alone: the body is never read
-    big = (
-        f"POST /actions/rollback HTTP/1.0\r\nHost: 127.0.0.1:{site.port}\r\n"
-        f"Origin: {origin}\r\nCookie: fw_csrf={cookie}\r\n"
-        "Content-Type: application/x-www-form-urlencoded\r\n"
-        f"Content-Length: {srv.MAX_FORM + 1}\r\n\r\n"
-    )
-    assert raw_site(site, big.encode()).startswith(b"HTTP/1.0 413")
-    small = f"csrf={token}&engine={'a' * (srv.MAX_FORM - 200)}".encode()
-    assert req(site, "POST", "/actions/rollback", ctype, small)[0] != 413
-    assert post(site, "/actions/nope", f"csrf={token}", cookie)[0] == 404
-    assert post(site, "/actions/rollback", f"csrf={token}&x=1", cookie)[0] == 400
-    assert post(site, "/actions/check-updates", f"csrf={token}&engine=a/b", cookie)[0] == 400
-    assert post(site, "/actions/rollback", f"csrf={token}&csrf={token}", cookie)[0] == 400
-    assert post(site, "/actions/rollback?x=1", f"csrf={token}", cookie)[0] == 400
-    assert post(site, "/actions/rollback", f"&&csrf={token}", cookie)[0] == 400
-    bad_utf8 = req(site, "POST", "/actions/rollback", ctype, b"csrf=\xff")
-    assert bad_utf8[0] == 400
-    assert req(site, "PUT", "/actions/rollback", ctype, form)[0] == 405
-    assert req(site, "PUT", "/actions/rollback", {"Cookie": f"fw_csrf={cookie}"}, form)[0] == 403
+        code, _, page = req(site, "GET", path)
+        assert code == 200
+        assert 'method="post"' not in page
+    for path in ("/actions/check-updates", "/actions/rollback"):
+        assert req(site, "POST", path)[0] == 405
+        assert req(site, "GET", path)[0] == 404
     assert posts == []
 
 
@@ -560,26 +434,6 @@ def test_an_error_row_and_an_empty_database_render(stack, paths):
         assert req(site, "GET", path)[0] == 200
 
 
-def test_token_compare_is_constant_time(monkeypatch):
-    calls = []
-    real = srv.hmac.compare_digest
-
-    def spy(a, b):
-        calls.append((a, b))
-        return real(a, b)
-
-    monkeypatch.setattr(srv.hmac, "compare_digest", spy)
-    site = srv.SettingsSite(srv.AdminClient("/nonexistent/admin.sock"), port=0)
-    try:
-        cookie = "0" * 32
-        assert site.check_token(cookie, site.token_for(cookie))
-        assert not site.check_token(cookie, "f" * 64)
-    finally:
-        site.server.server_close()
-    assert len(calls) == 2
-
-
-# --- review round 1: test gaps ----------------------------------------------------
 def raw_site(site: srv.SettingsSite, data: bytes, wait: float = 10) -> bytes:
     with socket.create_connection(("127.0.0.1", site.port), timeout=wait) as s:
         s.sendall(data)
@@ -599,7 +453,7 @@ def _headers(reply: bytes) -> dict[str, str]:
 
 EXPECTED_HEADERS = {
     "content-security-policy": (
-        "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; "
+        "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'none'; "
         "frame-ancestors 'none'; base-uri 'none'"
     ),
     "x-frame-options": "DENY",
@@ -652,57 +506,6 @@ def test_stalled_clients_are_cut_off(paths):
         assert time.monotonic() - started < 5
     finally:
         site.stop()
-
-
-def test_a_short_body_and_odd_lengths_are_400_and_a_missing_one_411(stack, paths):
-    site, posts = stack
-    cookie, token = session(site)
-    host = f"127.0.0.1:{site.port}"
-    base = (
-        f"POST /actions/rollback HTTP/1.0\r\nHost: {host}\r\nOrigin: http://{host}\r\n"
-        f"Cookie: fw_csrf={cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\n"
-    )
-    form = f"csrf={token}"
-    assert raw_site(site, (base + "\r\n" + form).encode()).startswith(b"HTTP/1.0 411")
-    for length in (f"+{len(form)}", "7_0", "-1", "\u0667\u0660"):
-        reply = raw_site(site, (base + f"Content-Length: {length}\r\n\r\n" + form).encode())
-        assert reply.startswith(b"HTTP/1.0 400"), length
-    assert posts == []
-    slow = srv.SettingsSite(site.admin, port=0, handler_timeout=1)
-    slow.start()
-    try:
-        h2 = f"127.0.0.1:{slow.port}"
-        short = (
-            f"POST /actions/rollback HTTP/1.0\r\nHost: {h2}\r\nOrigin: http://{h2}\r\n"
-            "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 100\r\n\r\nab"
-        )
-        assert raw_site(slow, short.encode()).startswith(b"HTTP/1.0 400")
-    finally:
-        slow.stop()
-
-
-def test_a_non_hex_cookie_is_refused_even_with_its_own_valid_hmac(stack):
-    site, posts = stack
-    cookie = "x" * 32
-    code, _, _ = post(site, "/actions/rollback", f"csrf={site.token_for(cookie)}", cookie)
-    assert code == 403 and posts == []
-
-
-def test_attribute_values_escape_quotes(paths, monkeypatch):
-    evil = 'a"><x'
-    engines = {**ENGINES, "engines": [{**ENGINES["engines"][0], "id": evil}]}
-    monkeypatch.setattr(api_mod, "engines_view", lambda _p: engines)
-    admin = api_mod.AdminAPI(View(paths), paths.run / "admin.sock")
-    admin.start()
-    site = srv.SettingsSite(srv.AdminClient(paths.run / "admin.sock"), "127.0.0.1", 0)
-    site.start()
-    try:
-        page = req(site, "GET", "/engines")[2]
-    finally:
-        site.stop()
-        admin.stop()
-    assert 'value="a&quot;&gt;&lt;x"' in page
-    assert '"><x' not in page
 
 
 def _attempt_rows(paths, *rows: list[dict]) -> None:

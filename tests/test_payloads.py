@@ -55,13 +55,14 @@ def doc(block: str) -> dict[str, Any]:
     ("headers", "status"),
     [
         ({"cache-control": "public, max-age=60", "vary": "Accept-Encoding"}, "ok"),
-        ({}, "blocked"),
-        ({"cache-control": "public, no-store"}, "blocked"),
+        ({}, "ok"),
+        ({"cache-control": "no-store"}, "ok"),
+        ({"cache-control": "private"}, "blocked"),
         ({"cache-control": "public", "vary": "Cookie"}, "blocked"),
         ({"cache-control": "public", "set-cookie": "fixture=synthetic"}, "blocked"),
     ],
 )
-def test_linked_selection_uses_public_cache_policy(
+def test_one_off_payload_selection_checks_privacy_without_caching(
     paths: Paths, monkeypatch: pytest.MonkeyPatch, headers: dict[str, str], status: str
 ) -> None:
     page = EngineReply(
