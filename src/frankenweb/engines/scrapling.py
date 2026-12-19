@@ -58,11 +58,14 @@ class HttpEngine:
         scoped = request_cookies(url, opts.cookies)
         if scoped:
             extra["cookies"] = cookie_jar(scoped)  # in memory only; never logged or returned
+        if opts.bearer_token:
+            extra["headers"] = {"Authorization": f"Bearer {opts.bearer_token}"}
+        follow_redirects = opts.follow_redirects and not opts.bearer_token
         # Single-response raw downloads (seller text and OCR images) can
         # stop curl as soon as decoded chunks would exceed the byte budget.
         # Headers and one in-flight chunk still reach curl. Ordinary HTML
         # and redirect-following fetches use Scrapling's buffered response.
-        download = "raw" in opts.want and not opts.follow_redirects
+        download = "raw" in opts.want and not follow_redirects
         buffer = bytearray()
         oversized = False
         if download:
@@ -106,7 +109,7 @@ class HttpEngine:
                     url,
                     impersonate=None if plain else "chrome",
                     stealthy_headers=not plain,
-                    follow_redirects=opts.follow_redirects,
+                    follow_redirects=follow_redirects,
                     timeout=opts.timeout_s,
                     retries=1,
                     **extra,

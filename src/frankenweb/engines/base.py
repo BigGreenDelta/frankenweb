@@ -128,6 +128,7 @@ class FetchOpts:
     follow_redirects: bool = True
     public_address: str = ""  # single verified address for an explicitly selected payload
     post_json: dict[str, Any] | None = field(default=None, repr=False)
+    bearer_token: str = field(default="", repr=False)
 
 
 @dataclass(frozen=True)
