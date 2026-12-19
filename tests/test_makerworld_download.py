@@ -20,6 +20,7 @@ from frankenweb.sessions import OpSessionStore, refs_from
 ORIGIN = "https://makerworld.com"
 DESIGN = ORIGIN + "/api/v1/design-service/design/3364240/model"
 INSTANCE = ORIGIN + "/api/v1/design-service/instance/123/f3mf?type=download"
+DEFAULT_INSTANCE = INSTANCE.replace("/123/", "/3825611/")
 CDN = "https://makerworld.bblmw.com/model/plate.3mf?at=dummy-capability&key=dummy-key"
 COOKIE = "dummy-makerworld-cookie"
 REF = "op://example-vault/makerworld/storage_state"
@@ -68,7 +69,17 @@ def test_missing_session_blocks_before_the_site_is_called(reader, monkeypatch, u
 
 
 @pytest.mark.parametrize(
-    "mode", ["direct", "redirect", "json", "foreign-redirect", "denied-401", "denied-403", "legacy"]
+    "mode",
+    [
+        "direct",
+        "redirect",
+        "json",
+        "default-instance",
+        "foreign-redirect",
+        "denied-401",
+        "denied-403",
+        "legacy",
+    ],
 )
 def test_signed_in_download_is_offered_as_a_caller_scoped_payload(
     reader, monkeypatch, mode
@@ -84,13 +95,14 @@ def test_signed_in_download_is_offered_as_a_caller_scoped_payload(
         )
     router.sessions = OpSessionStore(refs_from({"makerworld": (REF, ())}), vault)
     direct = mode in {"direct", "legacy"}
-    url = DESIGN if direct else INSTANCE
+    url = DESIGN if direct or mode == "default-instance" else INSTANCE
+    details = DESIGN.removesuffix("/model")
     seen = []
 
     async def fetch(client, target: str, **opts):
         seen.append(target)
         assert opts["allow_redirects"] is False
-        if target == url:
+        if target in {url, DEFAULT_INSTANCE}:
             [cookie] = list(opts["cookies"].jar)
             assert (cookie.name, cookie.value) == ("token", COOKIE)
             if mode == "legacy":
@@ -99,19 +111,26 @@ def test_signed_in_download_is_offered_as_a_caller_scoped_payload(
                 assert cookie.domain == "makerworld.com" and cookie.secure
                 assert opts["headers"] == {"Authorization": f"Bearer {COOKIE}"}
         else:
-            assert target == CDN
+            assert target in {CDN, details}
             assert "cookies" not in opts
             assert "headers" not in opts
         status = 200
         headers = {"content-type": "application/octet-stream"}
         body = THREE_MF
-        if target == url:
+        if mode == "default-instance" and target in {DESIGN, details}:
+            headers["content-type"] = "application/json"
+            body = (
+                b"[]"
+                if target == DESIGN
+                else (REPO_ROOT / "tests/fixtures/makerworld-design.json").read_bytes()
+            )
+        elif target in {url, DEFAULT_INSTANCE}:
             if direct:
                 headers["content-disposition"] = "attachment; filename*=UTF-8''test%20part.stl"
                 body = STL
             elif mode.startswith("denied-"):
                 status, body = int(mode.rsplit("-", 1)[-1]), COOKIE.encode()
-            elif mode == "json":
+            elif mode in {"json", "default-instance"}:
                 headers["content-type"] = "application/json"
                 body = json.dumps({"url": CDN, "name": "plate.3mf"}).encode()
             else:
@@ -163,10 +182,50 @@ def test_signed_in_download_is_offered_as_a_caller_scoped_payload(
     assert response.headers["content-type"] == media
     assert response.headers["content-disposition"].startswith("attachment; filename*=UTF-8''")
     assert web.get(download["url"]).content == response.content
-    assert seen == ([url] if direct else [url, CDN])
+    if mode == "default-instance":
+        assert seen == [DESIGN, details, DEFAULT_INSTANCE, CDN]
+    else:
+        assert seen == ([url] if direct else [url, CDN])
     vault._loaded = False
     assert select()["status"] == "blocked"
     assert web.get(download["url"]).status_code == 404
+
+
+def test_non_file_warning_reports_only_safe_response_metadata(reader, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    router, web, vault = reader
+    router.sessions = OpSessionStore(refs_from({"makerworld": (REF, ())}), vault)
+
+    async def fetch(client, target, **opts):
+        assert target == DESIGN
+        opts["content_callback"](
+            json.dumps(
+                {
+                    "code": 1,
+                    "captchaId": "dummy-challenge",
+                    "details": {"nestedField": CDN},
+                    CDN: COOKIE,
+                    COOKIE: "dummy-value",
+                }
+            ).encode()
+        )
+        return SimpleNamespace(
+            status_code=200,
+            headers={"content-type": f"application/json; private={COOKIE}"},
+            url=target,
+        )
+
+    monkeypatch.setattr(AsyncSession, "get", fetch)
+    response = web.post("/v0/fetch", json={"url": DESIGN, "format": "json"})
+    result = doc(response.json()["blocks"][0])
+    assert result["status"] == "error"
+    assert not result.get("available_on_request")
+    assert result["warnings"] == [
+        "makerworld-download: MakerWorld did not return a model file "
+        "(HTTP 200, content type application/json, JSON keys captchaId, code, details)"
+    ]
+    assert all(secret not in response.text for secret in (COOKIE, CDN, "dummy-challenge"))
 
 
 def test_large_download_explains_the_reported_size(reader, monkeypatch) -> None:
