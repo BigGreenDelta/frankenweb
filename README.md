@@ -181,12 +181,13 @@ With Playwright Chromium, a memory-backed temporary filesystem and desktop
 and create or update a concealed field. For automatic discovery, save to
 `web-sessions` with the site's default item title (such as `Amazon session`)
 and field `storage_state`. Leave `SITE_SESSIONS` unset or set it to `auto`.
-The router lists the vault once after startup when the token is available.
-After saving a login, call `site_sessions` with `{"refresh": true}` so the next
-request can use it. Explicit refreshes are limited to one every 60 seconds.
-The tool reports `retry_after_s` when the cooldown applies. A plain status
-call shows which sessions are saved, loaded in memory, or not saved. The MCP
-`storage_state` argument takes a session name only.
+The router lists the vault after startup when the token is available. On
+failure it retries up to three times, after waits of 30, 60 and 120 seconds.
+After saving a login, call `site_sessions` with `{"refresh": true}`. An accepted
+refresh lists the vault and reads discovered sessions to verify their cookies.
+Explicit refreshes are limited to one every 60 seconds. The tool reports
+`retry_after_s` when the cooldown applies. A plain status call makes no
+1Password requests. The MCP `storage_state` argument takes a session name only.
 
 For custom references, use `SITE_SESSIONS` with a comma-separated list of
 `site=op://...` pairs or set the reference in local chain configuration.

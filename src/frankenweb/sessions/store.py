@@ -450,6 +450,22 @@ class OpSessionStore:
         session = self._kept_session(name)
         return bool(session and scope and session.cache_scope == scope and self.current(session))
 
+    async def verify_discovered(self) -> list[dict[str, object]]:
+        """Load discovered sessions after an accepted MCP refresh."""
+        failed: set[str] = set()
+        for name in self.refs:
+            if self.auto_site(name):
+                try:
+                    await self.get(name)
+                except SessionError:
+                    failed.add(name)
+
+        report = self.status()
+        for item in report:
+            if item["site"] in failed and item["status"] == "saved":
+                item["status"] = "failed"
+        return report
+
     def status(self) -> list[dict[str, object]]:
         """Non-secret: every configured session, its reference and what memory holds
         (counts and dates only)."""
@@ -459,8 +475,9 @@ class OpSessionStore:
             kept = self._kept_session(name)
             if kept is not None:
                 item.update(state=kept.state, **describe(kept.cookies, entry.spec))
-            if self.auto_site(name):
-                item["status"] = "loaded" if kept is not None else "saved"
+                item["status"] = "loaded" if kept.state == "logged_in" else "failed"
+            else:
+                item["status"] = "saved"
             out.append(item)
         if self._discover:
             for name in SITES.keys() - self.refs.keys():

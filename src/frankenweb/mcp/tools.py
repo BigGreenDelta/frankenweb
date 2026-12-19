@@ -154,8 +154,14 @@ class Invocation:
         if name == "site_sessions":
             store = self.core.sessions
             result: Object = {}
-            if args["refresh"]:
-                result["refresh"] = await store.refresh() if store else {"status": "disabled"}
+            if args["refresh"] and store:
+                refresh = await store.refresh()
+                result["refresh"] = refresh
+                if refresh["status"] == "refreshed":
+                    result["sessions"] = await store.verify_discovered()
+                    return [json.dumps(result)]
+            elif args["refresh"]:
+                result["refresh"] = {"status": "disabled"}
             result["sessions"] = store.status() if store else []
             return [json.dumps(result)]
         if name.endswith("_log"):
