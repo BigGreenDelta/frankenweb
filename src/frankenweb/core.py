@@ -408,7 +408,7 @@ class Core:
             if self.sessions is None or not self.sessions.configured(wanted):
                 if wanted == "ebay":
                     notes.append(f"eBay session is missing. {LOGIN_HINT}.")
-                else:
+                elif not (wanted == "makerworld" and site and site.route == "makerworld-download"):
                     notes.append(f"session {wanted} is not configured; fetched logged out")
             else:
                 try:

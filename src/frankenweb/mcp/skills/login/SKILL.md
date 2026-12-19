@@ -51,9 +51,11 @@ same window. Tell the user to sign in on both storefronts when prompted.
 The helper saves automatically after it detects both sign-ins.
 
 For `/web:login makerworld`, choose `web-sessions` and select or create
-`MakerWorld session`. The helper opens MakerWorld. Click Sign in, complete
-the login and return to MakerWorld. The helper saves automatically once it
-detects the MakerWorld login cookie.
+`MakerWorld session`. Run
+`site-login capture --site makerworld --vault web-sessions --item "MakerWorld session"`.
+The helper opens MakerWorld. Tell the user to click Sign in, complete
+sign-in in the browser window, and return to MakerWorld. The helper saves
+automatically once it detects the MakerWorld login cookie.
 
 Use only the helper's help and name listings for discovery. Keep passwords,
 codes, cookies, browser state and raw helper output out of the conversation

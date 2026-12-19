@@ -62,6 +62,7 @@ def test_missing_session_blocks_before_the_site_is_called(reader, monkeypatch, u
     result = doc(response.json()["blocks"][0])
     assert result["status"] == "blocked"
     assert "/web:login makerworld" in " ".join(result["warnings"])
+    assert all("fetched logged out" not in warning for warning in result["warnings"])
     assert not result.get("available_on_request")
 
 
