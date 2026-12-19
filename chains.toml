@@ -191,6 +191,18 @@ route = "amazon-variants"
 chain = ["http", "stealth", "paid"]
 session = "amazon"
 
+[[site]]
+match = "www.amazon.co.uk/s"
+route = "amazon-search"
+browser = "patchright-stealth"
+session = "amazon"
+
+[[site]]
+match = "amazon.co.uk/s"
+route = "amazon-search"
+browser = "patchright-stealth"
+session = "amazon"
+
 # AliExpress item pages are read by the route only (chain = []): any other step
 # would return the logged-out page, whose sale prices are new-shopper prices, with
 # no line saying whose prices they are. Hosts are spelled out (bare and sub-domain)
