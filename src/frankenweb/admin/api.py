@@ -9,8 +9,7 @@ Read-only calls (GET):
     /v0/stats/summary?days=N    aggregates over N days (1..366)
     /v0/stats/recent?n=N        the last N calls with every field (1..500)
 
-POST /v0/corpus/run compares the locked candidate with current. Other writes
-in WRITE_CALLS are refused with 501 until S3.3 and S3.4.
+POST /v0/corpus/run compares the locked candidate with current.
 
 Who can reach it:
 - There is no TCP listener. The router's fetchers (and later its browsers) run in
@@ -57,17 +56,6 @@ LOG = logging.getLogger("frankenweb.admin")
 SOCKET_NAME = "admin.sock"
 MAX_BODY = 64 * 1024
 HANDLER_TIMEOUT_S = 15.0  # per socket read: a stalled client cannot hold a thread for good
-# path -> the stage that brings it. Refused (501) until then. A write that changes
-# chains.toml or chains.local.toml must restart the core child: the core reads the
-# chains at start only.
-WRITE_CALLS: dict[str, str] = {
-    "/v0/updates/check": "S3.3",
-    "/v0/lock/dry-run": "S3.4",
-    "/v0/apply": "S3.4",
-    "/v0/use": "S3.3",
-    "/v0/rollback": "S3.3",
-    "/v0/config": "S3.4",
-}
 
 
 class LauncherView(Protocol):
@@ -266,7 +254,7 @@ class AdminAPI:
                 },
             ),
         }
-        if path in WRITE_CALLS or path == "/v0/corpus/run":
+        if path == "/v0/corpus/run":
             return HTTPStatus.METHOD_NOT_ALLOWED, {"ok": False, "error": "use POST"}
         if path not in routes:
             return HTTPStatus.NOT_FOUND, {"ok": False, "error": "no such call"}
@@ -283,17 +271,11 @@ class AdminAPI:
             report = self.corpus()
             code = {"busy": 409, "daily-limit": 429}.get(report.get("error", ""), 200)
             return code, report
-        stage = WRITE_CALLS.get(path)
-        if stage is None:
-            known = path in {"/v0/health", "/v0/status", "/v0/engines", "/v0/generations"}
-            if known or path.startswith("/v0/stats/"):
-                return HTTPStatus.METHOD_NOT_ALLOWED, {"ok": False, "error": "use GET"}
-            return HTTPStatus.NOT_FOUND, {"ok": False, "error": "no such call"}
-        return HTTPStatus.NOT_IMPLEMENTED, {
-            "ok": False,
-            "refused": True,
-            "error": f"{path} is not available yet; it arrives with {stage}",
-        }
+
+        known = path in {"/v0/health", "/v0/status", "/v0/engines", "/v0/generations"}
+        if known or path.startswith("/v0/stats/"):
+            return HTTPStatus.METHOD_NOT_ALLOWED, {"ok": False, "error": "use GET"}
+        return HTTPStatus.NOT_FOUND, {"ok": False, "error": "no such call"}
 
 
 def _make_handler(api: AdminAPI) -> type[BaseHTTPRequestHandler]:

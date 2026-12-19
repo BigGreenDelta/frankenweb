@@ -108,20 +108,6 @@ def okmark(ok: Any) -> Markup:
     return h('<span class="muted">{}</span>', "unknown")
 
 
-def form(action: str, label: str, csrf: str, fields: dict[str, str] | None = None) -> Markup:
-    hidden = join(
-        h('<input type="hidden" name="{}" value="{}">', k, v) for k, v in (fields or {}).items()
-    )
-    return h(
-        '<form class="inline" method="post" action="{}">'
-        '<input type="hidden" name="csrf" value="{}">{}<button type="submit">{}</button></form>',
-        action,
-        csrf,
-        hidden,
-        label,
-    )
-
-
 NAV = [("/", "Overview"), ("/engines", "Engines"), ("/usage", "Usage"), ("/calls", "Calls")]
 
 
@@ -214,7 +200,7 @@ def overview(status: dict | None, gens: dict | None, totals: dict | None, errors
     return join(parts)
 
 
-def engines(body: dict | None, status: dict | None, csrf: str, errors: list[str]) -> Markup:
+def engines(body: dict | None, status: dict | None, errors: list[str]) -> Markup:
     parts: list[Markup] = [unreachable(e) for e in errors]
     if status:
         parts.append(live_verify_banner(status.get("live_verify")))
@@ -250,9 +236,6 @@ def engines(body: dict | None, status: dict | None, csrf: str, errors: list[str]
                 okmark(hl.get("ok")) if hl else okmark(None),
                 (hl or {}).get("detail") or "",
                 when((hl or {}).get("at")),
-                form("/actions/check-updates", "Check for updates", csrf, {"engine": e["id"]})
-                if isinstance(e.get("id"), str)
-                else "",
             ]
         )
     parts.append(h("<h2>{}</h2>", "Engines"))
@@ -272,14 +255,11 @@ def engines(body: dict | None, status: dict | None, csrf: str, errors: list[str]
                 "health",
                 "health detail",
                 "checked",
-                "",
             ],
             rows,
             wrap={11},
         )
     )
-    parts.append(h("<h2>{}</h2>", "Generation"))
-    parts.append(form("/actions/rollback", "Roll back to the previous generation", csrf))
     return join(parts)
 
 
@@ -451,25 +431,6 @@ def calls(body: dict | None, n: int, errors: list[str]) -> Markup:
         rows.append(row)
     parts.append(table(fields, rows))
     return join(parts)
-
-
-def result(action: str, code: int, answer: dict | None, err: str | None) -> Markup:
-    if err:
-        return unreachable(err)
-    answer = answer or {}
-    if answer.get("refused"):
-        return h(
-            '<div class="banner">Not done: {}</div><p><a href="/engines">{}</a></p>',
-            answer.get("error"),
-            "Back to engines",
-        )
-    return h(
-        '<div class="banner">{} answered HTTP {}: {}</div><p><a href="/engines">{}</a></p>',
-        action,
-        code,
-        answer.get("error") or "ok",
-        "Back to engines",
-    )
 
 
 def error_page(code: int, message: str) -> bytes:

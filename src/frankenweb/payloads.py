@@ -57,8 +57,12 @@ _PARAMETER_BOUNDARY = re.compile(r"\.|(?<=[a-z])(?=[A-Z])")
 _OPAQUE_ATTACHMENT_DIRECTORY = re.compile(r"[0-9a-f]{64}", re.I)
 
 
+def cache_directives(value: str) -> set[str]:
+    return {item.strip().partition("=")[0].lower() for item in value.split(",")}
+
+
 def public_cache_control(value: str) -> bool:
-    directives = {item.strip().partition("=")[0].lower() for item in value.split(",")}
+    directives = cache_directives(value)
     return "public" in directives and not directives & {"private", "no-store", "no-cache"}
 
 

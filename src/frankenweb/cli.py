@@ -72,7 +72,9 @@ def cmd_sync(paths: Paths, args) -> int:
 
 
 def cmd_verify(paths: Paths, args) -> int:
-    problems = store.verify(paths, args.generation)
+    problems = store.verify(
+        paths, args.generation, engines=set(args.engine) if args.engine else None
+    )
     for p in problems:
         print(p, file=sys.stderr)
     if not problems:
@@ -289,6 +291,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_sync)
     p = eng.add_parser("verify")
     p.add_argument("--generation")
+    p.add_argument("--engine", action="append", help="verify one engine and its shared artifacts")
     p.set_defaults(fn=cmd_verify)
     p = eng.add_parser("use")
     p.add_argument("target")
