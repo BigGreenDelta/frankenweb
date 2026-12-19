@@ -15,10 +15,11 @@ import json
 import os
 import re
 from collections.abc import Iterable
+from dataclasses import replace
 from typing import Any
 from urllib.parse import urlparse
 
-from ..envelope.types import Price, ProductFacts
+from ..envelope.types import OfferType, Price, ProductFacts, price_label
 
 _AMAZON_HOST = re.compile(r"(^|\.)amazon\.[a-z.]+$")
 _AMAZON_PRODUCT_PATH = re.compile(r"/(dp|gp/product|gp/aw/d)/[A-Z0-9]{10}")
@@ -37,6 +38,67 @@ def _first_text(tree: Any, xpaths: Iterable[str]) -> str:
             if text:
                 return text
     return ""
+
+
+def _amazon_offers(tree: Any, facts: dict[str, str]) -> None:
+    renewed = bool(re.search(r"\(Renewed(?: Premium)?\)$", facts.get("Title", ""), re.IGNORECASE))
+    used_price = _first_text(tree, ['//*[@id="usedBuySection"]//*[contains(@class,"offer-price")]'])
+    featured_used = bool(
+        tree.xpath(
+            '//*[@id="usedOnlyBuybox" or (@id="sellerProfileTriggerId" and @data-is-ubb="true")]'
+        )
+    )
+    featured_seller = facts.get("Seller", "") if featured_used else ""
+    new_price = _first_text(
+        tree,
+        [
+            '//*[@id="newBuyBoxPrice"]',
+            '//*[@id="buyNewSection"]//*[contains(@class,"offer-price")]',
+            '//*[@data-buying-option-type="NEW"]//*[contains(@class,"apex-pricetopay-value")]/span',
+        ],
+    )
+    if renewed:
+        facts["Offer type"] = "used"
+        facts["Condition"] = "Renewed"
+    elif new_price:
+        facts["Price"] = new_price
+        facts["Offer type"] = "new"
+        if featured_used:
+            facts.pop("Seller", None)
+            facts.pop("Delivery", None)
+            facts.pop("Availability", None)
+    if not used_price and not featured_used:
+        return
+
+    seller = (
+        _first_text(
+            tree,
+            [
+                '//*[@id="usedbuyBox"]//*[@id="sellerProfileTriggerId"]',
+                '//*[@id="usedbuyBox"]//a[@data-is-ubb="true"]',
+            ],
+        )
+        or featured_seller
+    )
+    condition = _first_text(
+        tree, ['//*[@id="usedbuyBox"]//strong[starts-with(normalize-space(.),"Used:")]']
+    )
+    note = _first_text(
+        tree, ['//*[@id="usedbuyBox"]//strong[normalize-space(.)="Comment:"]/parent::*']
+    )
+    prefix = "Other " if not featured_used or (new_price and not renewed) else ""
+    if used_price:
+        facts[prefix + "Price"] = used_price
+    if seller:
+        facts[prefix + "Seller"] = seller
+    facts[prefix + "Offer type"] = (
+        "amazon_resale" if seller.casefold() == "amazon resale" else "used"
+    )
+    grade = condition.removeprefix("Used:").strip()
+    if grade:
+        facts[prefix + "Condition"] = f"Renewed, {grade}" if renewed and not prefix else grade
+    if note:
+        facts[prefix + "Condition note"] = note.removeprefix("Comment:").strip()
 
 
 def _amazon(tree: Any) -> dict[str, str]:
@@ -90,12 +152,14 @@ def _amazon(tree: Any) -> dict[str, str]:
     seller = _first_text(
         tree,
         [
-            '//*[@id="sellerProfileTriggerId"]',
+            '//*[@id="sellerProfileTriggerId" and '
+            'not(ancestor::*[@id="usedbuyBox" or @id="usedBuySection"])]',
             '//*[@id="merchantInfoFeature_feature_div"]//*[contains(@class,"offer-display-feature-text-message")]',
         ],
     )
     if seller:
         facts["Seller"] = seller[:120]
+    _amazon_offers(tree, facts)
     bought = _first_text(tree, ['//*[@id="social-proofing-faceout-title-tk_bought"]'])
     if bought:
         facts["Recent sales"] = bought
@@ -263,7 +327,31 @@ def facts(html: str, url: str) -> dict[str, str]:
 
 def markdown(found: dict[str, str], extra: list[str] | None = None) -> str:
     """The "Product facts" section; extra lines (whose prices) go first."""
-    lines = [*(extra or []), *(f"- **{k}:** {v}" for k, v in found.items())]
+    metadata = {
+        "Offer type",
+        "Condition",
+        "Condition note",
+        "Other Seller",
+        "Other Offer type",
+        "Other Condition",
+        "Other Condition note",
+    }
+    lines = list(extra or [])
+    for key, value in found.items():
+        if key in metadata:
+            continue
+        if key in ("Price", "Other Price"):
+            prefix = "Other " if key == "Other Price" else ""
+            value = price_label(
+                value,
+                found.get(prefix + "Offer type"),
+                found.get(prefix + "Condition"),
+                found.get(prefix + "Condition note"),
+                found.get("Other Seller") if prefix else None,
+            )
+            if prefix:
+                key = "Other offer"
+        lines.append(f"- **{key}:** {value}")
     return HEAD + "\n".join(lines) + "\n" if lines else ""
 
 
@@ -311,9 +399,25 @@ def parse_rating(text: str) -> float | None:
 def block(found: dict[str, str]) -> ProductFacts:
     """The typed product_facts block for these facts."""
     return ProductFacts(
-        price=parse_price(found.get("Price", "")),
+        price=offer_price(found),
         rating=parse_rating(found.get("Rating", "")),
         availability=found.get("Availability", ""),
         seller=found.get("Seller", ""),
         delivery=found.get("Delivery", ""),
+        other_price=offer_price(found, "Other "),
+    )
+
+
+def offer_price(found: dict[str, str], prefix: str = "") -> Price | None:
+    price = parse_price(found.get(prefix + "Price", ""))
+    if price is None:
+        return None
+    kind = found.get(prefix + "Offer type")
+    offer_type: OfferType | None = kind if kind in ("new", "used", "amazon_resale") else None
+    return replace(
+        price,
+        offer_type=offer_type,
+        condition=found.get(prefix + "Condition"),
+        condition_note=found.get(prefix + "Condition note"),
+        seller=found.get("Other Seller") if prefix else None,
     )
