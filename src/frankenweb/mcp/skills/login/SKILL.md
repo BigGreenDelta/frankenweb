@@ -65,8 +65,20 @@ clickable questions, explain which capability is missing and stop.
      status.
 
 6. After either command saves successfully, call the web MCP `site_sessions`
-   tool with `{"refresh": true}`. When `refresh.status` is `refreshed`, match
-   SITE in `sessions` and use its `status`:
+   tool with `{"refresh": true}`. Read `refresh.status` first.
+
+   - `rate_limited`: Wait `retry_after_s` seconds (up to 60), then call once
+     more with the same arguments. If still rate limited, say "The login was
+     saved. The router is still on cooldown, so status could not be verified."
+   - `disabled`: "The login was saved. Automatic session discovery is disabled.
+     Check the router host's SITE_SESSIONS setting."
+   - `locked`: "The login was saved. The router's 1Password access is locked,
+     so it could not verify the session."
+   - `unavailable`: "The login was saved. The router could not check 1Password
+     for the session."
+
+   When `refresh.status` is `refreshed`, match SITE in `sessions` and use its
+   `status`:
 
    - `saved`: "The router found the saved session and will load it when needed."
    - `loaded`: "The router has loaded the saved session." Report whether it
