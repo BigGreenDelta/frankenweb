@@ -103,7 +103,8 @@ class HttpEngine:
                 request = AsyncFetcher.get
                 if opts.post_json is not None:
                     request = AsyncFetcher.post
-                    extra.update(json=opts.post_json, headers={"User-Agent": "frankenweb"})
+                    extra["json"] = opts.post_json
+                    extra.setdefault("headers", {})["User-Agent"] = "frankenweb"
                 plain = opts.post_json is not None
                 resp = await request(
                     url,

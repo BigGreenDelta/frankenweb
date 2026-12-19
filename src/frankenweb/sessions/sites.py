@@ -97,6 +97,13 @@ SITES: dict[str, SiteSpec] = {
         login_cookies=(("token", ""),),
         login_account_domains=("bambulab.com",),
     ),
+    "printables": SiteSpec(
+        name="printables",
+        title="Printables",
+        login_url="https://www.printables.com/",
+        domains=("printables.com",),
+        login_cookies=(("auth.access_token", ""),),
+    ),
 }
 
 

@@ -8,7 +8,7 @@ import secrets
 import shlex
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field, replace
 from urllib.parse import SplitResult, unquote, urlsplit
 
@@ -261,11 +261,22 @@ def _exclude_attachment(url: str) -> tuple[bool, bool]:
 
 
 @dataclass(frozen=True)
+class LoadedFile:
+    body: bytes = field(repr=False)
+    authorized: Callable[[], bool] = field(repr=False)
+
+
+class DownloadBlocked(Exception):
+    """A fixed, user-facing reason supplied by the route."""
+
+
+@dataclass(frozen=True)
 class Candidate:
     item: PayloadItem
     url: str = field(repr=False)
     body: bytes = field(default=b"", repr=False)
     binary: bool = False
+    load: Callable[[], Awaitable[LoadedFile]] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -495,17 +506,31 @@ class Inventory:
                 del self.downloads[token]
 
     def offer(
-        self, item: PayloadItem, body: bytes, parent: Parent, origin: str
+        self,
+        item: PayloadItem,
+        body: bytes,
+        parent: Parent,
+        origin: str,
+        *,
+        authorized: Callable[[], bool] | None = None,
     ) -> PayloadDownload | None:
         self.sweep()
-        if not 0 < len(body) <= MAX_DOWNLOAD_BYTES or len(self.downloads) >= MAX_RESULTS:
+        if (
+            not 0 < len(body) <= MAX_DOWNLOAD_BYTES
+            or len(self.downloads) >= MAX_RESULTS
+            or (authorized is not None and not authorized())
+        ):
             return None
         if sum(len(d.body) for d in self.downloads.values()) + len(body) > MAX_RETAINED_BYTES:
             return None
         scheme, host = origin.split("://", 1)
         token = secrets.token_urlsafe(32)
         self.downloads[token] = Download(
-            item, body, parent.owner, parent.authorized, time.monotonic() + DOWNLOAD_AGE
+            item,
+            body,
+            parent.owner,
+            authorized or parent.authorized,
+            time.monotonic() + DOWNLOAD_AGE,
         )
         # curl sends URL credentials as HTTP Basic. The request target stays token-free.
         url = f"{scheme}://download:{token}@{host}{DOWNLOAD_PATH}"

@@ -482,6 +482,16 @@ class Core:
                         result[0].available_on_request = self.payload_inventory.cached(
                             payload_owner, hit.ref
                         )
+                        if (
+                            result[0].available_on_request is None
+                            and result[1].step == "route:printables"
+                            and any(
+                                isinstance(block, Table) and block.caption == "Files"
+                                for block in result[0].blocks
+                            )
+                        ):
+                            # Cached page text has no live source for file capabilities.
+                            break
                     return result
         with logs.REDACTOR.protect(cookies or []) as clean:
             # Canonicalizing a product URL must never grant a route a session
@@ -640,6 +650,7 @@ class Core:
             return self.payload_inventory.select(owner, result, item) is not None
 
         if candidate.binary:
+            authorized = None
             if not download_origin:
                 return blocked("A public HTTP origin is required for a download link")
             if (
@@ -647,12 +658,24 @@ class Core:
                 and candidate.item.size > payloads.MAX_DOWNLOAD_BYTES
             ):
                 return blocked("File exceeds the 100 MB download limit")
+            if candidate.load is not None:
+                try:
+                    loaded = await candidate.load()
+                    body, authorized = loaded.body, loaded.authorized
+                except payloads.DownloadBlocked as exc:
+                    return blocked(str(exc))
+                except routes_mod.base.ResponseTooLarge:
+                    return blocked("File exceeds the 100 MB download limit")
+                except routes_mod.base.budget.LimitExceeded:
+                    return blocked("The file metadata exceeded the response limit")
+                except TimeoutError:
+                    return blocked("File download timed out")
             if not body:
                 return blocked("The file is unavailable")
-            if not current():
+            if not current() or (authorized is not None and not authorized()):
                 return blocked("Payload expired")
             envelope.download = self.payload_inventory.offer(
-                candidate.item, body, parent, download_origin
+                candidate.item, body, parent, download_origin, authorized=authorized
             )
             if envelope.download is None:
                 return blocked("File exceeds the available download capacity")
