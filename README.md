@@ -98,10 +98,11 @@ to require particular evidence. For example, use
 `{"kind":"resource","required":["files","likes","collects","downloads"]}`.
 The result reports the page type and each field's state and sources. Unresolved
 required fields produce a partial result when the reader has usable content.
-`max_chars` limits the Markdown body and omits extracted evidence that exceeds
-the same character limit. Fetch the cached page with a larger limit to read
-that evidence. `max_response_bytes` caps the combined UTF-8 output blocks for a
-single result.
+`max_chars` limits Markdown content after the front matter, including Blocks
+and extracted evidence. Use `next_cursor` to read the rest. In JSON, the same
+limit applies to the `markdown` field, and oversized extracted evidence can be
+read by fetching the cached page with a larger limit. `max_response_bytes` caps
+the combined UTF-8 output blocks for a single result.
 
 The reader checks the HTML and eligible responses from the current page load
 before trying recovery. An unresolved required field with a loading signal can

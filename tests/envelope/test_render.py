@@ -126,12 +126,12 @@ def expected_keys(fields, second_page: bool) -> set[str]:
 def test_every_combination(fmt, max_chars, fields, sections, second):
     env = envelope()
     before = copy.deepcopy(env)
-    kw = {"max_chars": max_chars, "fields": fields, "sections": sections}
+    kw = {"format": fmt, "max_chars": max_chars, "fields": fields, "sections": sections}
     first = r.render(env, opts(**kw), ENTRY)
     if second and not first.next_cursor:
         return  # one page only: no second page to ask for
     cur = first.next_cursor if second else None
-    out = r.render(env, r.parse_options({"format": fmt, **kw, "cursor": cur}), ENTRY)
+    out = r.render(env, opts(**kw, cursor=cur), ENTRY)
     assert env == before, "render must not change the cached envelope"
 
     want_formats = ("markdown", "json") if isinstance(fmt, list) else (fmt,)
@@ -139,37 +139,40 @@ def test_every_combination(fmt, max_chars, fields, sections, second):
 
     selected = r.sections_mod.select(BODY, tuple(sections))[0] if sections else BODY
     start = first.chars if second else 0
-    page = selected[start : start + out.chars]
-    assert out.chars_total == len(BODY)
-    assert out.chars >= 1 or not selected
+    end = start + out.chars
     if max_chars:
         assert out.chars <= max_chars
-    assert out.truncated == (start + out.chars < len(selected))
     assert (out.next_cursor is not None) == out.truncated
 
-    doc = as_json(r.render(env, r.parse_options({"format": "json", **kw, "cursor": cur}), ENTRY))
-    VALIDATOR.validate(doc)
-    assert set(doc) == expected_keys(fields, second)
-    if "markdown" in doc:
-        assert doc["markdown"] == page and doc["chars"] == len(page)
-        assert doc["next_cursor"] == out.next_cursor
-    if "blocks" in doc:
-        kinds = {b["type"] for b in doc["blocks"]}
-        named = {f.split(".")[1] for f in fields or [] if f.startswith("blocks.")}
-        assert kinds == (named or {"product_facts", "variants", "table", "links", "images"})
-    if sections and "nothing like it" in sections and "warnings" in doc:
-        assert any('no section matches "nothing like it"' in w for w in doc["warnings"])
+    if "json" in out.formats:
+        doc = as_json(out)
+        VALIDATOR.validate(doc)
+        assert set(doc) == expected_keys(fields, second)
+        if "markdown" in doc:
+            assert doc["markdown"] == selected[start:end]
+            assert doc["chars"] == len(doc["markdown"])
+            assert doc["next_cursor"] == out.next_cursor
+        if "blocks" in doc:
+            kinds = {b["type"] for b in doc["blocks"]}
+            named = {f.split(".")[1] for f in fields or [] if f.startswith("blocks.")}
+            assert kinds == (named or {"product_facts", "variants", "table", "links", "images"})
+        if sections and "nothing like it" in sections and "warnings" in doc:
+            assert any('no section matches "nothing like it"' in w for w in doc["warnings"])
 
     if "markdown" in out.formats:
         text = out.texts[0]
-        has_meta = fields is None or "meta" in fields or "body" in fields
-        if has_meta:
-            fm = front_matter(text)
-            assert fm["url"] == env.url
-            assert fm.get("next_cursor") == out.next_cursor
-            if "markdown" in doc:
-                assert page in text
-        assert ("## Blocks" in text) == bool(doc.get("blocks"))
+        complete = r.render(env, opts(**(kw | {"max_chars": None})), ENTRY)
+        content = complete.texts[0].split("\n---\n\n", 1)[1]
+        fm = front_matter(text)
+        assert fm["url"] == env.url
+        assert fm.get("next_cursor") == out.next_cursor
+        assert text.split("\n---\n\n", 1)[1] == content[start:end]
+        assert out.truncated == (end < len(content))
+        if "chars" in fm:
+            assert fm["chars"] == out.chars
+    else:
+        assert out.chars_total == len(BODY)
+        assert out.truncated == (end < len(selected))
     est = sum(tokens_est(len(t), f) for t, f in zip(out.texts, out.formats, strict=True))
     assert abs(out.tokens_est - est) <= 2
 
@@ -214,8 +217,8 @@ def test_a_page_never_ends_inside_a_code_block_when_a_boundary_exists():
 def test_a_small_first_page_is_a_cheap_shallow_look():
     out = r.render(envelope(), r.parse_options({"format": "markdown", "max_chars": 30}), ENTRY)
     fm = front_matter(out.texts[0])
-    assert fm["truncated"] is True and fm["chars_total"] == len(BODY) and fm["next_cursor"]
-    assert "\n---\n\n# Guide\n\nIntro text.\n\n\n## Blocks\n" in out.texts[0]
+    assert fm["truncated"] is True and fm["chars_total"] > len(BODY) and fm["next_cursor"]
+    assert out.texts[0].endswith("\n---\n\n# Guide\n\nIntro text.\n\n")
     assert out.chars == len("# Guide\n\nIntro text.\n\n")
     assert out.tokens_est < tokens_est(len(BODY), "markdown")
 
@@ -311,12 +314,15 @@ def test_sections_keep_subsections_and_page_order():
 # ---------------------------------------------------------------- Markdown shape
 
 
-def test_markdown_pages_include_table_blocks_in_the_character_budget():
+@pytest.mark.parametrize("fields", [None, ["blocks.table"]])
+@pytest.mark.parametrize("format", ["markdown", ["markdown", "json"]])
+def test_markdown_pages_include_table_blocks_in_the_character_budget(format, fields):
     table = Table("Results", ["Item", "Price"], [[f"Item {i:02}", "1 GBP"] for i in range(48)])
     env = envelope(markdown="# Results\n\nMatching items.", blocks=[table])
     cap = 120
-    complete = r.render(env, opts(format="markdown"), ENTRY).texts[0].split("\n---\n\n", 1)[1]
-    paged = pages(env, format="markdown", max_chars=cap)
+    request = {"format": format, "fields": fields}
+    complete = r.render(env, opts(**request), ENTRY).texts[0].split("\n---\n\n", 1)[1]
+    paged = pages(env, **request, max_chars=cap)
     payloads = []
     for page in paged:
         text = page.texts[0]
@@ -376,15 +382,15 @@ def test_variant_id_columns_show_only_when_filled():
 
 
 def test_a_table_already_in_the_body_is_shown_only_when_named():
-    table = Table("", ["Size", "Price"], [["S", "1 GBP"]])
-    body = "| Size | Price |\n| --- | --- |\n| S | 1 GBP |\n"
+    table = Table("", ["Size", "Price"], [["S | M", "1 GBP"]])
+    body = "| Size | Price |\n| --- | --- |\n| S \\| M | 1 GBP |\n"
     env = envelope(markdown=body, blocks=[table])
     md = r.parse_options({"format": "markdown"})
     assert "## Blocks" not in r.render(env, md).texts[0]
     named = r.parse_options({"format": "markdown", "fields": ["body", "blocks.table"]})
     assert "### Table" in r.render(env, named).texts[0]
     other = envelope(markdown="text only", blocks=[table])
-    assert "| S | 1 GBP |" in r.render(other, md).texts[0]
+    assert "| S \\| M | 1 GBP |" in r.render(other, md).texts[0]
     empty = envelope(markdown="x", blocks=[Table("c", [], [])])
     assert "### Table: c" in r.render(empty, md).texts[0]
 
