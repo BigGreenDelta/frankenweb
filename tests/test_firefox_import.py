@@ -62,6 +62,10 @@ def make_db(profile: Path, version: int, *, login: bool = True) -> None:
             for name in ("token", "refreshToken", "expiresIn", "refreshExpiresIn")
         ]
     rows += [(name, VALUE, "bambulab.com", "/", EXPIRY * scale, 1, 1, 0, "") for name in DROPPED]
+    write_db(profile, version, rows)
+
+
+def write_db(profile: Path, version: int, rows: list[tuple[Any, ...]]) -> None:
     with closing(sqlite3.connect(profile / "cookies.sqlite")) as db:
         db.execute(f"PRAGMA user_version = {version}")
         db.execute(
@@ -162,6 +166,40 @@ def test_import_firefox(
     assert f"Dropped bot-check cookies ({len(DROPPED)})" in output.out
     assert all(json.dumps(name) in output.out for name in DROPPED)
     assert "Signed-in cookie present: yes" in output.out
+
+
+def test_import_printables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    domains = {
+        "auth.access_token": ".printables.com",
+        "auth.access_token_exp": ".printables.com",
+        "auth.refresh_token": ".printables.com",
+        "auth.refresh_token_exp": ".printables.com",
+        "csrftoken": "api.printables.com",
+        "client-uid": "www.printables.com",
+    }
+    rows = [(name, VALUE, domain, "/", EXPIRY, 1, 1, 1, "") for name, domain in domains.items()]
+    rows += [(name, VALUE, ".printables.com", "/", EXPIRY, 1, 1, 1, "") for name in DROPPED]
+    rows.append(("auth.access_token", VALUE, "printables.com.example", "/", EXPIRY, 1, 1, 1, ""))
+    write_db(tmp_path, 15, rows)
+    saved = []
+
+    def save(vault: str, item: str, field: str, state: str, **options: Any) -> str:
+        assert (vault, item, field) == ("web-sessions", "Printables session", "storage_state")
+        assert options["website"] == "https://www.printables.com/"
+        saved.extend(json.loads(state)["cookies"])
+        return "op://web-sessions/session/storage_state"
+
+    monkeypatch.setattr(capture, "save", save)
+    assert (
+        capture.login(["import-firefox", "--site", "printables", "--profile", str(tmp_path)]) == 0
+    )
+    assert [(cookie["name"], cookie["domain"]) for cookie in saved] == list(domains.items())
+    output = capsys.readouterr()
+    assert "Signed-in cookie present: yes" in output.out
+    assert f"Dropped bot-check cookies ({len(DROPPED)})" in output.out
+    assert VALUE not in output.out + output.err
 
 
 @pytest.mark.parametrize(
