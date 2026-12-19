@@ -311,6 +311,24 @@ def test_sections_keep_subsections_and_page_order():
 # ---------------------------------------------------------------- Markdown shape
 
 
+def test_markdown_pages_include_table_blocks_in_the_character_budget():
+    table = Table("Results", ["Item", "Price"], [[f"Item {i:02}", "1 GBP"] for i in range(48)])
+    env = envelope(markdown="# Results\n\nMatching items.", blocks=[table])
+    cap = 120
+    complete = r.render(env, opts(format="markdown"), ENTRY).texts[0].split("\n---\n\n", 1)[1]
+    paged = pages(env, format="markdown", max_chars=cap)
+    payloads = []
+    for page in paged:
+        text = page.texts[0]
+        payload = text.split("\n---\n\n", 1)[1]
+        assert len(payload) <= cap
+        assert front_matter(text)["chars"] == page.chars == len(payload)
+        payloads.append(payload)
+    assert len(paged) > 1
+    assert "".join(payloads) == complete
+    assert complete.count("## Blocks") == 1 and "| Item 47 | 1 GBP |" in complete
+
+
 def test_markdown_front_matter_and_block_tables():
     out = r.render(envelope(), r.parse_options({"format": "markdown"}), ENTRY)
     text = out.texts[0]
