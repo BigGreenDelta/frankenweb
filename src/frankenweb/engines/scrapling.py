@@ -127,6 +127,8 @@ class HttpEngine:
                 ctype,
                 raw=body.encode() if isinstance(body, str) else bytes(body),
                 wall_s=wall,
+                redirect_to=str(headers.get("location", "")) if 300 <= status < 400 else "",
+                content_disposition=str(headers.get("content-disposition", "")),
             )
         html = (
             body.decode(getattr(resp, "encoding", None) or "utf-8", errors="replace")

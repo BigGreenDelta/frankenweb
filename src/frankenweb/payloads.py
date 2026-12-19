@@ -7,6 +7,7 @@ import re
 import secrets
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from urllib.parse import SplitResult, unquote, urlsplit
 
@@ -375,6 +376,7 @@ class Parent:
     captured_at: str
     candidates: dict[str, Candidate]
     listing: AvailablePayloads
+    authorized: Callable[[], bool] | None = field(default=None, repr=False)
 
 
 class Inventory:
@@ -399,7 +401,14 @@ class Inventory:
         return self.parents[result].listing if result else None
 
     def add(
-        self, discovery: Discovery, owner: str, ref: str | None, ttl: float, captured_at: str
+        self,
+        discovery: Discovery,
+        owner: str,
+        ref: str | None,
+        ttl: float,
+        captured_at: str,
+        *,
+        authorized: Callable[[], bool] | None = None,
     ) -> AvailablePayloads | None:
         self.sweep()
         if ttl <= 0 or not (discovery.candidates or discovery.omitted):
@@ -422,6 +431,7 @@ class Inventory:
             captured_at,
             candidates,
             listing,
+            authorized,
         )
         if ref:
             if previous := self.references.get((owner, ref)):
@@ -438,6 +448,9 @@ class Inventory:
         self.sweep()
         parent = self.parents.get(result)
         if parent and parent.owner == owner and item in parent.candidates:
+            if parent.authorized is not None and not parent.authorized():
+                self.forget(result)
+                return None
             return parent, parent.candidates[item]
         return None
 

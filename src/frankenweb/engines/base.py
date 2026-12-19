@@ -195,6 +195,7 @@ class EngineReply:
     capture_limited: bool = False
     recovery_note: str = ""
     redirect_to: str = field(default="", repr=False)
+    content_disposition: str = field(default="", repr=False)
 
 
 @dataclass(frozen=True)
