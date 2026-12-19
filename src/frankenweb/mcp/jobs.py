@@ -17,7 +17,7 @@ from mcp.server.context import ServerRequestContext
 from mcp.shared.exceptions import MCPError
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
-from .. import cache, chains, stats
+from .. import cache, chains, payloads, stats
 from ..core import Core, client_label, payload_session_prefix, session_label
 from ..envelope import cursor
 from ..envelope.render import InputError
@@ -110,6 +110,10 @@ class Job:
         self.inv.payload_owner = payload_session_prefix(
             headers.get("mcp-session-id", "")
         ) + session_label(json.dumps([self.owner, scope, peer.host if peer else ""]))
+        if ctx.request is not None:
+            self.inv.download_origin = payloads.download_origin(
+                str(ctx.request.url), headers.get("x-forwarded-proto", "")
+            )
         caps = ctx.session.client_capabilities
         if (
             caps

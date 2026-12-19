@@ -604,6 +604,7 @@ class Core:
         owner: str = "local",
         attempts: list[chains_mod.Attempt] | None = None,
         approver: chains_mod.Approver | None = None,
+        download_origin: str = "",
     ) -> Envelope:
         """Select a single capability. The caller never supplies a fetch URL."""
         attempts = [] if attempts is None else attempts
@@ -628,11 +629,36 @@ class Core:
             result, item, candidate.url, parent.captured_at, "metadata"
         )
         body = candidate.body
-        runner = self.runner()
-
         def current() -> bool:
             return self.payload_inventory.select(owner, result, item) is not None
 
+        if candidate.binary:
+            if not download_origin:
+                return blocked("A public HTTP origin is required for a download link")
+            if candidate.item.size is not None and candidate.item.size > payloads.MAX_DOWNLOAD_BYTES:
+                return blocked("File exceeds the 100 MB download limit")
+            if candidate.load is not None:
+                try:
+                    body = await candidate.load()
+                except routes_mod.base.ResponseTooLarge:
+                    return blocked("File exceeds the 100 MB download limit")
+                except TimeoutError:
+                    return blocked("File download timed out")
+            if not body:
+                return blocked("The file is unavailable")
+            if not current():
+                return blocked("Payload expired")
+            envelope.download = self.payload_inventory.offer(
+                candidate.item, body, parent, download_origin
+            )
+            if envelope.download is None:
+                return blocked("File exceeds the available download capacity")
+            envelope.payload = replace(envelope.payload, parser="download")
+            envelope.status = "ok"
+            envelope.cost = Cost(wall_s=time.monotonic() - started)
+            return envelope
+
+        runner = self.runner()
         if candidate.item.availability == "linked":
             reply, engine, reason = await runner.read_linked_payload(
                 candidate.url, attempts, chains_mod.RequestOpts(approver=approver), current
@@ -797,7 +823,15 @@ def make_app(
                 result, item = payload_selection(body)
                 call.tool = "read_payload"
                 attempts: list[chains_mod.Attempt] = []
-                env = await core.read_payload(result, item, owner=owner, attempts=attempts)
+                env = await core.read_payload(
+                    result,
+                    item,
+                    owner=owner,
+                    attempts=attempts,
+                    download_origin=payloads.download_origin(
+                        str(req.url), req.headers.get("x-forwarded-proto", "")
+                    ) if not admin else "",
+                )
                 call.engines_tried = [a.stats() for a in attempts]
                 call.status, call.wall_s = env.status, env.cost.wall_s
                 call.cost_class, call.credits = env.cost.cost_class, env.cost.credits
