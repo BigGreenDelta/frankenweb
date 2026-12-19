@@ -195,6 +195,13 @@ def _states(html: str) -> dict[str, str]:
     return out
 
 
+def _dimension_label(name: str, labels: dict) -> str:
+    default = {"color_name": "Colour Name", "size_name": "Size Name"}.get(
+        name, name.removesuffix("_name").replace("_", " ").title()
+    )
+    return str(labels.get(name) or default)
+
+
 def _swatch_twister(html: str, current: str) -> Twister | None:
     """Use visible swatches when the page omits the full variation matrix."""
     dims = _sorted_dimensions(html)
@@ -210,12 +217,7 @@ def _swatch_twister(html: str, current: str) -> Twister | None:
         else {}
     )
     variants: dict[str, Variant] = {}
-    labels = [
-        {"color_name": "Colour", "size_name": "Size"}.get(
-            name, name.removesuffix("_name").replace("_", " ").title()
-        )
-        for name in dims
-    ]
+    labels = [_dimension_label(name, {}) for name in dims]
     for index, items in enumerate(dims.values()):
         for item in items:
             if not isinstance(item, dict):
@@ -262,10 +264,7 @@ def twister(html: str) -> Twister | None:
     if not isinstance(dims, list) or not dims:
         return None
     labels = [
-        str(labels_map.get(d) or str(d).replace("_name", "").replace("_", " ").title())
-        if isinstance(labels_map, dict)
-        else str(d)
-        for d in dims
+        _dimension_label(str(d), labels_map if isinstance(labels_map, dict) else {}) for d in dims
     ]
     variants: list[Variant] = []
     seen: set[str] = set()
@@ -276,8 +275,11 @@ def twister(html: str) -> Twister | None:
             if asin in seen or not _ASIN.match(asin) or len(idx) != len(dims):
                 continue
             try:
-                names = [str(values[d][i]) for d, i in zip(dims, idx, strict=True)]
+                names = [values[d][i] for d, i in zip(dims, idx, strict=True)]
             except KeyError, IndexError, TypeError:
+                continue
+            names = [str(name).strip() if name is not None else "" for name in names]
+            if not any(names):
                 continue
             seen.add(asin)
             variants.append(Variant(asin, names))
@@ -286,8 +288,10 @@ def twister(html: str) -> Twister | None:
         for asin, names in display.items():
             if asin in seen or not _ASIN.match(str(asin)) or not isinstance(names, list):
                 continue
-            seen.add(asin)
-            variants.append(Variant(str(asin), [str(n) for n in names]))
+            names = [str(name).strip() if name is not None else "" for name in names]
+            if any(names):
+                seen.add(asin)
+                variants.append(Variant(str(asin), names))
     if len(variants) < 2:
         return None
     states = _states(html)

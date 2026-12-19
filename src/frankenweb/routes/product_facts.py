@@ -41,30 +41,22 @@ def _first_text(tree: Any, xpaths: Iterable[str]) -> str:
 
 
 def _amazon_offers(tree: Any, facts: dict[str, str]) -> None:
+    renewed = bool(
+        re.search(r"\(Renewed(?: Premium)?\)$", facts.get("Title", ""), re.IGNORECASE)
+        or tree.xpath(
+            '//*[@data-buying-option-type="RENEWED" or @data-buying-option-type="RENEWED_PREMIUM"]'
+            ' | //*[@itemprop="itemCondition" and '
+            '(@content="https://schema.org/RefurbishedCondition" or '
+            '@href="https://schema.org/RefurbishedCondition")]'
+        )
+    )
     used_price = _first_text(tree, ['//*[@id="usedBuySection"]//*[contains(@class,"offer-price")]'])
     featured_used = bool(
         tree.xpath(
             '//*[@id="usedOnlyBuybox" or (@id="sellerProfileTriggerId" and @data-is-ubb="true")]'
         )
     )
-    if not used_price and not featured_used:
-        if facts.get("Price"):
-            facts["Offer type"] = "new"
-        return
-
-    seller = _first_text(
-        tree,
-        [
-            '//*[@id="usedbuyBox"]//*[@id="sellerProfileTriggerId"]',
-            '//*[@id="usedbuyBox"]//a[@data-is-ubb="true"]',
-        ],
-    ) or (facts.get("Seller", "") if featured_used else "")
-    condition = _first_text(
-        tree, ['//*[@id="usedbuyBox"]//strong[starts-with(normalize-space(.),"Used:")]']
-    )
-    note = _first_text(
-        tree, ['//*[@id="usedbuyBox"]//strong[normalize-space(.)="Comment:"]/parent::*']
-    )
+    featured_seller = facts.get("Seller", "") if featured_used else ""
     new_price = _first_text(
         tree,
         [
@@ -73,29 +65,48 @@ def _amazon_offers(tree: Any, facts: dict[str, str]) -> None:
             '//*[@data-buying-option-type="NEW"]//*[contains(@class,"apex-pricetopay-value")]/span',
         ],
     )
-    if not new_price and not featured_used and tree.xpath('//*[@id="desktop_qualifiedBuyBox"]'):
-        new_price = facts.get("Price", "")
-    prefix = "Other " if new_price else ""
-    if new_price:
+    if renewed:
+        facts["Offer type"] = "used"
+        facts["Condition"] = "Renewed"
+    elif new_price:
         facts["Price"] = new_price
         facts["Offer type"] = "new"
         if featured_used:
             facts.pop("Seller", None)
             facts.pop("Delivery", None)
             facts.pop("Availability", None)
+    if not used_price and not featured_used:
+        return
+
+    seller = (
+        _first_text(
+            tree,
+            [
+                '//*[@id="usedbuyBox"]//*[@id="sellerProfileTriggerId"]',
+                '//*[@id="usedbuyBox"]//a[@data-is-ubb="true"]',
+            ],
+        )
+        or featured_seller
+    )
+    condition = _first_text(
+        tree, ['//*[@id="usedbuyBox"]//strong[starts-with(normalize-space(.),"Used:")]']
+    )
+    note = _first_text(
+        tree, ['//*[@id="usedbuyBox"]//strong[normalize-space(.)="Comment:"]/parent::*']
+    )
+    prefix = "Other " if not featured_used or (new_price and not renewed) else ""
     if used_price:
         facts[prefix + "Price"] = used_price
-    if not new_price and seller:
-        facts["Seller"] = seller
-    facts[prefix + "Offer type"] = (
-        "amazon_resale" if seller.casefold() == "amazon resale" else "used"
-    )
-    if condition:
-        facts[prefix + "Condition"] = condition.removeprefix("Used:").strip()
+    if seller:
+        facts[prefix + "Seller"] = seller
+    if prefix or not renewed:
+        facts[prefix + "Offer type"] = (
+            "amazon_resale" if seller.casefold() == "amazon resale" else "used"
+        )
+        if condition:
+            facts[prefix + "Condition"] = condition.removeprefix("Used:").strip()
     if note:
         facts[prefix + "Condition note"] = note.removeprefix("Comment:").strip()
-    if new_price and seller:
-        facts["Other Seller"] = seller
 
 
 def _amazon(tree: Any) -> dict[str, str]:
@@ -149,7 +160,8 @@ def _amazon(tree: Any) -> dict[str, str]:
     seller = _first_text(
         tree,
         [
-            '//*[@id="sellerProfileTriggerId"]',
+            '//*[@id="sellerProfileTriggerId" and '
+            'not(ancestor::*[@id="usedbuyBox" or @id="usedBuySection"])]',
             '//*[@id="merchantInfoFeature_feature_div"]//*[contains(@class,"offer-display-feature-text-message")]',
         ],
     )

@@ -452,7 +452,46 @@ def test_new_price_wins_when_used_offer_is_also_shown() -> None:
     assert "**Other offer:** £48.39 (Amazon Resale, Good)" in amazon.product_facts.markdown(facts)
 
 
-def test_recorded_new_offer_and_variants_without_full_twister() -> None:
+def test_unfeatured_used_price_is_separate_from_the_core_price() -> None:
+    html = (Path(__file__).parent / "fixtures" / "amazon-air-duster-new.html").read_text()
+    html = html.replace(
+        '<a id="sellerProfileTriggerId"',
+        '<div id="usedbuyBox"><div id="usedBuySection"><span class="offer-price">£11.99</span>'
+        '</div><a id="sellerProfileTriggerId">Amazon Resale</a>'
+        '<strong>Used: Good</strong></div><a id="sellerProfileTriggerId"',
+        1,
+    )
+    facts = amazon.product_facts.facts(html, URL_1D)
+    block = amazon.product_facts.block(facts)
+    assert block.price == Price(17.19, "GBP")
+    assert block.seller == "jinchane"
+    assert block.other_price == Price(11.99, "GBP", "amazon_resale", "Good", seller="Amazon Resale")
+    assert "**Price:** £17.19\n" in amazon.product_facts.markdown(facts)
+
+
+@pytest.mark.parametrize(
+    ("title", "markup"),
+    [
+        ("Widget (Renewed)", ""),
+        ("Widget (Renewed Premium)", ""),
+        ("Widget", '<div data-buying-option-type="RENEWED"></div>'),
+        (
+            "Widget",
+            '<link itemprop="itemCondition" href="https://schema.org/RefurbishedCondition">',
+        ),
+    ],
+)
+def test_renewed_offer_uses_renewed_condition(title: str, markup: str) -> None:
+    html = (
+        f'<span id="productTitle">{title}</span><div id="desktop_qualifiedBuyBox">'
+        f'<span id="priceblock_ourprice">£17.19</span>{markup}</div>'
+    )
+    facts = amazon.product_facts.facts(html, URL_1D)
+    assert amazon.product_facts.block(facts).price == Price(17.19, "GBP", "used", "Renewed")
+    assert "**Price:** £17.19 (Used, Renewed)" in amazon.product_facts.markdown(facts)
+
+
+def test_recorded_unlabelled_offer_and_variants_without_full_twister() -> None:
     html = (Path(__file__).parent / "fixtures" / "amazon-air-duster-new.html").read_text()
 
     async def fetch_unexpected(*args: object) -> EngineReply:
@@ -462,11 +501,40 @@ def test_recorded_new_offer_and_variants_without_full_twister() -> None:
     assert result is not None
     facts, variants = result.blocks
     assert isinstance(facts, ProductFacts) and isinstance(variants, Variants)
-    assert facts.price == Price(17.19, "GBP", "new")
+    assert facts.price == Price(17.19, "GBP")
     assert facts.seller == "jinchane" and facts.other_price is None
-    assert variants.dimensions == ["Colour"]
+    assert "**Price:** £17.19\n" in result.markdown
+    full = amazon.twister(PAGE_1D)
+    assert full is not None
+    assert variants.dimensions == full.labels == ["Colour Name"]
     selected, alternate = variants.rows
     assert selected.asin == "B0GC4RH7HT" and selected.price == facts.price
     assert alternate.asin == "B0GC5536J3" and alternate.price is None
     assert "Zt7400 Violent Turbo Fan-color Box" in result.markdown
     assert "| unknown |" in result.markdown
+
+
+def test_swatches_skip_an_unnamed_variant_even_with_an_inline_price() -> None:
+    html = (Path(__file__).parent / "fixtures" / "amazon-air-duster-new.html").read_text()
+    html = html.replace(
+        '"color_name":[',
+        '"color_name":[{"defaultAsin":"B000000001","dimensionValueDisplayText":" "},',
+    ).replace(
+        "</body>",
+        '<ul id="inline-twister-row-color_name"><li data-asin="B000000001">'
+        '<span class="a-price"><span class="a-offscreen">£25.00</span></span></li></ul></body>',
+    )
+    tw = amazon._swatch_twister(html, "B0GC4RH7HT")
+    assert tw is not None
+    assert [row.asin for row in tw.variants] == ["B0GC4RH7HT", "B0GC5536J3"]
+
+
+def test_full_twister_skips_variants_without_dimension_values() -> None:
+    html = """<script id="twister-js-init-dpx-data">
+        {"dimensions":["color_name"], "variationValues":{"color_name":["Red", "Blue", null]},
+        "dimensionToAsinMap":{"0":"B000000001","1":"B000000002","2":"B000000003"},
+        "dimensionValuesDisplayData":{"B000000003":["  "],"B000000004":[]}}
+        </script>"""
+    tw = amazon.twister(html)
+    assert tw is not None
+    assert [row.asin for row in tw.variants] == ["B000000001", "B000000002"]
