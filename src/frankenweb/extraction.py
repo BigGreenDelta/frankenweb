@@ -51,6 +51,8 @@ type FieldName = (
 type Confidence = Literal["high", "medium", "low"]
 type FieldState = Literal["present", "missing", "unavailable", "conflicting"]
 
+CLOUDFLARE_CHALLENGE_REASON = "Cloudflare blocks automated reads (managed challenge)"
+
 
 @dataclass(frozen=True)
 class Intent:
@@ -957,7 +959,7 @@ def inspect_html(
         " and contains(@content, 'https://challenges.cloudflare.com')]"
         " and //body//noscript//*[@id='challenge-error-text'])"
     ):
-        return access_barrier("Cloudflare blocks automated reads (managed challenge)", "html:body")
+        return access_barrier(CLOUDFLARE_CHALLENGE_REASON, "html:body")
     mains = tree.xpath(
         "(//main | //*[@role='main'])[not(ancestor-or-self::*[@hidden or @aria-hidden='true'])]"
     )

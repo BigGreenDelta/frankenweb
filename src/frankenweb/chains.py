@@ -1799,6 +1799,7 @@ class Runner:
         local_docs = "docling" in self.chains.steps["docs"].engines
         blocked_seen = blocked
         challenge_url: str | None = None
+        cloudflare_block: _Got | None = None
         declined: str | None = None
         ran: set[str] = set()
         recover_from: _Got | None = None
@@ -2227,8 +2228,16 @@ class Runner:
                 )
                 attempt.outcome, attempt.reason = verdict.outcome, verdict.reason
                 if report and report.page.kind == "access_barrier" and verdict.kind == "challenge":
-                    warnings.append(verdict.reason)
-                    return finish("blocked", replace(got, reply=replace(reply, html="")))
+                    blocked_page = replace(got, reply=replace(got.reply, html=""))
+                    if (
+                        verdict.reason != extraction_mod.CLOUDFLARE_CHALLENGE_REASON
+                        or opts.stop_on_block
+                        or reading
+                        or recovering
+                    ):
+                        warnings.append(verdict.reason)
+                        return finish("blocked", blocked_page)
+                    cloudflare_block = blocked_page
                 if (opts.stop_on_block or reading) and verdict.kind == "challenge":
                     return finish("blocked", None, final_url=reply.final_url or url)
                 if recovering:
@@ -2450,6 +2459,9 @@ class Runner:
             warnings.append(f"paid step not allowed: {declined}")
         if doc_kind:
             warnings.append(f"document ({doc_kind}): no document reader read it")
+        if cloudflare_block is not None:
+            warnings.append(cloudflare_block.verdict.reason)
+            return finish("blocked", cloudflare_block)
         return finish(
             "blocked" if challenge_url or declined else "error",
             None,

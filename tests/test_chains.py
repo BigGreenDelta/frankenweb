@@ -241,6 +241,24 @@ def test_http_ok_stops_the_chain():
     assert res.tiers_tried == ["http: ok"]
 
 
+@pytest.mark.parametrize("successful_step", ["browser", "stealth"])
+def test_cloudflare_managed_challenge_allows_rendering(successful_step: str):
+    fixture = REPO / "tests/fixtures/extraction/cloudflare-managed-challenge.html"
+    challenge = EngineReply("blocked", 403, URL, "text/html", html=fixture.read_text())
+    http = FakeFetcher("h", reply=challenge)
+    browser = FakeBrowser("b", reply=ok() if successful_step == "browser" else challenge)
+    stealth = FakeBrowser("s", reply=ok())
+
+    result = run(full(http=["h"], browser=["b"], stealth=["s"]), slots(http, browser, stealth))
+
+    assert result.status == "ok"
+    assert result.step == successful_step
+    assert "Part 3" in result.markdown
+    assert result.warnings == []
+    assert len(browser.calls) == 1
+    assert len(stealth.calls) == (successful_step == "stealth")
+
+
 @pytest.mark.parametrize(
     "url",
     [
@@ -248,19 +266,20 @@ def test_http_ok_stops_the_chain():
         "https://www.etb-tech.com/catalogsearch/result/?q=sxm2",
     ],
 )
-def test_cloudflare_managed_challenge_stops_the_chain(url: str):
+def test_cloudflare_managed_challenge_persists_after_rendering(url: str):
     fixture = REPO / "tests/fixtures/extraction/cloudflare-managed-challenge.html"
-    html = fixture.read_text()
-    http = FakeFetcher("h", reply=EngineReply("blocked", 403, url, "text/html", html=html))
-    browser = FakeBrowser("b", reply=ok())
+    challenge = EngineReply("blocked", 403, url, "text/html", html=fixture.read_text())
+    http = FakeFetcher("h", reply=challenge)
+    browser = FakeBrowser("b", reply=challenge)
+    stealth = FakeBrowser("s", reply=challenge)
 
-    result = run(full(http=["h"], stealth=["b"]), slots(http, browser), url)
+    result = run(full(http=["h"], browser=["b"], stealth=["s"]), slots(http, browser, stealth), url)
 
     assert result.status == "blocked"
-    assert result.engine_id == "h"
+    assert result.step == "stealth" and result.engine_id == "s"
     assert result.markdown == result.html == ""
     assert result.warnings == ["Cloudflare blocks automated reads (managed challenge)"]
-    assert browser.calls == []
+    assert len(browser.calls) == len(stealth.calls) == 1
 
 
 @pytest.mark.parametrize(
