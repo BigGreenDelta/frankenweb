@@ -42,7 +42,7 @@ def _rows(tree: HtmlElement) -> list[list[str]]:
         '//*[@data-component-type="s-search-result"][@data-asin]'
     ):
         asin = card.get("data-asin") or ""
-        title = product_facts._first_text(card, [".//h2/@aria-label", ".//h2"])
+        title = product_facts._first_text(card, [".//h2", ".//h2/@aria-label"])
         if not amazon._ASIN.fullmatch(asin) or not title:
             continue
         price = product_facts._first_text(
@@ -62,7 +62,13 @@ def _rows(tree: HtmlElement) -> list[list[str]]:
             (count[1] for label in review_labels if (count := _REVIEWS.fullmatch(label.strip()))),
             "",
         )
-        delivery = product_facts._first_text(card, ['.//*[@data-cy="delivery-recipe"]'])
+        delivery = " ".join(
+            " ".join(message.text_content().split())
+            for message in card.xpath(
+                './/*[@data-cy="delivery-recipe"]//*[@data-cy="delivery-block"]'
+                '//*[contains(@class, "-delivery-message")]'
+            )
+        ).strip()
         sponsored = bool(
             card.xpath(
                 'self::*[contains(concat(" ", normalize-space(@class), " "), " AdHolder ")]'
