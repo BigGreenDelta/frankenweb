@@ -17,7 +17,9 @@ _CDN = {"makerworld.bblmw.com", "public-cdn.bblmw.com"}
 _API = "/api/v1/design-service"
 _ENDPOINT = re.compile(r"(?P<kind>design|instance)/(?P<id>[0-9]+)/(?P<action>model|f3mf)")
 _BEARER = re.compile(r"[A-Za-z0-9._~+/-]+=*")
+_JSON_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,39}")
 _LOGIN = "MakerWorld login is needed. Run /web:login makerworld."
+_LOGIN_ERROR = "Please log in to download models."
 _FILE_TYPES = {
     ".3mf": "model/3mf",
     ".stl": "model/stl",
@@ -26,7 +28,10 @@ _FILE_TYPES = {
 
 
 def _destination(url: str) -> str:
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
     if parts.scheme == "https" and parts.netloc.lower() in _ORIGINS | _CDN:
         return parts.netloc.lower()
     return ""
@@ -49,19 +54,40 @@ def _download_credentials(url: str, cookies: Cookies | None) -> tuple[Cookies, s
     return scoped, ""
 
 
-def _link(reply: EngineReply) -> tuple[str, str]:
+def _json(reply: EngineReply) -> object:
+    media = media_type(reply.content_type)
+    if not reply.raw or (media != "application/json" and not media.endswith("+json")):
+        return None
+    try:
+        return json.loads(reply.raw)
+    except ValueError, RecursionError:
+        return None
+
+
+def _link(reply: EngineReply, doc: object) -> tuple[str, str]:
     if reply.redirect_to:
         return reply.redirect_to, ""
-    if media_type(reply.content_type) != "application/json" or not reply.raw:
-        return "", ""
-    try:
-        doc = json.loads(reply.raw)
-    except ValueError, RecursionError:
-        return "", ""
     if not isinstance(doc, dict):
         return "", ""
     url, filename = doc.get("url"), doc.get("name")
     return (url if isinstance(url, str) else "", filename if isinstance(filename, str) else "")
+
+
+def _diagnosis(reply: EngineReply, doc: object, credentials: Cookies) -> str:
+    def safe(label: str) -> bool:
+        return not any(cookie["value"] and cookie["value"] in label for cookie in credentials)
+
+    media = media_type(reply.content_type)
+    keys = (
+        sorted(key for key in doc if _JSON_KEY.fullmatch(key) and safe(key))[:12]
+        if isinstance(doc, dict)
+        else []
+    )
+    return (
+        f"(HTTP {reply.http_status or 'unavailable'}, content type "
+        f"{media if media and safe(media) else 'unavailable'}, "
+        f"JSON keys {', '.join(keys) or 'none'})"
+    )
 
 
 def _attachment(reply: EngineReply, hint: str, source: str) -> Candidate | None:
@@ -126,11 +152,12 @@ class MakerWorldRoute:
         if not session or session.name != _SITE or session.state != "logged_in" or not ctx.sessions:
             return login_needed()
 
-        url, name = ctx.url, ""
+        design_details = ctx.url.removesuffix("/model") if ctx.url.endswith("/model") else ""
+        url, name = design_details or ctx.url, ""
         for _ in range(5):
             origin = _destination(url)
             cookies, bearer = [], ""
-            if origin in _ORIGINS:
+            if origin in _ORIGINS and url != design_details:
                 cookies, bearer = _download_credentials(url, ctx.sessions.cookies_for(session, url))
                 if not any(cookie["name"] == "token" and cookie["value"] for cookie in cookies):
                     return login_needed()
@@ -152,11 +179,31 @@ class MakerWorldRoute:
                 return login_needed()
             if not ctx.sessions.current(session):
                 return login_needed()
-            if origin in _ORIGINS and reply.http_status in {401, 403}:
+            doc = _json(reply)
+            if (
+                cookies
+                and isinstance(doc, dict)
+                and doc.get("code") == 1
+                and doc.get("error") == _LOGIN_ERROR
+            ):
+                return login_needed(
+                    f"MakerWorld: {_LOGIN_ERROR} {_diagnosis(reply, doc, session.cookies)} "
+                    "The session may need a fresh import. Run /web:login makerworld."
+                )
+            if cookies and reply.http_status in {401, 403}:
                 return login_needed(
                     f"MakerWorld returned HTTP {reply.http_status}. "
                     "The session may need a fresh import. Run /web:login makerworld."
                 )
+            reason = (
+                f"MakerWorld did not return a model file {_diagnosis(reply, doc, session.cookies)}"
+            )
+            if url == design_details:
+                instance = doc.get("defaultInstanceId") if isinstance(doc, dict) else None
+                if reply.http_status != 200 or type(instance) is not int or instance <= 0:
+                    break
+                url = f"https://{origin}{_API}/instance/{instance}/f3mf?type=download"
+                continue
             if attachment := _attachment(reply, name, ctx.url):
                 return RouteResult(
                     "ok",
@@ -166,13 +213,14 @@ class MakerWorldRoute:
                     attachment=attachment,
                     no_cache=True,
                 )
-            link, filename = _link(reply) if reply.status == "ok" else ("", "")
+            link, filename = _link(reply, doc) if reply.status == "ok" else ("", "")
             if not link:
                 break
-            url = urljoin(url, link)
+            try:
+                url = urljoin(url, link)
+            except ValueError:
+                break
             if not _destination(url):
                 break
             name = filename or name
-        return RouteResult(
-            "final", ctx.fetcher_id, reason="MakerWorld did not return a model file", no_cache=True
-        )
+        return RouteResult("final", ctx.fetcher_id, reason=reason, no_cache=True)
