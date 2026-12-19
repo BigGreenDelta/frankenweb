@@ -910,14 +910,17 @@ def test_session_echo_is_masked_before_clipping(
         )
         assert response.status_code == 200
         md, js = response.json()["blocks"]
-        assert title + "<secret>" in md and label + "<secret>" in md
-        assert control in md
+        assert title + "<secret>" in md
+        if options.get("max_chars", 100) is None:
+            assert label + "<secret>" in md and control in md
+        else:
+            assert len(md.split("\n---\n\n", 1)[1]) <= 100
         outputs.extend([md, js])
         return json.loads(js)
 
     try:
         first = read()
-        hit = read()
+        hit = read(max_chars=None)
         more = read(cursor=first["next_cursor"], fresh=True)
         with sqlite3.connect(c.cache.path) as db:
             [(blob,)] = db.execute("SELECT body FROM entries")

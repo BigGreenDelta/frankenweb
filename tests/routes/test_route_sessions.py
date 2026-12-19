@@ -518,8 +518,12 @@ def test_private_route_masks_before_page_and_product_clipping(
                 "timeout": 10,
                 "max_chars": 100,
             }
+            cursor = None
             for i in range(3):
-                response = client.post("/v0/fetch", json=opts)
+                request = opts | ({"max_chars": None} if i == 1 else {})
+                if i == 2:
+                    request |= {"cursor": cursor, "fresh": True}
+                response = client.post("/v0/fetch", json=request)
                 assert response.status_code == 200
                 md, data = response.json()["blocks"]
                 env = json.loads(data)
@@ -533,9 +537,13 @@ def test_private_route_masks_before_page_and_product_clipping(
                 )
                 assert "your own" in facts["prices"]
                 assert links["items"][0]["text"].endswith("<secret>")
-                assert md.count("### Links") == 1 and "https://www.amazon.co.uk/details" in md
                 if i == 1:
-                    opts.update(cursor=env["next_cursor"], fresh=True)
+                    assert md.count("### Links") == 1 and "https://www.amazon.co.uk/details" in md
+                else:
+                    assert len(md.split("\n---\n\n", 1)[1]) <= 100
+                if i == 0:
+                    cursor = env["next_cursor"]
+                    assert cursor
             assert entries.size() > 0 and http.calls == pace.calls == [uk.URL_1D]
             assert len(timeouts) == 1 and 0 < timeouts[0] < 10
 

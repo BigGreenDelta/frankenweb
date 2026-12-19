@@ -9,18 +9,17 @@ Request options (parse_options), all checked strictly:
 
 - format, required: "markdown", "json", or ["markdown", "json"]. Both give two text
   blocks, the Markdown first.
-- max_chars: 1 to 20,000,000 characters of the Markdown body. Oversize extracted
-  evidence is omitted with a warning. Use fields to exclude blocks.
-  The page ends at a block boundary
-  (sections.cut); truncated says more is left, next_cursor points at it.
+- max_chars: 1 to 20,000,000 characters of Markdown content after front matter.
+  For JSON it limits the markdown field and oversize extracted evidence is
+  omitted with a warning. Pages prefer a block boundary (sections.cut).
 - cursor: a next_cursor from an earlier answer: the next page of the same result.
 - fields: which parts come back: "meta", "body", "blocks", or "blocks.<type>".
   Default: all. "url" and "schema_version" always come back, and the paging keys
   (chars, chars_total, truncated, next_cursor) come with either meta or body.
 - sections: keep only the Markdown sections whose heading matches (sections.select).
 
-A page after the first (a cursor page) leaves the blocks out, since the first page
-had them, unless fields names them.
+JSON includes blocks on the first page or when fields names them. Markdown
+paginates the body and blocks together.
 
 The Markdown format leaves out blocks that repeat the body: the links block, and a
 table block whose cells are all in the body, show only when fields names them
@@ -107,8 +106,8 @@ class RenderOpts:
 class Rendered:
     texts: list[str]  # one text block per format, Markdown first
     formats: tuple[Format, ...]
-    chars: int  # body characters in this answer
-    chars_total: int  # body characters before sections and max_chars
+    chars: int  # Markdown content characters, or JSON body characters
+    chars_total: int  # content characters before sections and max_chars
     truncated: bool
     next_cursor: str | None
     tokens_est: int  # of the texts as returned
@@ -428,7 +427,7 @@ def _shown(block: dict[str, Any], named: set[str], body: str) -> bool:
         return False
     if kind == "table":
         cells = [c for row in [block["columns"], *block["rows"]] for c in row if c]
-        return not cells or not all(c in body for c in cells)
+        return not cells or not all(c in body or _cell(c) in body for c in cells)
     return True
 
 
@@ -460,22 +459,21 @@ def _evidence_markdown(evidence: dict[str, Any]) -> str:
     )
 
 
-def _markdown(doc: dict[str, Any], named: set[str], body: str) -> str:
+def _front_matter(doc: dict[str, Any]) -> str:
     # next_cursor only when there is a next page.
     meta = [k for k in FRONT_MATTER if k in doc and (k != "next_cursor" or doc[k])]
+    lines = [f"{k}: {json.dumps(doc[k], ensure_ascii=False, allow_nan=False)}" for k in meta]
+    return "---\n" + "\n".join(lines) + "\n---\n\n"
+
+
+def _markdown_payload(doc: dict[str, Any], named: set[str], body: str) -> str:
     parts = []
-    if meta:
-        lines = [f"{k}: {json.dumps(doc[k], ensure_ascii=False, allow_nan=False)}" for k in meta]
-        parts.append("---\n" + "\n".join(lines) + "\n---\n")
     if "markdown" in doc:
         parts.append(doc["markdown"])
     shown = [b for b in doc.get("blocks", []) if _shown(b, named, body)]
     if shown:
-        parts.append("## Blocks\n\n" + "\n\n".join(block_markdown(b) for b in shown))
-    # Front matter has its own separator, even for an empty page. Never
-    # append a newline to the body itself. It may end halfway through a word.
-    if shown and len(parts) > 1 and parts[-2] and not parts[-2].endswith("\n"):
-        parts[-1] = "\n" + parts[-1]
+        separator = "\n" if parts and parts[-1] and not parts[-1].endswith("\n") else ""
+        parts.append(separator + "## Blocks\n\n" + "\n\n".join(block_markdown(b) for b in shown))
     if evidence := doc.get("extraction"):
         if table := _evidence_markdown(evidence):
             parts.append(table)
@@ -506,7 +504,7 @@ def _render_bounded(env: Envelope, opts: RenderOpts, entry: str | None, limit: i
     view = dataclasses.replace(opts, max_response_bytes=None)
 
     def answer(result: Envelope, page: RenderOpts) -> Rendered:
-        return _render_view(result, page, entry, evidence_chars=opts.max_chars)
+        return _render_view(result, page, entry, evidence_chars=opts.max_chars, markdown_source=env)
 
     initial = answer(env, view)
 
@@ -541,6 +539,8 @@ def _render_bounded(env: Envelope, opts: RenderOpts, entry: str | None, limit: i
             break
         size = max(1, size // 2)
 
+    if "json" not in view.formats:
+        return result
     for block in env.blocks:
         whole = dataclasses.replace(reduced, blocks=[*reduced.blocks, block])
         candidate = answer(whole, bounded)
@@ -583,7 +583,12 @@ def render(env: Envelope, opts: RenderOpts, entry: str | None = None) -> Rendere
 
 
 def _render_view(
-    env: Envelope, opts: RenderOpts, entry: str | None, *, evidence_chars: int | None
+    env: Envelope,
+    opts: RenderOpts,
+    entry: str | None,
+    *,
+    evidence_chars: int | None,
+    markdown_source: Envelope | None = None,
 ) -> Rendered:
     full = env.markdown
     warnings = list(env.warnings)
@@ -596,62 +601,98 @@ def _render_view(
             known = "; headings: " + " | ".join(heads) if heads else "; the page has no headings"
             warnings.append(f"no section matches {names}{known}"[:WARNING_MAX])
     skey = opts.cursor_variant + cursor_mod.sections_key(opts.sections)
-    start = 0
-    if opts.cursor is not None:
-        c = cursor_mod.decode(opts.cursor)
-        cursor_mod.check(c, entry, env.cached_at, skey)
-        if c.offset > len(body):
+    c = cursor_mod.decode(opts.cursor) if opts.cursor is not None else None
+    start = c.offset if c else 0
+    keep, kinds = _keys(opts.fields)
+
+    def project(doc: dict[str, Any], keys: set[str]) -> dict[str, Any]:
+        view = {k: v for k, v in doc.items() if k in keys}
+        if "blocks" in view and kinds is not None:
+            view["blocks"] = [b for b in view["blocks"] if b["type"] in kinds]
+        return view
+
+    source = to_json(env)
+    extras = {"blocks", "extraction", "available_on_request"}
+    json_keep = keep - extras if start and opts.fields is None else keep
+    doc = project(source, json_keep)
+    stream = body
+    page_start = start
+    total = len(full)
+    markdown = "markdown" in opts.formats
+    if markdown:
+        md_source = (
+            to_json(markdown_source)
+            if markdown_source is not None and markdown_source is not env
+            else source
+        )
+        legacy = c is not None and c.sections == skey and start > 0
+        md_doc = project(md_source, json_keep if legacy else keep)
+        if "markdown" in md_doc:
+            md_doc["markdown"] = body
+        elif legacy:
+            page_start = 0
+        named = set(BLOCK_TYPES) if opts.fields and "blocks" in opts.fields else set()
+        named |= {f.split(".", 1)[1] for f in opts.fields or () if f.startswith("blocks.")}
+        stream = _markdown_payload(
+            md_doc, named, " ".join(full.split()) if md_doc.get("blocks") else ""
+        )
+        total = len(stream) + (len(full) - len(body) if "markdown" in md_doc else 0)
+
+    # Body-only cursors retain their existing meaning. A cursor into the
+    # assembled Markdown view also binds the field projection.
+    stream_key = skey
+    if markdown and stream != body:
+        stream_key += ":markdown:" + cursor_mod.sections_key(tuple(sorted(opts.fields or ())))
+    if c is not None:
+        cursor_mod.check(c, entry, env.cached_at, skey if c.sections == skey else stream_key)
+        if start > len(body if c.sections == skey else stream):
             raise cursor_mod.BadCursor("cursor points past the end of this result")
-        start = c.offset
-    end = sections_mod.cut(body, start, opts.max_chars)
-    page = body[start:end]
-    more = end < len(body)
+    end = sections_mod.cut(stream, page_start, opts.max_chars)
+    page = stream[page_start:end]
+    more = end < len(stream)
     next_cursor = None
     if more and entry is not None and env.cached_at:
-        next_cursor = cursor_mod.encode(Cursor(entry, env.cached_at, end, skey))
+        next_cursor = cursor_mod.encode(Cursor(entry, env.cached_at, end, stream_key))
 
     truncated = env.truncated or more
-    doc = to_json(env)
-    doc.update(
-        markdown=page,
-        chars=len(page),
-        chars_total=len(full),
-        truncated=truncated,
-        next_cursor=next_cursor,
-        warnings=warnings,
-    )
-    keep, kinds = _keys(opts.fields)
-    if start > 0 and opts.fields is None:
-        keep -= {"blocks", "extraction", "available_on_request"}
-    doc = {k: v for k, v in doc.items() if k in keep}
     if (
-        evidence_chars is not None
+        "json" in opts.formats
+        and evidence_chars is not None
         and (evidence := doc.get("extraction"))
-        and (
-            (
-                "json" in opts.formats
-                and len(json.dumps(evidence, ensure_ascii=False)) > evidence_chars
-            )
-            or ("markdown" in opts.formats and len(_evidence_markdown(evidence)) > evidence_chars)
-        )
+        and len(json.dumps(evidence, ensure_ascii=False)) > evidence_chars
     ):
         del doc["extraction"]
         warnings.append("Extracted evidence omitted by max_chars")
         truncated = True
-        if "truncated" in doc:
-            doc["truncated"] = True
-    if "blocks" in doc and kinds is not None:
-        doc["blocks"] = [b for b in doc["blocks"] if b["type"] in kinds]
-
-    named = set(BLOCK_TYPES) if opts.fields and "blocks" in opts.fields else set()
-    named |= {f.split(".", 1)[1] for f in opts.fields or () if f.startswith("blocks.")}
-    flat_body = " ".join(full.split()) if "markdown" in opts.formats and doc.get("blocks") else ""
+    body_page = body[start:end]
+    paging = dict(truncated=truncated, next_cursor=next_cursor)
+    doc.update(
+        {
+            k: v
+            for k, v in dict(
+                paging,
+                markdown=body_page,
+                chars=len(body_page),
+                chars_total=len(full),
+                warnings=warnings,
+            ).items()
+            if k in doc
+        }
+    )
+    md_meta = {k: v for k, v in source.items() if k in keep and k in FRONT_MATTER}
+    md_meta.update(
+        {
+            k: v
+            for k, v in dict(paging, chars=len(page), chars_total=total, warnings=warnings).items()
+            if k in md_meta or (k in PAGING and (opts.max_chars is not None or c is not None))
+        }
+    )
 
     def texts() -> list[str]:
         out = []
         for f in opts.formats:
             if f == "markdown":
-                out.append(_markdown(doc, named, flat_body))
+                out.append(_front_matter(md_meta) + page)
             else:
                 out.append(json.dumps(doc, ensure_ascii=False, allow_nan=False))
         return out
@@ -659,11 +700,11 @@ def _render_view(
     # tokens_est covers the texts as returned; it leaves out its own few digits.
     if "tokens_est" in doc:
         doc["tokens_est"] = 0
+        md_meta["tokens_est"] = 0
     first = texts()
     est = sum(tokens_est(len(t), f) for t, f in zip(first, opts.formats, strict=True))
     if "tokens_est" in doc:
         doc["tokens_est"] = est
+        md_meta["tokens_est"] = est
         first = texts()
-    return Rendered(
-        first, opts.formats, len(page), len(full), truncated, next_cursor, est, warnings
-    )
+    return Rendered(first, opts.formats, len(page), total, truncated, next_cursor, est, warnings)

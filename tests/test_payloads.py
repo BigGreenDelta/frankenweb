@@ -226,9 +226,28 @@ def test_t5_t6_on_mcp(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
             )
             assert CSV.decode() not in first
             assert source.urls == [URL] and not dns
-            markdown = tool("crawl", **(args | {"format": "markdown"}))
-            menu = markdown[markdown.index("## Available on request") :]
-            assert len(menu.encode()) <= 1024 and len(markdown.encode()) <= 4096
+            md_args = args | {"format": "markdown"}
+            pieces = []
+            for _ in range(30):
+                markdown = tool("crawl", **md_args)
+                assert len(markdown.encode()) <= 4096
+                header, content = markdown.split("\n---\n\n", 1)
+                pieces.append(content)
+                cursor = next(
+                    (
+                        json.loads(line.removeprefix("next_cursor: "))
+                        for line in header.splitlines()
+                        if line.startswith("next_cursor: ")
+                    ),
+                    None,
+                )
+                if cursor is None:
+                    break
+                md_args["cursor"] = cursor
+            else:
+                pytest.fail("Markdown pagination did not finish")
+            menu = "".join(pieces).split("## Available on request", 1)[1]
+            assert len(menu.encode()) <= 1024
             assert menu.count("\n- ") == 5 and "16 omitted" in menu
             cached = doc(tool("crawl", **args))
             assert cached["from_cache"] and cached["available_on_request"] == listing
