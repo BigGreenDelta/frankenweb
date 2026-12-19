@@ -245,7 +245,7 @@ def _card_fields(card: HtmlElement) -> list[str]:
         )
         active = node.cssselect(active_price)
         field = active[0] if active else node
-        for hidden in field.find_class("visually-hidden"):
+        for hidden in field.cssselect(".visually-hidden, .screen-reader-text"):
             hidden.drop_tree()
         if "price--compare" in node.get("class", "").split():
             if text := _field_text(field):

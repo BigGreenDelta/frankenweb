@@ -337,8 +337,19 @@ def test_storefront_recovers_the_price_when_only_the_product_link_survives() -> 
           <span class="price"><span class="visually-hidden">Sale price</span>£60.00 GBP</span>
         </product-item></product-list>
         """,
+        """
+        <ul class="products"><li class="product">
+          <a href="/products/lamp"><h2 class="woocommerce-loop-product__title">Desk lamp</h2></a>
+          <span class="price">
+            <del aria-hidden="true">£80.00 GBP</del>
+            <span class="screen-reader-text">Original price was: £80.00 GBP.</span>
+            <ins aria-hidden="true">£60.00 GBP</ins>
+            <span class="screen-reader-text">Current price is: £60.00 GBP.</span>
+          </span>
+        </li></ul>
+        """,
     ],
-    ids=["dawn", "focal"],
+    ids=["dawn", "focal", "woocommerce"],
 )
 def test_storefront_recovers_sale_price_and_labels_previous_price(grid: str) -> None:
     class CollectionIntro(Passthrough):
