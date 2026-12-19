@@ -19,6 +19,7 @@ _ENDPOINT = re.compile(r"(?P<kind>design|instance)/(?P<id>[0-9]+)/(?P<action>mod
 _BEARER = re.compile(r"[A-Za-z0-9._~+/-]+=*")
 _JSON_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,39}")
 _LOGIN = "MakerWorld login is needed. Run /web:login makerworld."
+_LOGIN_ERROR = "Please log in to download models."
 _FILE_TYPES = {
     ".3mf": "model/3mf",
     ".stl": "model/stl",
@@ -72,7 +73,7 @@ def _link(reply: EngineReply, doc: object) -> tuple[str, str]:
     return (url if isinstance(url, str) else "", filename if isinstance(filename, str) else "")
 
 
-def _no_file(reply: EngineReply, doc: object, credentials: Cookies) -> str:
+def _diagnosis(reply: EngineReply, doc: object, credentials: Cookies) -> str:
     def safe(label: str) -> bool:
         return not any(cookie["value"] and cookie["value"] in label for cookie in credentials)
 
@@ -83,7 +84,6 @@ def _no_file(reply: EngineReply, doc: object, credentials: Cookies) -> str:
         else []
     )
     return (
-        f"MakerWorld did not return a model file "
         f"(HTTP {reply.http_status or 'unavailable'}, content type "
         f"{media if media and safe(media) else 'unavailable'}, "
         f"JSON keys {', '.join(keys) or 'none'})"
@@ -179,13 +179,25 @@ class MakerWorldRoute:
                 return login_needed()
             if not ctx.sessions.current(session):
                 return login_needed()
+            doc = _json(reply)
+            if (
+                cookies
+                and isinstance(doc, dict)
+                and doc.get("code") == 1
+                and doc.get("error") == _LOGIN_ERROR
+            ):
+                return login_needed(
+                    f"MakerWorld: {_LOGIN_ERROR} {_diagnosis(reply, doc, session.cookies)} "
+                    "The session may need a fresh import. Run /web:login makerworld."
+                )
             if cookies and reply.http_status in {401, 403}:
                 return login_needed(
                     f"MakerWorld returned HTTP {reply.http_status}. "
                     "The session may need a fresh import. Run /web:login makerworld."
                 )
-            doc = _json(reply)
-            reason = _no_file(reply, doc, session.cookies)
+            reason = (
+                f"MakerWorld did not return a model file {_diagnosis(reply, doc, session.cookies)}"
+            )
             if url == design_details:
                 instance = doc.get("defaultInstanceId") if isinstance(doc, dict) else None
                 if reply.http_status != 200 or type(instance) is not int or instance <= 0:

@@ -228,6 +228,31 @@ def test_non_file_warning_reports_only_safe_response_metadata(reader, monkeypatc
     assert all(secret not in response.text for secret in (COOKIE, CDN, "dummy-challenge"))
 
 
+@pytest.mark.parametrize("status", [200, 403])
+def test_json_login_error_is_blocked(reader, monkeypatch, status: int) -> None:
+    from types import SimpleNamespace
+
+    router, web, vault = reader
+    router.sessions = OpSessionStore(refs_from({"makerworld": (REF, ())}), vault)
+
+    async def fetch(client, target, **opts):
+        assert target == DESIGN
+        opts["content_callback"](b'{"code":1,"error":"Please log in to download models."}')
+        return SimpleNamespace(
+            status_code=status, headers={"content-type": "application/json"}, url=target
+        )
+
+    monkeypatch.setattr(AsyncSession, "get", fetch)
+    response = web.post("/v0/fetch", json={"url": DESIGN, "format": "json"})
+    result = doc(response.json()["blocks"][0])
+    assert result["status"] == "blocked"
+    assert not result.get("available_on_request")
+    [warning] = result["warnings"]
+    assert "Please log in to download models." in warning
+    assert f"HTTP {status}, content type application/json, JSON keys code, error" in warning
+    assert "/web:login makerworld" in warning
+
+
 def test_large_download_explains_the_reported_size(reader, monkeypatch) -> None:
     from curl_cffi import CurlECode, CurlOpt
     from curl_cffi.requests import Response
