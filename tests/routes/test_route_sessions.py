@@ -267,7 +267,7 @@ def test_cached_route_name_must_match_the_current_rule(paths: Paths) -> None:
 def test_private_sheet_fresh_fallback_and_recovery(
     paths: Paths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    reader = Reader([dict(uk.COOKIES[0], domain="www.amazon.co.uk")])
+    reader = Reader([dict(uk.COOKIES[0], domain="www.amazon.co.uk"), *ali.COOKIES])
     http = uk.Page(GREETING)
     browser = FakeBrowser(
         "patchright-stealth", reply=EngineReply("ok", 200, uk.URL_1D, "text/html", html=GREETING)
@@ -294,6 +294,8 @@ def test_private_sheet_fresh_fallback_and_recovery(
                 assert len(lookups) == before + 1
                 return json.loads(response.json()["blocks"][0])
 
+            now = [0.0]
+            store.clock = lambda: now[0]
             first = post()
             assert "your own" in first["markdown"] and not first["from_cache"]
             assert "Hello, Pat" not in json.dumps(first)
@@ -309,15 +311,13 @@ def test_private_sheet_fresh_fallback_and_recovery(
             assert entries.get(key) and entries.get(cache.make_key(uk.URL_1D)) is None
             # Both variants must be invalidated on a fresh logged-out fallback.
             assert entries.put(fallback_key, dict(first, markdown="stale fallback"))
-            now = [0.0]
-            store.clock = lambda: now[0]
             for _ in range(24):
                 now[0] += 3600
                 hit = post()
                 assert hit["from_cache"] and hit["blocks"] == first["blocks"]
             assert len(pace.calls) == len(http.calls) == 2
             assert reader.reads == 1
-            other = asyncio.run(original("uk-shop"))
+            other = asyncio.run(original("aliexpress"))
             assert other is not None and other.state == "logged_in"
             http.status = 503
             fallback = post(fresh=True)
@@ -326,7 +326,7 @@ def test_private_sheet_fresh_fallback_and_recovery(
             assert not browser.calls and http.opts[-1].cookies
             assert entries.size() == 0
             assert reader.reads == 2
-            assert asyncio.run(original("uk-shop")) is other
+            assert asyncio.run(original("aliexpress")) is other
             http.status = 200
             restored = post()
             assert not restored["from_cache"] and "your own" in restored["markdown"]
