@@ -197,6 +197,7 @@ class EngineReply:
     recovery_note: str = ""
     redirect_to: str = field(default="", repr=False)
     content_disposition: str = field(default="", repr=False)
+    content_length: int | None = None
 
 
 @dataclass(frozen=True)

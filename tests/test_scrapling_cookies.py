@@ -68,6 +68,36 @@ def test_cookies_stay_on_their_host_across_a_redirect():
             s.server_close()
 
 
+def test_large_raw_download_is_rejected_from_headers() -> None:
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Length", "125000000")
+            self.end_headers()
+            # A client that tries to read the body will get a short transfer.
+
+    listener = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=listener.serve_forever, args=(0.02,), daemon=True).start()
+    try:
+        engine = HttpEngine(EngineContext("http", "0.5.1"))
+        reply = asyncio.run(
+            engine.fetch(
+                f"http://127.0.0.1:{listener.server_port}/",
+                FetchOpts(
+                    max_bytes=100_000_000,
+                    follow_redirects=False,
+                    want=frozenset({"raw"}),
+                ),
+            )
+        )
+        assert reply.status == "too_large"
+        assert reply.content_length == 125_000_000
+        assert reply.raw is None
+    finally:
+        listener.shutdown()
+        listener.server_close()
+
+
 def test_http_drops_expired_cookies_but_keeps_session_cookies() -> None:
     seen: list[str] = []
     listener = server(seen)

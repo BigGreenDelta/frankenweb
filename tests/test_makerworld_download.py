@@ -4,8 +4,8 @@ import json
 from dataclasses import replace
 
 import pytest
+from curl_cffi.requests import AsyncSession
 from public_app import authenticated
-from scrapling.fetchers import AsyncFetcher
 from starlette.testclient import TestClient
 from test_core import REPO_ROOT, _core
 from test_payloads import doc
@@ -57,7 +57,7 @@ def test_missing_session_blocks_before_the_site_is_called(reader, monkeypatch, u
     async def unexpected(*args, **kwargs):
         pytest.fail("A logged-out request reached MakerWorld")
 
-    monkeypatch.setattr(AsyncFetcher, "get", unexpected)
+    monkeypatch.setattr(AsyncSession, "get", unexpected)
     response = web.post("/v0/fetch", json={"url": url, "format": "json"})
     result = doc(response.json()["blocks"][0])
     assert result["status"] == "blocked"
@@ -76,9 +76,9 @@ def test_signed_in_download_is_offered_as_a_caller_scoped_payload(
     url = DESIGN if mode == "direct" else INSTANCE
     seen = []
 
-    async def fetch(target: str, **opts):
+    async def fetch(client, target: str, **opts):
         seen.append(target)
-        assert opts["follow_redirects"] is False
+        assert opts["allow_redirects"] is False
         if target == url:
             assert [(c.name, c.value) for c in opts["cookies"].jar] == [("token", COOKIE)]
         else:
@@ -100,9 +100,9 @@ def test_signed_in_download_is_offered_as_a_caller_scoped_payload(
                 status, body = 302, b""
                 headers["location"] = CDN if mode == "redirect" else "https://wrong.example/file"
         opts["content_callback"](body)
-        return SimpleNamespace(status=status, headers=headers, url=target)
+        return SimpleNamespace(status_code=status, headers=headers, url=target)
 
-    monkeypatch.setattr(AsyncFetcher, "get", fetch)
+    monkeypatch.setattr(AsyncSession, "get", fetch)
     response = web.post("/v0/fetch", json={"url": url, "format": "json"})
     result = doc(response.json()["blocks"][0])
     assert vault.reads == [REF]
@@ -133,6 +133,28 @@ def test_signed_in_download_is_offered_as_a_caller_scoped_payload(
     assert seen == ([url] if mode == "direct" else [url, CDN])
     vault._loaded = False
     assert select()["status"] == "blocked"
+
+
+def test_large_download_explains_the_reported_size(reader, monkeypatch) -> None:
+    from curl_cffi import CurlECode, CurlOpt
+    from curl_cffi.requests import Response
+    from curl_cffi.requests.exceptions import RequestException
+
+    router, web, vault = reader
+    router.sessions = OpSessionStore(refs_from({"makerworld": (REF, ())}), vault)
+
+    async def oversized(client, url, **opts):
+        assert client.curl_options[CurlOpt.MAXFILESIZE_LARGE] == 100_000_000
+        response = Response()
+        response.headers["content-length"] = "125000000"
+        raise RequestException("file too large", CurlECode.FILESIZE_EXCEEDED, response)
+
+    monkeypatch.setattr(AsyncSession, "get", oversized)
+    response = web.post("/v0/fetch", json={"url": DESIGN, "format": "json"})
+    result = doc(response.json()["blocks"][0])
+    assert result["status"] == "error"
+    assert "100 MB download limit (reported size 125,000,000 bytes)" in result["warnings"][0]
+    assert not result.get("available_on_request")
 
 
 def test_model_details_and_profile_preview_keep_the_default_chain(reader) -> None:

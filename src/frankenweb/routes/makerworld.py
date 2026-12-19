@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 from ..engines.base import EngineReply
 from ..envelope.types import PayloadItem
 from ..payloads import Candidate, media_type
-from .base import Need, RouteContext, RouteResult, SessionError
+from .base import Need, ResponseTooLarge, RouteContext, RouteResult, SessionError
 
 _NAME = "makerworld-download"
 _SITE = "makerworld"
@@ -17,6 +17,7 @@ _CDN = {"makerworld.bblmw.com", "public-cdn.bblmw.com"}
 _API = "/api/v1/design-service"
 _ENDPOINT = re.compile(r"(?P<kind>design|instance)/(?P<id>[0-9]+)/(?P<action>model|f3mf)")
 _LOGIN = "MakerWorld login is needed. Run /web:login makerworld."
+_MAX_DOWNLOAD_BYTES = 100_000_000
 _FILE_TYPES = {
     ".3mf": "model/3mf",
     ".stl": "model/stl",
@@ -119,7 +120,18 @@ class MakerWorldRoute:
             if origin in _ORIGINS and not cookies:
                 return login_needed()
             try:
-                reply = await ctx.get(url, raw=True, cookies=cookies, follow_redirects=False)
+                reply = await ctx.get(
+                    url,
+                    raw=True,
+                    cookies=cookies,
+                    follow_redirects=False,
+                    max_bytes=_MAX_DOWNLOAD_BYTES,
+                )
+            except ResponseTooLarge as exc:
+                reason = "MakerWorld file exceeds the 100 MB download limit"
+                if exc.content_length is not None:
+                    reason += f" (reported size {exc.content_length:,} bytes)"
+                return RouteResult("final", ctx.fetcher_id, reason=reason, no_cache=True)
             except SessionError:
                 return login_needed()
             if not ctx.sessions.current(session):

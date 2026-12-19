@@ -79,21 +79,51 @@ class HttpEngine:
             extra["content_callback"] = receive
         token = set_logger(_QUIET)
         try:
-            request = AsyncFetcher.get
-            if opts.post_json is not None:
-                request = AsyncFetcher.post
-                extra.update(json=opts.post_json, headers={"User-Agent": "frankenweb"})
-            plain = opts.post_json is not None
-            resp = await request(
-                url,
-                impersonate=None if plain else "chrome",
-                stealthy_headers=not plain,
-                follow_redirects=opts.follow_redirects,
-                timeout=opts.timeout_s,
-                retries=1,
-                **extra,
-            )
+            if download and opts.max_bytes > FetchOpts.max_bytes:
+                from curl_cffi import CurlOpt
+                from curl_cffi.requests import AsyncSession
+
+                # Scrapling's one-off session does not expose per-request curl
+                # options. Set the transfer cap on the same underlying HTTP client.
+                async with AsyncSession(
+                    curl_options={CurlOpt.MAXFILESIZE_LARGE: opts.max_bytes}
+                ) as client:
+                    resp = await client.get(
+                        url,
+                        impersonate="chrome",
+                        allow_redirects=False,
+                        timeout=opts.timeout_s,
+                        **extra,
+                    )
+                status = resp.status_code
+            else:
+                request = AsyncFetcher.get
+                if opts.post_json is not None:
+                    request = AsyncFetcher.post
+                    extra.update(json=opts.post_json, headers={"User-Agent": "frankenweb"})
+                plain = opts.post_json is not None
+                resp = await request(
+                    url,
+                    impersonate=None if plain else "chrome",
+                    stealthy_headers=not plain,
+                    follow_redirects=opts.follow_redirects,
+                    timeout=opts.timeout_s,
+                    retries=1,
+                    **extra,
+                )
+                status = int(getattr(resp, "status", 0) or 0)
         except Exception as exc:  # noqa: BLE001 - any transport failure is a failed step
+            from curl_cffi import CurlECode
+            from curl_cffi.requests.exceptions import RequestException
+
+            oversized = oversized or (
+                isinstance(exc, RequestException) and exc.code == CurlECode.FILESIZE_EXCEEDED
+            )
+            length = None
+            if oversized and isinstance(exc, RequestException) and exc.response is not None:
+                value = exc.response.headers.get("content-length", "")
+                if value.isascii() and value.isdecimal() and len(value) <= 20:
+                    length = int(value)
             return EngineReply(
                 "too_large" if oversized else "failed",
                 None,
@@ -101,10 +131,10 @@ class HttpEngine:
                 error=type(exc).__name__,
                 wall_s=time.monotonic() - start,
                 cut_document=None if oversized else cut_document(exc, bytes(buffer), url),
+                content_length=length,
             )
         finally:
             reset_logger(token)
-        status = int(getattr(resp, "status", 0) or 0)
         headers = getattr(resp, "headers", None) or {}
         ctype = str(headers.get("content-type", "") if hasattr(headers, "get") else "")
         body = bytes(buffer) if download else getattr(resp, "body", b"") or b""

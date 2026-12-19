@@ -59,6 +59,11 @@ type RouteStatus = Literal["ok", "partial", "failed", "blocked", "final"]
 PAGE_GRACE_S = 0.2
 
 
+class ResponseTooLarge(budget.LimitExceeded):
+    def __init__(self, content_length: int | None) -> None:
+        self.content_length = content_length
+
+
 # ---------------------------------------------------------------- context and result
 
 
@@ -169,9 +174,9 @@ class RouteContext:
             cookies=cookies,
             want=frozenset({"raw"}) if raw else frozenset({"html"}),
         )
-        if limit is None or when is None:
-            return _checked(await self.fetcher.fetch(url, opts))
-        return _checked(await _outlast(self.fetcher.fetch(url, opts), limit))
+        transfer = self.fetcher.fetch(url, opts)
+        reply = await transfer if limit is None or when is None else await _outlast(transfer, limit)
+        return _checked(reply, raw_limit=max_bytes if raw else budget.MAX_BYTES)
 
     async def post_json(self, url: str, payload: dict[str, Any]) -> EngineReply:
         """Read a public JSON endpoint through the route's HTTP engine."""
@@ -222,10 +227,10 @@ async def _outlast(
     raise expired
 
 
-def _checked(reply: EngineReply) -> EngineReply:
+def _checked(reply: EngineReply, *, raw_limit: int = budget.MAX_BYTES) -> EngineReply:
     """A route must not turn an oversized response into a retriable miss."""
-    if reply.status == "too_large" or len(reply.raw or b"") > budget.MAX_BYTES:
-        raise budget.LimitExceeded
+    if reply.status == "too_large" or len(reply.raw or b"") > raw_limit:
+        raise ResponseTooLarge(reply.content_length)
     for text in (reply.html, reply.markdown):
         if len(text) > budget.MAX_BYTES // 4:
             budget.check_size(text)
