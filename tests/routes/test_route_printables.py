@@ -5,12 +5,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from curl_cffi.requests import AsyncSession
 from public_app import authenticated
 from routefakes import HERE, REPO, context
 from scrapling.fetchers import AsyncFetcher
 from starlette.testclient import TestClient
 from test_core import _core
 from test_payloads import doc
+from test_sessions import Reader
 from test_web_mcp import HEAD, rpc
 
 from frankenweb import cache, chains, routes
@@ -20,6 +22,7 @@ from frankenweb.engines.scrapling import HttpEngine
 from frankenweb.envelope.types import Images, Table
 from frankenweb.paths import Paths
 from frankenweb.routes.printables import API, PrintablesRoute
+from frankenweb.sessions import OpSessionStore, refs_from
 
 BASE = "https://www.printables.com/model/1618268"
 FIXTURE = HERE / "printables-model.json"
@@ -66,7 +69,7 @@ def test_crawl_model_and_files(suffix: str, monkeypatch: pytest.MonkeyPatch) -> 
     assert calls == [API]
 
 
-def test_mcp_printables_files_are_metadata_only(paths: Paths) -> None:
+def test_mcp_printables_metadata_registers_payloads_and_stays_cached(paths: Paths) -> None:
     calls = []
 
     class PrintablesFetcher(FakeFetcher):
@@ -90,12 +93,129 @@ def test_mcp_printables_files_are_metadata_only(paths: Paths) -> None:
             for _ in range(2):
                 [page] = tool("crawl", urls=[BASE], format="json")
                 result = doc(page)
-                assert not result.get("available_on_request")
+                assert len(result["available_on_request"]["items"]) == 13
                 files = result["blocks"][0]
                 assert files["caption"] == "Files"
                 assert len(files["rows"]) == 13
                 assert files["rows"][0] == ["Improved Lid for Original Gasket - WPR.3mf", "2419390"]
             assert calls == [API]
+    finally:
+        recorder.close()
+
+
+@pytest.mark.parametrize(
+    "mode", ["download", "no-session", "turnstile", "foreign-host", "too-large"]
+)
+def test_printables_payload(paths: Paths, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    engine = HttpEngine(EngineContext("scrapling-http", "test"))
+    router, recorder = _core(paths, engine)
+    router.chains = chains.parse(tomllib.loads((REPO / "chains.toml").read_text()))
+    router.routes = routes.load()
+    ref = "op://example-vault/printables/storage_state"
+    marker = "dummy-printables-login"
+    file_url = "https://files.printables.com/model/part.3mf?signature=dummy-file-link"
+    file_body = b"PK\x03\x04synthetic-file"
+    cookie_domains = {
+        "auth.access_token": ".printables.com",
+        "auth.access_token_exp": ".printables.com",
+        "auth.refresh_token": ".printables.com",
+        "auth.refresh_token_exp": ".printables.com",
+        "csrftoken": "api.printables.com",
+        "client-uid": "www.printables.com",
+        "cf_clearance": ".printables.com",
+    }
+    cookies = [
+        dict(name=name, domain=domain, value=marker, secure=True)
+        for name, domain in cookie_domains.items()
+    ]
+    cookies.append(dict(name="auth.access_token", domain="printables.com.example", value="foreign"))
+    reader = Reader(json.dumps({"cookies": cookies}).encode())
+    if mode != "no-session":
+        router.sessions = OpSessionStore(refs_from({"printables": (ref, ())}), reader)
+    calls = []
+
+    async def post(url: str, **opts: Any) -> SimpleNamespace:
+        assert url == API and opts["follow_redirects"] is False
+        assert opts["impersonate"] is None
+        variables = opts["json"]["variables"]
+        if variables == {"id": "1618268"}:
+            assert "Authorization" not in opts["headers"] and "cookies" not in opts
+            body = FIXTURE.read_bytes()
+            calls.append("metadata")
+        else:
+            assert mode != "no-session"
+            assert variables == {"id": "6828925", "printId": "1618268", "fileType": "stl"}
+            assert opts["headers"]["Authorization"] == f"Bearer {marker}"
+            assert {c.name for c in opts["cookies"].jar} == set(cookie_domains) - {
+                "client-uid",
+                "cf_clearance",
+            }
+            calls.append("link")
+            if mode == "turnstile":
+                assert "errors { messages }" in opts["json"]["query"]
+                result = {
+                    "ok": False,
+                    "errors": [{"messages": ["turnstile_verification_failed", marker]}],
+                }
+            else:
+                target = (
+                    "https://files.printables.com.example/f" if mode == "foreign-host" else file_url
+                )
+                result = {"ok": True, "output": {"link": target}}
+            body = json.dumps({"data": {"getDownloadLink": result}}).encode()
+        opts["content_callback"](body)
+        return SimpleNamespace(status=200, url=url, headers={"content-type": "application/json"})
+
+    async def get(client: AsyncSession, url: str, **opts: Any) -> SimpleNamespace:
+        assert mode in {"download", "too-large"} and url == file_url
+        assert opts["allow_redirects"] is False
+        assert "cookies" not in opts and "headers" not in opts
+        calls.append("file")
+        if mode == "too-large":
+            from curl_cffi import CurlECode
+            from curl_cffi.requests.exceptions import RequestException
+
+            raise RequestException("too large", CurlECode.FILESIZE_EXCEEDED)
+        opts["content_callback"](file_body)
+        return SimpleNamespace(
+            status_code=200, url=url, headers={"content-type": "application/octet-stream"}
+        )
+
+    monkeypatch.setattr(AsyncFetcher, "post", staticmethod(post))
+    monkeypatch.setattr(AsyncSession, "get", get)
+    try:
+        with TestClient(authenticated(router)) as web:
+            crawl = web.post("/v0/fetch", json={"url": BASE, "format": "json"})
+            listing = doc(crawl.json()["blocks"][0])["available_on_request"]
+            args = {"result": listing["result"], "id": listing["items"][0]["id"], "format": "json"}
+            assert reader.reads == [] and calls == ["metadata"]
+            denied = web.post(
+                "/v0/read_payload", json=args, headers={"X-FW-Payload-Scope": "other"}
+            )
+            assert doc(denied.json()["blocks"][0])["status"] == "blocked"
+            assert calls == ["metadata"]
+            response = web.post("/v0/read_payload", json=args)
+            selected = doc(response.json()["blocks"][0])
+            assert marker not in response.text and "dummy-file-link" not in response.text
+            if mode == "download":
+                assert selected["status"] == "ok"
+                assert web.get(selected["download"]["url"]).content == file_body
+                assert calls == ["metadata", "link", "file"]
+            else:
+                assert selected["status"] == "blocked" and not selected.get("download")
+                warning, expected_calls = {
+                    "no-session": ("Printables login is needed. Run /web:login printables.", []),
+                    "turnstile": (
+                        "Printables requires Turnstile verification. "
+                        "Download the file on Printables.",
+                        ["link"],
+                    ),
+                    "foreign-host": ("Printables did not return a file.", ["link"]),
+                    "too-large": ("File exceeds the 100 MB download limit", ["link", "file"]),
+                }[mode]
+                assert selected["warnings"] == [warning]
+                assert calls == ["metadata", *expected_calls]
+            assert reader.reads == ([] if mode == "no-session" else [ref])
     finally:
         recorder.close()
 
