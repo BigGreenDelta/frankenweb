@@ -252,6 +252,67 @@ def test_product_page_keeps_main_content(prolog: str, rail_class: str) -> None:
     assert convert.html_to_markdown(prolog + product + rail + end, URL, MAIN, CONV) == expected
 
 
+@pytest.mark.parametrize(
+    "rail",
+    [
+        """
+        <product-recommendations>
+          <h2>You may also like</h2>
+          <ul id="product-grid"><li class="grid__item">
+            <h3 class="card__heading"><a href="/products/lamp-shade">Lamp shade</a></h3>
+            <div class="price">£12.00</div>
+          </li></ul>
+        </product-recommendations>
+        """,
+        *[
+            f"""
+            <section class="{rail_class} products">
+              <h2>Related products</h2>
+              <ul class="products"><li class="product">
+                <a href="/product/lamp-shade/">
+                  <h2 class="woocommerce-loop-product__title">Lamp shade</h2>
+                  <span class="price">£12.00</span>
+                  <span class="stock">In stock</span>
+                </a>
+              </li></ul>
+            </section>
+            """
+            for rail_class in ("related", "upsells", "cross-sells")
+        ],
+    ],
+    ids=["shopify-recommendations", "woo-related", "woo-upsells", "woo-cross-sells"],
+)
+def test_storefront_product_page_keeps_main_content(rail: str) -> None:
+    product = (
+        "<html><head><title>Desk lamp</title></head><body><main>"
+        "<h1>Desk lamp</h1><p>£49.00</p>"
+        "<p>A compact desk lamp with an adjustable arm.</p></main>"
+    )
+    end = "</body></html>"
+    expected = convert.html_to_markdown(product + end, URL, MAIN, CONV)
+    assert "£49.00" in expected.markdown
+    assert convert.html_to_markdown(product + rail + end, URL, MAIN, CONV) == expected
+
+
+def test_storefront_recovers_the_price_when_only_the_product_link_survives() -> None:
+    class CollectionIntro(Passthrough):
+        def select(self, html: str, url: str) -> str:
+            return '<p>Try our <a href="/products/lamp">Desk lamp</a>.</p>'
+
+    html = """
+        <ul id="product-grid"><li class="grid__item">
+          <h3 class="card__heading"><a href="/products/lamp">Desk lamp</a></h3>
+          <div class="price">
+            <div class="price__regular">£49.00</div>
+            <div class="price__sale">£39.00</div>
+          </div>
+        </li></ul>
+    """
+    got = convert.html_to_markdown(html, URL, CollectionIntro(), CONV)
+    assert "- [Desk lamp](https://x.test/products/lamp)\n\n  £49.00" in got.markdown
+    assert "£39.00" not in got.markdown
+
+
 def test_anchors_scan_quotes_tags_entities_and_cap():
     html = (
         "<a href=\"/d\">double</a><A HREF='/s'>single</A><a class=x href=/u>unquoted</a>"

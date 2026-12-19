@@ -2,6 +2,7 @@
 
 import asyncio
 from pathlib import Path
+from urllib.parse import urljoin
 
 import pytest
 from test_core import FakeFetcher, _core
@@ -76,6 +77,82 @@ def test_bargain_hardware_category_keeps_product_cards(paths: Paths) -> None:
             in env.markdown
         )
     assert env.markdown.count("Out of stock") == len(products)
+
+
+@pytest.mark.parametrize(
+    ("shop", "url", "products", "count"),
+    [
+        (
+            "pi-hut",
+            "https://thepihut.com/collections/raspberry-pi-kits-and-bundles",
+            [
+                (
+                    "Raspberry Pi 5 Starter Kit",
+                    "/products/raspberry-pi-5-starter-kit",
+                    "From £99.70",
+                ),
+                (
+                    "Raspberry Pi Zero 2 Starter Kit",
+                    "/products/raspberry-pi-zero-2-starter-kit",
+                    "£67.50",
+                ),
+            ],
+            4,
+        ),
+        (
+            "scandi",
+            "https://www.scandikitchen.co.uk/product-category/bread-grains-and-flour/crispbread/",
+            [
+                (
+                    "Leksands Original - Rye Crispbread 200g",
+                    "/product/leksands-trekant-normalgraddat-200g/",
+                    "£2.39",
+                ),
+                (
+                    "Wasa Husman - Traditional Rye Crispbread 260g",
+                    "/product/wasa-husman-260g/",
+                    "£2.59",
+                ),
+            ],
+            4,
+        ),
+        (
+            "immaculate",
+            "https://immaculateconfections.co.uk/product-category-cold-porcelain-clay/",
+            [
+                (
+                    "Artista Hearty Soft Air Drying Clay (Cold Porcelain)",
+                    "/product/artista-hearty-soft-air-drying-clay-cold-porcelain/",
+                    "£9.95",
+                ),
+                ("Modena & Artista Hearty Soft", "/product/modena-hearty-soft/", "£19.95"),
+            ],
+            3,
+        ),
+    ],
+)
+def test_storefront_category_keeps_product_cards(
+    paths: Paths, shop: str, url: str, products: list[tuple[str, str, str]], count: int
+) -> None:
+    fixture = Path(__file__).parent / "fixtures" / "extraction" / f"{shop}-category.html"
+    fetcher = FakeFetcher(
+        "http", EngineReply("ok", 200, url, "text/html", html=fixture.read_text())
+    )
+    core, _ = _core(paths, fetcher)
+    env, _ = asyncio.run(core.fetch_envelope(url))
+    links = {
+        item.href: item.text
+        for block in env.blocks
+        if isinstance(block, Links)
+        for item in block.items
+    }
+    assert len(links) == count
+    for name, path, price in products:
+        href = urljoin(url, path)
+        assert links[href] == name
+        assert f"- [{name}]({href})\n\n  {price}" in env.markdown
+    if shop == "pi-hut":
+        assert "£67.50\n\n  Sold out" in env.markdown
 
 
 @pytest.mark.parametrize(
