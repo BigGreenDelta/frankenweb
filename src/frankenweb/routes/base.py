@@ -40,7 +40,7 @@ from ..sessions import SessionStore as SessionStore
 if TYPE_CHECKING:
     from ..chains import Pacer, RequestOpts
     from ..envelope.convert import Converted
-    from ..payloads import Candidate
+    from ..payloads import Candidate, Discovery
 
 # What a route needs from the core: a fetcher (the http step's free engine), a
 # browser (the site rule's browser engine), an OCR parser (a DocParser with the
@@ -181,17 +181,28 @@ class RouteContext:
         raw_limit = max(max_bytes, budget.MAX_BYTES) if raw else budget.MAX_BYTES
         return _checked(reply, raw_limit=raw_limit)
 
-    async def post_json(self, url: str, payload: dict[str, Any]) -> EngineReply:
-        """Read a public JSON endpoint through the route's HTTP engine."""
+    async def post_json(
+        self,
+        url: str,
+        payload: dict[str, Any],
+        *,
+        cookies: Cookies | None = None,
+        bearer_token: str = "",
+    ) -> EngineReply:
+        """Read a JSON endpoint through the route's HTTP engine without redirects."""
         if self.fetcher is None:
             raise RuntimeError("no fetcher")
         if self.pacer:
             await self.pacer.wait(url)
+        if cookies or bearer_token:
+            self._check_session()
         opts = FetchOpts(
             timeout_s=self.timeout_s,
             follow_redirects=False,
             want=frozenset({"raw"}),
             post_json=payload,
+            cookies=cookies,
+            bearer_token=bearer_token,
         )
         return _checked(await self.fetcher.fetch(url, opts))
 
@@ -273,6 +284,7 @@ class RouteResult:
     evidence: dict[FieldName, list[Observation]] = field(default_factory=dict, repr=False)
     evidence_page: EngineReply | None = field(default=None, repr=False)
     attachment: Candidate | None = field(default=None, repr=False)
+    discovered: Discovery | None = field(default=None, repr=False)
 
 
 @runtime_checkable

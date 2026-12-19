@@ -1,20 +1,48 @@
 """Read public Printables model details from the site's GraphQL API."""
 
+import asyncio
 import json
 import re
+import weakref
+from dataclasses import replace
+from functools import partial
 from html import escape
 from typing import Any
 from urllib.parse import urlparse
 
-from ..envelope.types import Block, ImageItem, Images, Table
+from ..engines.base import Cookies, request_cookies
+from ..envelope.types import Block, ImageItem, Images, PayloadItem, Table
+from ..payloads import (
+    MAX_DOWNLOAD_BYTES,
+    Candidate,
+    Discovery,
+    DownloadBlocked,
+    LoadedFile,
+    media_type,
+)
 from ._html import inline, to_markdown
-from .base import Need, RouteContext, RouteResult
+from .base import Need, RouteContext, RouteResult, SessionError
 
 SITE = "https://www.printables.com"
 API = "https://api.printables.com/graphql/"
 MEDIA = "https://media.printables.com/"
 _MODEL = re.compile(r"/model/([0-9]+)(?:-[^/]+)?(/files)?/?")
 _IMAGE = re.compile(r"/?(media/prints/[A-Za-z0-9_./%~-]+)")
+_FILE_TYPE = {"stls": "stl", "gcodes": "gcode", "slas": "sla", "otherFiles": "other"}
+_MIME = {".stl": "model/stl", ".3mf": "model/3mf", ".zip": "application/zip"}
+_FILE_HOSTS = {"files.printables.com", "media.printables.com"}
+_ACCESS_COOKIE = "auth.access_token"
+_COOKIES = {
+    _ACCESS_COOKIE,
+    "auth.access_token_exp",
+    "auth.refresh_token",
+    "auth.refresh_token_exp",
+    "csrftoken",
+}
+_BEARER = re.compile(r"[A-Za-z0-9._~+/-]+=*")
+_LOGIN = "Printables login is needed. Run /web:login printables."
+_TURNSTILE = "Printables requires Turnstile verification. Download the file on Printables."
+_UNAVAILABLE = "Printables did not return a file."
 _QUERY = """
 query PrintablesModel($id: ID!) {
   print(id: $id) {
@@ -23,15 +51,24 @@ query PrintablesModel($id: ID!) {
     tags { name }
     user { publicUsername }
     images { filePath }
-    stls { name fileSize }
+    stls { id name fileSize }
     gcodes {
-      name fileSize layerHeight nozzleDiameter printDuration
+      id name fileSize layerHeight nozzleDiameter printDuration
       material { name }
       printer { name }
       weight
     }
-    slas { name fileSize layerHeight printDuration usedMaterial printer { name } }
-    otherFiles { name fileSize }
+    slas { id name fileSize layerHeight printDuration usedMaterial printer { name } }
+    otherFiles { id name fileSize }
+  }
+}
+"""
+_DOWNLOAD = """
+mutation GetDownloadLink($id: ID!, $printId: ID!, $fileType: DownloadFileTypeEnum!) {
+  getDownloadLink(id: $id, printId: $printId, fileType: $fileType, source: model_detail) {
+    ok
+    errors { messages }
+    output { link }
   }
 }
 """
@@ -62,7 +99,7 @@ def _blocks(model: dict[str, Any]) -> list[Block]:
     blocks: list[Block] = []
     files: list[list[str]] = []
     settings: list[list[str]] = []
-    for key in ("stls", "gcodes", "slas", "otherFiles"):
+    for key in _FILE_TYPE:
         for entry in _entries(model, key):
             name = _name(entry)
             if not name:
@@ -111,6 +148,127 @@ def _blocks(model: dict[str, Any]) -> list[Block]:
     return blocks
 
 
+async def _download(ctx: RouteContext, print_id: str, file_id: str, file_type: str) -> LoadedFile:
+    store = ctx.sessions
+    if store is None:
+        raise DownloadBlocked(_LOGIN)
+    try:
+        session = await ctx.load_session()
+        if session is None or session.name != "printables" or not store.current(session):
+            raise DownloadBlocked(_LOGIN)
+        cookies = [
+            cookie
+            for cookie in request_cookies(API, store.cookies_for(session, API))
+            if cookie["name"] in _COOKIES
+        ]
+        token = next((c["value"] for c in cookies if c["name"] == _ACCESS_COOKIE), "")
+        if not _BEARER.fullmatch(token):
+            raise DownloadBlocked(_LOGIN)
+        ctx = replace(ctx, resolved=session)
+        async with asyncio.timeout(ctx.timeout_s):
+            body = await _download_file(ctx, print_id, file_id, file_type, cookies, token)
+    except SessionError:
+        raise DownloadBlocked(_LOGIN) from None
+    session_ref = weakref.ref(session)
+
+    def authorized() -> bool:
+        current = session_ref()
+        return current is not None and store.current(current)
+
+    return LoadedFile(body, authorized)
+
+
+async def _download_file(
+    ctx: RouteContext,
+    print_id: str,
+    file_id: str,
+    file_type: str,
+    cookies: Cookies,
+    token: str,
+) -> bytes:
+    reply = await ctx.post_json(
+        API,
+        {
+            "query": _DOWNLOAD,
+            "variables": {"id": file_id, "printId": print_id, "fileType": file_type},
+        },
+        cookies=cookies,
+        bearer_token=token,
+    )
+    if reply.http_status in {401, 403} or reply.status == "blocked":
+        raise DownloadBlocked(_LOGIN)
+    if reply.status != "ok" or not reply.raw:
+        raise DownloadBlocked(_UNAVAILABLE)
+    try:
+        result = json.loads(reply.raw)["data"]["getDownloadLink"]
+        if any(
+            isinstance(messages := error.get("messages"), list)
+            and "turnstile_verification_failed" in messages
+            for error in _entries(result, "errors")
+        ):
+            raise DownloadBlocked(_TURNSTILE)
+        url = result["output"]["link"] if result["ok"] is True else ""
+        parts = urlparse(url) if isinstance(url, str) else None
+    except ValueError, KeyError, TypeError, AttributeError, RecursionError:
+        raise DownloadBlocked(_UNAVAILABLE) from None
+    if not parts or parts.scheme != "https" or parts.netloc not in _FILE_HOSTS:
+        raise DownloadBlocked(_UNAVAILABLE)
+    ctx._check_session()
+    file = await ctx.get(url, raw=True, follow_redirects=False, max_bytes=MAX_DOWNLOAD_BYTES)
+    media = media_type(file.content_type)
+    if (
+        file.http_status == 200
+        and file.status == "ok"
+        and media not in {"text/html", "application/json", "application/xml", "text/xml"}
+        and file.raw
+    ):
+        return file.raw
+    raise DownloadBlocked(_UNAVAILABLE)
+
+
+def _files(ctx: RouteContext, model: dict[str, Any], print_id: str) -> Discovery:
+    from ..chains import RequestOpts
+
+    # Resolve the login when the caller requests a file. The crawl retains no cookies.
+    download = RouteContext(
+        ctx.url,
+        ctx.timeout_s,
+        RequestOpts(),
+        fetcher=ctx.fetcher,
+        pacer=ctx.pacer,
+        sessions=ctx.sessions,
+        session="printables",
+    )
+    candidates = []
+    for key, file_type in _FILE_TYPE.items():
+        for entry in _entries(model, key):
+            file_id = entry.get("id")
+            if not isinstance(file_id, str) or not re.fullmatch(r"[0-9]+", file_id):
+                continue
+            original = entry.get("name")
+            if not isinstance(original, str) or not original.strip():
+                continue
+            basename = original.replace("\\", "/").rsplit("/", 1)[-1]
+            name = re.sub(r"[^\w.() -]", "_", basename).strip(" .")
+            suffix = "." + name.rpartition(".")[2].lower() if "." in name else ""
+            if name in {"", "-"} or len(name.encode()) > 160:
+                name = "model" + (suffix if len(suffix) <= 12 else "")
+            size = entry.get("fileSize")
+            size = size if type(size) is int and size >= 0 else None
+            item = PayloadItem(
+                "", name, "linked", _MIME.get(suffix, "application/octet-stream"), size
+            )
+            candidates.append(
+                Candidate(
+                    item,
+                    ctx.url,
+                    binary=True,
+                    load=partial(_download, download, print_id, file_id, file_type),
+                )
+            )
+    return Discovery(tuple(candidates))
+
+
 class PrintablesRoute:
     name = "printables"
     needs: frozenset[Need] = frozenset({"fetcher"})
@@ -157,4 +315,5 @@ class PrintablesRoute:
             markdown="\n\n".join(lines) + "\n",
             blocks=_blocks(model),
             final_url=ctx.url,
+            discovered=_files(ctx, model, match[1]),
         )

@@ -1774,6 +1774,7 @@ class Runner:
             no_cache=done.no_cache,
             cache_variant=done.cache_variant,
             attachment=done.attachment,
+            discovered=done.discovered or payloads.Discovery(),
         )
 
     # ---------------------------------------------------------------- the chain
