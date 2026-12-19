@@ -224,6 +224,15 @@ class PayloadProvenance:
     parser: str
 
 
+@dataclass(frozen=True)
+class PayloadDownload:
+    url: str = field(repr=False)
+    filename: str
+    size: int
+    content_type: str
+    curl: str = field(repr=False)
+
+
 @dataclass
 class Envelope:
     url: str
@@ -251,6 +260,7 @@ class Envelope:
     extraction: Extraction | None = None
     available_on_request: AvailablePayloads | None = None
     payload: PayloadProvenance | None = None
+    download: PayloadDownload | None = None
 
 
 @dataclass

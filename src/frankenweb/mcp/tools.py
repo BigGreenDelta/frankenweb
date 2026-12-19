@@ -120,6 +120,7 @@ class Invocation:
     scopes: set[tuple[str, str]] = field(default_factory=set)
     attempts: list[chains.Attempt] = field(default_factory=list)
     payload_owner: str = "mcp"
+    download_origin: str = ""
     attachment_targets: set[str] = field(default_factory=set)
 
     def authorized(self) -> bool:
@@ -167,6 +168,7 @@ class Invocation:
                 owner=self.payload_owner,
                 attempts=self.attempts,
                 approver=self.approver,
+                download_origin=self.download_origin,
             )
             pages = [(env, None)]
         else:

@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 from ..engines.base import EngineReply
 from ..envelope.types import PayloadItem
-from ..payloads import Candidate, media_type
+from ..payloads import MAX_DOWNLOAD_BYTES, Candidate, media_type
 from .base import Need, ResponseTooLarge, RouteContext, RouteResult, SessionError
 
 _NAME = "makerworld-download"
@@ -17,7 +17,6 @@ _CDN = {"makerworld.bblmw.com", "public-cdn.bblmw.com"}
 _API = "/api/v1/design-service"
 _ENDPOINT = re.compile(r"(?P<kind>design|instance)/(?P<id>[0-9]+)/(?P<action>model|f3mf)")
 _LOGIN = "MakerWorld login is needed. Run /web:login makerworld."
-_MAX_DOWNLOAD_BYTES = 100_000_000
 _FILE_TYPES = {
     ".3mf": "model/3mf",
     ".stl": "model/stl",
@@ -70,7 +69,9 @@ def _attachment(reply: EngineReply, hint: str, source: str) -> Candidate | None:
         return None
     if not name.lower().endswith(ext) or len(name) > 160:
         name = "model" + ext
-    return Candidate(PayloadItem("", name, "observed", _FILE_TYPES[ext], len(body)), source)
+    return Candidate(
+        PayloadItem("", name, "observed", _FILE_TYPES[ext], len(body)), source, body, binary=True
+    )
 
 
 class MakerWorldRoute:
@@ -125,7 +126,7 @@ class MakerWorldRoute:
                     raw=True,
                     cookies=cookies,
                     follow_redirects=False,
-                    max_bytes=_MAX_DOWNLOAD_BYTES,
+                    max_bytes=MAX_DOWNLOAD_BYTES,
                 )
             except ResponseTooLarge as exc:
                 reason = "MakerWorld file exceeds the 100 MB download limit"

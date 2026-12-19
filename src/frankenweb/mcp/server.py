@@ -1,11 +1,14 @@
 """Streamable HTTP on the public Core app, with the SDK owning the transport."""
 
+import base64
 import hashlib
 import json
 import os
 import re
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import mcp_types as types
 import yaml
@@ -15,11 +18,11 @@ from mcp.shared.exceptions import MCPError
 from pydantic import HttpUrl, ValidationError
 from starlette.applications import Starlette
 from starlette.datastructures import Headers
-from starlette.responses import Response
+from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from .. import __version__
+from .. import __version__, payloads
 from ..core import Core, payload_session_prefix
 from ..envelope.schema import SCHEMA_URI, envelope_schema
 from .access import AccessKey
@@ -27,6 +30,44 @@ from .catalog import TOOLS, Object
 from .jobs import TASKS, Context, Jobs, TaskParams, modern
 
 SKILLS = "io.modelcontextprotocol/skills"
+
+
+async def download_file(
+    inventory: payloads.Inventory, scope: Scope, receive: Receive, send: Send
+) -> None:
+    values = Headers(scope=scope).getlist("authorization")
+    token = ""
+    if len(values) == 1 and re.fullmatch(r"Basic [A-Za-z0-9+/=]{1,80}", values[0], re.I):
+        try:
+            credential = base64.b64decode(values[0][6:], validate=True)
+        except ValueError:
+            credential = b""
+        if re.fullmatch(rb"download:[A-Za-z0-9_-]{43}", credential):
+            token = credential[9:].decode("ascii")
+    download = inventory.claim(token) if token else None
+    headers = {"Cache-Control": "no-store"}
+    if download is None:
+        await Response(status_code=404, headers=headers)(scope, receive, send)
+        return
+
+    async def chunks() -> AsyncIterator[memoryview]:
+        for start in range(0, len(download.body), 256 * 1024):
+            yield memoryview(download.body)[start : start + 256 * 1024]
+
+    filename = quote(download.item.name, safe="")
+    headers.update(
+        {
+            "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
+            "Content-Length": str(len(download.body)),
+            "X-Content-Type-Options": "nosniff",
+        }
+    )
+    try:
+        await StreamingResponse(chunks(), headers=headers, media_type=download.item.content_type)(
+            scope, receive, send
+        )
+    finally:
+        inventory.finish(token, download)
 
 
 class Access:
@@ -37,6 +78,9 @@ class Access:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
+            if scope["method"] == "GET" and scope["path"] == payloads.DOWNLOAD_PATH:
+                await download_file(self.core.payload_inventory, scope, receive, send)
+                return
             headers = Headers(scope=scope)
             values = headers.getlist("authorization")
             if len(values) != 1 or not self.key.accepts(values[0].encode("latin-1")):

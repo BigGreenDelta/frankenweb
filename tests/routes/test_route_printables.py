@@ -5,14 +5,20 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from public_app import authenticated
 from routefakes import HERE, REPO, context
 from scrapling.fetchers import AsyncFetcher
+from starlette.testclient import TestClient
+from test_core import _core
+from test_payloads import doc
+from test_web_mcp import HEAD, rpc
 
-from frankenweb import chains, routes
-from frankenweb.engines.base import EngineContext, EngineReply
+from frankenweb import cache, chains, routes
+from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeFetcher
 from frankenweb.engines.scrapling import HttpEngine
 from frankenweb.envelope.types import Images, Table
+from frankenweb.paths import Paths
 from frankenweb.routes.printables import API, PrintablesRoute
 
 BASE = "https://www.printables.com/model/1618268"
@@ -58,6 +64,40 @@ def test_crawl_model_and_files(suffix: str, monkeypatch: pytest.MonkeyPatch) -> 
         images.items[0].src == "https://media.printables.com/media/prints/100/images/0/example.jpg"
     )
     assert calls == [API]
+
+
+def test_mcp_printables_files_are_metadata_only(paths: Paths) -> None:
+    calls = []
+
+    class PrintablesFetcher(FakeFetcher):
+        async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+            calls.append(url)
+            assert url == API and opts.post_json is not None
+            assert opts.post_json["variables"] == {"id": "1618268"}
+            return EngineReply("ok", 200, API, raw=FIXTURE.read_bytes())
+
+    router, recorder = _core(paths, PrintablesFetcher("scrapling-http"))
+    router.chains = chains.parse(tomllib.loads((REPO / "chains.toml").read_text()))
+    router.cache = cache.Cache(paths.cache, router.chains)
+    router.routes = routes.load()
+    try:
+        with TestClient(authenticated(router), base_url="http://localhost", headers=HEAD) as web:
+
+            def tool(name: str, **args: Any) -> list[str]:
+                response = rpc(web, "tools/call", name=name, client="reader", arguments=args)
+                return [item["text"] for item in response[-1]["result"]["content"]]
+
+            for _ in range(2):
+                [page] = tool("crawl", urls=[BASE], format="json")
+                result = doc(page)
+                assert not result.get("available_on_request")
+                files = result["blocks"][0]
+                assert files["caption"] == "Files"
+                assert len(files["rows"]) == 13
+                assert files["rows"][0] == ["Improved Lid for Original Gasket - WPR.3mf", "2419390"]
+            assert calls == [API]
+    finally:
+        recorder.close()
 
 
 def test_sliced_file_settings() -> None:

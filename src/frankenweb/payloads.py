@@ -5,6 +5,7 @@ import io
 import json
 import re
 import secrets
+import shlex
 import time
 from collections import OrderedDict
 from collections.abc import Callable
@@ -16,7 +17,7 @@ from lxml.html import HTMLParser, fromstring, tostring
 
 from .engines.base import Captured
 from .envelope.blocks import generic_blocks
-from .envelope.types import AvailablePayloads, PayloadItem, Table
+from .envelope.types import AvailablePayloads, PayloadDownload, PayloadItem, Table
 from .envelope.urls import resolve
 
 MAX_BODY = 65_536
@@ -25,6 +26,10 @@ MAX_ITEMS = 5
 MAX_LIST_BYTES = 1024
 MAX_RESULTS = 128
 MAX_AGE = 300
+MAX_DOWNLOAD_BYTES = 100_000_000
+MAX_RETAINED_BYTES = 2 * MAX_DOWNLOAD_BYTES
+DOWNLOAD_AGE = 600
+DOWNLOAD_PATH = "/v0/download"
 _PERSONAL_IDENTIFIER = r"\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|\b[0-9]{3}-[0-9]{2}-[0-9]{4}\b"
 _PRIVATE = re.compile(
     r"\b(?:authorization|bearer|cookie|credential|password|secret|token|signature|"
@@ -74,6 +79,17 @@ def public_variation(value: str) -> bool:
 def media_type(value: str) -> str:
     media = value.partition(";")[0].strip().lower()
     return media if _MIME.fullmatch(media) else ""
+
+
+def download_origin(url: str, forwarded_proto: str = "") -> str:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    if not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]{1,5})?", parts.netloc):
+        return ""
+    scheme = forwarded_proto if forwarded_proto in ("http", "https") else parts.scheme
+    return f"{scheme}://{parts.netloc}" if scheme in ("http", "https") else ""
 
 
 def text_media(media: str) -> bool:
@@ -249,6 +265,7 @@ class Candidate:
     item: PayloadItem
     url: str = field(repr=False)
     body: bytes = field(default=b"", repr=False)
+    binary: bool = False
 
 
 @dataclass(frozen=True)
@@ -379,10 +396,24 @@ class Parent:
     authorized: Callable[[], bool] | None = field(default=None, repr=False)
 
 
+@dataclass(repr=False)
+class Download:
+    item: PayloadItem
+    body: bytes
+    owner: str
+    authorized: Callable[[], bool] | None
+    expires: float
+    busy: bool = False
+
+    def valid(self, now: float) -> bool:
+        return now < self.expires and (self.authorized is None or self.authorized())
+
+
 class Inventory:
     def __init__(self) -> None:
         self.parents: OrderedDict[str, Parent] = OrderedDict()
         self.references: dict[tuple[str, str], str] = {}
+        self.downloads: dict[str, Download] = {}
 
     def forget(self, result: str) -> None:
         parent = self.parents.pop(result)
@@ -392,8 +423,11 @@ class Inventory:
     def sweep(self) -> None:
         now = time.monotonic()
         for result, parent in tuple(self.parents.items()):
-            if parent.expires <= now:
+            if parent.expires <= now or (parent.authorized and not parent.authorized()):
                 self.forget(result)
+        for token, download in tuple(self.downloads.items()):
+            if not download.busy and not download.valid(now):
+                del self.downloads[token]
 
     def cached(self, owner: str, ref: str | None) -> AvailablePayloads | None:
         self.sweep()
@@ -412,6 +446,19 @@ class Inventory:
     ) -> AvailablePayloads | None:
         self.sweep()
         if ttl <= 0 or not (discovery.candidates or discovery.omitted):
+            return None
+        binary_bytes = sum(len(c.body) for c in discovery.candidates if c.binary)
+        if (
+            binary_bytes
+            and binary_bytes
+            + sum(
+                len(c.body)
+                for p in self.parents.values()
+                for c in p.candidates.values()
+                if c.binary
+            )
+            > MAX_RETAINED_BYTES
+        ):
             return None
         if len(self.parents) >= MAX_RESULTS:
             self.forget(next(iter(self.parents)))
@@ -443,6 +490,42 @@ class Inventory:
         for result, parent in tuple(self.parents.items()):
             if parent.owner.startswith(prefix):
                 self.forget(result)
+        for token, download in tuple(self.downloads.items()):
+            if download.owner.startswith(prefix):
+                del self.downloads[token]
+
+    def offer(
+        self, item: PayloadItem, body: bytes, parent: Parent, origin: str
+    ) -> PayloadDownload | None:
+        self.sweep()
+        if not 0 < len(body) <= MAX_DOWNLOAD_BYTES or len(self.downloads) >= MAX_RESULTS:
+            return None
+        if sum(len(d.body) for d in self.downloads.values()) + len(body) > MAX_RETAINED_BYTES:
+            return None
+        scheme, host = origin.split("://", 1)
+        token = secrets.token_urlsafe(32)
+        self.downloads[token] = Download(
+            item, body, parent.owner, parent.authorized, time.monotonic() + DOWNLOAD_AGE
+        )
+        # curl sends URL credentials as HTTP Basic. The request target stays token-free.
+        url = f"{scheme}://download:{token}@{host}{DOWNLOAD_PATH}"
+        curl = f"curl -fsSL -o {shlex.quote(item.name)} {shlex.quote(url)}"
+        return PayloadDownload(url, item.name, len(body), item.content_type, curl)
+
+    def claim(self, token: str) -> Download | None:
+        self.sweep()
+        download = self.downloads.get(token)
+        if download and not download.busy:
+            download.busy = True
+            return download
+        return None
+
+    def finish(self, token: str, download: Download) -> None:
+        if self.downloads.get(token) is download:
+            if not download.valid(time.monotonic()):
+                del self.downloads[token]
+            else:
+                download.busy = False
 
     def select(self, owner: str, result: str, item: str) -> tuple[Parent, Candidate] | None:
         self.sweep()

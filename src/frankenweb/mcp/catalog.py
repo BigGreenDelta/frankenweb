@@ -126,7 +126,8 @@ register(
 register(
     "read_payload",
     "Select one item from Available on request in this caller scope. "
-    "A linked item may make one guarded request. Observed items use retained content.",
+    "A linked item may fetch content. Observed items use retained content. "
+    "Binary model files return a reusable 10-minute link and curl command.",
     {k: READ[k] for k in ("format", "max_chars", "max_response_bytes")}
     | {"result": PAGE_TEXT, "id": PAGE_TEXT},
     "result",

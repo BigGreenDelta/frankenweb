@@ -189,7 +189,7 @@ def parse_options(body: Mapping[str, Any]) -> RenderOpts:
 def to_json(env: Envelope) -> dict[str, Any]:
     """The JSON envelope of plan 8.2: asdict, with Cost.cost_class as "class"."""
     out = asdict(env)
-    for name in ("extraction", "available_on_request", "payload"):
+    for name in ("extraction", "available_on_request", "payload", "download"):
         if out[name] is None:
             del out[name]
     if evidence := out.get("extraction"):
@@ -279,7 +279,7 @@ def _object(cls: type, raw: Any, where: str, complete: bool) -> Any:
     # Validate before construction. Defaults would hide missing data such
     # as the price source or a variant's identifier on a cached page.
     additive = {
-        Envelope: {"extraction", "available_on_request", "payload"},
+        Envelope: {"extraction", "available_on_request", "payload", "download"},
         ExtractedField: {"alternatives"},
     }.get(cls, set()) | set(OPTIONAL_OFFER_FIELDS.get(cls, ()))
     if complete and (missing := json_names.keys() - raw.keys() - additive):
@@ -493,6 +493,12 @@ def _markdown_payload(doc: dict[str, Any], named: set[str], body: str) -> str:
         parts.append(
             f"\nPayload `{payload['result']}/{payload['id']}` | {_cell(payload['source'])}"
             f" | {payload['captured_at']} | {payload['parser']}"
+        )
+    if download := doc.get("download"):
+        parts.append(
+            f"\n## Download\n{_cell(download['filename'])} | {download['size']} B"
+            f" | {download['content_type']}\n\n"
+            f"```sh\n{download['curl']}\n```"
         )
     return "\n".join(parts)
 
