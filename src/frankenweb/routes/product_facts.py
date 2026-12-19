@@ -41,15 +41,7 @@ def _first_text(tree: Any, xpaths: Iterable[str]) -> str:
 
 
 def _amazon_offers(tree: Any, facts: dict[str, str]) -> None:
-    renewed = bool(
-        re.search(r"\(Renewed(?: Premium)?\)$", facts.get("Title", ""), re.IGNORECASE)
-        or tree.xpath(
-            '//*[@data-buying-option-type="RENEWED" or @data-buying-option-type="RENEWED_PREMIUM"]'
-            ' | //*[@itemprop="itemCondition" and '
-            '(@content="https://schema.org/RefurbishedCondition" or '
-            '@href="https://schema.org/RefurbishedCondition")]'
-        )
-    )
+    renewed = bool(re.search(r"\(Renewed(?: Premium)?\)$", facts.get("Title", ""), re.IGNORECASE))
     used_price = _first_text(tree, ['//*[@id="usedBuySection"]//*[contains(@class,"offer-price")]'])
     featured_used = bool(
         tree.xpath(
@@ -99,12 +91,12 @@ def _amazon_offers(tree: Any, facts: dict[str, str]) -> None:
         facts[prefix + "Price"] = used_price
     if seller:
         facts[prefix + "Seller"] = seller
-    if prefix or not renewed:
-        facts[prefix + "Offer type"] = (
-            "amazon_resale" if seller.casefold() == "amazon resale" else "used"
-        )
-        if condition:
-            facts[prefix + "Condition"] = condition.removeprefix("Used:").strip()
+    facts[prefix + "Offer type"] = (
+        "amazon_resale" if seller.casefold() == "amazon resale" else "used"
+    )
+    grade = condition.removeprefix("Used:").strip()
+    if grade:
+        facts[prefix + "Condition"] = f"Renewed, {grade}" if renewed and not prefix else grade
     if note:
         facts[prefix + "Condition note"] = note.removeprefix("Comment:").strip()
 

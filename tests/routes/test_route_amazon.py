@@ -413,22 +413,22 @@ def test_different_product_never_reaches_conversion_or_swatches(destination: str
     assert http.calls == [URL_1D] and not stealth.calls
 
 
-def test_recorded_resale_offer_retains_price_condition_and_note() -> None:
+@pytest.mark.parametrize("renewed", [False, True])
+def test_recorded_resale_offer_retains_price_condition_and_note(renewed: bool) -> None:
     html = (Path(__file__).parent / "fixtures" / "amazon-echo-resale.html").read_text()
+    if renewed:
+        html = html.replace("(Charcoal) </span>", "(Charcoal) (Renewed) </span>", 1)
     url = "https://www.amazon.co.uk/dp/B09B8X9RGM"
     result = asyncio.run(amazon.AmazonRoute().enrich(context(url, fetcher=Page()), html, url))
     assert result is not None
     (facts,) = result.blocks
     assert isinstance(facts, ProductFacts)
     assert facts.seller == "Amazon Resale"
-    assert facts.price == Price(
-        48.39, "GBP", "amazon_resale", "Good", "Minor cosmetic imperfections on the item."
-    )
+    condition = "Renewed, Good" if renewed else "Good"
+    note = "Minor cosmetic imperfections on the item."
+    assert facts.price == Price(48.39, "GBP", "amazon_resale", condition, note)
     assert facts.other_price is None
-    assert (
-        "£48.39 (Amazon Resale, Good) - Minor cosmetic imperfections on the item."
-        in result.markdown
-    )
+    assert f"£48.39 (Amazon Resale, {condition}) - {note}" in result.markdown
 
 
 def test_new_price_wins_when_used_offer_is_also_shown() -> None:
@@ -469,26 +469,36 @@ def test_unfeatured_used_price_is_separate_from_the_core_price() -> None:
     assert "**Price:** £17.19\n" in amazon.product_facts.markdown(facts)
 
 
-@pytest.mark.parametrize(
-    ("title", "markup"),
-    [
-        ("Widget (Renewed)", ""),
-        ("Widget (Renewed Premium)", ""),
-        ("Widget", '<div data-buying-option-type="RENEWED"></div>'),
-        (
-            "Widget",
-            '<link itemprop="itemCondition" href="https://schema.org/RefurbishedCondition">',
-        ),
-    ],
-)
-def test_renewed_offer_uses_renewed_condition(title: str, markup: str) -> None:
+@pytest.mark.parametrize("title", ["Widget (Renewed)", "Widget (Renewed Premium)"])
+def test_renewed_offer_uses_renewed_condition(title: str) -> None:
     html = (
         f'<span id="productTitle">{title}</span><div id="desktop_qualifiedBuyBox">'
-        f'<span id="priceblock_ourprice">£17.19</span>{markup}</div>'
+        '<span id="priceblock_ourprice">£17.19</span></div>'
     )
     facts = amazon.product_facts.facts(html, URL_1D)
     assert amazon.product_facts.block(facts).price == Price(17.19, "GBP", "used", "Renewed")
     assert "**Price:** £17.19 (Used, Renewed)" in amazon.product_facts.markdown(facts)
+
+
+@pytest.mark.parametrize(
+    "renewed_markup",
+    [
+        '<div data-buying-option-type="RENEWED">'
+        '<span class="apex-pricetopay-value"><span>£34.99</span></span></div>',
+        '<link itemprop="itemCondition" href="https://schema.org/RefurbishedCondition">',
+    ],
+)
+def test_new_price_keeps_its_label_with_renewed_markup_elsewhere(renewed_markup: str) -> None:
+    html = (
+        '<span id="productTitle">Widget</span>'
+        '<div id="corePrice_feature_div"><span class="a-offscreen">£49.99</span></div>'
+        '<div data-buying-option-type="NEW">'
+        '<span class="apex-pricetopay-value"><span>£49.99</span></span></div>'
+        f"{renewed_markup}"
+    )
+    facts = amazon.product_facts.facts(html, URL_1D)
+    assert amazon.product_facts.block(facts).price == Price(49.99, "GBP", "new")
+    assert "**Price:** £49.99 (New)" in amazon.product_facts.markdown(facts)
 
 
 def test_recorded_unlabelled_offer_and_variants_without_full_twister() -> None:
