@@ -65,7 +65,8 @@ clickable questions, explain which capability is missing and stop.
      status.
 
 6. After either command saves successfully, call the web MCP `site_sessions`
-   tool with `{"refresh": true}`. Read `refresh.status` first.
+   tool with `{"refresh": true, "site": "SITE"}`. Replace `SITE` with the
+   site name used for the save. Read `refresh.status` first.
 
    - `rate_limited`: Wait `retry_after_s` seconds (up to 60), then call once
      more with the same arguments. If still rate limited, say "The login was

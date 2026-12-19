@@ -253,7 +253,7 @@ def test_skills_extension(web: TestClient) -> None:
             _, verify = save_and_verify.split("6. After either command saves successfully", 1)
             verify, _ = verify.split("Refreshing a login", 1)
             assert "`site_sessions`" in verify
-            assert 'tool with `{"refresh": true}`' in verify
+            assert 'tool with `{"refresh": true, "site": "SITE"}`' in verify
             assert "`refresh.status` is `refreshed`, match SITE" in verify
             assert "Wait `retry_after_s` seconds (up to 60), then call once" in verify
             for status in ("rate_limited", "disabled", "locked", "unavailable"):
