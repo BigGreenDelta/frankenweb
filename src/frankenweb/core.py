@@ -285,11 +285,17 @@ class Core:
             core._shutdown.callback(core.cache.close)
         except Exception as exc:  # noqa: BLE001 - no cache is slower, not broken
             LOG.error("fetch cache unusable, running without it: %s", type(exc).__name__)
+        session_setting = os.environ.get("SITE_SESSIONS", "")
         refs = refs_from(
             {n: (c.ref, c.domains) for n, c in core.chains.sessions.items()},
-            os.environ.get("SITE_SESSIONS", ""),
+            session_setting,
         )
-        core.sessions = OpSessionStore(refs, tokens, watch=logs.REDACTOR)
+        core.sessions = OpSessionStore(
+            refs,
+            tokens,
+            watch=logs.REDACTOR,
+            discover=session_setting.strip().lower() in ("", "auto"),
+        )
         core.pacer = Pacer.from_chains(core.chains)
         core.routes = routes_mod.load()
         return core
@@ -405,10 +411,13 @@ class Core:
         read_error = None
         cookies = None
         if wanted:
+            automatic = self.sessions is not None and self.sessions.auto_site(wanted)
             if self.sessions is None or not self.sessions.configured(wanted):
-                if wanted == "ebay":
+                if wanted == "ebay" and not automatic:
                     notes.append(f"eBay session is missing. {LOGIN_HINT}.")
-                elif not (wanted == "makerworld" and site and site.route == "makerworld-download"):
+                elif not automatic and not (
+                    wanted == "makerworld" and site and site.route == "makerworld-download"
+                ):
                     notes.append(f"session {wanted} is not configured; fetched logged out")
             else:
                 try:
@@ -995,6 +1004,7 @@ def make_app(
                     except SessionError as exc:
                         item.update(readable=False, error=str(exc))
                     out.append(item)
+                out.extend(item for item in core.sessions.status() if "ref" not in item)
                 return JSONResponse({"sessions": out})
             for site, ref in configured_sessions().items():
                 item = {"site": site, "ref": ref}
@@ -1140,12 +1150,18 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
         LOG.info("core of generation %s on %s:%s", generation, host, port)
         health_task = asyncio.create_task(core.health_loop())
         sweep_task = asyncio.create_task(core.sweep_loop())
+        discovery_task = (
+            asyncio.create_task(core.sessions.discover_at_startup()) if core.sessions else None
+        )
         try:
             await asyncio.gather(public.serve(), admin.serve())
         finally:
-            health_task.cancel()
-            sweep_task.cancel()
-            await asyncio.gather(health_task, sweep_task, return_exceptions=True)
+            tasks = [health_task, sweep_task]
+            if discovery_task is not None:
+                tasks.append(discovery_task)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def main(argv: list[str] | None = None) -> int:
