@@ -250,10 +250,16 @@ def test_skills_extension(web: TestClient) -> None:
                 < picker.index('- "Start login"')
                 < picker.index('- "Cancel"')
             )
-            assert save_and_verify.index("6. After either command saves successfully") < (
-                save_and_verify.index("`site_sessions`")
-            )
-            assert 'tool with `{"refresh": true}`' in save_and_verify
+            _, verify = save_and_verify.split("6. After either command saves successfully", 1)
+            verify, _ = verify.split("Refreshing a login", 1)
+            assert "`site_sessions`" in verify
+            assert 'tool with `{"refresh": true}`' in verify
+            assert "`refresh.status` is `refreshed`, match SITE" in verify
+            assert "Wait `retry_after_s` seconds (up to 60), then call once" in verify
+            for status in ("rate_limited", "disabled", "locked", "unavailable"):
+                assert f"- `{status}`:" in verify
+            for status in ("loaded", "saved", "failed", "not saved", "unknown"):
+                assert f"- `{status}`" in verify
         for result in (listing, lookup):
             assert result["ttlMs"] == 0
             assert result["cacheScope"] == "private"

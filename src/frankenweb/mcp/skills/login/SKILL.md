@@ -80,9 +80,11 @@ clickable questions, explain which capability is missing and stop.
    When `refresh.status` is `refreshed`, match SITE in `sessions` and use its
    `status`:
 
-   - `saved`: "The router found the saved session and will load it when needed."
-   - `loaded`: "The router has loaded the saved session." Report whether it
-     is signed in or expired if the entry includes that state.
+   - `loaded`: "The router loaded the saved session and found live login cookies."
+   - `saved`: "The router found the saved session. Its login cookies have not
+     been verified in memory."
+   - `failed`: "The login was saved. The router could not read the saved item
+     or find live login cookies in it."
    - `not saved`: "The login was saved, but the router did not find a session
      for this site under the default item title in web-sessions."
    - `unknown` or a missing entry: "The login was saved. The router could
