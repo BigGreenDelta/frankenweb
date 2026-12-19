@@ -51,8 +51,16 @@ def reader(paths: Paths):
 
 
 @pytest.mark.parametrize("url", [DESIGN, INSTANCE])
-def test_missing_session_blocks_before_the_site_is_called(reader, monkeypatch, url: str) -> None:
-    _, web, _ = reader
+@pytest.mark.parametrize("account_only", [False, True])
+def test_missing_site_cookie_blocks_before_the_site_is_called(
+    reader, monkeypatch, url: str, account_only: bool
+) -> None:
+    router, web, _ = reader
+    if account_only:
+        vault = Reader(
+            b'{"cookies":[{"name":"token","value":"dummy-account-token","domain":"bambulab.com"}]}'
+        )
+        router.sessions = OpSessionStore(refs_from({"makerworld": (REF, ())}), vault)
 
     async def unexpected(*args, **kwargs):
         pytest.fail("A logged-out request reached MakerWorld")

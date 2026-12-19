@@ -26,14 +26,15 @@ def jar(marker: str) -> list[dict]:
 
 
 @pytest.mark.parametrize("value", ["", "dummy-session"])
-def test_makerworld_capture_checks_the_login_cookie(value: str) -> None:
+@pytest.mark.parametrize("domain", [".makerworld.com", "bambulab.com"])
+def test_makerworld_capture_checks_the_login_cookie(value: str, domain: str) -> None:
     from frankenweb.sessions import has_login_cookie, site_cookies
 
     site = SITES["makerworld"]
     assert site.login_url == "https://makerworld.com/en"
     state = {
         "cookies": [
-            dict(name="token", domain=".makerworld.com", value=value),
+            dict(name="token", domain=domain, value=value),
             dict(name="token", domain="makerworld.com.example", value="foreign"),
             dict(name="cf_clearance", domain=".makerworld.com", value="guest"),
         ]

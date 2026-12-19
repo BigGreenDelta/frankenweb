@@ -5,7 +5,7 @@ import re
 from email.message import Message
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
-from ..engines.base import EngineReply
+from ..engines.base import EngineReply, request_cookies
 from ..envelope.types import PayloadItem
 from ..payloads import MAX_DOWNLOAD_BYTES, Candidate, media_type
 from .base import Need, ResponseTooLarge, RouteContext, RouteResult, SessionError
@@ -105,20 +105,17 @@ class MakerWorldRoute:
             session = await ctx.load_session()
         except SessionError:
             return login_needed()
-        if (
-            not session
-            or session.name != _SITE
-            or session.state != "logged_in"
-            or not ctx.sessions
-            or not ctx.sessions.cookies_for(session, ctx.url)
-        ):
+        if not session or session.name != _SITE or session.state != "logged_in" or not ctx.sessions:
             return login_needed()
 
         url, name = ctx.url, ""
         for _ in range(5):
             origin = _destination(url)
             cookies = ctx.sessions.cookies_for(session, url) if origin in _ORIGINS else None
-            if origin in _ORIGINS and not cookies:
+            if origin in _ORIGINS and not any(
+                cookie["name"] == "token" and cookie["value"]
+                for cookie in request_cookies(url, cookies)
+            ):
                 return login_needed()
             try:
                 reply = await ctx.get(

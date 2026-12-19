@@ -57,8 +57,11 @@ def make_db(profile: Path, version: int, *, login: bool = True) -> None:
         ("stale", VALUE, ".makerworld.com", "/", 12 * scale, 1, 1, 2, ""),
     ]
     if login:
-        rows.append(("token", VALUE, ".makerworld.com", "/", EXPIRY * scale, 1, 1, 1, ""))
-    rows += [(name, VALUE, ".makerworld.com", "/", EXPIRY * scale, 1, 1, 0, "") for name in DROPPED]
+        rows += [
+            (name, VALUE, "bambulab.com", "/", EXPIRY * scale, 1, 1, 1, "")
+            for name in ("token", "refreshToken", "expiresIn", "refreshExpiresIn")
+        ]
+    rows += [(name, VALUE, "bambulab.com", "/", EXPIRY * scale, 1, 1, 0, "") for name in DROPPED]
     with closing(sqlite3.connect(profile / "cookies.sqlite")) as db:
         db.execute(f"PRAGMA user_version = {version}")
         db.execute(
@@ -136,22 +139,26 @@ def test_import_firefox(
                 httpOnly=False,
                 secure=False,
             ),
-            dict(
-                name="token",
-                value=VALUE,
-                domain=".makerworld.com",
-                path="/",
-                expires=EXPIRY,
-                httpOnly=True,
-                secure=True,
-                sameSite="Lax",
-            ),
+            *[
+                dict(
+                    name=name,
+                    value=VALUE,
+                    domain="bambulab.com",
+                    path="/",
+                    expires=EXPIRY,
+                    httpOnly=True,
+                    secure=True,
+                    sameSite="Lax",
+                )
+                for name in ("token", "refreshToken", "expiresIn", "refreshExpiresIn")
+            ],
         ],
     }
     output = capsys.readouterr()
     assert not output.err and VALUE not in output.out
     assert str(profile) in output.out
-    assert 'Importable cookies (2): ["theme", "token"]' in output.out
+    names = ["expiresIn", "refreshExpiresIn", "refreshToken", "theme", "token"]
+    assert f"Importable cookies (5): {json.dumps(names)}" in output.out
     assert f"Dropped bot-check cookies ({len(DROPPED)})" in output.out
     assert all(json.dumps(name) in output.out for name in DROPPED)
     assert "Signed-in cookie present: yes" in output.out
