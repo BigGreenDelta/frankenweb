@@ -512,13 +512,20 @@ def test_site_sessions_reports_discovered_items(
             if cookie_reply is None:
                 raise OpError("read failed")
             return cookie_reply
-        return b'[{"title":"Amazon session","id":"amazonitem","vault":{"id":"vaultid"}}]'
+        return (
+            b'[{"title":"Amazon session","id":"amazonitem","vault":{"id":"vaultid"}},'
+            b'{"title":"eBay session","id":"ebayitem","vault":{"id":"vaultid"}}]'
+        )
 
     monkeypatch.setattr(reader, "run_op", stub_op)
-    router.sessions = OpSessionStore({}, reader, discover=True)
+    now = [0.0]
+    router.sessions = OpSessionStore({}, reader, clock=lambda: now[0], discover=True)
     initial = call(web, "site_sessions")
     assert not initial["isError"] and calls == []
-    first = call(web, "site_sessions", refresh=True)
+    inventory = call(web, "site_sessions", refresh=True)
+    assert not inventory["isError"] and len(calls) == 1
+    now[0] += 60
+    first = call(web, "site_sessions", refresh=True, site="amazon")
     second = call(web, "site_sessions", refresh=True)
     assert not first["isError"] and not second["isError"]
     result = json.loads(first["content"][0]["text"])
@@ -532,13 +539,14 @@ def test_site_sessions_reports_discovered_items(
     assert status == {
         "aliexpress": "not saved",
         "amazon": expected_status,
-        "ebay": "not saved",
+        "ebay": "saved",
         "makerworld": "not saved",
         "printables": "not saved",
     }
     assert not call(web, "site_sessions")["isError"]
     assert calls == [
         ["item", "list", "--vault", "web-sessions", "--format", "json"],
+        ["item", "list", "--vault", "vaultid", "--format", "json"],
         ["read", "--no-newline", "op://vaultid/amazonitem/storage_state"],
     ]
 

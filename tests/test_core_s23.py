@@ -788,6 +788,7 @@ def test_private_hits_require_the_current_readable_session(
         ref = c.sessions.refs["aliexpress"]
         c.sessions.refs["aliexpress"] = replace(ref, ref="op://example/another/state")
         assert not post(client, url=ITEM)["from_cache"]
+        reader.set(b"another token")
         monkeypatch.setattr(reader, "read", lambda ref: b"invalid")
         assert post(client, url=ITEM, fresh=True)["warnings"]
         assert http.opts[-1].cookies is None

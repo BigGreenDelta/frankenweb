@@ -1034,6 +1034,8 @@ class AliExpressRoute:
         result = pdp_result(load.answer)
         if result is None:
             blocked = load.price_state == PriceState.CHALLENGE
+            if blocked and cookies:
+                ctx.reject_session()
             code = load.status
             reason = (
                 "slider CAPTCHA"

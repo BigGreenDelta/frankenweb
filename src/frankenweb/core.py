@@ -421,9 +421,7 @@ class Core:
                     notes.append(f"session {wanted} is not configured; fetched logged out")
             else:
                 try:
-                    session = await self.sessions.get(
-                        wanted, fresh=opts.fresh and opts.cursor is None
-                    )
+                    session = await self.sessions.get(wanted)
                 except SessionError as exc:
                     read_error = exc
                     notes.append("session locked" if exc.locked else str(exc))

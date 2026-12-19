@@ -68,6 +68,7 @@ class Store:
         self.login = login
         self.asked: list[str] = []
         self.checked: list[Cookies] = []
+        self.rejected: list[Session] = []
 
     def configured(self, name: str) -> bool:
         return name in self.sessions
@@ -85,6 +86,9 @@ class Store:
 
     def cookies_for(self, session: Session, url: str) -> Cookies | None:
         return session.cookies
+
+    def reject(self, session: Session) -> None:
+        self.rejected.append(session)
 
     def current(self, session: Session) -> bool:
         return self.sessions.get(session.name) is session

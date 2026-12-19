@@ -278,8 +278,8 @@ def test_private_sheet_fresh_fallback_and_recovery(
         lookups: list[Session | None] = []
         original = store.get
 
-        async def counted(name: str, *, fresh: bool = False) -> Session | None:
-            session = await original(name, fresh=fresh)
+        async def counted(name: str) -> Session | None:
+            session = await original(name)
             lookups.append(session)
             return session
 
@@ -309,26 +309,40 @@ def test_private_sheet_fresh_fallback_and_recovery(
             assert entries.get(key) and entries.get(cache.make_key(uk.URL_1D)) is None
             # Both variants must be invalidated on a fresh logged-out fallback.
             assert entries.put(fallback_key, dict(first, markdown="stale fallback"))
-            hit = post()
-            assert hit["from_cache"] and hit["blocks"] == first["blocks"]
+            now = [0.0]
+            store.clock = lambda: now[0]
+            for _ in range(24):
+                now[0] += 3600
+                hit = post()
+                assert hit["from_cache"] and hit["blocks"] == first["blocks"]
             assert len(pace.calls) == len(http.calls) == 2
+            assert reader.reads == 1
+            other = asyncio.run(original("uk-shop"))
+            assert other is not None and other.state == "logged_in"
             http.status = 503
             fallback = post(fresh=True)
             assert fallback["status"] == "blocked"
             assert uk.amazon.SESSION_BLOCKED in json.dumps(fallback)
             assert not browser.calls and http.opts[-1].cookies
             assert entries.size() == 0
+            assert reader.reads == 2
+            assert asyncio.run(original("uk-shop")) is other
             http.status = 200
             restored = post()
             assert not restored["from_cache"] and "your own" in restored["markdown"]
             assert len(http.opts) == 5 and http.opts[4].cookies
-            assert entries.get(key) and entries.get(fallback_key) is None
+            assert entries.get(key) is None and entries.get(fallback_key) is None
+            recovered = lookups[-1]
+            assert recovered is not None and recovered.cache_scope != session.cache_scope
+            assert entries.get(
+                cache.make_key(uk.URL_1D, recovered.cache_scope, cache_variant="session")
+            )
             assert entries.get(cache.make_key(uk.URL_1D)) is None
             assert len(pace.calls) == len(http.calls) == 5
-            assert reader.reads == 2
-    rows = list(reversed(stats.recent(paths.stats_db, 10)))
-    assert [bool(r["cache_hit"]) for r in rows] == [False, True, False, False]
-    assert all(rows[i]["route"] == "amazon-variants" for i in [0, 2, 3])
+            assert reader.reads == 3
+    rows = list(reversed(stats.recent(paths.stats_db, 30)))
+    assert [bool(r["cache_hit"]) for r in rows] == [False] + [True] * 24 + [False, False]
+    assert all(rows[i]["route"] == "amazon-variants" for i in [0, 25, 26])
     assert all(r["domain"] == "www.amazon.co.uk" for r in rows)
     assert "B0GC4RH7HT" not in json.dumps(rows)
 

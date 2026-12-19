@@ -196,6 +196,7 @@ async def _download_file(
         bearer_token=token,
     )
     if reply.http_status in {401, 403} or reply.status == "blocked":
+        ctx.reject_session()
         raise DownloadBlocked(_LOGIN)
     if reply.status != "ok" or not reply.raw:
         raise DownloadBlocked(_UNAVAILABLE)

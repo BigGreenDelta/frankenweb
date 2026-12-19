@@ -756,7 +756,8 @@ def session_barrier(url: str, reply: EngineReply) -> bool:
     )
 
 
-def session_blocked(engine_id: str) -> RouteResult:
+def session_blocked(ctx: RouteContext, engine_id: str) -> RouteResult:
+    ctx.reject_session()
     return RouteResult("final", engine_id, reason=SESSION_BLOCKED, block=True, no_cache=True)
 
 
@@ -798,7 +799,7 @@ class AmazonRoute:
             ctx.url, cookies=info.cookies, page=True, follow_redirects=not info.cookies
         )
         if info.cookies and session_barrier(ctx.url, reply):
-            return session_blocked(ctx.fetcher_id)
+            return session_blocked(ctx, ctx.fetcher_id)
         if info.cookies and reply.redirect_to:
             return RouteResult(
                 "final", ctx.fetcher_id, reason="unexpected product destination", no_cache=True
@@ -837,7 +838,7 @@ class AmazonRoute:
                     reason = check.page.reasons[0]
             if reason:
                 if info.cookies:
-                    return session_blocked(ctx.fetcher_id)
+                    return session_blocked(ctx, ctx.fetcher_id)
                 return RouteResult(
                     "final", ctx.fetcher_id, reason=reason, block=True, final_url=location
                 )
@@ -885,7 +886,7 @@ class AmazonRoute:
             )
         except PriceBlocked:
             if info.cookies:
-                return session_blocked(ctx.fetcher_id)
+                return session_blocked(ctx, ctx.fetcher_id)
             return RouteResult("blocked", ctx.fetcher_id, reason="prices blocked", tried=tried)
         if out is None:
             # An unavailable product may still have a useful description.

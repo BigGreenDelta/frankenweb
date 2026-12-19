@@ -52,7 +52,7 @@ class Reader:
 
 def store(reader: Reader, clock=time.monotonic) -> OpSessionStore:
     refs = refs_from({"aliexpress": ("op://example-vault/aliexpress/state", ())})
-    return OpSessionStore(refs, reader, keep_s=300, clock=clock)
+    return OpSessionStore(refs, reader, clock=clock)
 
 
 def test_get_keeps_only_the_sites_own_cookies_and_hides_them_in_repr():
@@ -144,7 +144,11 @@ def test_auto_discovers_only_at_startup_and_on_refresh(monkeypatch):
         reloaded = await sessions.get("amazon")
         assert reloaded is not None and reloaded.state == "logged_in"
         assert reloaded.cache_scope != amazon.cache_scope
-        assert calls[9:] == [["read", "--no-newline", "op://vaultid/amazon/storage_state"]]
+        holder.set(b"new token without clearing first")
+        assert not sessions.current(reloaded)
+        replaced = await sessions.get("amazon")
+        assert replaced is not None and replaced.cache_scope != reloaded.cache_scope
+        assert calls[9:] == [["read", "--no-newline", "op://vaultid/amazon/storage_state"]] * 2
 
     asyncio.run(exercise())
 
@@ -249,19 +253,6 @@ def test_reader_locked_mid_call_is_locked():
     with pytest.raises(SessionError) as err:
         asyncio.run(s.get("aliexpress"))
     assert err.value.locked
-
-
-def test_a_session_is_kept_for_keep_s_then_read_again():
-    now = [100.0]
-    r = Reader(json.dumps(state()).encode())
-    s = store(r, clock=lambda: now[0])
-    asyncio.run(s.get("aliexpress"))
-    now[0] += 299
-    asyncio.run(s.get("aliexpress"))
-    assert len(r.reads) == 1
-    now[0] += 1
-    asyncio.run(s.get("aliexpress"))
-    assert len(r.reads) == 2
 
 
 def test_parallel_gets_read_once():
@@ -404,7 +395,7 @@ def test_sweep_forgets_everything_once_the_token_is_cleared():
     r = Reader(json.dumps(state()).encode())
     w = Watch()
     refs = refs_from({"aliexpress": ("op://example-vault/aliexpress/state", ())})
-    s = OpSessionStore(refs, r, keep_s=300, watch=w)
+    s = OpSessionStore(refs, r, watch=w)
     asyncio.run(s.get("aliexpress"))
     s.sweep()
     assert s._kept and CANARY in w.held["aliexpress"]  # control: the token is loaded
@@ -413,16 +404,15 @@ def test_sweep_forgets_everything_once_the_token_is_cleared():
     assert s._kept == {} and w.held == {}
 
 
-def test_sweep_drops_a_session_past_keep_s():
+def test_sweep_keeps_the_session_and_redaction_across_days():
     now = [100.0]
     r = Reader(json.dumps(state()).encode())
     w = Watch()
     refs = refs_from({"aliexpress": ("op://example-vault/aliexpress/state", ())})
-    s = OpSessionStore(refs, r, keep_s=300, clock=lambda: now[0], watch=w)
-    asyncio.run(s.get("aliexpress"))
-    now[0] += 299
-    s.sweep()
-    assert s._kept
-    now[0] += 1
-    s.sweep()
-    assert s._kept == {} and w.held == {}
+    s = OpSessionStore(refs, r, clock=lambda: now[0], watch=w)
+    original = asyncio.run(s.get("aliexpress"))
+    for _ in range(48):
+        now[0] += 3600
+        s.sweep()
+        assert asyncio.run(s.get("aliexpress")) is original
+    assert len(r.reads) == 1 and CANARY in w.held["aliexpress"]

@@ -186,11 +186,13 @@ class MakerWorldRoute:
                 and doc.get("code") == 1
                 and doc.get("error") == _LOGIN_ERROR
             ):
+                ctx.reject_session()
                 return login_needed(
                     f"MakerWorld: {_LOGIN_ERROR} {_diagnosis(reply, doc, session.cookies)} "
                     "The session may need a fresh import. Run /web:login makerworld."
                 )
             if cookies and reply.http_status in {401, 403}:
+                ctx.reject_session()
                 return login_needed(
                     f"MakerWorld returned HTTP {reply.http_status}. "
                     "The session may need a fresh import. Run /web:login makerworld."
