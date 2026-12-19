@@ -209,11 +209,14 @@ def _product_cards(html: str, markdown: str, base: str) -> str:
         return ""
     try:
         root = fromstring(html)
-    except etree.ParserError:
+    except etree.ParserError, ValueError:
         return ""
     seen = set(link_targets(markdown))
     listing = etree.Element("ul")
     for grid in root.find_class("product-items"):
+        # Magento wraps recommendation rails in a block.
+        if any("block" in ancestor.get("class", "").split() for ancestor in grid.iterancestors()):
+            continue
         for card in grid.find_class("product-item"):
             if len(listing) >= LINKS_MAX:
                 break
