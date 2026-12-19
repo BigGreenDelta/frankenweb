@@ -40,7 +40,8 @@ def test_route_pages_keep_skus_prices_and_scope(
     sale: float,
 ) -> None:
     url = ali.url(pid)
-    browser = ali.Browser(ali.page(ali.pdp_capture(pid), final=url))
+    capture = ali.marked_pdp(pid) if signed_in else ali.pdp_capture(pid)
+    browser = ali.Browser(ali.page(capture, final=url))
     runner, _ = ali.shipped_runner(browser)
     desc = ali.Desc(pid)
     runner.engines["scrapling-http"] = chains.Slot(desc, "free")

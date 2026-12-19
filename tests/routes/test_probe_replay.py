@@ -12,7 +12,7 @@ from starlette.testclient import TestClient
 from test_browser_adapter import Api, Context, Response
 from test_browser_adapter import engine as browser_engine
 from test_corpus_probe import CASES, CORPUS, jar, reader
-from test_route_aliexpress import FIX, A, Browser, Desc, page, pdp_capture
+from test_route_aliexpress import FIX, A, Browser, Desc, marked_pdp, page, pdp_capture
 from test_route_corpus import thing_browser
 
 from frankenweb import chains, stats
@@ -81,7 +81,7 @@ def test_signed_case_cannot_pass_as_guest(paths: Paths, key: str) -> None:
 
 def test_unobserved_browser_cannot_pass(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
     key = "aliexpress-item-a"
-    http, browser = producers(key)
+    http, browser = Desc(A), Browser(page(marked_pdp(A)))
     core = reader(paths, http)
     core.slots[browser.id] = chains.Slot(browser, "free")
     core.tokens.set(b"synthetic")
@@ -205,6 +205,8 @@ def test_guest_context_isolated(paths: Paths, monkeypatch: pytest.MonkeyPatch) -
 
     monkeypatch.setattr(core.tokens, "read", read)
     for case in (signed, guest, signed):
+        capture = marked_pdp(A, signed_in=case is signed)
+        browser._api().plan["responses"] = [(0, Response(capture.url, body=capture.body))]
         assert not asyncio.run(probe(core, case, stats.Call("crawl"), []))["failed"]
     assert reads == 2 and len(core.tokens._on_change) == 1
     first, public, last = browser._browser.contexts
@@ -504,7 +506,7 @@ def item_browser(key: str) -> tuple[Desc, PageBrowser]:
         capture = pdp_capture(pid, body=body)
         http = OcrDesc(pid)
     else:
-        capture = pdp_capture(pid)
+        capture = marked_pdp(pid, signed_in=CASES[key]["session"] != "none")
         http = Desc(pid)
     api = Api({"responses": [(0, Response(capture.url, body=capture.body))]})
     return http, browser_engine(api)

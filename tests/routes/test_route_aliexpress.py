@@ -53,6 +53,13 @@ def pdp_capture(pid: str, currency: str = "GBP", body: bytes | None = None) -> C
     return Captured(api, 200, "application/javascript", body)
 
 
+def marked_pdp(pid: str, *, signed_in: bool = True) -> Captured:
+    """Recorded item response with only the synthetic login flag added."""
+    answer = recorded(pid)["pdp"]
+    answer["data"]["result"]["GLOBAL_DATA"]["globalData"]["isLogin"] = signed_in
+    return pdp_capture(pid, body=json.dumps(answer).encode())
+
+
 @pytest.mark.parametrize(
     ("link", "pid"),
     [
@@ -286,7 +293,7 @@ def test_logged_out_load():
 
 def test_logged_in_load_keeps_the_users_region_cookie():
     store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)})
-    br = Browser(page(pdp_capture(A)))
+    br = Browser(page(marked_pdp(A)))
     res = run(br, store=store)
     assert res.status == "ok" and res.cache_variant == "session" and not res.no_cache
     assert "your own, logged in" in res.markdown and "£128.39" in res.markdown
@@ -294,6 +301,49 @@ def test_logged_in_load_keeps_the_users_region_cookie():
     assert sent["aep_usuc_f"] == COOKIES[1]["value"] and sent["intl_locale"] == "en_US"
     assert store.checked == [COOKIES, COOKIES] and len(br.calls) == 1
     assert "fake-login" not in res.markdown and "fake-login" not in " ".join(res.warnings)
+
+
+@pytest.mark.parametrize(
+    "cookie, before, after",
+    [
+        ("_hvn_login", "account-a", "account-b"),
+        ("xman_us_t", "x_lid=account-a", "x_lid=account-b"),
+    ],
+)
+def test_account_change_makes_the_price_unknown(cookie: str, before: str, after: str) -> None:
+    initial = [dict(COOKIES[0], name=cookie, value=before)]
+    remaining = [dict(initial[0], value=after)]
+    store = Store({"aliexpress": Session("aliexpress", "logged_in", initial)})
+    res = run(Browser(page(marked_pdp(A)), after=remaining), store=store)
+    assert "attribution unknown" in res.markdown and res.no_cache and not res.cache_variant
+    assert "your own" not in res.markdown and "£128.39" not in res.markdown
+    assert 128.39 not in all_prices(res.blocks)
+
+
+@pytest.mark.parametrize("other_capture", [False, True])
+def test_ambiguous_sale_stays_unknown(other_capture: bool) -> None:
+    store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)})
+    captures = [pdp_capture(A)]
+    if other_capture:
+        captures.append(marked_pdp(A))
+    res = run(Browser(page(*captures)), store=store)
+    assert "attribution unknown" in res.markdown and res.no_cache
+    assert "your own" not in res.markdown and "£128.39" not in res.markdown
+    for block in res.blocks:
+        if isinstance(block, (ProductFacts, Variants)):
+            assert "attribution unknown" in block.prices
+    assert 160.49 in all_prices(res.blocks) and 128.39 not in all_prices(res.blocks)
+
+
+def test_explicit_guest_response_has_guest_prices_even_with_stable_cookies() -> None:
+    store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)})
+    res = run(
+        Browser(page(marked_pdp(WELCOME, signed_in=False), final=url(WELCOME))),
+        pid=WELCOME,
+        store=store,
+    )
+    assert "guest prices" in res.markdown and res.no_cache and not res.cache_variant
+    assert set(all_prices(res.blocks)) == {12.04}
 
 
 def test_session_scope_before_and_after_loading_the_item() -> None:
@@ -320,13 +370,13 @@ def test_session_store_can_withhold_cookies_for_this_url() -> None:
     assert res.no_cache and "4.89" not in res.markdown
 
 
-def test_session_the_site_no_longer_accepts_is_labelled_expired():
+def test_unverified_session_has_unknown_price_attribution():
     store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)}, login=False)
     res = run(Browser(page(pdp_capture(WELCOME), final=url(WELCOME))), pid=WELCOME, store=store)
-    assert "has expired or was not accepted" in res.markdown
+    assert "attribution unknown" in res.markdown
     for block in res.blocks:
         if isinstance(block, (ProductFacts, Variants)):
-            assert "expired" in block.prices and "regular prices only" in block.prices
+            assert "attribution unknown" in block.prices and "regular prices only" in block.prices
     assert "4.89" not in res.markdown and res.no_cache and res.cache_variant == ""
 
 
@@ -376,6 +426,9 @@ def test_slider_captcha_stops_the_chain():
     )
     res = run(Browser(page(punish_page)))
     assert res.status == "final" and res.block
+    browser = Browser(page(marked_pdp(A), pdp_capture(A, body=body)))
+    res = run(browser, store=Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)}))
+    assert res.block and res.no_cache and not res.blocks and len(browser.calls) == 1
 
 
 @pytest.mark.parametrize(
@@ -816,6 +869,6 @@ def test_alias_requires_a_nonempty_site_login(name: str, value: str, before: boo
 def test_alias_with_nonempty_login_id_can_show_session_prices() -> None:
     jar = [dict(COOKIES[0], name="xman_us_t", value="region=uk&x_lid=example")]
     store = Store({"shop": Session("shop", "logged_in", jar)})
-    browser = Browser(page(pdp_capture(A)), after=jar)
+    browser = Browser(page(marked_pdp(A)), after=jar)
     res = run(browser, store=store, session="shop")
     assert "your own" in res.markdown and res.cache_variant == "session" and not res.no_cache

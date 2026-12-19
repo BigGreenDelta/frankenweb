@@ -14,9 +14,9 @@ description into images, so the description images are read with OCR (an OCR
 DocParser, when RequestOpts.ocr asks for it) and the text goes under each image,
 marked as OCR. Every description image is also listed with its OCR status.
 
-Prices: with the owner's logged-in session the sheet shows his own prices. Without
-one, AliExpress shows a new shopper's welcome-deal prices as the sale price; those
-are never shown. A logged-out sheet gives the regular price only and says so.
+Prices: sale prices are shown only when the selected PDP response confirms login
+and the configured session's login markers are stable across the load. Guest and
+unknown attribution show regular prices only.
 
 When AliExpress answers the pdp request with its slider CAPTCHA
 (FAIL_SYS_USER_VALIDATE / RGV587_ERROR and a _____tmd_____/punish URL), the route
@@ -29,6 +29,7 @@ import json
 import re
 import time
 from dataclasses import dataclass, field, replace
+from enum import StrEnum
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -80,6 +81,13 @@ LOGGED_IN = "logged_in"
 NO_SESSION = "none"
 EXPIRED = "expired"
 SESSION_ERROR = "error"
+
+
+class PriceState(StrEnum):
+    GUEST = "guest"
+    SIGNED_IN = LOGGED_IN
+    UNKNOWN = "unknown"
+    CHALLENGE = "challenge"
 
 
 def item_id(url: str) -> str | None:
@@ -391,6 +399,10 @@ def session_line(state: str | None, why: str = "") -> str:
         "(welcome deal) sale prices, and this sheet leaves them out"
     )
     reason = f" ({why})" if why else ""
+    if state == PriceState.UNKNOWN:
+        return f"- **Prices:** attribution unknown{reason}, regular prices only."
+    if state == PriceState.GUEST:
+        return f"- **Prices:** guest prices, {regular}."
     if state == EXPIRED:
         return (
             f"- **Prices:** your AliExpress session has expired or was not accepted{reason}, "
@@ -404,7 +416,8 @@ def session_line(state: str | None, why: str = "") -> str:
         )
     if state == NO_SESSION:
         return (
-            f"- **Prices:** logged out (no AliExpress session on this server), {regular}. "
+            "- **Prices:** logged out (no AliExpress session on this server), "
+            f"guest prices, {regular}. "
             "Log in with site-login on a desktop."
         )
     return ""
@@ -776,7 +789,7 @@ class Load:
     problem: str | None
     status: int | None
     region: dict = field(default_factory=dict)
-    still_logged_in: bool = False
+    price_state: PriceState = PriceState.UNKNOWN
     product_url: str = ""
 
 
@@ -785,7 +798,7 @@ def outcome(reply: EngineReply, pid: str) -> Load:
     status = reply.http_status
     blocked = page_blocked(reply.final_url, reply.html)
     if blocked:
-        return Load(None, blocked, status)
+        return Load(None, blocked, status, price_state=PriceState.CHALLENGE)
     if reply.status != "ok" or status != 200:
         return Load(None, None, status)
     final = urlparse(reply.final_url)
@@ -796,11 +809,10 @@ def outcome(reply: EngineReply, pid: str) -> Load:
     ):
         return Load(None, "unexpected item destination", status)
     problem = None
+    product = None
     for c in reply.captured:
         if PUNISH in c.url:
             blocked = f"{BLOCKED} (slider CAPTCHA page)"
-            continue
-        if c.status != 200:
             continue
         region = _product_request(c.url, pid)
         if region is None:
@@ -809,27 +821,37 @@ def outcome(reply: EngineReply, pid: str) -> Load:
         if reason := blocked_reason(answer):
             blocked = reason
             continue
+        if c.status != 200:
+            continue
         result = pdp_result(answer)
-        if result and _product_matches(result, pid):
-            return Load(answer, None, status, region, product_url=c.url.partition("?")[0])
-        if answer is not None:
+        if product is None and result and _product_matches(result, pid):
+            product = Load(answer, None, status, region, product_url=c.url.partition("?")[0])
+        elif answer is not None:
             problem = "the item data request failed or returned unrelated data"
-    return Load(None, blocked or problem, status)
+    if blocked:
+        return Load(None, blocked, status, price_state=PriceState.CHALLENGE)
+    return product or Load(None, problem, status)
 
 
 def _login_marker(cookies: Cookies) -> bool:
     """An alias can accept any live cookie. Require AliExpress login evidence too."""
+    return bool(_login_markers(cookies))
+
+
+def _login_markers(cookies: Cookies) -> set[tuple[str, str]]:
+    """Compare the opaque login cookie and login ID in memory across the load."""
+    markers = set()
     for cookie in cookies:
         value = cookie.get("value")
         if not isinstance(value, str) or not value.strip():
             continue
         if cookie.get("name") == "_hvn_login":
-            return True
+            markers.add(("_hvn_login", value))
         if cookie.get("name") == "xman_us_t":
             ids = parse_qs(value, keep_blank_values=True).get("x_lid", [])
             if len(ids) == 1 and ids[0].strip():
-                return True
-    return False
+                markers.add(("x_lid", ids[0]))
+    return markers
 
 
 def _site_cookies(cookies: Cookies) -> Cookies:
@@ -907,31 +929,45 @@ class AliExpressRoute:
         reply = await ctx.run_page(opts, keep_cookies, authenticated=bool(cookies))
         # A valid product and a slider may arrive in the same capture batch.
         # Inspect every capture before accepting a product or reading seller assets.
-        if ctx.opts.stop_on_block and (
-            reply.status == "blocked"
-            or reply.http_status in (403, 429, 503)
-            or any(
-                PUNISH in c.url
-                or c.status in (403, 429, 503)
-                or blocked_reason(parse_mtop(c.body.decode("utf-8", "replace")))
-                for c in reply.captured
+        if reply.status == "blocked" or (
+            ctx.opts.stop_on_block
+            and (
+                reply.http_status in (403, 429, 503)
+                or any(c.status in (403, 429, 503) for c in reply.captured)
             )
         ):
-            return Load(None, BLOCKED, reply.http_status)
+            return Load(None, BLOCKED, reply.http_status, price_state=PriceState.CHALLENGE)
         load = outcome(reply, item_id(ctx.url) or "")
-        if cookies and ctx.sessions and load.product_url and after:
+        result = pdp_result(load.answer)
+        if result is None:
+            return load
+        # Use the login flag from the exact PDP that supplied the prices. A flag
+        # from navigation HTML or another capture cannot authenticate this data.
+        signed_in = _module(_module(result, "GLOBAL_DATA"), "globalData").get("isLogin")
+        if cookies is None:
+            if signed_in is not True:
+                load.price_state = PriceState.GUEST
+            return load
+        if ctx.sessions and after:
             # A site-wide login marker can be host-only or restricted to /login.
             # Require evidence applicable to both requests, before and after the load.
             sent = request_cookies(load.product_url, cookies)
             remaining = request_cookies(
                 load.product_url, request_cookies(reply.final_url, _site_cookies(after[0]))
             )
-            load.still_logged_in = bool(
-                _login_marker(sent)
-                and _login_marker(remaining)
+            before_markers = _login_markers(sent)
+            if (
+                before_markers
+                and before_markers == _login_markers(remaining)
                 and ctx.sessions.logged_in(ctx.session, sent)
                 and ctx.sessions.logged_in(ctx.session, remaining)
-            )
+            ):
+                if signed_in is True:
+                    load.price_state = PriceState.SIGNED_IN
+                elif signed_in is False:
+                    load.price_state = PriceState.GUEST
+            elif not before_markers or not _login_marker(remaining):
+                load.problem = "the login cookie was missing or expired"
         return load
 
     async def _description(self, ctx: RouteContext, url: str) -> str | None:
@@ -942,9 +978,9 @@ class AliExpressRoute:
         except Exception:  # noqa: BLE001 - the rest of the page still stands
             return None
         body = reply.raw if reply.raw is not None else reply.html.encode()
-        if ctx.opts.stop_on_block and (
+        if (
             reply.status == "blocked"
-            or reply.http_status in (403, 429, 503)
+            or (ctx.opts.stop_on_block and reply.http_status in (403, 429, 503))
             or page_blocked(reply.final_url, body[:20000].decode("utf-8", "replace"))
         ):
             raise DescriptionBlocked
@@ -997,12 +1033,9 @@ class AliExpressRoute:
                 no_cache=True,
                 reason=f"the {which} page load failed ({type(exc).__name__})",
             )
-        if cookies is not None:
-            state = LOGGED_IN if load.still_logged_in else EXPIRED
-        no_cache = state in (EXPIRED, SESSION_ERROR)
         result = pdp_result(load.answer)
         if result is None:
-            blocked = bool(load.problem and load.problem.startswith(BLOCKED))
+            blocked = load.price_state == PriceState.CHALLENGE
             code = load.status
             reason = (
                 "slider CAPTCHA"
@@ -1024,7 +1057,12 @@ class AliExpressRoute:
                 no_cache=True,
                 warnings=[load.problem] if load.problem else [],
             )
-        logged_in = state == LOGGED_IN
+        if cookies is not None or load.price_state == PriceState.UNKNOWN:
+            state, why = load.price_state, load.problem or ""
+        no_cache = state in (EXPIRED, SESSION_ERROR, PriceState.UNKNOWN) or (
+            cookies is not None and load.price_state == PriceState.GUEST
+        )
+        logged_in = load.price_state == PriceState.SIGNED_IN
         item = item_data(result, pid)
         warnings = []
         try:
