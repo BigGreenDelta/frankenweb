@@ -489,10 +489,16 @@ def test_site_sessions_reports_discovered_items(web: TestClient, router: Core, m
 
     monkeypatch.setattr(reader, "run_op", stub_op)
     router.sessions = OpSessionStore({}, reader, discover=True)
-    first = call(web, "site_sessions")
-    second = call(web, "site_sessions")
+    initial = call(web, "site_sessions")
+    assert not initial["isError"] and calls == []
+    first = call(web, "site_sessions", refresh=True)
+    second = call(web, "site_sessions", refresh=True)
     assert not first["isError"] and not second["isError"]
-    sessions = json.loads(first["content"][0]["text"])["sessions"]
+    result = json.loads(first["content"][0]["text"])
+    assert result["refresh"] == {"status": "refreshed"}
+    retry = json.loads(second["content"][0]["text"])["refresh"]
+    assert retry["status"] == "rate_limited" and 0 < retry["retry_after_s"] <= 60
+    sessions = result["sessions"]
     status = {item["site"]: item["status"] for item in sessions}
     assert status == {
         "aliexpress": "not saved",

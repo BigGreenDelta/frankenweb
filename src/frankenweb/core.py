@@ -411,8 +411,6 @@ class Core:
         read_error = None
         cookies = None
         if wanted:
-            if self.sessions is not None:
-                await self.sessions.refresh(wanted)
             automatic = self.sessions is not None and self.sessions.auto_site(wanted)
             if self.sessions is None or not self.sessions.configured(wanted):
                 if wanted == "ebay" and not automatic:
@@ -995,7 +993,6 @@ def make_app(
         async def sessions(_req: Request) -> JSONResponse:
             out = []
             if core.sessions is not None:
-                await core.sessions.refresh()
                 # The core's store: counts, state and dates only, never a cookie.
                 for name, entry in sorted(core.sessions.refs.items()):
                     item: dict[str, Any] = {"site": name, "ref": entry.ref}
@@ -1153,12 +1150,18 @@ async def serve(paths: Paths, host: str, port: int, generation: str) -> None:
         LOG.info("core of generation %s on %s:%s", generation, host, port)
         health_task = asyncio.create_task(core.health_loop())
         sweep_task = asyncio.create_task(core.sweep_loop())
+        discovery_task = (
+            asyncio.create_task(core.sessions.discover_at_startup()) if core.sessions else None
+        )
         try:
             await asyncio.gather(public.serve(), admin.serve())
         finally:
-            health_task.cancel()
-            sweep_task.cancel()
-            await asyncio.gather(health_task, sweep_task, return_exceptions=True)
+            tasks = [health_task, sweep_task]
+            if discovery_task is not None:
+                tasks.append(discovery_task)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def main(argv: list[str] | None = None) -> int:

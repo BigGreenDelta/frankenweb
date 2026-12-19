@@ -17,6 +17,7 @@ Without a token the store raises SessionError(locked=True): the core then adds t
 import asyncio
 import hmac
 import json
+import math
 import secrets
 import threading
 import time
@@ -43,6 +44,7 @@ type SessionState = Literal["logged_in", "expired"]
 
 DEFAULT_KEEP_S = 300.0  # how long a read session stays in memory
 SESSION_VAULT = "web-sessions"
+DISCOVERY_COOLDOWN_S = 60
 
 
 @dataclass(frozen=True)
@@ -195,22 +197,43 @@ class OpSessionStore:
     def auto_site(self, name: str) -> bool:
         return self._discover and name in SITES and name not in self._explicit
 
-    async def refresh(self, name: str | None = None) -> None:
-        """Discover saved sites on demand, at most once per five-minute window."""
+    async def discover_at_startup(self) -> None:
+        """List once, waiting for the launcher to supply a token if necessary."""
         reader = self.reader
-        if (
-            not self._discover
-            or (name is not None and not self.auto_site(name))
-            or not isinstance(reader, TokenHolder)
-            or not reader.loaded
-        ):
+        if not self._discover or not isinstance(reader, TokenHolder):
             return
+        loop = asyncio.get_running_loop()
+        ready = asyncio.Event()
+
+        def wake() -> None:
+            loop.call_soon_threadsafe(ready.set)
+
+        unsubscribe = reader.on_change(wake)
+        try:
+            while not reader.loaded:
+                await ready.wait()
+                ready.clear()
+        finally:
+            unsubscribe()
+        await self.refresh(startup=True)
+
+    async def refresh(self, *, startup: bool = False) -> dict[str, str | int]:
+        """Discover saved sites at startup or on an explicit status request."""
+        reader = self.reader
+        if not self._discover or not isinstance(reader, TokenHolder):
+            return {"status": "disabled"}
         async with self._discovery_lock:
             with self._lock:
                 now = self.clock()
-                if now < self._next_discovery or not reader.loaded:
-                    return
-                self._next_discovery = now + DEFAULT_KEEP_S
+                if not reader.loaded:
+                    return {"status": "locked"}
+                if not startup and now < self._next_discovery:
+                    return {
+                        "status": "rate_limited",
+                        "retry_after_s": math.ceil(self._next_discovery - now),
+                    }
+                if not startup:
+                    self._next_discovery = now + DISCOVERY_COOLDOWN_S
                 generation = self._generation
                 vault = self._vault_id or SESSION_VAULT
             try:
@@ -219,22 +242,22 @@ class OpSessionStore:
                 )
                 items = json.loads(raw)
             except OpError, SessionLocked, ValueError:
-                return
+                return {"status": "unavailable"}
             if not isinstance(items, list):
-                return
+                return {"status": "unavailable"}
             refs = dict(self._explicit)
             sites = {f"{spec.title} session": spec for spec in SITES.values()}
             for item in items:
                 if not isinstance(item, dict):
-                    return
+                    return {"status": "unavailable"}
                 title, item_id, location = item.get("title"), item.get("id"), item.get("vault")
                 if not isinstance(title, str) or title not in sites:
                     continue
                 if not isinstance(item_id, str) or not isinstance(location, dict):
-                    return
+                    return {"status": "unavailable"}
                 vault_id = location.get("id")
                 if not isinstance(vault_id, str) or not item_id.isalnum() or not vault_id.isalnum():
-                    return
+                    return {"status": "unavailable"}
                 spec = sites[title]
                 refs.setdefault(
                     spec.name,
@@ -243,9 +266,11 @@ class OpSessionStore:
                 vault = vault_id
             with self._lock:
                 if generation != self._generation or not reader.loaded:
-                    return
+                    return {"status": "unavailable"}
+                self._generation += 1
                 for site in self.refs:
-                    if self.refs[site] != refs.get(site):
+                    # A save can overwrite the cookies in the same item.
+                    if self.auto_site(site):
                         self._kept.pop(site, None)
                         self._identities.pop(site, None)
                         self._unwatch(site)
@@ -253,11 +278,11 @@ class OpSessionStore:
                 self._listed = True
                 if vault != SESSION_VAULT:
                     self._vault_id = vault
+            return {"status": "refreshed"}
 
     def _token_changed(self) -> None:
         with self._lock:
             self.refs = dict(self._explicit)
-            self._next_discovery = float("-inf")
             self._vault_id = ""
             self._listed = False
             self._forget_locked()
@@ -332,7 +357,6 @@ class OpSessionStore:
         return None
 
     async def get(self, name: str, *, fresh: bool = False) -> Session | None:
-        await self.refresh(name)
         if name not in self.refs:
             return None
         lock = self._reads.setdefault(name, asyncio.Lock())

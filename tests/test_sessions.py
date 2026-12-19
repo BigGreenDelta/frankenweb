@@ -70,7 +70,7 @@ def test_an_unconfigured_session_is_none():
     assert not s.configured("amazon") and s.configured("aliexpress")
 
 
-def test_auto_discovers_all_saved_sites_with_one_list_per_window(monkeypatch):
+def test_auto_discovers_only_at_startup_and_on_refresh(monkeypatch):
     holder = TokenHolder()
     now = 0.0
     calls: list[list[str]] = []
@@ -103,7 +103,11 @@ def test_auto_discovers_all_saved_sites_with_one_list_per_window(monkeypatch):
         assert await sessions.get("amazon") is None
         assert calls == []
         assert {"site": "amazon", "status": "unknown"} in sessions.status()
+        startup = asyncio.create_task(sessions.discover_at_startup())
+        await asyncio.sleep(0)
+        assert not startup.done() and calls == []
         holder.set(b"test token")
+        await startup
         loaded = await asyncio.gather(*(sessions.get(name) for name in SITES))
         assert {s.name for s in loaded if s and s.state == "logged_in"} == saved.keys()
         assert calls[0] == ["item", "list", "--vault", "web-sessions", "--format", "json"]
@@ -113,16 +117,22 @@ def test_auto_discovers_all_saved_sites_with_one_list_per_window(monkeypatch):
         assert CANARY not in json.dumps(sessions.status())
 
         saved["amazon"] = SITES["amazon"]
-        now = 299.0
+        now = 3600.0
         assert await sessions.get("amazon") is None
         assert len(calls) == 5
-        now = 300.0
+        assert await sessions.refresh() == {"status": "refreshed"}
         assert await sessions.get("amazon")
         assert calls[-2:] == [
             ["item", "list", "--vault", "vaultid", "--format", "json"],
             ["read", "--no-newline", "op://vaultid/amazon/storage_state"],
         ]
         assert len(calls) == 7
+        assert await sessions.refresh() == {"status": "rate_limited", "retry_after_s": 60}
+        assert len(calls) == 7
+        now += 60
+        assert await sessions.refresh() == {"status": "refreshed"}
+        assert await sessions.get("amazon")
+        assert len(calls) == 9  # Re-read an overwritten item even with the same ID.
         holder.set(None)
         assert not sessions.configured("amazon")
         assert {"site": "amazon", "status": "unknown"} in sessions.status()

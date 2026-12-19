@@ -153,9 +153,11 @@ class Invocation:
         name = self.call.tool
         if name == "site_sessions":
             store = self.core.sessions
-            if store:
-                await store.refresh()
-            return [json.dumps({"sessions": store.status() if store else []})]
+            result: Object = {}
+            if args["refresh"]:
+                result["refresh"] = await store.refresh() if store else {"status": "disabled"}
+            result["sessions"] = store.status() if store else []
+            return [json.dumps(result)]
         if name.endswith("_log"):
             return [json.dumps(await asyncio.to_thread(history, self.core, name, args["days"]))]
         opts = parse_options(args)
@@ -257,8 +259,6 @@ class Invocation:
         )
         if session:
             store = self.core.sessions
-            if store:
-                await store.refresh(session)
             if not store or not store.configured(session):
                 raise InputError("storage_state must name a configured session")
         if opts.cursor:
