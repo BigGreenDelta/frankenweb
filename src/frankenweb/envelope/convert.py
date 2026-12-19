@@ -13,6 +13,7 @@ found it needs:
   the text of the items but drops their links. When many links lost that way
   (links_lost), the whole page goes through the converter's own boilerplate
   removal instead (Converter.convert_page), which keeps them.
+- Product grids: restore omitted cards from Magento's storefront markup.
 - Links: resolved against the page URL, or its <base href> when it sets one (B2).
 """
 
@@ -21,9 +22,12 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
+from lxml import etree
+from lxml.html import fromstring
+
 from ..engines.base import Converter, MainContent
 from . import budget
-from .blocks import generic_blocks
+from .blocks import LINKS_MAX, generic_blocks
 from .normalise import absolute_links, link_targets
 from .types import Block
 from .urls import resolve
@@ -199,6 +203,38 @@ def lost_too_many(lost: int, kept: int) -> bool:
     return lost >= LOST_MIN and lost >= LOST_SHARE * kept
 
 
+def _product_cards(html: str, markdown: str, base: str) -> str:
+    """Recover linked products that the main-content selection left out."""
+    if "product-items" not in html or "product-item-link" not in html:
+        return ""
+    try:
+        root = fromstring(html)
+    except etree.ParserError:
+        return ""
+    seen = set(link_targets(markdown))
+    listing = etree.Element("ul")
+    for grid in root.find_class("product-items"):
+        for card in grid.find_class("product-item"):
+            if len(listing) >= LINKS_MAX:
+                break
+            links = card.find_class("product-item-link")
+            if not links or links[0].tag != "a":
+                continue
+            name = " ".join(links[0].text_content().split())
+            href = resolve(base, links[0].get("href"))
+            if not name or not href.startswith(("https://", "http://")) or href in seen:
+                continue
+            seen.add(href)
+            item = etree.SubElement(listing, "li")
+            etree.SubElement(item, "a", href=href).text = name
+            for field in ("price-box", "stock"):
+                if nodes := card.find_class(field):
+                    etree.SubElement(item, "p").text = " ".join(
+                        " ".join(nodes[0].itertext()).split()
+                    )
+    return etree.tostring(listing, encoding="unicode", method="html") if len(listing) else ""
+
+
 def html_to_markdown(
     html: str, url: str, main: MainContent | None, converter: Converter | None
 ) -> Converted:
@@ -232,4 +268,7 @@ def html_to_markdown(
     md = absolute_links(converter.convert(selected, base), base, page.warnings)
     if lost_too_many(*_loss(page.anchors, md, base)):
         return whole_page()
+    if cards := _product_cards(html, md, base):
+        products = absolute_links(converter.convert(cards, base), base, page.warnings)
+        return result(f"{md.rstrip()}\n\n{products}".lstrip(), f"{selected}\n{cards}")
     return result(md, selected)
