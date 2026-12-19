@@ -80,6 +80,60 @@ gap_s = [0.5, 3.0]
 # [engines] id that plays the browser step (and the route's browser) on the site.
 # session names the site session a route uses (S2.3 holds them, in memory).
 
+# MakerWorld downloads require a captured login and have no guest fallback.
+
+[[site]]
+match = "makerworld.com/api/v1/design-service/design/[0-9]*/model"
+route = "makerworld-download"
+chain = []
+session = "makerworld"
+
+[[site]]
+match = "makerworld.com/api/v1/design-service/instance/[0-9]*/f3mf"
+query = "type=download"
+route = "makerworld-download"
+chain = []
+session = "makerworld"
+
+[[site]]
+match = "makerworld.com/design/[0-9]*/model"
+route = "makerworld-download"
+chain = []
+session = "makerworld"
+
+[[site]]
+match = "makerworld.com/instance/[0-9]*/f3mf"
+query = "type=download"
+route = "makerworld-download"
+chain = []
+session = "makerworld"
+
+[[site]]
+match = "www.makerworld.com/api/v1/design-service/design/[0-9]*/model"
+route = "makerworld-download"
+chain = []
+session = "makerworld"
+
+[[site]]
+match = "www.makerworld.com/api/v1/design-service/instance/[0-9]*/f3mf"
+query = "type=download"
+route = "makerworld-download"
+chain = []
+session = "makerworld"
+
+[[site]]
+match = "www.makerworld.com/design/[0-9]*/model"
+route = "makerworld-download"
+chain = []
+session = "makerworld"
+
+[[site]]
+match = "www.makerworld.com/instance/[0-9]*/f3mf"
+query = "type=download"
+route = "makerworld-download"
+chain = []
+session = "makerworld"
+
 # eBay uses a local browser with the saved session, with the usual guest chain
 # available when no session can be loaded.
 

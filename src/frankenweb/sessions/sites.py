@@ -87,6 +87,13 @@ SITES: dict[str, SiteSpec] = {
             "https://www.ebay.com/mye/myebay/summary",
         ),
     ),
+    "makerworld": SiteSpec(
+        name="makerworld",
+        title="MakerWorld",
+        login_url="https://makerworld.com/en",
+        domains=("makerworld.com",),
+        login_cookies=(("token", ""),),
+    ),
 }
 
 
@@ -154,7 +161,8 @@ def _login_cookies(
         if domain and not _on_domain(cookie, domain):
             continue
         for name, must in spec.login_cookies:
-            if cookie.get("name") == name and must in str(cookie.get("value", "")):
+            value = cookie.get("value")
+            if cookie.get("name") == name and isinstance(value, str) and value and must in value:
                 out.append(cookie)
                 break
     return out

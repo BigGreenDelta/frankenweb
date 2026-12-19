@@ -65,7 +65,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial as bind
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from . import extraction as extraction_mod
 from . import judge, logs, payloads
@@ -120,7 +120,7 @@ TOP_KEYS = {"schema", "steps", "convert", "chain", "site", "cache", "session", "
 STEP_KEYS = {"engines", "proxy", "when"}
 CONVERT_KEYS = {"main_content", "converter"}
 CHAIN_KEYS = {"steps", "min_chars"}
-SITE_KEYS = {"match", "chain", "route", "browser", "session", "files_container"}
+SITE_KEYS = {"match", "chain", "route", "browser", "session", "files_container", "query"}
 # A session name: what a caller can give as RequestOpts.session (/v0/fetch checks it).
 SESSION_NAME_RE = re.compile(r"[a-z0-9_-]{1,40}")
 CACHE_KEYS = {"default_ttl_s", "max_bytes", "rule"}
@@ -162,6 +162,7 @@ class Site:
     browser: str = ""  # engine id that plays the browser step on this site
     session: str = ""  # S2.3: site_sessions name
     files_container: str = ""  # ID of the primary file list, when generic markup is ambiguous
+    query: str = ""  # required key=value pair, if the path also serves other operations
 
     def matches(self, url: str) -> bool:
         parts = urlsplit(url)
@@ -179,7 +180,12 @@ class Site:
             path = posixpath.normpath(unquote(path).replace("\\", "/")).lower()
             path = "/" + path.lstrip("/")
             tail = tail.lower()
-        return fnmatch.fnmatchcase(path, "/" + tail)
+        if not fnmatch.fnmatchcase(path, "/" + tail):
+            return False
+        if not self.query:
+            return True
+        key, _, value = self.query.partition("=")
+        return [v for k, v in parse_qsl(parts.query, keep_blank_values=True) if k == key] == [value]
 
 
 @dataclass(frozen=True)
@@ -452,6 +458,9 @@ def parse(
         files_container = _str(table.get("files_container", ""), f"{where}.files_container")
         if files_container and not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}", files_container):
             raise ChainError(f"{where}.files_container must be a simple HTML ID")
+        query = _str(table.get("query", ""), f"{where}.query")
+        if query and not re.fullmatch(r"[a-zA-Z0-9_-]+=[a-zA-Z0-9_-]+", query):
+            raise ChainError(f"{where}.query must be a key=value pair")
         sites.append(
             Site(
                 match,
@@ -460,6 +469,7 @@ def parse(
                 _str(table.get("browser", ""), f"{where}.browser"),
                 _session_name(table.get("session", ""), f"{where}.session"),
                 files_container,
+                query,
             )
         )
 
@@ -1087,6 +1097,7 @@ class ChainResult:
     html: str = field(default="", repr=False)  # the winner's page HTML (route enrichment)
     extraction: extraction_mod.PageExtraction | None = field(default=None, repr=False)
     discovered: payloads.Discovery = field(default_factory=payloads.Discovery, repr=False)
+    attachment: payloads.Candidate | None = field(default=None, repr=False)
 
     @property
     def tiers_tried(self) -> list[str]:
@@ -1762,6 +1773,7 @@ class Runner:
             blocks=list(done.blocks) if ok else [],
             no_cache=done.no_cache,
             cache_variant=done.cache_variant,
+            attachment=done.attachment,
         )
 
     # ---------------------------------------------------------------- the chain

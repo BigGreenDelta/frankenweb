@@ -40,6 +40,7 @@ from ..sessions import SessionStore as SessionStore
 if TYPE_CHECKING:
     from ..chains import Pacer, RequestOpts
     from ..envelope.convert import Converted
+    from ..payloads import Candidate
 
 # What a route needs from the core: a fetcher (the http step's free engine), a
 # browser (the site rule's browser engine), an OCR parser (a DocParser with the
@@ -56,6 +57,11 @@ type RouteStatus = Literal["ok", "partial", "failed", "blocked", "final"]
 # for it: curl reads a timed-out reply's headers and first bytes only on its own
 # timeout, never when the transfer is cancelled.
 PAGE_GRACE_S = 0.2
+
+
+class ResponseTooLarge(budget.LimitExceeded):
+    def __init__(self, content_length: int | None) -> None:
+        self.content_length = content_length
 
 
 # ---------------------------------------------------------------- context and result
@@ -168,9 +174,10 @@ class RouteContext:
             cookies=cookies,
             want=frozenset({"raw"}) if raw else frozenset({"html"}),
         )
-        if limit is None or when is None:
-            return _checked(await self.fetcher.fetch(url, opts))
-        return _checked(await _outlast(self.fetcher.fetch(url, opts), limit))
+        transfer = self.fetcher.fetch(url, opts)
+        reply = await transfer if limit is None or when is None else await _outlast(transfer, limit)
+        raw_limit = max(max_bytes, budget.MAX_BYTES) if raw else budget.MAX_BYTES
+        return _checked(reply, raw_limit=raw_limit)
 
     async def post_json(self, url: str, payload: dict[str, Any]) -> EngineReply:
         """Read a public JSON endpoint through the route's HTTP engine."""
@@ -221,9 +228,11 @@ async def _outlast(
     raise expired
 
 
-def _checked(reply: EngineReply) -> EngineReply:
+def _checked(reply: EngineReply, *, raw_limit: int = budget.MAX_BYTES) -> EngineReply:
     """A route must not turn an oversized response into a retriable miss."""
-    if reply.status == "too_large" or len(reply.raw or b"") > budget.MAX_BYTES:
+    if reply.status == "too_large" or len(reply.raw or b"") > raw_limit:
+        if raw_limit > budget.MAX_BYTES:
+            raise ResponseTooLarge(reply.content_length)
         raise budget.LimitExceeded
     for text in (reply.html, reply.markdown):
         if len(text) > budget.MAX_BYTES // 4:
@@ -261,6 +270,7 @@ class RouteResult:
     # The runner reconciles it with shared readers before publishing the result.
     evidence: dict[FieldName, list[Observation]] = field(default_factory=dict, repr=False)
     evidence_page: EngineReply | None = field(default=None, repr=False)
+    attachment: Candidate | None = field(default=None, repr=False)
 
 
 @runtime_checkable

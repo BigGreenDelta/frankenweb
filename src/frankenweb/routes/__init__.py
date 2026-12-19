@@ -18,6 +18,7 @@ from .base import (
     SessionStore,
 )
 from .ebay import EbayRoute
+from .makerworld import MakerWorldRoute
 from .printables import PrintablesRoute
 from .reddit import RedditRoute
 from .thingiverse import ThingiverseRoute
@@ -28,6 +29,7 @@ ROUTES: dict[str, type[Route]] = {
     AliExpressRoute.name: AliExpressRoute,
     AliExpressSearchRoute.name: AliExpressSearchRoute,
     EbayRoute.name: EbayRoute,
+    MakerWorldRoute.name: MakerWorldRoute,
     PrintablesRoute.name: PrintablesRoute,
     ThingiverseRoute.name: ThingiverseRoute,
     RedditRoute.name: RedditRoute,
