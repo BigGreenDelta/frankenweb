@@ -65,11 +65,17 @@ clickable questions, explain which capability is missing and stop.
      status.
 
 6. After either command saves successfully, call the web MCP `site_sessions`
-   tool with `{"refresh": true}`. Look for SITE in `sessions`. If its entry has
-   `state: logged_in`, report that the router lists the session as loaded
-   and signed in. If it has `state: expired`, report that the router lists
-   an expired session. If the site is missing or the entry has no state,
-   say "The router has not loaded this site's session yet."
+   tool with `{"refresh": true}`. When `refresh.status` is `refreshed`, match
+   SITE in `sessions` and use its `status`:
+
+   - `saved`: "The router found the saved session and will load it when needed."
+   - `loaded`: "The router has loaded the saved session." Report whether it
+     is signed in or expired if the entry includes that state.
+   - `not saved`: "The login was saved, but the router did not find a session
+     for this site under the default item title in web-sessions."
+   - `unknown` or a missing entry: "The login was saved. The router could
+     not verify this site's session."
+
    If the tool call fails or is unavailable, say the login was saved and
    router status could not be verified.
 
