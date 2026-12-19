@@ -65,5 +65,5 @@
     "safesearch": 1,
     "time_range": null
   },
-  "site_sessions": {"refresh": false}
+  "site_sessions": {"refresh": false, "site": null}
 }

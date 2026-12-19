@@ -90,11 +90,12 @@ from .envelope.convert import page_title as page_title  # re-exported (S2.1 inte
 from .envelope.types import Block, CostClass, Cursor, Status
 from .hosts import canonical_host
 from .paths import Paths
+from .sessions import Session
 from .sessions.sites import SITES, live_cookies
 
 if TYPE_CHECKING:
     from .routes.base import Route, RouteContext, RouteResult
-    from .sessions import Session, SessionError, SessionStore
+    from .sessions import SessionError, SessionStore
 
 SCHEMA = 1
 STEP_NAMES = ("http", "browser", "stealth", "vpn", "docs", "paid")
@@ -1841,6 +1842,17 @@ class Runner:
             res.cost_class, res.credits = total_cost(attempts)
             return res
 
+        def reject_login(slot: Slot) -> bool:
+            if (
+                cookies
+                and slot.cost not in REMOTE_COSTS
+                and self.sessions
+                and isinstance(self.resolved, Session)
+            ):
+                self.sessions.reject(self.resolved)
+                return True
+            return False
+
         def limited(step: str, engine_id: str, reason: str) -> ChainResult:
             warnings.append(reason)
             fallback = best or shell or redirect
@@ -2133,7 +2145,7 @@ class Runner:
                         report,
                         payloads.Discovery(),
                     )
-                    return finish("blocked", got)
+                    return finish("blocked", got, no_cache=reject_login(slot))
                 if not reading and reply.cut_document is not None:
                     # A successful final response named a document, then its transfer
                     # ran out. Never read the cut bytes, fetch again or ask the guard:
@@ -2249,7 +2261,8 @@ class Runner:
                         or recovering
                     ):
                         warnings.append(verdict.reason)
-                        return finish("blocked", blocked_page)
+                        rejected = verdict.reason == "login required" and reject_login(slot)
+                        return finish("blocked", blocked_page, no_cache=rejected)
                     cloudflare_block = blocked_page
                 if (opts.stop_on_block or reading) and verdict.kind == "challenge":
                     return finish("blocked", None, final_url=reply.final_url or url)

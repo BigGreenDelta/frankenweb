@@ -183,8 +183,11 @@ and create or update a concealed field. For automatic discovery, save to
 and field `storage_state`. Leave `SITE_SESSIONS` unset or set it to `auto`.
 The router lists the vault after startup when the token is available. On
 failure it retries up to three times, after waits of 30, 60 and 120 seconds.
-After saving a login, call `site_sessions` with `{"refresh": true}`. An accepted
-refresh lists the vault and reads discovered sessions to verify their cookies.
+After saving a login, call `site_sessions` with `{"refresh": true, "site": "amazon"}`
+using the site you saved. An accepted refresh lists the vault and clears
+the in-memory sessions. It verifies the named site with one read if found.
+Omit `site` to list the vault without reading any cookies. Crawls keep a
+read session in memory until refresh, token change, or rejection by the site.
 Explicit refreshes are limited to one every 60 seconds. The tool reports
 `retry_after_s` when the cooldown applies. A plain status call makes no
 1Password requests. The MCP `storage_state` argument takes a session name only.

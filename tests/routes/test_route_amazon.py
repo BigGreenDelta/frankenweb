@@ -318,7 +318,8 @@ def test_signed_in_fallback_veto_and_recovery() -> None:
         "patchright-stealth", reply=EngineReply("ok", 200, URL_1D, "text/html", html=greeting)
     )
     r = runner(http, browser)
-    r.sessions = Store({"amazon": Session("amazon", "logged_in", COOKIES)})
+    session = Session("amazon", "logged_in", COOKIES)
+    store = r.sessions = Store({"amazon": session})
     first = asyncio.run(r.run(URL_1D, 5))
     assert first.cache_variant == "session" and not first.no_cache
     assert len(http.opts) == 2 and all(o.cookies for o in http.opts)
@@ -327,6 +328,7 @@ def test_signed_in_fallback_veto_and_recovery() -> None:
     assert fallback.status == "blocked" and fallback.no_cache and not fallback.cache_variant
     assert amazon.SESSION_BLOCKED in repr(fallback)
     assert not browser.calls and http.opts[-1].cookies
+    assert store.rejected == [session]
     http.status = 200
     restored = asyncio.run(r.run(URL_1D, 5))
     assert restored.cache_variant == "session" and not restored.no_cache

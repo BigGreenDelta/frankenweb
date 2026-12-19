@@ -140,6 +140,8 @@ class AliExpressSearchRoute:
             or ae.page_blocked(reply.final_url, reply.html)
             or any(ae.PUNISH in response.url for response in reply.captured)
         ):
+            if cookies:
+                ctx.reject_session()
             return RouteResult(
                 "final",
                 ctx.browser_id,

@@ -188,11 +188,11 @@ register(
 register(
     "site_sessions",
     "Show session references and in-memory status. Set refresh=true after saving a login "
-    "to refresh inventory and verify discovered sessions. Per-site status values: "
+    "to refresh inventory. Pass site to verify just that saved login. Per-site status values: "
     "loaded (live login cookies in memory), saved (reference available, no cookies in memory), "
     "not saved (no matching item in the last inventory), failed (missing live login cookies "
     "or could not read the item during verification), unknown (no inventory yet).",
-    dict(refresh=FLAG),
+    dict(refresh=FLAG, site=dict(**OPTIONAL, description="Session name to verify.")),
 )
 register(
     "aliexpress_fetch_log",

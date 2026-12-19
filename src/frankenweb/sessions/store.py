@@ -4,8 +4,8 @@ A session is named in chains.toml ([session.<name>] ref = "op://..."), and a
 [[site]] rule or the caller (RequestOpts.session) picks it for a request. The store
 reads the storage_state through the core's op path (secrets.TokenHolder.read: the
 token reaches op only, never this process's environment, argv or a file), keeps
-the site's own cookies in memory for a few minutes, and forgets them as soon as
-the token is cleared.
+the site's own cookies in memory until refresh, token change, or rejection
+by the site.
 
 Nothing here writes to disk. A Session never shows a cookie in its repr, and every
 error message names the reason only (never op's diagnostic).
@@ -42,7 +42,6 @@ from .sites import (
 # but its login cookies ran out or sit on another domain.
 type SessionState = Literal["logged_in", "expired"]
 
-DEFAULT_KEEP_S = 300.0  # how long a read session stays in memory
 SESSION_VAULT = "web-sessions"
 DISCOVERY_COOLDOWN_S = 60
 STARTUP_RETRY_DELAYS_S = (30, 60, 120)
@@ -87,6 +86,10 @@ class SessionStore(Protocol):
 
     def cookies_for(self, session: Session, url: str) -> Cookies | None:
         """The session's cookies when url is on the site's own domains, else None."""
+        ...
+
+    def reject(self, session: Session) -> None:
+        """Forget a session rejected by the site."""
         ...
 
     def current(self, session: Session) -> bool:
@@ -150,7 +153,6 @@ class OpSessionStore:
         self,
         refs: Mapping[str, SessionRef],
         reader: OpReader,
-        keep_s: float = DEFAULT_KEEP_S,
         clock: Callable[[], float] = time.monotonic,
         watch: SecretWatch | None = None,
         *,
@@ -160,9 +162,8 @@ class OpSessionStore:
         self.refs = dict(refs)
         self.watch = watch
         self.reader = reader
-        self.keep_s = keep_s
         self.clock = clock
-        self._kept: dict[str, tuple[float, Session]] = {}
+        self._kept: dict[str, Session] = {}
         self._lock = threading.Lock()
         self._reads: dict[str, asyncio.Lock] = {}
         self._generation = 0
@@ -172,7 +173,7 @@ class OpSessionStore:
         self._vault_id = ""
         self._listed = False
         # Only the random scope reaches cache keys. The in-memory fingerprint
-        # lets a verified reread of the same jar reuse its pages after keep_s.
+        # tracks the reference and live cookies that authorize that scope.
         self._key = secrets.token_bytes(32)
         self._identities: dict[str, tuple[SessionRef, bytes, str]] = {}
         self._owner = ""
@@ -182,7 +183,7 @@ class OpSessionStore:
 
     def isolated(self) -> OpSessionStore:
         """A fresh store with independent jars, cache scopes and redaction ownership."""
-        other = OpSessionStore(self.refs, self.reader, self.keep_s, self.clock, self.watch)
+        other = OpSessionStore(self.refs, self.reader, self.clock, self.watch)
         other._owner = f"probe:{secrets.token_hex(16)}:"
         return other
 
@@ -275,13 +276,8 @@ class OpSessionStore:
             with self._lock:
                 if generation != self._generation or not reader.loaded:
                     return {"status": "unavailable"}
-                self._generation += 1
-                for site in self.refs:
-                    # A save can overwrite the cookies in the same item.
-                    if self.auto_site(site):
-                        self._kept.pop(site, None)
-                        self._identities.pop(site, None)
-                        self._unwatch(site)
+                # A save can overwrite the cookies in the same item.
+                self._forget_locked()
                 self.refs = refs
                 self._listed = True
                 if vault != SESSION_VAULT:
@@ -305,17 +301,21 @@ class OpSessionStore:
         self._kept.clear()
 
     def sweep(self) -> None:
-        """Drop what memory should no longer hold: everything once the token is
-        cleared, else each session past keep_s. The core calls it on every fetch and
-        every few seconds, so a cleared token empties memory without waiting for a read."""
+        """Forget sessions when the token is cleared and drop expired cookies."""
         if not self.reader.loaded:
             self.forget()
             return
-        now = self.clock()
         with self._lock:
-            old = [n for n, (at, _s) in self._kept.items() if now - at >= self.keep_s]
-            for name in old:
+            for name in tuple(self._kept):
+                self._kept_session_locked(name)
+
+    def reject(self, session: Session) -> None:
+        with self._lock:
+            # A late response can only invalidate the jar it actually used.
+            name = session.name
+            if self._kept.get(name) is session:
                 del self._kept[name]
+                self._identities.pop(name, None)
                 self._unwatch(name)
 
     def _unwatch(self, name: str) -> None:
@@ -347,22 +347,25 @@ class OpSessionStore:
 
     def _kept_session(self, name: str) -> Session | None:
         with self._lock:
-            got = self._kept.get(name)
-            if got is None:
-                return None
-            entry = self.refs.get(name)
-            if entry and self._identities[name][0] == entry and self.clock() - got[0] < self.keep_s:
-                session = got[1]
-                live = live_cookies(session.cookies)
-                if len(live) != len(session.cookies):
-                    session = self._bind(entry, self._session(entry, live))
-                    self._kept[name] = (got[0], session)
-                return session
-            del self._kept[name]
-            self._unwatch(name)
-        return None
+            return self._kept_session_locked(name)
 
-    async def get(self, name: str, *, fresh: bool = False) -> Session | None:
+    def _kept_session_locked(self, name: str) -> Session | None:
+        session = self._kept.get(name)
+        if session is None:
+            return None
+        entry = self.refs.get(name)
+        if entry is None or self._identities[name][0] != entry:
+            del self._kept[name]
+            self._identities.pop(name, None)
+            self._unwatch(name)
+            return None
+        live = live_cookies(session.cookies)
+        if len(live) != len(session.cookies):
+            session = self._bind(entry, self._session(entry, live))
+            self._kept[name] = session
+        return session
+
+    async def get(self, name: str) -> Session | None:
         if name not in self.refs:
             return None
         lock = self._reads.setdefault(name, asyncio.Lock())
@@ -373,12 +376,10 @@ class OpSessionStore:
             if not self.reader.loaded:
                 self.forget()
                 raise SessionError("session locked: no service account token loaded", locked=True)
-            if not fresh and (kept := self._kept_session(name)) is not None:
+            if (kept := self._kept_session(name)) is not None:
                 return kept
             with self._lock:
                 generation = self._generation
-                self._kept.pop(name, None)
-                self._unwatch(name)
             try:
                 session = await asyncio.to_thread(self._read, entry)
             except SessionError, asyncio.CancelledError:
@@ -395,7 +396,7 @@ class OpSessionStore:
                         "session locked: reference or token changed during read", locked=True
                     )
                 session = self._bind(entry, session)
-                self._kept[name] = (self.clock(), session)
+                self._kept[name] = session
             return session
 
     def _read(self, entry: SessionRef) -> Session:
@@ -450,21 +451,17 @@ class OpSessionStore:
         session = self._kept_session(name)
         return bool(session and scope and session.cache_scope == scope and self.current(session))
 
-    async def verify_discovered(self) -> list[dict[str, object]]:
-        """Load discovered sessions after an accepted MCP refresh."""
-        failed: set[str] = set()
-        for name in self.refs:
-            if self.auto_site(name):
-                try:
-                    await self.get(name)
-                except SessionError:
-                    failed.add(name)
-
-        report = self.status()
-        for item in report:
-            if item["site"] in failed and item["status"] == "saved":
-                item["status"] = "failed"
-        return report
+    async def verify(self, name: str) -> list[dict[str, object]]:
+        """Read only the named session after an accepted MCP refresh."""
+        try:
+            await self.get(name)
+        except SessionError:
+            report = self.status()
+            for item in report:
+                if item["site"] == name and item["status"] == "saved":
+                    item["status"] = "failed"
+            return report
+        return self.status()
 
     def status(self) -> list[dict[str, object]]:
         """Non-secret: every configured session, its reference and what memory holds

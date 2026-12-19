@@ -176,6 +176,7 @@ class EbayRoute:
                 }
             )
         ):
+            ctx.reject_session()
             return RouteResult(
                 "final", ctx.browser_id, reason="session blocked", block=True, no_cache=True
             )

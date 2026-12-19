@@ -109,7 +109,14 @@ class RouteContext:
         if self.resolved is not None:
             self._check_session()
             return self.resolved
-        return await self.sessions.get(self.session) if self.sessions else None
+        if self.sessions:
+            self.resolved = await self.sessions.get(self.session)
+        return self.resolved
+
+    def reject_session(self) -> None:
+        """Forget the session sent with a fetch that hit the site's sign-in barrier."""
+        if self.sessions and isinstance(self.resolved, Session):
+            self.sessions.reject(self.resolved)
 
     async def run_page(
         self,

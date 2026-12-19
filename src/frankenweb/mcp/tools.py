@@ -157,8 +157,8 @@ class Invocation:
             if args["refresh"] and store:
                 refresh = await store.refresh()
                 result["refresh"] = refresh
-                if refresh["status"] == "refreshed":
-                    result["sessions"] = await store.verify_discovered()
+                if refresh["status"] == "refreshed" and (site := args["site"]):
+                    result["sessions"] = await store.verify(site)
                     return [json.dumps(result)]
             elif args["refresh"]:
                 result["refresh"] = {"status": "disabled"}
