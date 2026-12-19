@@ -153,7 +153,17 @@ class Invocation:
         name = self.call.tool
         if name == "site_sessions":
             store = self.core.sessions
-            return [json.dumps({"sessions": store.status() if store else []})]
+            result: Object = {}
+            if args["refresh"] and store:
+                refresh = await store.refresh()
+                result["refresh"] = refresh
+                if refresh["status"] == "refreshed":
+                    result["sessions"] = await store.verify_discovered()
+                    return [json.dumps(result)]
+            elif args["refresh"]:
+                result["refresh"] = {"status": "disabled"}
+            result["sessions"] = store.status() if store else []
+            return [json.dumps(result)]
         if name.endswith("_log"):
             return [json.dumps(await asyncio.to_thread(history, self.core, name, args["days"]))]
         opts = parse_options(args)
@@ -253,8 +263,10 @@ class Invocation:
             approver=self.approver,
             keep_duplicates=True,
         )
-        if session and (not self.core.sessions or not self.core.sessions.configured(session)):
-            raise InputError("storage_state must name a configured session")
+        if session:
+            store = self.core.sessions
+            if not store or not store.configured(session):
+                raise InputError("storage_state must name a configured session")
         if opts.cursor:
             if len(urls) != 1:
                 raise InputError("Continue a single result with its URL")

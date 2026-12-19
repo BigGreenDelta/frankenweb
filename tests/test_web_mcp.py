@@ -28,7 +28,7 @@ from frankenweb.mcp.access import AccessKey, verifier
 from frankenweb.mcp.jobs import TASKS
 from frankenweb.mcp.tools import history
 from frankenweb.paths import Paths
-from frankenweb.secrets import TokenHolder
+from frankenweb.secrets import OpError, TokenHolder
 
 URL = "https://shop.test/page"
 HEAD = {"accept": "application/json, text/event-stream"}
@@ -497,6 +497,73 @@ def test_private_status_and_scope(web: TestClient, router: Core) -> None:
     assert "error" in rpc(web, "tasks/get", caps=CAPS, taskId=key)[-1]
     assert call(web, "crawl_site", cursor=token, **args)["isError"]
     assert router.fetchers[0].calls == [URL]
+
+
+@pytest.mark.parametrize(
+    ("cookie_reply", "expected_status", "expected_state"),
+    [
+        (
+            b'{"cookies":[{"name":"at-acbuk","domain":".amazon.co.uk","value":"test"}]}',
+            "loaded",
+            "logged_in",
+        ),
+        (
+            b'{"cookies":[{"name":"at-acbuk","domain":".amazon.co.uk","value":"test","expires":1}]}',
+            "failed",
+            "expired",
+        ),
+        (None, "failed", None),
+    ],
+)
+def test_site_sessions_reports_discovered_items(
+    web: TestClient,
+    router: Core,
+    monkeypatch,
+    cookie_reply: bytes | None,
+    expected_status: str,
+    expected_state: str | None,
+) -> None:
+    from frankenweb.sessions import OpSessionStore
+
+    reader = TokenHolder()
+    reader.set(b"test token")
+    calls = []
+
+    def stub_op(args: list[str]) -> bytes:
+        calls.append(args)
+        if args[0] == "read":
+            if cookie_reply is None:
+                raise OpError("read failed")
+            return cookie_reply
+        return b'[{"title":"Amazon session","id":"amazonitem","vault":{"id":"vaultid"}}]'
+
+    monkeypatch.setattr(reader, "run_op", stub_op)
+    router.sessions = OpSessionStore({}, reader, discover=True)
+    initial = call(web, "site_sessions")
+    assert not initial["isError"] and calls == []
+    first = call(web, "site_sessions", refresh=True)
+    second = call(web, "site_sessions", refresh=True)
+    assert not first["isError"] and not second["isError"]
+    result = json.loads(first["content"][0]["text"])
+    assert result["refresh"] == {"status": "refreshed"}
+    retry = json.loads(second["content"][0]["text"])["refresh"]
+    assert retry["status"] == "rate_limited" and 0 < retry["retry_after_s"] <= 60
+    sessions = result["sessions"]
+    amazon = next(item for item in sessions if item["site"] == "amazon")
+    assert amazon.get("state") == expected_state
+    status = {item["site"]: item["status"] for item in sessions}
+    assert status == {
+        "aliexpress": "not saved",
+        "amazon": expected_status,
+        "ebay": "not saved",
+        "makerworld": "not saved",
+        "printables": "not saved",
+    }
+    assert not call(web, "site_sessions")["isError"]
+    assert calls == [
+        ["item", "list", "--vault", "web-sessions", "--format", "json"],
+        ["read", "--no-newline", "op://vaultid/amazonitem/storage_state"],
+    ]
 
 
 def test_search_content_stats_and_no_model_approval(web: TestClient, router: Core) -> None:
