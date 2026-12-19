@@ -35,7 +35,7 @@ def _target(url: str) -> str | None:
     return urlunsplit(("https", "www.amazon.co.uk", parts.path, parts.query, ""))
 
 
-def _rows(tree: HtmlElement) -> list[list[str]]:
+def _rows(tree: HtmlElement, *, signed_in: bool = False) -> list[list[str]]:
     rows = []
     for card in tree.xpath(
         '//*[contains(concat(" ", normalize-space(@class), " "), " s-main-slot ")]'
@@ -82,14 +82,15 @@ def _rows(tree: HtmlElement) -> list[list[str]]:
                 price,
                 rating,
                 review_count,
-                delivery,
+                product_facts.amazon_delivery(delivery) if signed_in else delivery,
+                *(["Yes" if product_facts.amazon_prime(card) else ""] if signed_in else []),
                 "Yes" if sponsored else "",
             ]
         )
     return rows
 
 
-def _search_page(html: str) -> tuple[str, list[list[str]]]:
+def _search_page(html: str, *, signed_in: bool = False) -> tuple[str, list[list[str]]]:
     tree = product_facts.parse_html(html)
     if tree is None:
         return "", []
@@ -102,7 +103,7 @@ def _search_page(html: str) -> tuple[str, list[list[str]]]:
         if count:
             caption = count[0].replace("\u2013", "-")
             break
-    return caption, _rows(tree)
+    return caption, _rows(tree, signed_in=signed_in)
 
 
 class AmazonSearchRoute:
@@ -114,40 +115,56 @@ class AmazonSearchRoute:
 
     async def run(self, ctx: RouteContext) -> RouteResult:
         info = await amazon.session_for(ctx)
-        opts = BrowserOpts(timeout_s=ctx.timeout_s, wait=ctx.opts.wait, cookies=info.cookies)
-        try:
-            reply = await ctx.run_page(
-                opts, authenticated=bool(info.cookies), within_route_deadline=True
-            )
-        except SessionError:
+        # A signed-in read uses a single HTTP request so a same-site redirect
+        # cannot send the account cookies to a page outside this route.
+        engine_id = ctx.fetcher_id if info.cookies else ctx.browser_id
+        if info.cookies and not ctx.fetcher:
             return RouteResult(
-                "final", ctx.browser_id, reason="Amazon session changed", no_cache=True
+                "final", engine_id, reason="Amazon search engine unavailable", no_cache=True
             )
+        try:
+            if info.cookies:
+                reply = await ctx.get(
+                    ctx.url, cookies=info.cookies, follow_redirects=False, page=True
+                )
+            else:
+                opts = BrowserOpts(timeout_s=ctx.timeout_s, wait=ctx.opts.wait)
+                reply = await ctx.run_page(opts, within_route_deadline=True)
+        except SessionError:
+            return RouteResult("final", engine_id, reason="Amazon session changed", no_cache=True)
 
+        if info.cookies and amazon.session_barrier(ctx.url, reply):
+            return amazon.session_blocked(engine_id)
         if amazon._challenge(reply):
             return RouteResult(
                 "final", ctx.browser_id, reason="Amazon access challenge", block=True, no_cache=True
             )
-        if reply.status != "ok" or not _target(reply.final_url):
+        if reply.status != "ok" or reply.redirect_to or not _target(reply.final_url):
             return RouteResult(
-                "final", ctx.browser_id, reason="Amazon search page unavailable", no_cache=True
+                "final", engine_id, reason="Amazon search page unavailable", no_cache=True
             )
         logged_in = bool(info.cookies and amazon.page_login(reply.html) == amazon.LOGGED_IN)
-        html = ctx.mask(reply.html) if ctx.mask else reply.html
-        count, rows = await asyncio.to_thread(_search_page, html)
+        html = (
+            await asyncio.to_thread(amazon.scrub_session_page, reply.html)
+            if info.cookies
+            else reply.html
+        )
+        html = ctx.mask(html) if ctx.mask else html
+        count, rows = await asyncio.to_thread(_search_page, html, signed_in=logged_in)
         if not rows and count != "0 results":
             return RouteResult(
-                "final", ctx.browser_id, reason="Amazon returned no search cards", no_cache=True
+                "final", engine_id, reason="Amazon returned no search cards", no_cache=True
             )
         title = "Amazon search results"
         if count:
             title += f" ({count})"
         login = amazon.LOGGED_IN if logged_in else amazon.LOGGED_OUT
         prices = amazon.session_line(login, False, info)
-        table = Table(title, _COLUMNS, rows)
+        columns = [*_COLUMNS[:-1], "Prime", _COLUMNS[-1]] if logged_in else _COLUMNS
+        table = Table(title, columns, rows)
         return RouteResult(
             "ok",
-            ctx.browser_id,
+            engine_id,
             title=title,
             markdown=f"{prices}\n\n{block_markdown(asdict(table))}",
             blocks=[Links([LinkItem(row[0], row[1]) for row in rows]), table],

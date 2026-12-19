@@ -186,6 +186,7 @@ def test_private_sheet_fresh_fallback_and_recovery(
 
             first = post()
             assert "your own" in first["markdown"] and not first["from_cache"]
+            assert "Hello, Pat" not in json.dumps(first)
             kinds = [b["type"] for b in first["blocks"]]
             assert kinds[:2] == ["product_facts", "variants"]
             assert kinds.count("links") == 1 and set(kinds[2:]) <= {"links", "images", "table"}
@@ -203,17 +204,17 @@ def test_private_sheet_fresh_fallback_and_recovery(
             assert len(pace.calls) == len(http.calls) == 2
             http.status = 503
             fallback = post(fresh=True)
-            assert fallback["engine"]["step"] == "stealth"
-            assert "logged out" in fallback["markdown"] and "your own" not in fallback["markdown"]
-            assert browser.opts[0].cookies is None and http.opts[-1].cookies is None
+            assert fallback["status"] == "blocked"
+            assert uk.amazon.SESSION_BLOCKED in json.dumps(fallback)
+            assert not browser.calls and http.opts[-1].cookies
             assert entries.size() == 0
             http.status = 200
             restored = post()
             assert not restored["from_cache"] and "your own" in restored["markdown"]
-            assert len(http.opts) == 6 and http.opts[5].cookies
+            assert len(http.opts) == 5 and http.opts[4].cookies
             assert entries.get(key) and entries.get(fallback_key) is None
             assert entries.get(cache.make_key(uk.URL_1D)) is None
-            assert len(pace.calls) == len(http.calls) + len(browser.calls) == 7
+            assert len(pace.calls) == len(http.calls) == 5
             assert reader.reads == 2
     rows = list(reversed(stats.recent(paths.stats_db, 10)))
     assert [bool(r["cache_hit"]) for r in rows] == [False, True, False, False]
@@ -229,7 +230,7 @@ def test_private_sheet_fresh_fallback_and_recovery(
         ("preference", "region", False),
         ("sess-at-acbuk", "", False),
         ("at-acbuk", "  ", False),
-        ("sess-at-acbuk", "fixture", True),
+        ("sess-at-acbuk", "fixture", False),
         ("at-acbuk", "fixture", True),
     ],
 )

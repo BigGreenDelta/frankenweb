@@ -324,15 +324,14 @@ def test_signed_in_fallback_veto_and_recovery() -> None:
     assert len(http.opts) == 2 and all(o.cookies for o in http.opts)
     http.status = 503
     fallback = asyncio.run(r.run(URL_1D, 5, opts=chains.RequestOpts(fresh=True)))
-    assert fallback.step == "stealth" and fallback.no_cache and not fallback.cache_variant
-    assert "logged out" in fallback.markdown and "your own" not in fallback.markdown
-    assert browser.opts[0].cookies is None and http.opts[-1].cookies is None
-    assert all("logged out" in b.prices for b in fallback.blocks if isinstance(b, Variants))
+    assert fallback.status == "blocked" and fallback.no_cache and not fallback.cache_variant
+    assert amazon.SESSION_BLOCKED in repr(fallback)
+    assert not browser.calls and http.opts[-1].cookies
     http.status = 200
     restored = asyncio.run(r.run(URL_1D, 5))
     assert restored.cache_variant == "session" and not restored.no_cache
-    assert "your own, logged in" in restored.markdown and http.opts[5].cookies
-    assert len(http.opts) == 6 and len(browser.calls) == 1
+    assert "your own, logged in" in restored.markdown and http.opts[4].cookies
+    assert len(http.opts) == 5 and not browser.calls
 
 
 def test_route_exception_hands_over_to_the_chain():
@@ -371,7 +370,7 @@ def test_rejected_cookies_do_not_seed_logged_in_prices() -> None:
 
 
 def test_lookalike_cookie_domain_is_rejected() -> None:
-    assert not amazon.on_domain({"domain": ".evilamazon.co.uk"}, amazon.LOGIN_DOMAIN)
+    assert not amazon.SITES["amazon"].keeps_cookie("at-acbuk", ".evilamazon.co.uk")
 
 
 def test_max_priced_caps_swatches_even_for_large_families() -> None:

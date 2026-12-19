@@ -13,7 +13,8 @@ The route fetches the page with the http step's engine (with the amazon session'
 cookies when one is configured). A page frame without the product, a challenge or
 an error answer hands over to the chain, which skips its http step (the route has
 just asked) and goes on; when another step returns the product page, enrich() adds
-the same facts and variants to it.
+the same facts and variants to it. A challenge or sign-in wall on a signed-in
+request ends the read.
 
 The price calls go out one at a time across the process, a random 0.5 to 1.5 s
 apart, and public answers are kept in memory for five minutes. At most MAX_PRICED
@@ -34,7 +35,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urljoin, urlparse
+
+from lxml import html as lxml_html
 
 from .. import extraction, judge
 from ..engines.base import Cookies, EngineReply, request_cookies
@@ -49,7 +52,8 @@ _AMAZON_HOST = re.compile(r"(^|\.)amazon\.[a-z.]+$")
 _UK_HOST = re.compile(r"(^|\.)amazon\.co\.uk$")
 _PRODUCT_PATH = re.compile(r"/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})")
 _ASIN = re.compile(r"^[A-Z0-9]{10}$")
-LOGIN_DOMAIN = "amazon.co.uk"
+SESSION_BLOCKED = "Amazon rejected the signed-in request"
+_GREETING = re.compile(r'id="nav-link-accountList-nav-line-1"[^>]*>\s*([^<]*)<')
 
 SLOT_PATH = "/gp/product/ajax/twisterDimensionSlotsDefault"
 # The page's own script asks for eight ASINs per call.
@@ -471,11 +475,6 @@ async def price_variants(
 # ---------------------------------------------------------------- sessions
 
 
-def on_domain(cookie: dict, domain: str) -> bool:
-    host = str(cookie.get("domain", "")).strip().lstrip(".").lower()
-    return host == domain or host.endswith("." + domain)
-
-
 def _verified_login(ctx: RouteContext, scoped: Cookies) -> bool:
     """A custom session can accept a preference alone. Check the UK markers too."""
     nonblank = [c for c in scoped if isinstance(c.get("value"), str) and c["value"].strip()]
@@ -509,7 +508,7 @@ async def session_for(ctx: RouteContext) -> SessionInfo:
     if session.state != "logged_in":
         return SessionInfo(None, True, session.why or "the saved Amazon login has expired")
     scoped = request_cookies(ctx.url, store.cookies_for(session, ctx.url))
-    cookies = [c for c in scoped if on_domain(c, LOGIN_DOMAIN)]
+    cookies = [c for c in scoped if SITES["amazon"].keeps_cookie(c["name"], c["domain"])]
     if not cookies:
         return SessionInfo(None, True, "the saved session has no amazon.co.uk cookies")
     if not _verified_login(ctx, cookies):
@@ -519,11 +518,43 @@ async def session_for(ctx: RouteContext) -> SessionInfo:
 
 def page_login(html: str) -> str | None:
     """LOGGED_IN / LOGGED_OUT from the page's account greeting, or None."""
-    found = re.search(r'id="nav-link-accountList-nav-line-1"[^>]*>\s*([^<]*)<', html or "")
+    found = _GREETING.search(html)
     if not found:
         return None
     text = " ".join(found.group(1).split()).lower()
     return LOGGED_IN if text.startswith("hello, ") and "sign in" not in text else LOGGED_OUT
+
+
+def scrub_session_page(html: str) -> str:
+    """Strip personalised navigation and delivery location before publishing page text."""
+    tree = product_facts.parse_html(html)
+    if tree is None:
+        return ""
+    names = tree.xpath('//*[@id="nav-link-accountList-nav-line-1"]')
+    name = ""
+    if names and page_login(html) == LOGGED_IN:
+        name = names[0].text_content().partition(",")[2].strip()
+    for node in tree.xpath(
+        '//*[@id="navbar" or @id="nav-link-accountList" or @id="nav-link-accountList-nav-line-1"'
+        ' or starts-with(@id,"nav-flyout-account") or starts-with(@id,"glow-ingress")'
+        ' or starts-with(@id,"contextualIngress") or starts-with(@id,"nav-global-location")]'
+        " | //*[self::a or self::div or self::span or self::p]"
+        '[starts-with(normalize-space(.),"Deliver to ") and'
+        ' not(descendant::*[starts-with(normalize-space(.),"Deliver to ")])]'
+    ):
+        if node.getparent() is not None:
+            node.drop_tree()
+    if name:
+        private = re.compile(r"(?<!\w)" + re.escape(name) + r"(?!\w)", re.IGNORECASE)
+        for node in tree.xpath("//*[not(self::script or self::style)]"):
+            if node.text:
+                node.text = private.sub("", node.text)
+            if node.tail:
+                node.tail = private.sub("", node.tail)
+            for attr in ("title", "alt", "aria-label"):
+                if attr in node.attrib:
+                    node.attrib[attr] = private.sub("", node.attrib[attr])
+    return lxml_html.tostring(tree, encoding="unicode")
 
 
 def session_line(login: str | None, prime: bool, info: SessionInfo | None) -> str:
@@ -636,20 +667,22 @@ async def sheet(
     mask: Callable[[str], str] | None = None,
     *,
     isolated: bool = False,
+    greeting: str | None = None,
 ) -> Sheet | None:
     """Facts, whose-prices line and variants above the page text, or None when the page
     is not a product page (an interstitial, a CAPTCHA)."""
-    greeting = page_login(html)
+    if greeting is None:
+        greeting = page_login(html)
     if mask:
         html = await asyncio.to_thread(mask, html)
-    found = await asyncio.to_thread(product_facts.facts, html, url)
+    login = greeting if info and info.cookies else LOGGED_OUT
+    found = await asyncio.to_thread(product_facts.facts, html, url, signed_in=login == LOGGED_IN)
     tw = await asyncio.to_thread(twister, html)
     swatches_only = tw is None
     if tw is None:
         tw = await asyncio.to_thread(_swatch_twister, html, product_asin(url) or "")
     if tw is None and not found:
         return None
-    login = greeting if info and info.cookies else LOGGED_OUT
     blocks: list[Block] = []
     warnings: list[str] = []
     facts_block = product_facts.block(found) if found else None
@@ -681,7 +714,7 @@ async def sheet(
         blocks.append(variants_block(tw, avail, currency))
         if problems:
             warnings.append("variant prices: " + "; ".join(dict.fromkeys(problems)))
-    line = session_line(login, bool(tw and tw.prime), info)
+    line = session_line(login, bool(found.get("Prime") or (tw and tw.prime)), info)
     for block in blocks:
         if isinstance(block, Variants) and warnings and not any(row.price for row in block.rows):
             block.prices = "Variant prices unavailable."
@@ -700,6 +733,23 @@ def _challenge(reply: EngineReply) -> bool:
         or "validatecaptcha" in reply.final_url.lower()
         or judge.looks_blocked(body[: judge.CHALLENGE_SCAN], body)
     )
+
+
+def session_barrier(url: str, reply: EngineReply) -> bool:
+    """A signed-in robot check or sign-in wall, including an unfollowed redirect."""
+    destination = urlparse(urljoin(url, reply.redirect_to or reply.final_url)).path.casefold()
+    body = reply.raw[: judge.CHALLENGE_SCAN].decode("utf-8", "replace") if reply.raw else reply.html
+    return (
+        _challenge(reply)
+        or "validatecaptcha" in destination
+        or destination.rstrip("/") in {"/ap/signin", "/gp/sign-in.html"}
+        or bool(re.search(r"<title>\s*[^<]*(?:robot check|amazon sign.in)\b", body, re.I))
+        or bool(re.search(r'<form\b[^>]*(?:/ap/signin|name=["\']signIn["\'])', body, re.I))
+    )
+
+
+def session_blocked(engine_id: str) -> RouteResult:
+    return RouteResult("final", engine_id, reason=SESSION_BLOCKED, block=True, no_cache=True)
 
 
 class AmazonRoute:
@@ -725,7 +775,9 @@ class AmazonRoute:
                 timeout_s=SLOT_TIMEOUT_S,
                 follow_redirects=False,
             )
-            if ctx.opts.stop_on_block and _challenge(reply):
+            if (cookies and session_barrier(url, reply)) or (
+                ctx.opts.stop_on_block and _challenge(reply)
+            ):
                 raise PriceBlocked
             return reply
 
@@ -734,7 +786,15 @@ class AmazonRoute:
     async def run(self, ctx: RouteContext) -> RouteResult:
         info = await session_for(ctx)
         tried = frozenset({"http"})
-        reply = await ctx.get(ctx.url, cookies=info.cookies, page=True)
+        reply = await ctx.get(
+            ctx.url, cookies=info.cookies, page=True, follow_redirects=not info.cookies
+        )
+        if info.cookies and session_barrier(ctx.url, reply):
+            return session_blocked(ctx.fetcher_id)
+        if info.cookies and reply.redirect_to:
+            return RouteResult(
+                "final", ctx.fetcher_id, reason="unexpected product destination", no_cache=True
+            )
         if reply.cut_document is not None:
             # The product URL is a document whose transfer ran out. Only this main
             # page fetch counts: a variant slot is another URL.
@@ -768,6 +828,8 @@ class AmazonRoute:
                 if check.page.kind == "access_barrier":
                     reason = check.page.reasons[0]
             if reason:
+                if info.cookies:
+                    return session_blocked(ctx.fetcher_id)
                 return RouteResult(
                     "final", ctx.fetcher_id, reason=reason, block=True, final_url=location
                 )
@@ -777,6 +839,7 @@ class AmazonRoute:
             return RouteResult(
                 "final", ctx.fetcher_id, reason="unexpected product destination", no_cache=True
             )
+        sent_session = bool(info.cookies)
         if info.cookies and not _verified_login(
             ctx, request_cookies(reply.final_url, info.cookies)
         ):
@@ -796,6 +859,9 @@ class AmazonRoute:
             )
         if judge.looks_blocked(html[: judge.CHALLENGE_SCAN], html):
             return RouteResult("blocked", ctx.fetcher_id, reason="a challenge page", tried=tried)
+        greeting = page_login(html) if sent_session else None
+        if sent_session:
+            html = await asyncio.to_thread(scrub_session_page, html)
         page = await ctx.convert(html, reply.final_url or ctx.url) if ctx.convert else None
         page_md = page.markdown if page else ""
         try:
@@ -807,8 +873,11 @@ class AmazonRoute:
                 info,
                 ctx.mask,
                 isolated=ctx.opts.stop_on_block,
+                greeting=greeting,
             )
         except PriceBlocked:
+            if info.cookies:
+                return session_blocked(ctx.fetcher_id)
             return RouteResult("blocked", ctx.fetcher_id, reason="prices blocked", tried=tried)
         if out is None:
             # An unavailable product may still have a useful description.
@@ -816,7 +885,7 @@ class AmazonRoute:
                 return RouteResult(
                     "failed", ctx.fetcher_id, reason="not a product page", tried=tried
                 )
-            out = Sheet(page_md, [], [], page_login(html) if info.cookies else LOGGED_OUT)
+            out = Sheet(page_md, [], [], greeting if info.cookies else LOGGED_OUT)
         logged_out = info.configured and out.login != LOGGED_IN
         return RouteResult(
             "ok",

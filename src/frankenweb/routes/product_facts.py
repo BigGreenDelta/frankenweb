@@ -101,7 +101,31 @@ def _amazon_offers(tree: Any, facts: dict[str, str]) -> None:
         facts[prefix + "Condition note"] = note.removeprefix("Comment:").strip()
 
 
-def _amazon(tree: Any) -> dict[str, str]:
+_AMAZON_DELIVERY = '//*[@id="mir-layout-DELIVERY_BLOCK" or @id="deliveryBlockMessage"]'
+_ORDER_CUTOFF = re.compile(r"\bOrder within\s+(?:\d+\s*(?:hours?|hrs?|minutes?|mins?)\b\s*)+", re.I)
+
+
+def amazon_prime(node: Any) -> bool:
+    return bool(
+        node.xpath(
+            './/*[contains(concat(" ",normalize-space(@class)," ")," a-icon-prime ")'
+            ' or @aria-label="Amazon Prime" or @aria-label="Prime"'
+            ' or translate(@data-csa-c-delivery-benefit,"PRIME","prime")="prime"]'
+        )
+    )
+
+
+def amazon_delivery(text: str) -> str:
+    """Keep the delivery estimate and any cut-off after the Details link."""
+    text = " ".join(text.split())
+    estimate = re.split(r"\s+Details\b", text, maxsplit=1, flags=re.I)[0]
+    cutoff = _ORDER_CUTOFF.search(text)
+    if cutoff and cutoff.start() >= len(estimate):
+        estimate += " " + cutoff[0].strip()
+    return estimate.strip()
+
+
+def _amazon(tree: Any, *, signed_in: bool = False) -> dict[str, str]:
     facts: dict[str, str] = {}
     title = _first_text(tree, ['//*[@id="productTitle"]'])
     if title:
@@ -149,6 +173,15 @@ def _amazon(tree: Any) -> dict[str, str]:
     if delivery:
         # The first line only: "FREE delivery <dates> ...", without the links.
         facts["Delivery"] = re.split(r" Details\b", delivery, maxsplit=1)[0][:160]
+    if signed_in:
+        panels = tree.xpath(_AMAZON_DELIVERY)
+        if panels:
+            panel = panels[0]
+            text = " ".join(panel.itertext())
+            if estimate := amazon_delivery(text):
+                facts["Delivery"] = estimate
+        if any(amazon_prime(panel) for panel in panels) or tree.xpath('//*[@id="primeBadge"]'):
+            facts["Prime"] = "Yes"
     seller = _first_text(
         tree,
         [
@@ -308,7 +341,7 @@ def detail_price(html: str) -> ProductFacts | None:
     return ProductFacts(price) if price else None
 
 
-def facts(html: str, url: str) -> dict[str, str]:
+def facts(html: str, url: str, *, signed_in: bool = False) -> dict[str, str]:
     """The facts found in html, by label (Title, Rating, Price, ...); {} for none."""
     tree = parse_html(html)
     if tree is None:
@@ -316,7 +349,7 @@ def facts(html: str, url: str) -> dict[str, str]:
     parsed = urlparse(url)
     found: dict[str, str] = {}
     if _AMAZON_HOST.search(parsed.hostname or "") and _AMAZON_PRODUCT_PATH.search(parsed.path):
-        found = _amazon(tree)
+        found = _amazon(tree, signed_in=signed_in)
     if not found.get("Rating") or not found.get("Price"):
         for key, value in _json_ld(tree).items():
             found.setdefault(key, value)
