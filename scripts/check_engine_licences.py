@@ -1,11 +1,93 @@
 """Report changed engine pins and Python lock entries against the licence policy."""
 
+import json
 import subprocess
 import sys
 import tomllib
+from functools import cache
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
+from urllib.parse import quote
+from urllib.request import urlopen
+
+from packaging.licenses import InvalidLicenseExpression, canonicalize_license_expression
 
 from frankenweb.config import Config, inproc_ok, licence_problem
+
+PYPI = "https://pypi.org/simple"
+LEGACY_LICENCES = {
+    "Apache 2.0": "Apache-2.0",
+    "Apache License 2.0": "Apache-2.0",
+    "Apache Software License": "Apache-2.0",
+    "BSD License": "BSD",
+    "BSD": "BSD",
+    "ISC License (ISCL)": "ISC",
+    "MIT License": "MIT",
+    "Mozilla Public License 2.0 (MPL 2.0)": "MPL-2.0",
+    "Python Software Foundation License": "PSF-2.0",
+    "The Unlicense (Unlicense)": "Unlicense",
+    "GNU General Public License v2 (GPLv2)": "GPL-2.0-only",
+    "GNU General Public License v2 or later (GPLv2+)": "GPL-2.0-or-later",
+    "GNU General Public License v3 (GPLv3)": "GPL-3.0-only",
+    "GNU General Public License v3 or later (GPLv3+)": "GPL-3.0-or-later",
+    "GNU Lesser General Public License v2.1 (LGPLv2.1)": "LGPL-2.1-only",
+    "GNU Lesser General Public License v3 (LGPLv3)": "LGPL-3.0-only",
+    "GNU Affero General Public License v3": "AGPL-3.0-only",
+    "GNU Affero General Public License v3 or later (AGPLv3+)": "AGPL-3.0-or-later",
+}
+
+
+def spdx(value: str) -> str:
+    try:
+        return str(canonicalize_license_expression(value))
+    except InvalidLicenseExpression:
+        return ""
+
+
+def metadata_licence(expression: str, legacy: str, classifiers: list[str]) -> str:
+    if expression.strip():
+        return spdx(expression)
+    legacy = legacy.strip()
+    if licence := LEGACY_LICENCES.get(legacy) or spdx(legacy):
+        return licence
+
+    # Multiple classifiers do not say whether the licences are alternatives.
+    prefix = "License :: OSI Approved :: "
+    terms = [
+        LEGACY_LICENCES.get(classifier.removeprefix(prefix), "")
+        for classifier in classifiers
+        if classifier.startswith("License :: ") and classifier != "License :: OSI Approved"
+    ]
+    return " AND ".join(dict.fromkeys(terms)) if all(terms) else ""
+
+
+def locked_licence(name: str, version: str) -> str:
+    try:
+        dist = distribution(name)
+    except PackageNotFoundError:
+        pass
+    else:
+        if dist.version == version and not dist.read_text("direct_url.json"):
+            meta = dist.metadata
+            if licence := metadata_licence(
+                meta.get("License-Expression", ""),
+                meta.get("License", ""),
+                meta.get_all("Classifier") or [],
+            ):
+                return licence
+
+    url = f"https://pypi.org/pypi/{quote(name, safe='')}/{quote(version, safe='')}/json"
+    try:
+        with urlopen(url, timeout=10) as response:  # noqa: S310 - fixed HTTPS origin
+            info = json.load(response)["info"]
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"{name}=={version}: PyPI metadata lookup failed: {exc}", file=sys.stderr)
+        return ""
+    return metadata_licence(
+        info.get("license_expression") or "",
+        info.get("license") or "",
+        info.get("classifiers") or [],
+    )
 
 
 def git(*args: str) -> str:
@@ -51,6 +133,7 @@ def main(base: str) -> int:
     old_mise = before(base, "engines/mise/mise.lock").get("tools", {})
     mise = read("engines/mise/mise.lock").get("tools", {})
     declared = read("docs/provenance/dependency-licences.toml")
+    lookup = cache(locked_licence)
     packages = {}
     problems = []
     for spec in cfg.specs():
@@ -77,15 +160,23 @@ def main(base: str) -> int:
     for path, group in locks.items():
         previous = before(base, path).get("package", [])
         for row in changed_rows(previous, read(path).get("package", [])):
-            if set(row.get("source", {})) & {"editable", "virtual"}:
+            source = row.get("source", {})
+            if set(source) & {"editable", "virtual"}:
                 continue
             name, version = row["name"], row["version"]
             dependency = f"{name}=={version}"
             spec = packages.get((group, name, version))
             licence = spec.get("licence", "") if spec else declared.get(dependency, "")
-            print(f"{path}: {dependency}: {licence or 'undeclared'}")
-            if not inproc_ok(licence):
-                problems.append(f"{dependency}: missing or disallowed Python dependency licence")
+            if not licence and source.get("registry", "").rstrip("/") == PYPI:
+                licence = lookup(name, version)
+            print(f"{path}: {dependency}: {licence or 'unknown'}")
+            if not licence:
+                problems.append(
+                    f"{dependency}: could not determine Python dependency licence. "
+                    "Record the verified SPDX expression in dependency-licences.toml."
+                )
+            elif not inproc_ok(licence):
+                problems.append(f"{dependency}: Python dependency licence {licence} is disallowed")
     for problem in problems:
         print(problem, file=sys.stderr)
     return int(bool(problems))

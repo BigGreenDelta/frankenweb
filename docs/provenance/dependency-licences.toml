@@ -1,3 +1,3 @@
-# Record the upstream SPDX expression for each changed Python dependency that
-# has no engine declaration. The key names the exact locked release.
+# Override automatic metadata lookup when the upstream licence is missing or
+# incorrect. Use the verified SPDX expression for the exact locked release.
 # "example==1.0.0" = "MIT"
