@@ -45,6 +45,7 @@ type SessionState = Literal["logged_in", "expired"]
 DEFAULT_KEEP_S = 300.0  # how long a read session stays in memory
 SESSION_VAULT = "web-sessions"
 DISCOVERY_COOLDOWN_S = 60
+STARTUP_RETRY_DELAYS_S = (30, 60, 120)
 
 
 @dataclass(frozen=True)
@@ -198,7 +199,7 @@ class OpSessionStore:
         return self._discover and name in SITES and name not in self._explicit
 
     async def discover_at_startup(self) -> None:
-        """List once, waiting for the launcher to supply a token if necessary."""
+        """Wait for the launcher token, then retry failed startup discovery with backoff."""
         reader = self.reader
         if not self._discover or not isinstance(reader, TokenHolder):
             return
@@ -215,7 +216,12 @@ class OpSessionStore:
                 ready.clear()
         finally:
             unsubscribe()
-        await self.refresh(startup=True)
+        result = await self.refresh(startup=True)
+        for delay in STARTUP_RETRY_DELAYS_S:
+            if result["status"] == "refreshed":
+                break
+            await asyncio.sleep(delay)
+            result = await self.refresh(startup=True)
 
     async def refresh(self, *, startup: bool = False) -> dict[str, str | int]:
         """Discover saved sites at startup or on an explicit status request."""
@@ -224,6 +230,8 @@ class OpSessionStore:
             return {"status": "disabled"}
         async with self._discovery_lock:
             with self._lock:
+                if startup and self._listed:
+                    return {"status": "refreshed"}
                 now = self.clock()
                 if not reader.loaded:
                     return {"status": "locked"}
@@ -241,7 +249,7 @@ class OpSessionStore:
                     reader.run_op, ["item", "list", "--vault", vault, "--format", "json"]
                 )
                 items = json.loads(raw)
-            except OpError, SessionLocked, ValueError:
+            except OpError, OSError, SessionLocked, ValueError:
                 return {"status": "unavailable"}
             if not isinstance(items, list):
                 return {"status": "unavailable"}
@@ -282,9 +290,7 @@ class OpSessionStore:
 
     def _token_changed(self) -> None:
         with self._lock:
-            self.refs = dict(self._explicit)
-            self._vault_id = ""
-            self._listed = False
+            # Keep inventory IDs so a token reload can resolve the same references.
             self._forget_locked()
 
     def forget(self) -> None:

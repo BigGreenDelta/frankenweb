@@ -16,6 +16,7 @@ from frankenweb.sessions import (
     site_cookies,
 )
 from frankenweb.sessions.sites import StorageStateError, has_login_cookie
+from frankenweb.sessions.store import STARTUP_RETRY_DELAYS_S
 
 CANARY = "canary-cookie-value-7f3a9c"
 
@@ -131,11 +132,58 @@ def test_auto_discovers_only_at_startup_and_on_refresh(monkeypatch):
         assert len(calls) == 7
         now += 60
         assert await sessions.refresh() == {"status": "refreshed"}
-        assert await sessions.get("amazon")
+        amazon = await sessions.get("amazon")
+        assert amazon is not None
         assert len(calls) == 9  # Re-read an overwritten item even with the same ID.
         holder.set(None)
-        assert not sessions.configured("amazon")
-        assert {"site": "amazon", "status": "unknown"} in sessions.status()
+        assert sessions.configured("amazon")
+        assert not sessions.current(amazon)
+        with pytest.raises(SessionError, match="session locked"):
+            await sessions.get("amazon")
+        holder.set(b"replacement token")
+        reloaded = await sessions.get("amazon")
+        assert reloaded is not None and reloaded.state == "logged_in"
+        assert reloaded.cache_scope != amazon.cache_scope
+        assert calls[9:] == [["read", "--no-newline", "op://vaultid/amazon/storage_state"]]
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("recover_at_startup", [True, False])
+def test_failed_startup_discovery_retries_with_backoff(monkeypatch, recover_at_startup):
+    holder = TokenHolder()
+    holder.set(b"test token")
+    calls = []
+    delays = []
+    list_args = ["item", "list", "--vault", "web-sessions", "--format", "json"]
+
+    def stub_op(args):
+        calls.append(args)
+        if len(calls) < (3 if recover_at_startup else 5):
+            raise OSError("op unavailable")
+        return b' [{"title":"Amazon session","id":"amazon","vault":{"id":"vaultid"}}]'
+
+    async def stub_sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr(holder, "run_op", stub_op)
+    monkeypatch.setattr(asyncio, "sleep", stub_sleep)
+    sessions = OpSessionStore({}, holder, discover=True)
+
+    async def exercise():
+        await sessions.discover_at_startup()
+        if recover_at_startup:
+            assert delays == list(STARTUP_RETRY_DELAYS_S[:2])
+            assert calls == [list_args] * 3
+        else:
+            assert delays == list(STARTUP_RETRY_DELAYS_S)
+            assert calls == [list_args] * 4
+            assert await sessions.get("amazon") is None
+            assert {"site": "amazon", "status": "unknown"} in sessions.status()
+            assert calls == [list_args] * 4
+            assert await sessions.refresh() == {"status": "refreshed"}
+            assert calls == [list_args] * 5
+        assert sessions.configured("amazon")
 
     asyncio.run(exercise())
 
