@@ -193,7 +193,7 @@ class Page:
 
 class Browser(FakeBrowser):
     def __init__(self, *replies: EngineReply | Exception, after: list[dict] | None = None) -> None:
-        super().__init__("patchright-stealth", page=Page(after or COOKIES))
+        super().__init__("patchright-stealth", page=Page(COOKIES if after is None else after))
         self.replies = list(replies)
 
     async def run_page(self, url, opts, action=None):
@@ -274,6 +274,7 @@ def test_logged_out_load():
     res = run(br)
     assert res.status == "ok" and res.engine_id == "patchright-stealth"
     assert "logged out (no AliExpress session on this server)" in res.markdown
+    assert "guest prices" in res.markdown and "new-shopper" in res.markdown
     assert not res.no_cache and res.cache_variant == "" and res.warnings == []
     assert 160.49 in all_prices(res.blocks) and 128.39 not in all_prices(res.blocks)
     opts = br.opts[0]
@@ -284,16 +285,50 @@ def test_logged_out_load():
     assert "## Description" in res.markdown and "OCR: off for this crawl" in res.markdown
 
 
-def test_logged_in_load_keeps_the_users_region_cookie():
+def test_stable_session_shows_recorded_prices_and_keeps_the_users_region_cookie():
     store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)})
     br = Browser(page(pdp_capture(A)))
     res = run(br, store=store)
     assert res.status == "ok" and res.cache_variant == "session" and not res.no_cache
     assert "your own, logged in" in res.markdown and "£128.39" in res.markdown
+    assert {128.39, 160.49} <= set(all_prices(res.blocks))
     sent = {c["name"]: c["value"] for c in br.opts[0].cookies or []}
     assert sent["aep_usuc_f"] == COOKIES[1]["value"] and sent["intl_locale"] == "en_US"
     assert store.checked == [COOKIES, COOKIES] and len(br.calls) == 1
     assert "fake-login" not in res.markdown and "fake-login" not in " ".join(res.warnings)
+
+
+@pytest.mark.parametrize(
+    "cookie, before, after",
+    [
+        ("_hvn_login", "account-a", "account-b"),
+        ("xman_us_t", "x_lid=account-a", "x_lid=account-b"),
+    ],
+)
+def test_account_change_makes_the_price_unknown(cookie: str, before: str, after: str) -> None:
+    initial = [dict(COOKIES[0], name=cookie, value=before)]
+    remaining = [dict(initial[0], value=after)]
+    store = Store({"aliexpress": Session("aliexpress", "logged_in", initial)})
+    res = run(Browser(page(pdp_capture(A)), after=remaining), store=store)
+    assert "attribution unknown" in res.markdown and res.no_cache and not res.cache_variant
+    assert "your own" not in res.markdown and "£128.39" not in res.markdown
+    assert 128.39 not in all_prices(res.blocks)
+
+
+def test_price_missing_from_the_session_response_stays_unknown() -> None:
+    store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)})
+    answer = recorded(A)["pdp"]
+    price = answer["data"]["result"]["PRICE"]
+    del price["targetSkuPriceInfo"], price["skuIdStrPriceInfoMap"]
+    capture = pdp_capture(A, body=json.dumps(answer).encode())
+    res = run(Browser(page(capture)), store=store)
+    assert res.status == "ok"
+    assert "attribution unknown" in res.markdown and res.no_cache
+    assert "your own" not in res.markdown
+    for block in res.blocks:
+        if isinstance(block, (ProductFacts, Variants)):
+            assert "attribution unknown" in block.prices
+    assert not all_prices(res.blocks)
 
 
 def test_session_scope_before_and_after_loading_the_item() -> None:
@@ -320,13 +355,15 @@ def test_session_store_can_withhold_cookies_for_this_url() -> None:
     assert res.no_cache and "4.89" not in res.markdown
 
 
-def test_session_the_site_no_longer_accepts_is_labelled_expired():
+def test_store_rejects_stable_session_with_unknown_attribution_and_login_hint():
     store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)}, login=False)
     res = run(Browser(page(pdp_capture(WELCOME), final=url(WELCOME))), pid=WELCOME, store=store)
-    assert "has expired or was not accepted" in res.markdown
+    assert "attribution unknown" in res.markdown
+    assert "the stored AliExpress session was not accepted" in res.markdown
+    assert "Log in again with site-login" in res.markdown
     for block in res.blocks:
         if isinstance(block, (ProductFacts, Variants)):
-            assert "expired" in block.prices and "regular prices only" in block.prices
+            assert "attribution unknown" in block.prices and "regular prices only" in block.prices
     assert "4.89" not in res.markdown and res.no_cache and res.cache_variant == ""
 
 
@@ -338,15 +375,18 @@ def test_expired_session_is_not_sent():
     res = run(br, store=store)
     assert [c["name"] for c in br.opts[0].cookies or []] == ["aep_usuc_f", "intl_locale"]
     assert "(login cookie gone)" in res.markdown and res.no_cache and store.checked == []
+    assert "attribution unknown" in res.markdown and "Log in again with site-login" in res.markdown
 
 
-def test_cookie_expiry_during_load_suppresses_welcome_deal() -> None:
+@pytest.mark.parametrize("remaining", [[], [dict(COOKIES[0], expires=1)]])
+def test_missing_or_expired_cookie_during_load_suppresses_welcome_deal(
+    remaining: list[dict],
+) -> None:
     store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)})
-    br = Browser(
-        page(pdp_capture(WELCOME), final=url(WELCOME)), after=[dict(COOKIES[0], expires=1)]
-    )
+    br = Browser(page(pdp_capture(WELCOME), final=url(WELCOME)), after=remaining)
     res = run(br, pid=WELCOME, store=store)
     assert res.no_cache and not res.cache_variant and "expired" in res.markdown
+    assert "attribution unknown" in res.markdown and "Log in again with site-login" in res.markdown
     assert "4.89" not in res.markdown and 4.89 not in all_prices(res.blocks)
 
 
@@ -376,6 +416,15 @@ def test_slider_captcha_stops_the_chain():
     )
     res = run(Browser(page(punish_page)))
     assert res.status == "final" and res.block
+    fetcher = Desc(A)
+    browser = Browser(page(pdp_capture(A), pdp_capture(A, body=body)))
+    res = run(
+        browser,
+        store=Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)}),
+        fetcher=fetcher,
+    )
+    assert res.block and res.no_cache and not res.blocks and len(browser.calls) == 1
+    assert not fetcher.calls
 
 
 @pytest.mark.parametrize(

@@ -45,14 +45,17 @@ from . import sections as sections_mod
 from .types import (
     BLOCK_TYPES,
     ENVELOPE_SCHEMA_VERSION,
+    OPTIONAL_OFFER_FIELDS,
     Cost,
     Cursor,
     Envelope,
     ExtractedField,
     Images,
     Links,
+    Price,
     Table,
     Variants,
+    price_label,
 )
 
 type Format = Literal["markdown", "json"]
@@ -194,6 +197,16 @@ def to_json(env: Envelope) -> dict[str, Any]:
         for item in evidence["fields"].values():
             if not item["alternatives"]:
                 del item["alternatives"]
+    for block in out["blocks"]:
+        items = block["rows"] if block["type"] == "variants" else [block]
+        for item in items:
+            for key in ("price", "other_price", "was"):
+                if isinstance(price := item.get(key), dict):
+                    for field_name in OPTIONAL_OFFER_FIELDS[Price]:
+                        if price[field_name] is None:
+                            del price[field_name]
+        if block["type"] == "product_facts" and block["other_price"] is None:
+            del block["other_price"]
     cost = out["cost"]
     out["cost"] = {"class": cost.pop("cost_class"), **cost}
     return out
@@ -269,7 +282,7 @@ def _object(cls: type, raw: Any, where: str, complete: bool) -> Any:
     additive = {
         Envelope: {"extraction", "available_on_request", "payload"},
         ExtractedField: {"alternatives"},
-    }.get(cls, set())
+    }.get(cls, set()) | set(OPTIONAL_OFFER_FIELDS.get(cls, ()))
     if complete and (missing := json_names.keys() - raw.keys() - additive):
         raise ValueError(f"{where}: missing keys {sorted(missing)}")
     kw = {
@@ -327,9 +340,24 @@ def _cell(value: Any) -> str:
     if value is None:
         return ""
     if isinstance(value, dict):
-        if set(value) == {"amount", "currency"}:
-            return f"{value['amount']} {value['currency']}"
-        value = ", ".join(f"{k}: {v}" for k, v in value.items())
+        if (
+            {"amount", "currency"}
+            <= value.keys()
+            <= {
+                "amount",
+                "currency",
+                *OPTIONAL_OFFER_FIELDS[Price],
+            }
+        ):
+            value = price_label(
+                f"{value['amount']} {value['currency']}",
+                value.get("offer_type"),
+                value.get("condition"),
+                value.get("condition_note"),
+                value.get("seller"),
+            )
+        else:
+            value = ", ".join(f"{k}: {v}" for k, v in value.items())
     elif isinstance(value, list):
         value = ", ".join(str(v) for v in value)
     text = " ".join(str(value).split())
