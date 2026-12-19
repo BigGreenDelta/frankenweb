@@ -235,6 +235,7 @@ def _without_storefront_rails(html: str) -> str:
 
 def _card_fields(card: HtmlElement) -> list[str]:
     fields = []
+    previous_prices = []
     for node in card.cssselect(".price, .stock, .product-item__inventory"):
         # Dawn renders both price states and hides the inactive one in CSS.
         active_price = (
@@ -246,15 +247,34 @@ def _card_fields(card: HtmlElement) -> list[str]:
         field = active[0] if active else node
         for hidden in field.find_class("visually-hidden"):
             hidden.drop_tree()
-        text = " ".join(" ".join(field.itertext()).split())
+        if "price--compare" in node.get("class", "").split():
+            if text := _field_text(field):
+                previous_prices.append(f"was {text}")
+            continue
+        for previous in field.cssselect("s, del"):
+            if text := _field_text(previous):
+                previous_prices.append(f"was {text}")
+            previous.drop_tree()
+        text = _field_text(field)
         if text:
-            fields.append(re.sub(r"([$£€])\s+(?=\d)", r"\1", text))
+            fields.append(text)
+    fields.extend(previous_prices)
     if "product-item--sold-out" in card.get("class", "").split():
         fields.append("Sold out")
     return fields
 
 
+def _field_text(field: HtmlElement) -> str:
+    text = " ".join(" ".join(field.itertext()).split())
+    return re.sub(r"([$£€])\s+(?=\d)", r"\1", text)
+
+
 def _storefront_cards(root: HtmlElement, base: str) -> Iterator[tuple[str, str, list[str]]]:
+    if root.cssselect(
+        "body.template-product, body.single-product, body.single-post, body.blog, "
+        "h1.product-meta__title"
+    ):
+        return
     layouts = (
         (
             "ul.products > li.product, .tax-product_cat .woocommerce .product.type-product",
@@ -265,7 +285,8 @@ def _storefront_cards(root: HtmlElement, base: str) -> Iterator[tuple[str, str, 
             "#product-grid > .grid__item, .product-list__inner > .product-item, "
             ".product-list > .product-item",
             ".card__heading a, a.product-item__title, a.product-item-meta__title",
-            f".template-product, {_SHOPIFY_RAILS}",
+            f".template-product, recently-viewed-products, .recently-viewed-products, "
+            f"{_SHOPIFY_RAILS}",
         ),
     )
     for cards, titles, rails in layouts:
@@ -343,7 +364,7 @@ def _product_cards(html: str, markdown: str, base: str) -> str:
             if len(listing) >= LINKS_MAX:
                 break
             if href in recovered or any(
-                name in text and all(field in text for field in fields)
+                name in text and all(field.removeprefix("was ") in text for field in fields)
                 for text in linked.get(href, [])
             ):
                 continue
