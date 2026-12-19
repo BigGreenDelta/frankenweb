@@ -178,15 +178,20 @@ With Playwright Chromium, a memory-backed temporary filesystem and desktop
 1Password access, use `uv run site-login vaults` and
 `uv run site-login items --vault VAULT` to choose the destination. Run
 `uv run site-login --site SITE --vault VAULT --item ITEM` to sign in manually
-and create or update a concealed field. Use the printed reference in local
-session configuration. The MCP `storage_state` argument takes only a
-configured session name. Do not send paths, browser state or credentials.
+and create or update a concealed field. For automatic discovery, save to
+`web-sessions` with the site's default item title (such as `Amazon session`)
+and field `storage_state`. Leave `SITE_SESSIONS` unset or set it to `auto`.
+The router checks the vault on demand and shares that listing for five minutes.
+The first request after that window can use a newly saved login. The
+`site_sessions` tool shows which sessions are saved, loaded in memory, or not
+saved. The MCP `storage_state` argument takes a session name only.
+
+For custom references, use `SITE_SESSIONS` with a comma-separated list of
+`site=op://...` pairs or set the reference in local chain configuration.
 
 Use `/web:login ebay` for eBay UK and US. Save the login as `eBay session`
-in the vault used for the AliExpress session. In the capture browser, sign
-in on both sites before pressing Enter in the terminal. Put the reference
-printed by the helper in `chains.local.toml` as `[session.ebay]` with its
-`ref` set to that value.
+in the `web-sessions` vault. In the capture browser, sign in on both sites
+before pressing Enter in the terminal.
 
 Use `/web:login makerworld` and save the login as `MakerWorld session` in
 `web-sessions`. Add the printed reference to the router's `chains.local.toml`

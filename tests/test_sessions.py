@@ -70,6 +70,83 @@ def test_an_unconfigured_session_is_none():
     assert not s.configured("amazon") and s.configured("aliexpress")
 
 
+def test_auto_discovers_all_saved_sites_with_one_list_per_window(monkeypatch):
+    holder = TokenHolder()
+    now = 0.0
+    calls: list[list[str]] = []
+    saved = {name: spec for name, spec in SITES.items() if name != "amazon"}
+
+    def stub_op(args: list[str]) -> bytes:
+        calls.append(args)
+        if args[:2] == ["item", "list"]:
+            return json.dumps(
+                [
+                    {"title": f"{spec.title} session", "id": name, "vault": {"id": "vaultid"}}
+                    for name, spec in saved.items()
+                ]
+                + [{"title": "Unrelated item", "id": "other", "vault": {"id": "vaultid"}}]
+            ).encode()
+        assert args[:2] == ["read", "--no-newline"]
+        vault, name, field = args[2].removeprefix("op://").split("/")
+        assert vault == "vaultid" and name in saved and field == "storage_state"
+        spec = saved[name]
+        cookie, marker = spec.login_cookies[0] if spec.login_cookies else ("test", "")
+        return json.dumps(
+            {"cookies": [{"name": cookie, "domain": spec.login_domain, "value": marker + CANARY}]}
+        ).encode()
+
+    monkeypatch.setattr(holder, "run_op", stub_op)
+    sessions = OpSessionStore({}, holder, clock=lambda: now, discover=True)
+
+    async def exercise():
+        nonlocal now
+        assert await sessions.get("amazon") is None
+        assert calls == []
+        assert {"site": "amazon", "status": "unknown"} in sessions.status()
+        holder.set(b"test token")
+        loaded = await asyncio.gather(*(sessions.get(name) for name in SITES))
+        assert {s.name for s in loaded if s and s.state == "logged_in"} == saved.keys()
+        assert calls[0] == ["item", "list", "--vault", "web-sessions", "--format", "json"]
+        assert len(calls) == 1 + len(saved)
+        assert {"site": "amazon", "status": "not saved"} in sessions.status()
+        assert all(i["status"] == "loaded" for i in sessions.status() if i["site"] in saved)
+        assert CANARY not in json.dumps(sessions.status())
+
+        saved["amazon"] = SITES["amazon"]
+        now = 299.0
+        assert await sessions.get("amazon") is None
+        assert len(calls) == 5
+        now = 300.0
+        assert await sessions.get("amazon")
+        assert calls[-2:] == [
+            ["item", "list", "--vault", "vaultid", "--format", "json"],
+            ["read", "--no-newline", "op://vaultid/amazon/storage_state"],
+        ]
+        assert len(calls) == 7
+        holder.set(None)
+        assert not sessions.configured("amazon")
+        assert {"site": "amazon", "status": "unknown"} in sessions.status()
+
+    asyncio.run(exercise())
+
+
+def test_explicit_site_sessions_do_not_discover(monkeypatch):
+    holder = TokenHolder()
+    holder.set(b"test token")
+    ref = "op://example-vault/aliexpress/state"
+    calls = []
+
+    def stub_op(args):
+        calls.append(args)
+        return json.dumps(state()).encode()
+
+    monkeypatch.setattr(holder, "run_op", stub_op)
+    sessions = OpSessionStore(refs_from({}, f"aliexpress={ref}"), holder)
+    assert asyncio.run(sessions.get("aliexpress"))
+    assert asyncio.run(sessions.get("amazon")) is None
+    assert calls == [["read", "--no-newline", ref]]
+
+
 def test_no_token_is_locked_and_forgets_what_memory_held():
     r = Reader(json.dumps(state()).encode())
     s = store(r)

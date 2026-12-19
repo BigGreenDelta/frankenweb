@@ -160,6 +160,7 @@ async def probe(
     reader = await asyncio.to_thread(isolated, core, case, profile)
     with ExitStack() as stack:
         if session != "none" and core.sessions:
+            await core.sessions.refresh(session)
             reader.sessions = core.sessions.isolated()
             stack.callback(reader.sessions.close)
             task = asyncio.current_task()
