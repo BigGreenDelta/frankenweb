@@ -14,9 +14,9 @@ description into images, so the description images are read with OCR (an OCR
 DocParser, when RequestOpts.ocr asks for it) and the text goes under each image,
 marked as OCR. Every description image is also listed with its OCR status.
 
-Prices: sale prices are shown only when the selected PDP response confirms login
-and the configured session's login markers are stable across the load. Guest and
-unknown attribution show regular prices only.
+Prices: sale prices are shown only from a load with the configured session's
+login cookies present and unchanged. Guest and unknown attribution show regular
+prices only.
 
 When AliExpress answers the pdp request with its slider CAPTCHA
 (FAIL_SYS_USER_VALIDATE / RGV587_ERROR and a _____tmd_____/punish URL), the route
@@ -939,15 +939,10 @@ class AliExpressRoute:
         ):
             return Load(None, BLOCKED, reply.http_status, price_state=PriceState.CHALLENGE)
         load = outcome(reply, item_id(ctx.url) or "")
-        result = pdp_result(load.answer)
-        if result is None:
+        if load.answer is None:
             return load
-        # Use the login flag from the exact PDP that supplied the prices. A flag
-        # from navigation HTML or another capture cannot authenticate this data.
-        signed_in = _module(_module(result, "GLOBAL_DATA"), "globalData").get("isLogin")
         if cookies is None:
-            if signed_in is not True:
-                load.price_state = PriceState.GUEST
+            load.price_state = PriceState.GUEST
             return load
         if ctx.sessions and after:
             # A site-wide login marker can be host-only or restricted to /login.
@@ -957,19 +952,16 @@ class AliExpressRoute:
                 load.product_url, request_cookies(reply.final_url, _site_cookies(after[0]))
             )
             before_markers = _login_markers(sent)
-            if (
-                before_markers
-                and before_markers == _login_markers(remaining)
-                and ctx.sessions.logged_in(ctx.session, sent)
+            after_markers = _login_markers(remaining)
+            if not before_markers or not after_markers:
+                load.problem = "the login cookie was missing or expired"
+            elif not (
+                ctx.sessions.logged_in(ctx.session, sent)
                 and ctx.sessions.logged_in(ctx.session, remaining)
             ):
-                if signed_in is True:
-                    load.price_state = PriceState.SIGNED_IN
-                elif signed_in is False:
-                    load.price_state = PriceState.GUEST
-                    load.problem = "AliExpress did not accept the stored session"
-            elif not before_markers or not _login_marker(remaining):
-                load.problem = "the login cookie was missing or expired"
+                load.problem = "the stored AliExpress session was not accepted"
+            elif before_markers == after_markers:
+                load.price_state = PriceState.SIGNED_IN
         return load
 
     async def _description(self, ctx: RouteContext, url: str) -> str | None:
@@ -1059,13 +1051,18 @@ class AliExpressRoute:
                 no_cache=True,
                 warnings=[load.problem] if load.problem else [],
             )
-        if cookies is not None or load.price_state == PriceState.UNKNOWN:
-            state, why = load.price_state, load.problem or ""
-        no_cache = state in (EXPIRED, SESSION_ERROR, PriceState.UNKNOWN) or (
-            cookies is not None and load.price_state == PriceState.GUEST
-        )
-        logged_in = load.price_state == PriceState.SIGNED_IN
         item = item_data(result, pid)
+        if load.price_state == PriceState.SIGNED_IN and not any(
+            shown_price(price, logged_in=True)[0] is not None or price.get("bulk")
+            for price in (item["price"], *item["variants"])
+        ):
+            load.price_state = PriceState.UNKNOWN
+        if cookies is not None:
+            state, why = load.price_state, load.problem or ""
+        elif state == EXPIRED:
+            state, why = PriceState.UNKNOWN, why or "the stored AliExpress session was not accepted"
+        no_cache = state in (SESSION_ERROR, PriceState.UNKNOWN)
+        logged_in = state == PriceState.SIGNED_IN
         warnings = []
         try:
             desc_html = await self._description(ctx, item["desc_url"])
