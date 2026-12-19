@@ -59,10 +59,30 @@ class Cursor:
 # ---------------------------------------------------------------- blocks
 
 
+type OfferType = Literal["new", "used", "amazon_resale"]
+
+
+def price_label(
+    amount: str,
+    offer_type: str | None,
+    condition: str | None = None,
+    condition_note: str | None = None,
+    seller: str | None = None,
+) -> str:
+    label = {"new": "New", "used": "Used", "amazon_resale": "Amazon Resale"}.get(offer_type or "")
+    details = ", ".join(dict.fromkeys(v for v in (label, condition, seller) if v))
+    price = f"{amount} ({details})" if details else amount
+    return f"{price} - {condition_note}" if condition_note else price
+
+
 @dataclass(frozen=True)
 class Price:
     amount: float
     currency: str  # ISO 4217
+    offer_type: OfferType | None = None
+    condition: str | None = None
+    condition_note: str | None = None
+    seller: str | None = None
 
 
 @dataclass
@@ -74,6 +94,13 @@ class ProductFacts:
     delivery: str = ""
     type: Literal["product_facts"] = "product_facts"
     prices: str = ""  # whose prices, even when only this block is requested
+    other_price: Price | None = None
+
+
+OPTIONAL_OFFER_FIELDS = {
+    Price: ("offer_type", "condition", "condition_note", "seller"),
+    ProductFacts: ("other_price",),
+}
 
 
 @dataclass

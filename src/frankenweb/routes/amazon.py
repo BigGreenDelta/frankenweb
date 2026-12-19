@@ -39,7 +39,7 @@ from urllib.parse import quote, urlparse
 from .. import extraction, judge
 from ..engines.base import Cookies, EngineReply, request_cookies
 from ..envelope import budget
-from ..envelope.types import Block, Price, ProductFacts, VariantRow, Variants
+from ..envelope.types import Block, Price, ProductFacts, VariantRow, Variants, price_label
 from ..sessions import SITES, has_login_cookie
 from . import product_facts
 from .base import Need, RouteContext, RouteResult, SessionError
@@ -118,6 +118,7 @@ class Variant:
     price: str = ""
     was: str = ""
     priced: bool = False  # the price call answered for this ASIN
+    offer: Price | None = None
 
 
 @dataclass
@@ -164,8 +165,8 @@ def _twister_block(html: str) -> str:
     return html[start : end if end > 0 else start + 200_000]
 
 
-def _states(html: str) -> dict[str, str]:
-    """ASIN -> swatch state, from the sort-filter data (one-dimension pages)."""
+def _sorted_dimensions(html: str) -> dict[str, list[Any]]:
+    """The dimensions and swatches in the page's sort-filter widget."""
     found = re.search(
         r'data-a-state="\{&quot;key&quot;:&quot;desktop-twister-sort-filter-data&quot;\}">',
         html,
@@ -173,17 +174,72 @@ def _states(html: str) -> dict[str, str]:
     if not found:
         return {}
     try:
-        data, _ = json.JSONDecoder().raw_decode(html, found.end())
+        data, _ = json.JSONDecoder().raw_decode(html[found.end() :].lstrip())
     except ValueError:
         return {}
-    dims = (data or {}).get("sortedDimValuesForAllDims") or {}
-    if not isinstance(dims, dict) or len(dims) != 1:
+    dims = data.get("sortedDimValuesForAllDims") if isinstance(data, dict) else None
+    if not isinstance(dims, dict):
+        return {}
+    return {name: values for name, values in dims.items() if isinstance(values, list)}
+
+
+def _states(html: str) -> dict[str, str]:
+    """ASIN -> swatch state from one-dimension pages."""
+    dims = _sorted_dimensions(html)
+    if len(dims) != 1:
         return {}
     out = {}
     for item in next(iter(dims.values())) or []:
         if isinstance(item, dict) and item.get("defaultAsin"):
             out[str(item["defaultAsin"])] = str(item.get("dimensionValueState") or "")
     return out
+
+
+def _dimension_label(name: str, labels: dict) -> str:
+    default = {"color_name": "Colour Name", "size_name": "Size Name"}.get(
+        name, name.removesuffix("_name").replace("_", " ").title()
+    )
+    return str(labels.get(name) or default)
+
+
+def _swatch_twister(html: str, current: str) -> Twister | None:
+    """Use visible swatches when the page omits the full variation matrix."""
+    dims = _sorted_dimensions(html)
+    if not dims:
+        return None
+    tree = product_facts.parse_html(html)
+    inline = (
+        {
+            node.get("data-asin"): _slot_tree_price(node)
+            for node in tree.xpath('//*[starts-with(@id,"inline-twister-row-")]//li[@data-asin]')
+        }
+        if tree is not None
+        else {}
+    )
+    variants: dict[str, Variant] = {}
+    labels = [_dimension_label(name, {}) for name in dims]
+    for index, items in enumerate(dims.values()):
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            asin = item.get("defaultAsin")
+            name = item.get("dimensionValueDisplayText")
+            if (
+                not isinstance(asin, str)
+                or not _ASIN.fullmatch(asin)
+                or not isinstance(name, str)
+                or not name.strip()
+            ):
+                continue
+            swatch = variants.setdefault(asin, Variant(asin, [""] * len(labels)))
+            swatch.values[index] = name
+            swatch.state = (
+                "SELECTED" if asin == current else str(item.get("dimensionValueState") or "")
+            )
+            price, was = inline.get(asin, ("", ""))
+            if price:
+                swatch.price, swatch.was = price, was
+    return Twister(current, "", labels, list(variants.values())) if len(variants) > 1 else None
 
 
 def _combo_key(key: str) -> tuple[int, ...]:
@@ -208,10 +264,7 @@ def twister(html: str) -> Twister | None:
     if not isinstance(dims, list) or not dims:
         return None
     labels = [
-        str(labels_map.get(d) or str(d).replace("_name", "").replace("_", " ").title())
-        if isinstance(labels_map, dict)
-        else str(d)
-        for d in dims
+        _dimension_label(str(d), labels_map if isinstance(labels_map, dict) else {}) for d in dims
     ]
     variants: list[Variant] = []
     seen: set[str] = set()
@@ -222,8 +275,11 @@ def twister(html: str) -> Twister | None:
             if asin in seen or not _ASIN.match(asin) or len(idx) != len(dims):
                 continue
             try:
-                names = [str(values[d][i]) for d, i in zip(dims, idx, strict=True)]
+                names = [values[d][i] for d, i in zip(dims, idx, strict=True)]
             except KeyError, IndexError, TypeError:
+                continue
+            names = [str(name).strip() if name is not None else "" for name in names]
+            if not any(names):
                 continue
             seen.add(asin)
             variants.append(Variant(asin, names))
@@ -232,8 +288,10 @@ def twister(html: str) -> Twister | None:
         for asin, names in display.items():
             if asin in seen or not _ASIN.match(str(asin)) or not isinstance(names, list):
                 continue
-            seen.add(asin)
-            variants.append(Variant(str(asin), [str(n) for n in names]))
+            names = [str(name).strip() if name is not None else "" for name in names]
+            if any(names):
+                seen.add(asin)
+                variants.append(Variant(str(asin), names))
     if len(variants) < 2:
         return None
     states = _states(html)
@@ -271,7 +329,10 @@ def _slot_price(div: str) -> tuple[str, str]:
     tree = product_facts.parse_html(div)
     if tree is None:
         return "", ""
+    return _slot_tree_price(tree)
 
+
+def _slot_tree_price(tree: Any) -> tuple[str, str]:
     def first(xp: str) -> str:
         for node in tree.xpath(xp):
             text = " ".join(node.text_content().split())
@@ -280,10 +341,14 @@ def _slot_price(div: str) -> tuple[str, str]:
         return ""
 
     price = first(
-        '//*[contains(@class,"apex-pricetopay-value")]/span[@aria-hidden="true"]'
-    ) or first('//*[contains(@class,"apex-pricetopay-value")]/span[contains(@class,"a-offscreen")]')
-    was = first('//*[contains(@class,"apex-basisprice-value")]/span[@aria-hidden="true"]') or first(
-        '//*[contains(@class,"apex-basisprice-value")]/span[contains(@class,"a-offscreen")]'
+        './/*[contains(@class,"apex-pricetopay-value")]/span[@aria-hidden="true"]'
+    ) or first(
+        './/*[contains(@class,"apex-pricetopay-value")]/span[contains(@class,"a-offscreen")]'
+    )
+    was = first(
+        './/*[contains(@class,"apex-basisprice-value")]/span[@aria-hidden="true"]'
+    ) or first(
+        './/*[contains(@class,"apex-basisprice-value")]/span[contains(@class,"a-offscreen")]'
     )
     return price, (was if was and was != price else "")
 
@@ -495,7 +560,11 @@ def _availability(v: Variant, current: str, page_availability: str) -> str:
 
 
 def variants_markdown(
-    tw: Twister, page_availability: str = "", problems: list[str] | None = None
+    tw: Twister,
+    page_availability: str = "",
+    problems: list[str] | None = None,
+    *,
+    inline_only: bool = False,
 ) -> str:
     """The variants table for a product page."""
     heads = [*tw.labels, "ASIN", "Price", "Availability"]
@@ -507,8 +576,14 @@ def variants_markdown(
             names[-1] = f"{names[-1]} (this page)"
         if v.price:
             price = v.price + (f" (was {v.was})" if v.was else "")
+            if v.offer:
+                price = price_label(
+                    price, v.offer.offer_type, v.offer.condition, v.offer.condition_note
+                )
         elif v.priced:
             price = "no price shown"
+        elif inline_only:
+            price = "unknown"
         else:
             price = "not loaded"
             unpriced += 1
@@ -536,7 +611,7 @@ def variants_block(tw: Twister, page_availability: str = "", currency: str = "GB
             VariantRow(
                 options=dict(zip(tw.labels, v.values, strict=False)),
                 asin=v.asin,
-                price=product_facts.parse_price(v.price, currency) if v.price else None,
+                price=v.offer or product_facts.parse_price(v.price, currency),
                 was=product_facts.parse_price(v.was, currency) if v.was else None,
                 availability=_availability(v, tw.current, page_availability),
             )
@@ -569,22 +644,39 @@ async def sheet(
         html = await asyncio.to_thread(mask, html)
     found = await asyncio.to_thread(product_facts.facts, html, url)
     tw = await asyncio.to_thread(twister, html)
+    swatches_only = tw is None
+    if tw is None:
+        tw = await asyncio.to_thread(_swatch_twister, html, product_asin(url) or "")
     if tw is None and not found:
         return None
     login = greeting if info and info.cookies else LOGGED_OUT
     blocks: list[Block] = []
     warnings: list[str] = []
-    if found:
-        blocks.append(product_facts.block(found))
+    facts_block = product_facts.block(found) if found else None
+    if facts_block:
+        blocks.append(facts_block)
     table = ""
     if tw is not None:
         cookies = info.cookies if info and login == LOGGED_IN else None
-        if info and info.configured and greeting == LOGGED_IN and not cookies:
+        if swatches_only:
+            problems = []
+        elif info and info.configured and greeting == LOGGED_IN and not cookies:
             problems = ["session unavailable for the price call"]
         else:
             problems = await price_variants(url, tw, fetcher, cookies, login, isolated=isolated)
+        if facts_block and (offer := facts_block.price):
+            for variant in tw.variants:
+                if variant.asin == tw.current and (
+                    swatches_only
+                    or offer.offer_type in ("used", "amazon_resale")
+                    or facts_block.other_price
+                ):
+                    variant.price = found["Price"]
+                    variant.was = ""
+                    variant.offer = offer
+                    break
         avail = found.get("Availability", "")
-        table = variants_markdown(tw, avail, problems)
+        table = variants_markdown(tw, avail, problems, inline_only=swatches_only)
         currency = (product_facts.parse_price(found.get("Price", "")) or Price(0, "GBP")).currency
         blocks.append(variants_block(tw, avail, currency))
         if problems:
