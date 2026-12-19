@@ -237,6 +237,14 @@ def test_skills_extension(web: TestClient) -> None:
         assert lookup["skill"] == entry
         text = rpc(web, "resources/read", uri=uri)[-1]["result"]["contents"][0]["text"]
         assert entry["frontmatter"] == yaml.safe_load(text.split("---", 2)[1])
+        if entry["frontmatter"]["name"] == "login":
+            step = text.split('4. Ask "How do you want to save the login?"', 1)[1]
+            picker = step.split("Run the selected command", 1)[0]
+            assert (
+                picker.index('- "Import from Firefox"')
+                < picker.index('- "Start login"')
+                < picker.index('- "Cancel"')
+            )
         for result in (listing, lookup):
             assert result["ttlMs"] == 0
             assert result["cacheScope"] == "private"
