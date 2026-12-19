@@ -13,7 +13,7 @@ from test_core import _core
 from test_payloads import doc
 from test_web_mcp import HEAD, rpc
 
-from frankenweb import chains, routes
+from frankenweb import cache, chains, routes
 from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeFetcher
 from frankenweb.engines.scrapling import HttpEngine
@@ -78,6 +78,7 @@ def test_mcp_printables_files_are_metadata_only(paths: Paths) -> None:
 
     router, recorder = _core(paths, PrintablesFetcher("scrapling-http"))
     router.chains = chains.parse(tomllib.loads((REPO / "chains.toml").read_text()))
+    router.cache = cache.Cache(paths.cache, router.chains)
     router.routes = routes.load()
     try:
         with TestClient(authenticated(router), base_url="http://localhost", headers=HEAD) as web:
