@@ -7,6 +7,7 @@ ROUTES maps the route name a [[site]] rule gives to the route's class. The runne
 from .aliexpress import AliExpressRoute
 from .aliexpress_search import AliExpressSearchRoute
 from .amazon import AmazonRoute
+from .amazon_search import AmazonSearchRoute
 from .base import (
     Enricher,
     Route,
@@ -17,14 +18,17 @@ from .base import (
     SessionStore,
 )
 from .ebay import EbayRoute
+from .printables import PrintablesRoute
 from .reddit import RedditRoute
 from .thingiverse import ThingiverseRoute
 
 ROUTES: dict[str, type[Route]] = {
     AmazonRoute.name: AmazonRoute,
+    AmazonSearchRoute.name: AmazonSearchRoute,
     AliExpressRoute.name: AliExpressRoute,
     AliExpressSearchRoute.name: AliExpressSearchRoute,
     EbayRoute.name: EbayRoute,
+    PrintablesRoute.name: PrintablesRoute,
     ThingiverseRoute.name: ThingiverseRoute,
     RedditRoute.name: RedditRoute,
 }

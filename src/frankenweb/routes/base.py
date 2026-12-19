@@ -17,7 +17,7 @@ stay in memory, never in a log, a reply, a reason or the cache.
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from ..engines.base import (
     BrowserOpts,
@@ -171,6 +171,20 @@ class RouteContext:
         if limit is None or when is None:
             return _checked(await self.fetcher.fetch(url, opts))
         return _checked(await _outlast(self.fetcher.fetch(url, opts), limit))
+
+    async def post_json(self, url: str, payload: dict[str, Any]) -> EngineReply:
+        """Read a public JSON endpoint through the route's HTTP engine."""
+        if self.fetcher is None:
+            raise RuntimeError("no fetcher")
+        if self.pacer:
+            await self.pacer.wait(url)
+        opts = FetchOpts(
+            timeout_s=self.timeout_s,
+            follow_redirects=False,
+            want=frozenset({"raw"}),
+            post_json=payload,
+        )
+        return _checked(await self.fetcher.fetch(url, opts))
 
 
 async def _outlast(
