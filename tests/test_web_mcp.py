@@ -484,7 +484,11 @@ def test_private_status_and_scope(web: TestClient, router: Core) -> None:
             "loaded",
             "logged_in",
         ),
-        (b'{"cookies":[]}', "failed", "expired"),
+        (
+            b'{"cookies":[{"name":"at-acbuk","domain":".amazon.co.uk","value":"test","expires":1}]}',
+            "failed",
+            "expired",
+        ),
         (None, "failed", None),
     ],
 )
