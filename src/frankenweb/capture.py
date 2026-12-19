@@ -7,12 +7,14 @@ import re
 import stat
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from . import hardening
 from .engines import capture as browser
 from .sessions import SITES, SiteSpec, describe, has_login_cookie, site_cookies
+from .sessions.firefox import FirefoxImportError, find_profile, read_cookies
 from .sessions.sites import live_cookies
 
 
@@ -36,7 +38,9 @@ def label(text: str) -> str:
     return text
 
 
-def save(vault: str, item: str, field: str, state: str, overwrite: bool) -> str:
+def save(
+    vault: str, item: str, field: str, state: str, overwrite: bool, *, website: str = ""
+) -> str:
     matches = [
         row for row in op("item", "list", "--vault", vault) if item in (row["id"], row["title"])
     ]
@@ -51,7 +55,11 @@ def save(vault: str, item: str, field: str, state: str, overwrite: bool) -> str:
         action = ("edit", key)
     else:
         doc = dict(title=item, category="SECURE_NOTE", fields=[])
-        action = ("create",)
+        action = ("create", "-")
+    if website:
+        urls = doc.get("urls") or []
+        if all(url.get("href") != website for url in urls):
+            doc["urls"] = [*urls, dict(href=website, primary=not urls)]
     fields = doc["fields"]
     existing = [f for f in fields if field in (f.get("label"), f.get("id"))]
     if existing:
@@ -62,6 +70,37 @@ def save(vault: str, item: str, field: str, state: str, overwrite: bool) -> str:
         fields.append(dict(label=field, type="CONCEALED", value=state))
     saved = op("item", *action, "--vault", vault, data=doc)
     return f"op://{vault}/{label(saved['id'])}/{field}"
+
+
+def import_firefox(args: argparse.Namespace) -> None:
+    site = SITES[args.site]
+    profile = find_profile(args.profile)
+    cookies, dropped = read_cookies(profile, site)
+    confirmed = has_login_cookie(cookies, site) if site.login_cookies else None
+    print(f"Firefox profile: {json.dumps(str(profile))}")
+    print(f"Importable cookies ({len(cookies)}): {json.dumps(sorted(c['name'] for c in cookies))}")
+    print(f"Dropped bot-check cookies ({len(dropped)}): {json.dumps(sorted(dropped))}")
+    if confirmed is None:
+        print("Signed-in cookie: no cookie check configured for this site")
+    else:
+        print(f"Signed-in cookie present: {'yes' if confirmed else 'no'}")
+    if confirmed is False:
+        names = ", ".join(name for name, _ in site.login_cookies)
+        raise FirefoxImportError(
+            f"No live {site.title} login cookie ({names}) in this profile. "
+            "After signing in, quit Firefox to flush recent cookies and retry."
+        )
+    if not cookies:
+        raise FirefoxImportError(f"No live {site.title} cookies in this profile.")
+    state = json.dumps({"cookies": cookies, "origins": []}, allow_nan=False)
+    save(
+        label(args.vault),
+        label(args.item or f"{site.title} session"),
+        "storage_state",
+        state,
+        overwrite=True,
+        website=site.home_url or site.login_url,
+    )
 
 
 def target(args: argparse.Namespace) -> SiteSpec:
@@ -113,6 +152,10 @@ def run(args: argparse.Namespace) -> int:
                 json.dumps([i["title"] for i in op("item", "list", "--vault", label(args.vault))])
             )
             return 0
+        if args.action == "import-firefox":
+            failure = "Could not import Firefox cookies. Check the destination and vault access."
+            import_firefox(args)
+            return 0
         failure = "Check the site, destination and capture options."
         if not 1 <= args.timeout <= 3600:
             raise ValueError("Invalid timeout")
@@ -162,6 +205,9 @@ def run(args: argparse.Namespace) -> int:
         if args.verbose:
             print(json.dumps(describe(cookies, site)), file=sys.stderr)
         return 0
+    except FirefoxImportError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         print("KeyboardInterrupt: Capture cancelled.", file=sys.stderr)
         return 1
@@ -178,6 +224,11 @@ def login(argv: list[str] | None = None) -> int:
     subs = parser.add_subparsers(dest="action", required=True)
     subs.add_parser("vaults")
     subs.add_parser("items").add_argument("--vault", required=True)
+    firefox = subs.add_parser("import-firefox", help="Save a site login from your Firefox profile")
+    firefox.add_argument("--site", choices=list(SITES), required=True)
+    firefox.add_argument("--profile", type=Path, help="Firefox profile directory")
+    firefox.add_argument("--vault", default="web-sessions")
+    firefox.add_argument("--item", help="Item title or ID (defaults to the site's session title)")
     p = subs.add_parser("capture")
     p.add_argument("--site", choices=list(SITES), default="aliexpress")
     p.add_argument("--vault")

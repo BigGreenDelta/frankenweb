@@ -1,0 +1,187 @@
+"""Use only synthetic Firefox profiles and a fake vault client."""
+
+import json
+import sqlite3
+import subprocess
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from frankenweb import capture
+from frankenweb.engines import capture as browser
+from frankenweb.sessions.firefox import find_profile
+
+ARGS = ["import-firefox", "--site", "makerworld"]
+VALUE = "synthetic-cookie-marker"
+EXPIRY = 4_000_000_000
+DROPPED = [
+    "cf_clearance",
+    "__cf_bm",
+    "__cfruid",
+    "_cfuvid",
+    "cf_chl_test",
+    "__cf_test",
+    "_abck",
+    "bm_sz",
+]
+
+
+@pytest.mark.parametrize("source", ["installs.ini", "profiles.ini", "legacy"])
+def test_default_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = tmp_path / (".mozilla/firefox" if source == "legacy" else ".config/mozilla/firefox")
+    default = root / "different.default"
+    default.mkdir(parents=True)
+    relative = root / "selected profile"
+    relative.mkdir()
+    (root / "profiles.ini").write_text(
+        "[Profile0]\nDefault=1\nIsRelative=1\nPath=different.default\n", encoding="utf-8"
+    )
+    if source == "installs.ini":
+        (root / source).write_text("[AABB]\nDefault=selected profile\n", encoding="utf-8")
+    elif source == "profiles.ini":
+        with (root / source).open("a", encoding="utf-8") as ini:
+            ini.write(f"\n[InstallAABB]\nDefault={relative}\n")
+    assert find_profile() == (default if source == "legacy" else relative)
+    assert find_profile(default) == default
+
+
+def make_db(profile: Path, version: int, *, login: bool = True) -> None:
+    scale = 1000 if version >= 16 else 1
+    rows = [
+        ("theme", VALUE, "www.makerworld.com", "/en", EXPIRY * scale, 0, 0, 256, ""),
+        ("token", VALUE, "makerworld.com.example", "/", EXPIRY * scale, 1, 1, 0, ""),
+        ("token", VALUE, ".makerworld.com", "/", EXPIRY * scale, 1, 1, 0, "^userContextId=2"),
+        ("stale", VALUE, ".makerworld.com", "/", 12 * scale, 1, 1, 2, ""),
+    ]
+    if login:
+        rows.append(("token", VALUE, ".makerworld.com", "/", EXPIRY * scale, 1, 1, 1, ""))
+    rows += [(name, VALUE, ".makerworld.com", "/", EXPIRY * scale, 1, 1, 0, "") for name in DROPPED]
+    with closing(sqlite3.connect(profile / "cookies.sqlite")) as db:
+        db.execute(f"PRAGMA user_version = {version}")
+        db.execute(
+            "CREATE TABLE moz_cookies (name, value, host, path, expiry, "
+            "isHttpOnly, isSecure, sameSite, originAttributes)"
+        )
+        db.executemany("INSERT INTO moz_cookies VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        db.commit()
+
+
+@pytest.mark.parametrize(("version", "existing"), [(15, False), (16, True)])
+def test_import_firefox(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    version: int,
+    existing: bool,
+) -> None:
+    profile = tmp_path / "Firefox #1?"
+    profile.mkdir()
+    make_db(profile, version)
+    db_path = profile / "cookies.sqlite"
+    saved = []
+
+    def run(argv: list[str], **kwargs: Any) -> Any:
+        assert VALUE not in str(argv) and VALUE not in str(kwargs["env"])
+        assert argv[-2:] == ["--vault", "web-sessions"]
+        match argv[3:5]:
+            case ["item", "list"]:
+                result = [{"title": "MakerWorld session", "id": "session"}] if existing else []
+            case ["item", "get"]:
+                result = {
+                    "id": "session",
+                    "fields": [{"label": "note", "value": "keep"}],
+                }
+            case ["item", action]:
+                assert action == ("edit" if existing else "create")
+                saved.append(json.loads(kwargs["input"]))
+                result = {"id": "session", "value": VALUE}
+            case _:
+                pytest.fail("Unexpected 1Password command")
+        return subprocess.CompletedProcess(argv, 0, json.dumps(result))
+
+    def unexpected(*args: Any) -> None:
+        pytest.fail("Firefox import tried to start a capture browser")
+
+    monkeypatch.setattr(browser, "collect", unexpected)
+    monkeypatch.setattr(subprocess, "run", run)
+    # Immutable readers can open an active WAL database and read checkpointed rows.
+    with closing(sqlite3.connect(db_path)) as db:
+        assert db.execute("PRAGMA journal_mode = WAL").fetchone() == ("wal",)
+        db.execute("UPDATE moz_cookies SET path = '/current' WHERE name = 'theme'")
+        db.commit()
+        before = db_path.read_bytes()
+        assert capture.login([*ARGS, "--profile", str(profile)]) == 0
+        assert db_path.read_bytes() == before
+    assert len(saved) == 1
+    item = saved[0]
+    assert item["urls"] == [{"href": "https://makerworld.com/en", "primary": True}]
+    if existing:
+        assert item["fields"][0] == {"label": "note", "value": "keep"}
+    else:
+        assert item["title"] == "MakerWorld session"
+    field = item["fields"][-1]
+    assert field["label"] == "storage_state" and field["type"] == "CONCEALED"
+    assert json.loads(field["value"]) == {
+        "origins": [],
+        "cookies": [
+            dict(
+                name="theme",
+                value=VALUE,
+                domain="www.makerworld.com",
+                path="/en",
+                expires=EXPIRY,
+                httpOnly=False,
+                secure=False,
+            ),
+            dict(
+                name="token",
+                value=VALUE,
+                domain=".makerworld.com",
+                path="/",
+                expires=EXPIRY,
+                httpOnly=True,
+                secure=True,
+                sameSite="Lax",
+            ),
+        ],
+    }
+    output = capsys.readouterr()
+    assert not output.err and VALUE not in output.out
+    assert str(profile) in output.out
+    assert 'Importable cookies (2): ["theme", "token"]' in output.out
+    assert f"Dropped bot-check cookies ({len(DROPPED)})" in output.out
+    assert all(json.dumps(name) in output.out for name in DROPPED)
+    assert "Signed-in cookie present: yes" in output.out
+
+
+@pytest.mark.parametrize(
+    ("reason", "message"),
+    [
+        ("profile", "profile directory does not exist"),
+        ("db", "has no cookies.sqlite"),
+        ("login", "No live MakerWorld login cookie (token)"),
+    ],
+)
+def test_missing_import_input(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    reason: str,
+    message: str,
+) -> None:
+    profile = tmp_path / "profile"
+    if reason != "profile":
+        profile.mkdir()
+    if reason == "login":
+        make_db(profile, 16, login=False)
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("Import attempted to write cookies without a login")
+
+    monkeypatch.setattr(capture, "op", unexpected)
+    assert capture.login([*ARGS, "--profile", str(profile)]) == 1
+    output = capsys.readouterr()
+    assert message in output.err and VALUE not in output.out + output.err

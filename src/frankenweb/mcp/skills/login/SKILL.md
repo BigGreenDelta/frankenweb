@@ -42,6 +42,8 @@ interaction to them. Report whether the helper succeeded using its exit
 status. Refreshing a login uses the same flow, with the existing item
 selected.
 
+If the capture window gets stuck, have the user sign in in their regular Firefox, quit Firefox to flush recent cookies, and confirm the destination, then run `site-login import-firefox --site SITE --vault VAULT --item ITEM` on that desktop.
+
 For `/web:login ebay`, choose the vault used for the AliExpress session
 and select or create `eBay session`. Run
 `site-login capture --site ebay --vault VAULT --item "eBay session"`.
