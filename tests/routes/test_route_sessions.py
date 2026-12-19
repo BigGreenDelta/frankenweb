@@ -106,7 +106,10 @@ def test_amazon_signed_in_offer_and_location(paths: Paths, search: bool) -> None
         html = html.replace(
             '<div id="mir-layout-DELIVERY_BLOCK">',
             '<div id="mir-layout-DELIVERY_BLOCK"><span class="a-icon-prime"></span>'
-            "<span>FREE delivery Tomorrow Details Order within 3 hrs</span>",
+            "<p>Deliver to Fictionville ZZ0 0ZZ</p>"
+            "<p>Delivering to <span>Fictionville ZZ0 0ZZ</span> - <a>Update location</a></p>"
+            "<a>Update location</a>"
+            "<span>FREE delivery Saturday Details Order within 3 hrs</span>",
             1,
         )
     html = (
@@ -151,6 +154,8 @@ def test_amazon_signed_in_offer_and_location(paths: Paths, search: bool) -> None
         output = json.dumps(env)
         assert "ACCOUNT-MARKER" not in output and "LOCATION-MARKER" not in output
         assert "Deliver to " not in output
+        assert "Delivering to " not in output and "Update location" not in output
+        assert "Fictionville" not in output and "ZZ0 0ZZ" not in output
         if search:
             table = env["blocks"][1]
             row = table["rows"][0]
@@ -160,7 +165,7 @@ def test_amazon_signed_in_offer_and_location(paths: Paths, search: bool) -> None
         else:
             facts = env["blocks"][0]
             assert facts["price"]["amount"] == 17.19
-            assert "FREE delivery Tomorrow Order within 3 hrs" == facts["delivery"]
+            assert "FREE delivery Saturday Order within 3 hrs" == facts["delivery"]
             assert "(Prime)" in facts["prices"]
 
 

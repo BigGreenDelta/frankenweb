@@ -534,14 +534,22 @@ def scrub_session_page(html: str) -> str:
     name = ""
     if names and page_login(html) == LOGGED_IN:
         name = names[0].text_content().partition(",")[2].strip()
-    for node in tree.xpath(
+    private_nodes = tree.xpath(
         '//*[@id="navbar" or @id="nav-link-accountList" or @id="nav-link-accountList-nav-line-1"'
         ' or starts-with(@id,"nav-flyout-account") or starts-with(@id,"glow-ingress")'
         ' or starts-with(@id,"contextualIngress") or starts-with(@id,"nav-global-location")]'
-        " | //*[self::a or self::div or self::span or self::p]"
-        '[starts-with(normalize-space(.),"Deliver to ") and'
-        ' not(descendant::*[starts-with(normalize-space(.),"Deliver to ")])]'
-    ):
+    )
+    # Match each label separately so an Update location link cannot hide its containing line.
+    for label in ("Deliver to ", "Delivering to ", "Update location "):
+        private_nodes.extend(
+            tree.xpath(
+                "//*[self::a or self::div or self::span or self::p]"
+                '[starts-with(concat(normalize-space(.)," "),$label) and'
+                ' not(descendant::*[starts-with(concat(normalize-space(.)," "),$label)])]',
+                label=label,
+            )
+        )
+    for node in private_nodes:
         if node.getparent() is not None:
             node.drop_tree()
     if name:
