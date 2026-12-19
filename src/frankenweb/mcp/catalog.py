@@ -185,7 +185,11 @@ register(
     ),
     "post",
 )
-register("site_sessions", "Show configured session references and in-memory status.", {})
+register(
+    "site_sessions",
+    "Show session references and in-memory status. Set refresh=true after saving a login.",
+    dict(refresh=FLAG),
+)
 register(
     "aliexpress_fetch_log",
     "Summarise recent AliExpress reads by outcome.",

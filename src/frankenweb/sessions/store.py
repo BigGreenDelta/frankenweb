@@ -17,6 +17,7 @@ Without a token the store raises SessionError(locked=True): the core then adds t
 import asyncio
 import hmac
 import json
+import math
 import secrets
 import threading
 import time
@@ -26,7 +27,7 @@ from typing import Literal, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
 from ..engines.base import Cookies
-from ..secrets import TokenHolder
+from ..secrets import OpError, SessionLocked, TokenHolder
 from .sites import (
     SITES,
     SiteSpec,
@@ -42,6 +43,8 @@ from .sites import (
 type SessionState = Literal["logged_in", "expired"]
 
 DEFAULT_KEEP_S = 300.0  # how long a read session stays in memory
+SESSION_VAULT = "web-sessions"
+DISCOVERY_COOLDOWN_S = 60
 
 
 @dataclass(frozen=True)
@@ -149,7 +152,10 @@ class OpSessionStore:
         keep_s: float = DEFAULT_KEEP_S,
         clock: Callable[[], float] = time.monotonic,
         watch: SecretWatch | None = None,
+        *,
+        discover: bool = False,
     ) -> None:
+        self._explicit = dict(refs)
         self.refs = dict(refs)
         self.watch = watch
         self.reader = reader
@@ -159,13 +165,18 @@ class OpSessionStore:
         self._lock = threading.Lock()
         self._reads: dict[str, asyncio.Lock] = {}
         self._generation = 0
+        self._discover = discover
+        self._discovery_lock = asyncio.Lock()
+        self._next_discovery = float("-inf")
+        self._vault_id = ""
+        self._listed = False
         # Only the random scope reaches cache keys. The in-memory fingerprint
         # lets a verified reread of the same jar reuse its pages after keep_s.
         self._key = secrets.token_bytes(32)
         self._identities: dict[str, tuple[SessionRef, bytes, str]] = {}
         self._owner = ""
         self._unsubscribe = (
-            reader.on_change(self.forget) if isinstance(reader, TokenHolder) else None
+            reader.on_change(self._token_changed) if isinstance(reader, TokenHolder) else None
         )
 
     def isolated(self) -> OpSessionStore:
@@ -183,13 +194,109 @@ class OpSessionStore:
     def configured(self, name: str) -> bool:
         return name in self.refs
 
+    def auto_site(self, name: str) -> bool:
+        return self._discover and name in SITES and name not in self._explicit
+
+    async def discover_at_startup(self) -> None:
+        """List once, waiting for the launcher to supply a token if necessary."""
+        reader = self.reader
+        if not self._discover or not isinstance(reader, TokenHolder):
+            return
+        loop = asyncio.get_running_loop()
+        ready = asyncio.Event()
+
+        def wake() -> None:
+            loop.call_soon_threadsafe(ready.set)
+
+        unsubscribe = reader.on_change(wake)
+        try:
+            while not reader.loaded:
+                await ready.wait()
+                ready.clear()
+        finally:
+            unsubscribe()
+        await self.refresh(startup=True)
+
+    async def refresh(self, *, startup: bool = False) -> dict[str, str | int]:
+        """Discover saved sites at startup or on an explicit status request."""
+        reader = self.reader
+        if not self._discover or not isinstance(reader, TokenHolder):
+            return {"status": "disabled"}
+        async with self._discovery_lock:
+            with self._lock:
+                now = self.clock()
+                if not reader.loaded:
+                    return {"status": "locked"}
+                if not startup and now < self._next_discovery:
+                    return {
+                        "status": "rate_limited",
+                        "retry_after_s": math.ceil(self._next_discovery - now),
+                    }
+                if not startup:
+                    self._next_discovery = now + DISCOVERY_COOLDOWN_S
+                generation = self._generation
+                vault = self._vault_id or SESSION_VAULT
+            try:
+                raw = await asyncio.to_thread(
+                    reader.run_op, ["item", "list", "--vault", vault, "--format", "json"]
+                )
+                items = json.loads(raw)
+            except OpError, SessionLocked, ValueError:
+                return {"status": "unavailable"}
+            if not isinstance(items, list):
+                return {"status": "unavailable"}
+            refs = dict(self._explicit)
+            sites = {f"{spec.title} session": spec for spec in SITES.values()}
+            for item in items:
+                if not isinstance(item, dict):
+                    return {"status": "unavailable"}
+                title, item_id, location = item.get("title"), item.get("id"), item.get("vault")
+                if not isinstance(title, str) or title not in sites:
+                    continue
+                if not isinstance(item_id, str) or not isinstance(location, dict):
+                    return {"status": "unavailable"}
+                vault_id = location.get("id")
+                if not isinstance(vault_id, str) or not item_id.isalnum() or not vault_id.isalnum():
+                    return {"status": "unavailable"}
+                spec = sites[title]
+                refs.setdefault(
+                    spec.name,
+                    SessionRef(spec.name, f"op://{vault_id}/{item_id}/storage_state", spec),
+                )
+                vault = vault_id
+            with self._lock:
+                if generation != self._generation or not reader.loaded:
+                    return {"status": "unavailable"}
+                self._generation += 1
+                for site in self.refs:
+                    # A save can overwrite the cookies in the same item.
+                    if self.auto_site(site):
+                        self._kept.pop(site, None)
+                        self._identities.pop(site, None)
+                        self._unwatch(site)
+                self.refs = refs
+                self._listed = True
+                if vault != SESSION_VAULT:
+                    self._vault_id = vault
+            return {"status": "refreshed"}
+
+    def _token_changed(self) -> None:
+        with self._lock:
+            self.refs = dict(self._explicit)
+            self._vault_id = ""
+            self._listed = False
+            self._forget_locked()
+
     def forget(self) -> None:
         with self._lock:
-            self._generation += 1
-            self._identities.clear()
-            for name in self._kept:
-                self._unwatch(name)
-            self._kept.clear()
+            self._forget_locked()
+
+    def _forget_locked(self) -> None:
+        self._generation += 1
+        self._identities.clear()
+        for name in self._kept:
+            self._unwatch(name)
+        self._kept.clear()
 
     def sweep(self) -> None:
         """Drop what memory should no longer hold: everything once the token is
@@ -286,8 +393,6 @@ class OpSessionStore:
             return session
 
     def _read(self, entry: SessionRef) -> Session:
-        from ..secrets import OpError, SessionLocked
-
         try:
             raw = self.reader.read(entry.ref)
         except SessionLocked:
@@ -348,8 +453,13 @@ class OpSessionStore:
             kept = self._kept_session(name)
             if kept is not None:
                 item.update(state=kept.state, **describe(kept.cookies, entry.spec))
+            if self.auto_site(name):
+                item["status"] = "loaded" if kept is not None else "saved"
             out.append(item)
-        return out
+        if self._discover:
+            for name in SITES.keys() - self.refs.keys():
+                out.append({"site": name, "status": "not saved" if self._listed else "unknown"})
+        return sorted(out, key=lambda item: str(item["site"]))
 
 
 def refs_from(

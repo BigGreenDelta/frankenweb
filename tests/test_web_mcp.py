@@ -476,6 +476,40 @@ def test_private_status_and_scope(web: TestClient, router: Core) -> None:
     assert router.fetchers[0].calls == [URL]
 
 
+def test_site_sessions_reports_discovered_items(web: TestClient, router: Core, monkeypatch) -> None:
+    from frankenweb.sessions import OpSessionStore
+
+    reader = TokenHolder()
+    reader.set(b"test token")
+    calls = []
+
+    def stub_op(args):
+        calls.append(args)
+        return b'[{"title":"Amazon session","id":"amazonitem","vault":{"id":"vaultid"}}]'
+
+    monkeypatch.setattr(reader, "run_op", stub_op)
+    router.sessions = OpSessionStore({}, reader, discover=True)
+    initial = call(web, "site_sessions")
+    assert not initial["isError"] and calls == []
+    first = call(web, "site_sessions", refresh=True)
+    second = call(web, "site_sessions", refresh=True)
+    assert not first["isError"] and not second["isError"]
+    result = json.loads(first["content"][0]["text"])
+    assert result["refresh"] == {"status": "refreshed"}
+    retry = json.loads(second["content"][0]["text"])["refresh"]
+    assert retry["status"] == "rate_limited" and 0 < retry["retry_after_s"] <= 60
+    sessions = result["sessions"]
+    status = {item["site"]: item["status"] for item in sessions}
+    assert status == {
+        "aliexpress": "not saved",
+        "amazon": "saved",
+        "ebay": "not saved",
+        "makerworld": "not saved",
+        "printables": "not saved",
+    }
+    assert calls == [["item", "list", "--vault", "web-sessions", "--format", "json"]]
+
+
 def test_search_content_stats_and_no_model_approval(web: TestClient, router: Core) -> None:
     result = call(web, "search", format="json", query="needle", include_content=True)
     assert len(json.loads(result["content"][0]["text"])["results"]) == 2
