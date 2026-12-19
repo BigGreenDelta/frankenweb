@@ -45,6 +45,7 @@ COSTS = {"free", "free-remote", "metered", "paid"}
 COST_RANK = {"free": 0, "free-remote": 1, "metered": 2, "paid": 3}
 # SPDX ids that may run in-process (imported into the core or a worker).
 INPROC_LICENCES = ("MIT", "BSD", "Apache-2.0", "ISC", "MPL-2.0", "PSF", "Unlicense", "LGPL")
+INPROC_EXACT_LICENCES = {"0BSD", "Zlib", "CC0-1.0", "CNRI-Python", "BSL-1.0", "HPND"}
 BOUNDARY_ONLY = ("AGPL", "GPL", "SSPL")
 
 TOP_KEYS = {"schema", "defaults", *SECTIONS}
@@ -312,7 +313,7 @@ def _term_inproc_ok(term: str) -> bool:
         return True
     if t.startswith(BOUNDARY_ONLY):
         return False
-    return term.startswith(INPROC_LICENCES)
+    return term in INPROC_EXACT_LICENCES or term.startswith(INPROC_LICENCES)
 
 
 def inproc_ok(lic: str) -> bool:

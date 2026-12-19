@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tomllib
 from functools import cache
+from http.client import IncompleteRead
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from urllib.parse import quote
@@ -61,7 +62,8 @@ def metadata_licence(expression: str, legacy: str, classifiers: list[str]) -> st
     return " AND ".join(dict.fromkeys(terms)) if all(terms) else ""
 
 
-def locked_licence(name: str, version: str) -> str:
+def locked_licence(name: str, version: str) -> str | None:
+    """Return an SPDX expression, an empty string for unknown, or None on lookup failure."""
     try:
         dist = distribution(name)
     except PackageNotFoundError:
@@ -80,9 +82,8 @@ def locked_licence(name: str, version: str) -> str:
     try:
         with urlopen(url, timeout=10) as response:  # noqa: S310 - fixed HTTPS origin
             info = json.load(response)["info"]
-    except (OSError, ValueError, KeyError) as exc:
-        print(f"{name}=={version}: PyPI metadata lookup failed: {exc}", file=sys.stderr)
-        return ""
+    except OSError, ValueError, KeyError, IncompleteRead:
+        return None
     return metadata_licence(
         info.get("license_expression") or "",
         info.get("license") or "",
@@ -166,9 +167,16 @@ def main(base: str) -> int:
             name, version = row["name"], row["version"]
             dependency = f"{name}=={version}"
             spec = packages.get((group, name, version))
-            licence = spec.get("licence", "") if spec else declared.get(dependency, "")
+            licence = (
+                spec.get("licence", "")
+                if spec
+                else declared.get(dependency, declared.get(name, ""))
+            )
             if not licence and source.get("registry", "").rstrip("/") == PYPI:
                 licence = lookup(name, version)
+            if licence is None:
+                problems.append(f"{dependency}: PyPI lookup failed, rerun the job")
+                continue
             print(f"{path}: {dependency}: {licence or 'unknown'}")
             if not licence:
                 problems.append(
