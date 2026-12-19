@@ -151,10 +151,12 @@ def test_large_listing_evidence_respects_budgets_and_body_cursor(
         small = parse_options({"format": format, "max_chars": 500})
         first = render(env, small, result.cache_ref)
         assert first.chars <= 500 and first.truncated and first.next_cursor
-        assert "Extracted evidence omitted by max_chars" in first.warnings
         assert all("## Extracted evidence" not in text for text in first.texts)
         if "json" in small.formats:
+            assert "Extracted evidence omitted by max_chars" in first.warnings
             assert "extraction" not in doc(first.texts[-1])
+        else:
+            assert "Extracted evidence omitted by max_chars" not in first.warnings
         following = render(env, replace(small, cursor=first.next_cursor), result.cache_ref)
         assert following.chars and following.next_cursor != first.next_cursor
         assert "Extracted evidence omitted by max_chars" not in following.warnings

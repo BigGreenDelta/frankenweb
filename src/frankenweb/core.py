@@ -461,6 +461,10 @@ class Core:
             result = await asyncio.to_thread(self._from_cache, hit, notes, started, variant, url)
             if not eligible():
                 raise cache_mod.EntryGone
+            if not wanted:
+                result[0].available_on_request = self.payload_inventory.cached(
+                    payload_owner, hit.ref
+                )
             return result
         if self.cache is not None and use_cache and not opts.fresh and eligible():
             for variant, key in keys.items():
