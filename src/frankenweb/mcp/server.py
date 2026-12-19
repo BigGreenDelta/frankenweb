@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -49,7 +50,7 @@ async def download_file(
         await Response(status_code=404, headers=headers)(scope, receive, send)
         return
 
-    async def chunks():
+    async def chunks() -> AsyncIterator[memoryview]:
         for start in range(0, len(download.body), 256 * 1024):
             yield memoryview(download.body)[start : start + 256 * 1024]
 
