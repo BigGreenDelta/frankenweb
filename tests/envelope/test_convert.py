@@ -220,6 +220,38 @@ def test_real_engines_end_to_end():
     assert f"({URL}#part-2)" in got.markdown
 
 
+@pytest.mark.parametrize(
+    ("prolog", "rail_class"),
+    [('<?xml version="1.0" encoding="utf-8"?>', "sidebar"), ("", "block related")],
+    ids=["xml-prolog", "related-products"],
+)
+def test_product_page_keeps_main_content(prolog: str, rail_class: str) -> None:
+    product = (
+        '<html><head><title>Desk lamp</title></head><body><main id="maincontent">'
+        '<div class="product-info-main"><h1>Desk lamp</h1>'
+        '<p class="price-box">£49.00</p>'
+        "<p>A compact desk lamp with an adjustable arm.</p></div></main>"
+    )
+    rail = f"""
+        <aside class="{rail_class}">
+          <div class="block-title"><strong>Related Products</strong></div>
+          <div class="block-content">
+            <ol class="products list items product-items">
+              <li class="item product product-item">
+                <a class="product-item-link" href="/lamp-shade">Lamp shade</a>
+                <div class="price-box">£12.00</div>
+                <div class="stock">In stock</div>
+              </li>
+            </ol>
+          </div>
+        </aside>
+    """
+    end = "</body></html>"
+    expected = convert.html_to_markdown(prolog + product + end, URL, MAIN, CONV)
+    assert "£49.00" in expected.markdown
+    assert convert.html_to_markdown(prolog + product + rail + end, URL, MAIN, CONV) == expected
+
+
 def test_anchors_scan_quotes_tags_entities_and_cap():
     html = (
         "<a href=\"/d\">double</a><A HREF='/s'>single</A><a class=x href=/u>unquoted</a>"

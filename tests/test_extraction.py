@@ -8,6 +8,7 @@ from test_core import FakeFetcher, _core
 
 from frankenweb import chains
 from frankenweb.engines.base import EngineReply
+from frankenweb.envelope.types import Links
 from frankenweb.extraction import (
     Entry,
     FieldName,
@@ -21,6 +22,60 @@ from frankenweb.paths import Paths
 
 URL = "https://models.example.test/items/desk-stand"
 MODEL = (Path(__file__).parent / "fixtures" / "extraction" / "model.html").read_text()
+
+
+def test_bargain_hardware_category_keeps_product_cards(paths: Paths) -> None:
+    category = "https://www.bargainhardware.co.uk/components/graphics-cards/nvidia-graphics-cards"
+    url = f"{category}/32gb_3"
+    fixture = Path(__file__).parent / "fixtures" / "extraction" / "bargain-hardware-category.html"
+    fetcher = FakeFetcher(
+        "http", EngineReply("ok", 200, url, "text/html", html=fixture.read_text())
+    )
+    core, _ = _core(paths, fetcher)
+    env, result = asyncio.run(core.fetch_envelope(url))
+
+    assert env.status == "ok" and result.step == "http" and fetcher.calls == 1
+    assert "Explore our extensive range of refurbished NVIDIA graphics cards" in env.markdown
+    products = [
+        (
+            "NVIDIA Tesla V100 FH PCIe-x16 32GB HBM2 Compute Card (No CPU EPS Cable)",
+            "nvidia-tesla-v100-fh-pcie-x16-32gb-hbm2-compute-card-no-cpu-eps-cable",
+            "700.00",
+            "840.00",
+        ),
+        (
+            "NVIDIA Quadro GV100 - 32GB HBM2 FH PCIe-3.0x16 GPU",
+            "nvidia-quadro-gv100-32gb-hbm2-fh-pcie-3-0x16-gpu",
+            "1,150.00",
+            "1,380.00",
+        ),
+        (
+            "HP NVIDIA Quadro GV100 - 32GB HBM2 FH PCIe-3.0x16 GPU",
+            "hp-l24529-001-nvidia-quadro-gv100-32gb-hbm2-fh-pcie-3-0x16-gpu-l11435-001",
+            "1,150.00",
+            "1,380.00",
+        ),
+        (
+            "Dell NVIDIA Tesla V100 FH PCIe-x16 32GB HBM2 GPU Accelerator (No EPS Cable)",
+            "dell-t39xp-nvidia-tesla-v100-fh-pcie-x16-32gb-hbm2-gpu-accelerator-0t39xp",
+            "700.00",
+            "840.00",
+        ),
+    ]
+    links = {
+        link.href: link.text
+        for block in env.blocks
+        if isinstance(block, Links)
+        for link in block.items
+    }
+    for name, slug, excl, incl in products:
+        href = f"{category}/{slug}"
+        assert links[href] == name
+        assert (
+            f"- [{name}]({href})\n\n  Excl. Tax £{excl} Incl. Tax £{incl}\n\n  Out of stock"
+            in env.markdown
+        )
+    assert env.markdown.count("Out of stock") == len(products)
 
 
 @pytest.mark.parametrize(
