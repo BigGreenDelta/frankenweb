@@ -20,6 +20,7 @@ ARGS = ["--site", "amazon", "--vault", "Lab", "--item", "Books"]
 def jar(marker: str) -> list[dict]:
     return [
         dict(name="at-acbuk", domain=".amazon.co.uk", value=marker),
+        dict(name="x-acbuk", domain=".amazon.co.uk", value="dummy-x-acbuk"),
         dict(name="other", domain="amazon.co.uk.test", value="foreign"),
         dict(name="stale", domain=".amazon.co.uk", value="expired", expires=12),
     ]
@@ -42,6 +43,28 @@ def test_makerworld_capture_checks_the_login_cookie(value: str, domain: str) -> 
     cookies = site_cookies(state, site)
     assert len(cookies) == 2
     assert has_login_cookie(cookies, site) is bool(value)
+
+
+def test_amazon_capture_waits_for_both_uk_cookies() -> None:
+    class Tab:
+        jar = [
+            dict(name="at-acbuk", domain=".amazon.co.uk", value="dummy"),
+            dict(name="x-acbuk", domain=".amazon.com", value="foreign"),
+        ]
+        waits = 0
+
+        def cookies(self) -> list[dict]:
+            return self.jar
+
+        def wait_for_timeout(self, delay: int) -> None:
+            assert self.waits == 0
+            self.waits += 1
+            self.jar.append(dict(name="x-acbuk", domain=".amazon.co.uk", value="dummy"))
+
+    tab = Tab()
+    args = argparse.Namespace(timeout=10, completion_url=None, accept_unconfirmed=False)
+    assert browser.wait(tab, tab, args, SITES["amazon"]) == tab.jar
+    assert tab.waits == 1
 
 
 @pytest.mark.parametrize("existing", [True, False])
@@ -86,7 +109,8 @@ def test_login(
     assert "op://Lab/book/storage_state" in output and marker not in output
     assert len(saved) == 1 and saved[0]["fields"][0]["type"] == "CONCEALED"
     state = json.loads(saved[0]["fields"][0]["value"])
-    assert state["origins"] == [] and len(state["cookies"]) == 1
+    assert state["origins"] == []
+    assert [c["name"] for c in state["cookies"]] == ["at-acbuk", "x-acbuk"]
     assert state["cookies"][0]["value"] == marker
     if existing:
         assert saved[0]["fields"][1]["value"] == "keep"
@@ -109,7 +133,7 @@ def test_pipe_and_refusals(
         assert capture.capture([*base, f"fd:{sink.fileno()}", "-v"]) == 0
         sink.close()
         state = json.load(source)
-        assert [c["value"] for c in state["cookies"]] == [marker]
+        assert [c["value"] for c in state["cookies"]] == [marker, "dummy-x-acbuk"]
 
     def fail(*args: Any, **kw: Any) -> None:
         raise RuntimeError(marker)

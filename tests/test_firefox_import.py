@@ -76,6 +76,63 @@ def write_db(profile: Path, version: int, rows: list[tuple[Any, ...]]) -> None:
         db.commit()
 
 
+def test_import_amazon_default_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    uk = (
+        "at-acbuk",
+        "sess-at-acbuk",
+        "session-id",
+        "session-id-time",
+        "session-token",
+        "sso-state-acbuk",
+        "sst-acbuk",
+        "ubid-acbuk",
+        "x-acbuk",
+        "i18n-prefs",
+        "lc-acbuk",
+    )
+    expected = [(name, ".amazon.co.uk") for name in uk] + [
+        ("csd-key", "www.amazon.co.uk"),
+        ("rxc", "www.amazon.co.uk"),
+    ]
+    rejected = [
+        ("csm-hit", "www.amazon.co.uk"),
+        ("at-acbuk", ".amazon.com"),
+        ("at-acbuk", ".amazon.co.uk.example"),
+        ("unknown", ".amazon.co.uk"),
+        *[(name, ".amazon.co.uk") for name in DROPPED],
+    ]
+    write_db(
+        tmp_path,
+        15,
+        [(name, VALUE, host, "/", EXPIRY, 1, 1, 1, "") for name, host in expected + rejected],
+    )
+    saved = []
+
+    def save(vault: str, item: str, field: str, state: str, **kwargs: Any) -> None:
+        saved.append((vault, item, field, json.loads(state)["cookies"]))
+
+    monkeypatch.setattr(capture, "save", save)
+    assert capture.login(["import-firefox", "--site", "amazon", "--profile", str(tmp_path)]) == 0
+    [(vault, item, field, cookies)] = saved
+    assert (vault, item, field) == ("web-sessions", "Amazon session", "storage_state")
+    assert [(cookie["name"], cookie["domain"]) for cookie in cookies] == expected
+
+    write_db_with_no_token = tmp_path / "without-token"
+    write_db_with_no_token.mkdir()
+    write_db(
+        write_db_with_no_token,
+        15,
+        [("sess-at-acbuk", VALUE, ".amazon.co.uk", "/", EXPIRY, 1, 1, 1, "")],
+    )
+    assert (
+        capture.login(
+            ["import-firefox", "--site", "amazon", "--profile", str(write_db_with_no_token)]
+        )
+        == 1
+    )
+    assert len(saved) == 1
+
+
 @pytest.mark.parametrize(("version", "existing"), [(15, False), (16, True)])
 def test_import_firefox(
     tmp_path: Path,
