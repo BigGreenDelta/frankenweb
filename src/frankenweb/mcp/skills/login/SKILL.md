@@ -50,6 +50,11 @@ signed out. Once it detects the UK sign-in, it opens My eBay US in the
 same window. Tell the user to sign in on both storefronts when prompted.
 The helper saves automatically after it detects both sign-ins.
 
+For `/web:login makerworld`, choose `web-sessions` and select or create
+`MakerWorld session`. The helper opens MakerWorld. Click Sign in, complete
+the login and return to MakerWorld. The helper saves automatically once it
+detects the MakerWorld login cookie.
+
 Use only the helper's help and name listings for discovery. Keep passwords,
 codes, cookies, browser state and raw helper output out of the conversation
 and any recordings. Leave router configuration alone. If discovery fails
