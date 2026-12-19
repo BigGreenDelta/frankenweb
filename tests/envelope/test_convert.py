@@ -252,6 +252,180 @@ def test_product_page_keeps_main_content(prolog: str, rail_class: str) -> None:
     assert convert.html_to_markdown(prolog + product + rail + end, URL, MAIN, CONV) == expected
 
 
+@pytest.mark.parametrize(
+    "rail",
+    [
+        """
+        <product-recommendations>
+          <h2>You may also like</h2>
+          <ul id="product-grid"><li class="grid__item">
+            <h3 class="card__heading"><a href="/products/lamp-shade">Lamp shade</a></h3>
+            <div class="price">£12.00</div>
+          </li></ul>
+        </product-recommendations>
+        """,
+        *[
+            f"""
+            <section class="{rail_class} products">
+              <h2>Related products</h2>
+              <ul class="products"><li class="product">
+                <a href="/product/lamp-shade/">
+                  <h2 class="woocommerce-loop-product__title">Lamp shade</h2>
+                  <span class="price">£12.00</span>
+                  <span class="stock">In stock</span>
+                </a>
+              </li></ul>
+            </section>
+            """
+            for rail_class in ("related", "upsells", "cross-sells")
+        ],
+    ],
+    ids=["shopify-recommendations", "woo-related", "woo-upsells", "woo-cross-sells"],
+)
+def test_storefront_product_page_keeps_main_content(rail: str) -> None:
+    product = (
+        "<html><head><title>Desk lamp</title></head><body><main>"
+        "<h1>Desk lamp</h1><p>£49.00</p>"
+        "<p>A compact desk lamp with an adjustable arm.</p></main>"
+    )
+    end = "</body></html>"
+    expected = convert.html_to_markdown(product + end, URL, MAIN, CONV)
+    assert "£49.00" in expected.markdown
+    assert convert.html_to_markdown(product + rail + end, URL, MAIN, CONV) == expected
+
+
+def test_storefront_recovers_the_price_when_only_the_product_link_survives() -> None:
+    class CollectionIntro(Passthrough):
+        def select(self, html: str, url: str) -> str:
+            return '<p>Try our <a href="/products/lamp">Desk lamp</a>.</p>'
+
+    html = """
+        <ul id="product-grid"><li class="grid__item">
+          <h3 class="card__heading"><a href="/products/lamp">Desk lamp</a></h3>
+          <div class="price">
+            <div class="price__regular">£49.00</div>
+            <div class="price__sale">£39.00</div>
+          </div>
+        </li></ul>
+    """
+    got = convert.html_to_markdown(html, URL, CollectionIntro(), CONV)
+    assert "- [Desk lamp](https://x.test/products/lamp)\n\n  £49.00" in got.markdown
+    assert "£39.00" not in got.markdown
+
+
+@pytest.mark.parametrize(
+    "grid",
+    [
+        """
+        <ul id="product-grid"><li class="grid__item">
+          <h3 class="card__heading"><a href="/products/lamp">Desk lamp</a></h3>
+          <div class="price price--on-sale">
+            <div class="price__regular">£80.00 GBP</div>
+            <div class="price__sale">
+              <span class="visually-hidden">Regular price</span><s>£80.00 GBP</s>
+              <span class="visually-hidden">Sale price</span>
+              <span class="price-item--sale">£60.00 GBP</span>
+            </div>
+          </div>
+        </li></ul>
+        """,
+        """
+        <product-list class="product-list"><product-item class="product-item">
+          <a class="product-item-meta__title" href="/products/lamp">Desk lamp</a>
+          <span class="price price--compare"><span class="visually-hidden">Regular price</span>
+            £80.00 GBP</span>
+          <span class="price"><span class="visually-hidden">Sale price</span>£60.00 GBP</span>
+        </product-item></product-list>
+        """,
+        """
+        <ul class="products"><li class="product">
+          <a href="/products/lamp"><h2 class="woocommerce-loop-product__title">Desk lamp</h2></a>
+          <span class="price">
+            <del aria-hidden="true">£80.00 GBP</del>
+            <span class="screen-reader-text">Original price was: £80.00 GBP.</span>
+            <ins aria-hidden="true">£60.00 GBP</ins>
+            <span class="screen-reader-text">Current price is: £60.00 GBP.</span>
+          </span>
+        </li></ul>
+        """,
+    ],
+    ids=["dawn", "focal", "woocommerce"],
+)
+def test_storefront_recovers_sale_price_and_labels_previous_price(grid: str) -> None:
+    class CollectionIntro(Passthrough):
+        def select(self, html: str, url: str) -> str:
+            return "<h1>Lighting</h1><p>Find a lamp for your desk.</p>"
+
+    got = convert.html_to_markdown(grid, URL, CollectionIntro(), CONV)
+    assert "[Desk lamp](https://x.test/products/lamp)\n\n  £60.00 GBP\n\n  was £80.00 GBP" in (
+        got.markdown
+    )
+
+
+def test_storefront_does_not_duplicate_a_sale_card_with_both_prices() -> None:
+    class SelectedCard(Passthrough):
+        def select(self, html: str, url: str) -> str:
+            return """
+                <p><a href="/products/lamp">Desk lamp</a></p>
+                <p>Regular price <s>£80.00 GBP</s> Sale price £60.00 GBP</p>
+            """
+
+    html = """
+        <ul id="product-grid"><li class="grid__item">
+          <h3 class="card__heading"><a href="/products/lamp">Desk lamp</a></h3>
+          <div class="price price--on-sale"><div class="price__sale">
+            <s>£80.00 GBP</s><span class="price-item--sale">£60.00 GBP</span>
+          </div></div>
+        </li></ul>
+    """
+    got = convert.html_to_markdown(html, URL, SelectedCard(), CONV)
+    assert "Regular price ~~£80.00 GBP~~ Sale price £60.00 GBP" in got.markdown
+    assert got.markdown.count("https://x.test/products/lamp") == 1
+
+
+def test_focal_product_page_does_not_recover_other_product_cards() -> None:
+    product = """
+        <html><head><title>Desk lamp</title></head><body><main>
+        <div class="product-meta">
+          <h1 class="product-meta__title">Desk lamp</h1>
+          <p>A compact desk lamp with an adjustable arm.</p>
+          <p>The lamp gives an even light for reading and working at your desk.</p>
+        </div>
+    """
+    card = """
+        <product-list class="product-list"><div class="product-list__inner">
+          <product-item class="product-item">
+            <a class="product-item-meta__title" href="/products/shade">Lamp shade</a>
+            <span class="price">£12.00</span>
+          </product-item>
+        </div></product-list>
+    """
+    end = "</main></body></html>"
+    html = (
+        product
+        + f"<aside>{card}</aside><recently-viewed-products>{card}</recently-viewed-products>"
+        + end
+    )
+    got = convert.html_to_markdown(html, URL, MAIN, CONV)
+    assert "adjustable arm" in got.markdown
+    assert got.markdown == CONV.convert(MAIN.select(html, URL), URL)
+
+
+def test_woocommerce_post_does_not_recover_embedded_products() -> None:
+    html = """
+        <html><body class="single-post"><main><article>
+          <h1>Lighting guide</h1><p>Some desks benefit from focused lighting.</p>
+          <div class="woocommerce"><ul class="products"><li class="product">
+            <a href="/product/lamp/"><h2 class="woocommerce-loop-product__title">Desk lamp</h2>
+            <span class="price">£49.00</span></a>
+          </li></ul></div>
+        </article></main></body></html>
+    """
+    assert convert.html_to_markdown(html, URL, MAIN, CONV).markdown == CONV.convert(
+        MAIN.select(html, URL), URL
+    )
+
+
 def test_anchors_scan_quotes_tags_entities_and_cap():
     html = (
         "<a href=\"/d\">double</a><A HREF='/s'>single</A><a class=x href=/u>unquoted</a>"

@@ -13,17 +13,18 @@ found it needs:
   the text of the items but drops their links. When many links lost that way
   (links_lost), the whole page goes through the converter's own boilerplate
   removal instead (Converter.convert_page), which keeps them.
-- Product grids: restore omitted cards from Magento's storefront markup.
+- Product grids: restore omitted cards and prices from storefront markup.
 - Links: resolved against the page URL, or its <base href> when it sets one (B2).
 """
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
 from lxml import etree
-from lxml.html import fromstring
+from lxml.html import HtmlElement, fromstring
 
 from ..engines.base import Converter, MainContent
 from . import budget
@@ -42,6 +43,10 @@ TITLE_MAX = 1024
 LOST_MIN = 20  # at least this many links lost ...
 LOST_SHARE = 0.5  # ... and at least this share of the links whose text was kept
 ANCHOR_MIN_CHARS = 12  # shorter anchor texts ("next", "1", "reply") prove nothing
+_WOO_RAILS = ".related.products, .upsells.products, .up-sells.products, .cross-sells"
+_SHOPIFY_RAILS = (
+    "product-recommendations, .product-recommendations, .related-products, .complementary-products"
+)
 
 
 @dataclass(frozen=True)
@@ -203,9 +208,141 @@ def lost_too_many(lost: int, kept: int) -> bool:
     return lost >= LOST_MIN and lost >= LOST_SHARE * kept
 
 
+def _without_storefront_rails(html: str) -> str:
+    """Keep recommendation text out of both content selection and card recovery."""
+    woo = "woocommerce" in html and any(
+        rail in html for rail in ("related", "upsells", "up-sells", "cross-sells")
+    )
+    shopify = "product-recommendations" in html or (
+        "shopify" in html and ("related-products" in html or "complementary-products" in html)
+    )
+    if not (woo or shopify):
+        return html
+    try:
+        root = fromstring(html)
+    except etree.ParserError, ValueError:
+        return html
+    rails = (root.cssselect(_WOO_RAILS) if woo else []) + (
+        root.cssselect(_SHOPIFY_RAILS) if shopify else []
+    )
+    if not rails:
+        return html
+    for rail in rails:
+        if rail.getparent() is not None:
+            rail.drop_tree()
+    return etree.tostring(root, encoding="unicode", method="html")
+
+
+def _card_fields(card: HtmlElement) -> list[str]:
+    fields = []
+    previous_prices = []
+    for node in card.cssselect(".price, .stock, .product-item__inventory"):
+        # Dawn renders both price states and hides the inactive one in CSS.
+        active_price = (
+            ".price__sale"
+            if "price--on-sale" in node.get("class", "").split()
+            else ".price__regular"
+        )
+        active = node.cssselect(active_price)
+        field = active[0] if active else node
+        for hidden in field.cssselect(".visually-hidden, .screen-reader-text"):
+            hidden.drop_tree()
+        if "price--compare" in node.get("class", "").split():
+            if text := _field_text(field):
+                previous_prices.append(f"was {text}")
+            continue
+        for previous in field.cssselect("s, del"):
+            if text := _field_text(previous):
+                previous_prices.append(f"was {text}")
+            previous.drop_tree()
+        text = _field_text(field)
+        if text:
+            fields.append(text)
+    fields.extend(previous_prices)
+    if "product-item--sold-out" in card.get("class", "").split():
+        fields.append("Sold out")
+    return fields
+
+
+def _field_text(field: HtmlElement) -> str:
+    text = " ".join(" ".join(field.itertext()).split())
+    return re.sub(r"([$£€])\s+(?=\d)", r"\1", text)
+
+
+def _storefront_cards(root: HtmlElement, base: str) -> Iterator[tuple[str, str, list[str]]]:
+    if root.cssselect(
+        "body.template-product, body.single-product, body.single-post, body.blog, "
+        "h1.product-meta__title"
+    ):
+        return
+    layouts = (
+        (
+            "ul.products > li.product, .tax-product_cat .woocommerce .product.type-product",
+            ".woocommerce-loop-product__title, h2.product-title, h3.product-title",
+            f".single-product, {_WOO_RAILS}",
+        ),
+        (
+            "#product-grid > .grid__item, .product-list__inner > .product-item, "
+            ".product-list > .product-item",
+            ".card__heading a, a.product-item__title, a.product-item-meta__title",
+            f".template-product, recently-viewed-products, .recently-viewed-products, "
+            f"{_SHOPIFY_RAILS}",
+        ),
+    )
+    for cards, titles, rails in layouts:
+        excluded = set(root.cssselect(rails))
+        for card in root.cssselect(cards):
+            if any(ancestor in excluded for ancestor in card.iterancestors()):
+                continue
+            matches = card.cssselect(titles)
+            if not matches:
+                continue
+            title = matches[0]
+            link = (
+                title
+                if title.tag == "a"
+                else next(title.iterdescendants("a"), next(title.iterancestors("a"), None))
+            )
+            if link is None:
+                continue
+            href = resolve(base, link.get("href"))
+            name = " ".join(title.text_content().split())
+            if name and href.startswith(("https://", "http://")):
+                yield href, name, _card_fields(card)
+
+
+def _linked_text(markdown: str) -> dict[str, list[str]]:
+    """Collect text beside each link and before the next linked line."""
+    by_link: dict[str, list[str]] = {}
+    targets: list[str] = []
+    lines: list[str] = []
+    for line in markdown.splitlines():
+        if links := link_targets(line):
+            text = _flat(" ".join(lines))
+            for target in targets:
+                by_link.setdefault(target, []).append(text)
+            targets = links
+            lines = []
+        lines.append(line)
+    text = _flat(" ".join(lines))
+    for target in targets:
+        by_link.setdefault(target, []).append(text)
+    return by_link
+
+
 def _product_cards(html: str, markdown: str, base: str) -> str:
     """Recover linked products that the main-content selection left out."""
-    if "product-items" not in html or "product-item-link" not in html:
+    magento = "product-items" in html and "product-item-link" in html
+    storefront = ("woocommerce" in html and "product-title" in html) or any(
+        marker in html
+        for marker in (
+            "woocommerce-loop-product__title",
+            "product-grid",
+            "product-item__title",
+            "product-item-meta__title",
+        )
+    )
+    if not (magento or storefront):
         return ""
     try:
         root = fromstring(html)
@@ -213,6 +350,28 @@ def _product_cards(html: str, markdown: str, base: str) -> str:
         return ""
     seen = set(link_targets(markdown))
     listing = etree.Element("ul")
+
+    def add(href: str, name: str, fields: list[str]) -> None:
+        item = etree.SubElement(listing, "li")
+        etree.SubElement(item, "a", href=href).text = name
+        for field in fields:
+            etree.SubElement(item, "p").text = field
+
+    if storefront:
+        linked = _linked_text(markdown)
+        recovered: set[str] = set()
+        for href, name, fields in _storefront_cards(root, base):
+            if len(listing) >= LINKS_MAX:
+                break
+            if href in recovered or any(
+                name in text and all(field.removeprefix("was ") in text for field in fields)
+                for text in linked.get(href, [])
+            ):
+                continue
+            add(href, name, fields)
+            recovered.add(href)
+        seen.update(recovered)
+
     for grid in root.find_class("product-items"):
         # Magento wraps recommendation rails in a block.
         if any("block" in ancestor.get("class", "").split() for ancestor in grid.iterancestors()):
@@ -228,13 +387,15 @@ def _product_cards(html: str, markdown: str, base: str) -> str:
             if not name or not href.startswith(("https://", "http://")) or href in seen:
                 continue
             seen.add(href)
-            item = etree.SubElement(listing, "li")
-            etree.SubElement(item, "a", href=href).text = name
-            for field in ("price-box", "stock"):
-                if nodes := card.find_class(field):
-                    etree.SubElement(item, "p").text = " ".join(
-                        " ".join(nodes[0].itertext()).split()
-                    )
+            add(
+                href,
+                name,
+                [
+                    " ".join(" ".join(nodes[0].itertext()).split())
+                    for field in ("price-box", "stock")
+                    if (nodes := card.find_class(field))
+                ],
+            )
     return etree.tostring(listing, encoding="unicode", method="html") if len(listing) else ""
 
 
@@ -248,6 +409,7 @@ def html_to_markdown(
     own boilerplate removal.
     """
     budget.check_size(html)
+    html = _without_storefront_rails(html)
     page = _Page(html, url)
     html = page.cleaned()
     base = page.base
