@@ -79,10 +79,15 @@ class HttpEngine:
             extra["content_callback"] = receive
         token = set_logger(_QUIET)
         try:
-            resp = await AsyncFetcher.get(
+            request = AsyncFetcher.get
+            if opts.post_json is not None:
+                request = AsyncFetcher.post
+                extra.update(json=opts.post_json, headers={"User-Agent": "frankenweb"})
+            plain = opts.post_json is not None
+            resp = await request(
                 url,
-                impersonate="chrome",
-                stealthy_headers=True,
+                impersonate=None if plain else "chrome",
+                stealthy_headers=not plain,
                 follow_redirects=opts.follow_redirects,
                 timeout=opts.timeout_s,
                 retries=1,
