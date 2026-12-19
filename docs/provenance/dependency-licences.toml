@@ -1,3 +1,10 @@
-# Record the upstream SPDX expression for each changed Python dependency that
-# has no engine declaration. The key names the exact locked release.
+# Override automatic metadata lookup when the upstream licence is missing or
+# incorrect. A name==version key takes precedence over a bare name, which
+# applies to every version.
 # "example==1.0.0" = "MIT"
+
+pypdfium2 = "BSD-3-Clause AND Apache-2.0"
+# https://pypi.org/project/rank-bm25/0.2.2/
+rank-bm25 = "Apache-2.0"
+# https://github.com/openai/tiktoken/blob/main/LICENSE
+tiktoken = "MIT"
