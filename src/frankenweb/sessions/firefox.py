@@ -83,6 +83,8 @@ def read_cookies(profile: Path, site: SiteSpec) -> tuple[Cookies, list[str]]:
                 if lower_name in _BOT_COOKIES or lower_name.startswith(_BOT_PREFIXES):
                     dropped.append(name)
                     continue
+                if not site.keeps_cookie(name, host):
+                    continue
                 cookie = dict(
                     name=name,
                     value=value,

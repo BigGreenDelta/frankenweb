@@ -15,7 +15,7 @@ from . import hardening
 from .engines import capture as browser
 from .sessions import SITES, SiteSpec, describe, has_login_cookie, site_cookies
 from .sessions.firefox import FirefoxImportError, find_profile, read_cookies
-from .sessions.sites import live_cookies
+from .sessions.sites import has_capture_login, live_cookies
 
 
 def op(*args: str, data: dict | None = None) -> Any:
@@ -188,7 +188,7 @@ def run(args: argparse.Namespace) -> int:
             args.action == "capture"
             and site.login_cookies
             and not args.accept_unconfirmed
-            and not has_login_cookie(cookies, site)
+            and not has_capture_login(cookies, site)
         ):
             raise ValueError("Missing login")
         state = json.dumps({"cookies": cookies, "origins": []}, allow_nan=False)

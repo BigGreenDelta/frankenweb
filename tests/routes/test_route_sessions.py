@@ -9,6 +9,7 @@ from contextlib import contextmanager
 import pytest
 import test_route_aliexpress as ali
 import test_route_amazon as uk
+import test_route_amazon_search as uk_search
 from public_app import authenticated
 from starlette.testclient import TestClient
 
@@ -88,6 +89,110 @@ def combined(
 
 
 GREETING = uk.PAGE_1D.replace(">Hello, sign in<", ">Hello, Pat<")
+
+
+@pytest.mark.parametrize("search", [False, True])
+def test_amazon_signed_in_offer_and_location(paths: Paths, search: bool) -> None:
+    page_url = uk_search.URL if search else uk.URL_1D
+    # Keep the captured public markup and add dummy session-only fields in memory.
+    html = (uk_search.FIXTURES / "lunyee-3018.html").read_text() if search else GREETING
+    if search:
+        html = html.replace(
+            "Arrives before Christmas",
+            'Details <span class="a-icon-prime"></span>Order within 3 hrs',
+            1,
+        ).replace("£1,599.00", "£1,499.00")
+    else:
+        html = html.replace(
+            '<div id="mir-layout-DELIVERY_BLOCK">',
+            '<div id="mir-layout-DELIVERY_BLOCK"><span class="a-icon-prime"></span>'
+            "<span>FREE delivery Tomorrow Details Order within 3 hrs</span>",
+            1,
+        )
+    html = (
+        '<div id="nav-link-accountList">Hello, ACCOUNT-MARKER'
+        '<span id="nav-link-accountList-nav-line-1">Hello, ACCOUNT-MARKER</span></div>'
+        '<div id="contextualIngressPt">Deliver to ACCOUNT-MARKER LOCATION-MARKER</div>' + html
+    )
+
+    class Page(uk.Page):
+        async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+            if search and url == page_url:
+                self.calls.append(url)
+                self.opts.append(opts)
+                return EngineReply("ok", 200, url, "text/html", html=html)
+            return await super().fetch(url, opts)
+
+    reader = Reader(
+        [
+            uk.COOKIES[0],
+            uk.COOKIES[1],
+            dict(uk.COOKIES[0], name="session-id"),
+            dict(uk.COOKIES[0], name="_abck"),
+            dict(uk.COOKIES[0], name="x-acbuk", domain="www.amazon.co.uk"),
+        ]
+    )
+    http = Page(html)
+    browser = FakeBrowser("patchright-stealth")
+    with combined(paths, uk.runner(http, browser), reader) as (app, _, store, _):
+        env, result = asyncio.run(app.fetch(page_url))
+        assert result.cache_variant == "session" and result.status == "ok"
+        assert http.calls[0] == page_url and not browser.calls
+        assert not http.opts[0].follow_redirects
+        assert [c["name"] for c in http.opts[0].cookies or []] == [
+            "at-acbuk",
+            "session-id",
+            "x-acbuk",
+        ]
+        session = asyncio.run(store.get("amazon"))
+        assert session is not None
+        for host in ("www.amazon.com", "evilamazon.co.uk", "amazon.co.uk.example"):
+            assert store.cookies_for(session, f"https://{host}/s?k=test") is None
+        output = json.dumps(env)
+        assert "ACCOUNT-MARKER" not in output and "LOCATION-MARKER" not in output
+        assert "Deliver to " not in output
+        if search:
+            table = env["blocks"][1]
+            row = table["rows"][0]
+            assert row[table["columns"].index("Price")] == "£1,499.00"
+            assert row[table["columns"].index("Prime")] == "Yes"
+            assert "Order within 3 hrs" in row[table["columns"].index("Delivery")]
+        else:
+            facts = env["blocks"][0]
+            assert facts["price"]["amount"] == 17.19
+            assert "FREE delivery Tomorrow Order within 3 hrs" == facts["delivery"]
+            assert "(Prime)" in facts["prices"]
+
+
+@pytest.mark.parametrize("search", [False, True])
+@pytest.mark.parametrize(
+    ("status", "html", "redirect"),
+    [
+        (200, "<title>Robot Check</title><p>PRIVATE-MARKER</p>", ""),
+        (200, '<form name="signIn"><p>PRIVATE-MARKER</p></form>', ""),
+        (302, "", "/ap/signin?openid.return_to=PRIVATE-MARKER"),
+    ],
+)
+def test_amazon_signed_in_barrier_stops(
+    paths: Paths, search: bool, status: int, html: str, redirect: str
+) -> None:
+    url = uk_search.URL if search else uk.URL_1D
+
+    class Barrier(uk.Page):
+        async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+            self.calls.append(url)
+            self.opts.append(opts)
+            return EngineReply("ok", status, url, html=html, redirect_to=redirect)
+
+    http = Barrier()
+    browser = FakeBrowser("patchright-stealth")
+    with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, entries, _, _):
+        env, result = asyncio.run(app.fetch(url))
+        assert result.status == "blocked" and result.no_cache
+        assert uk.amazon.SESSION_BLOCKED in json.dumps(env)
+        assert "PRIVATE-MARKER" not in json.dumps(env)
+        assert http.calls == [url] and not browser.calls and entries.size() == 0
+        assert http.opts[0].cookies and not http.opts[0].follow_redirects
 
 
 @pytest.mark.parametrize("case", ["direct", "redirect-in", "redirect-out"])
@@ -186,6 +291,7 @@ def test_private_sheet_fresh_fallback_and_recovery(
 
             first = post()
             assert "your own" in first["markdown"] and not first["from_cache"]
+            assert "Hello, Pat" not in json.dumps(first)
             kinds = [b["type"] for b in first["blocks"]]
             assert kinds[:2] == ["product_facts", "variants"]
             assert kinds.count("links") == 1 and set(kinds[2:]) <= {"links", "images", "table"}
@@ -203,17 +309,17 @@ def test_private_sheet_fresh_fallback_and_recovery(
             assert len(pace.calls) == len(http.calls) == 2
             http.status = 503
             fallback = post(fresh=True)
-            assert fallback["engine"]["step"] == "stealth"
-            assert "logged out" in fallback["markdown"] and "your own" not in fallback["markdown"]
-            assert browser.opts[0].cookies is None and http.opts[-1].cookies is None
+            assert fallback["status"] == "blocked"
+            assert uk.amazon.SESSION_BLOCKED in json.dumps(fallback)
+            assert not browser.calls and http.opts[-1].cookies
             assert entries.size() == 0
             http.status = 200
             restored = post()
             assert not restored["from_cache"] and "your own" in restored["markdown"]
-            assert len(http.opts) == 6 and http.opts[5].cookies
+            assert len(http.opts) == 5 and http.opts[4].cookies
             assert entries.get(key) and entries.get(fallback_key) is None
             assert entries.get(cache.make_key(uk.URL_1D)) is None
-            assert len(pace.calls) == len(http.calls) + len(browser.calls) == 7
+            assert len(pace.calls) == len(http.calls) == 5
             assert reader.reads == 2
     rows = list(reversed(stats.recent(paths.stats_db, 10)))
     assert [bool(r["cache_hit"]) for r in rows] == [False, True, False, False]
@@ -229,7 +335,7 @@ def test_private_sheet_fresh_fallback_and_recovery(
         ("preference", "region", False),
         ("sess-at-acbuk", "", False),
         ("at-acbuk", "  ", False),
-        ("sess-at-acbuk", "fixture", True),
+        ("sess-at-acbuk", "fixture", False),
         ("at-acbuk", "fixture", True),
     ],
 )

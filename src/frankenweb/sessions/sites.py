@@ -42,6 +42,9 @@ class SiteSpec:
     login_pages: tuple[str, ...] = ()
     # Account domains whose cookies can also establish sign-in for this site.
     login_account_domains: tuple[str, ...] = ()
+    cookie_names: frozenset[str] | None = None
+    # Additional cookies that must arrive before the interactive window closes.
+    capture_cookies: tuple[str, ...] = ()
 
     @property
     def login_domain(self) -> str:
@@ -51,6 +54,9 @@ class SiteSpec:
         """True when a request to host may carry this site's cookies."""
         host = canonical_host(host.strip().lstrip("."))
         return any(host == d or host.endswith("." + d) for d in self.domains)
+
+    def keeps_cookie(self, name: str, domain: str) -> bool:
+        return self.covers(domain) and (self.cookie_names is None or name in self.cookie_names)
 
 
 _EBAY_UK_SUMMARY = "https://www.ebay.co.uk/mye/myebay/summary"
@@ -69,13 +75,29 @@ SITES: dict[str, SiteSpec] = {
     ),
     "amazon": SiteSpec(
         name="amazon",
-        title="Amazon UK",
+        title="Amazon",
         login_url="https://www.amazon.co.uk/gp/sign-in.html",
         domains=("amazon.co.uk",),
         home_url="https://www.amazon.co.uk/",
-        # at-acbuk / sess-at-acbuk are Amazon UK's sign-in tokens. Unverified here
-        # until a real login shows them.
-        login_cookies=(("at-acbuk", ""), ("sess-at-acbuk", "")),
+        login_cookies=(("at-acbuk", ""),),
+        capture_cookies=("x-acbuk",),
+        cookie_names=frozenset(
+            {
+                "at-acbuk",
+                "sess-at-acbuk",
+                "session-id",
+                "session-id-time",
+                "session-token",
+                "sso-state-acbuk",
+                "sst-acbuk",
+                "ubid-acbuk",
+                "x-acbuk",
+                "i18n-prefs",
+                "lc-acbuk",
+                "csd-key",
+                "rxc",
+            }
+        ),
     ),
     "ebay": SiteSpec(
         name="ebay",
@@ -132,7 +154,7 @@ def site_cookies(state: Any, spec: SiteSpec) -> list[dict[str, Any]]:
             raise StorageStateError(f"cookie {index} has no name or value")
         if not isinstance(domain, str) or not domain:
             raise StorageStateError(f"cookie {index} has no domain")
-        if not spec.covers(domain):
+        if not spec.keeps_cookie(name, domain):
             continue
         cookie: dict[str, Any] = {k: raw[k] for k in _COOKIE_KEYS if k in raw}
         cookie.setdefault("path", "/")
@@ -172,7 +194,12 @@ def _login_cookies(
             continue
         for name, must in spec.login_cookies:
             value = cookie.get("value")
-            if cookie.get("name") == name and isinstance(value, str) and value and must in value:
+            if (
+                cookie.get("name") == name
+                and isinstance(value, str)
+                and value.strip()
+                and must in value
+            ):
                 out.append(cookie)
                 break
     return out
@@ -207,6 +234,16 @@ def login_expiry(cookies: list[dict[str, Any]], spec: SiteSpec) -> float | None:
         if isinstance(c.get("expires"), int | float) and c["expires"] > 0
     ]
     return max(times) if times else None
+
+
+def has_capture_login(cookies: list[dict[str, Any]], spec: SiteSpec) -> bool:
+    live = live_cookies(cookies)
+    names = {
+        cookie["name"]
+        for cookie in live
+        if _on_domain(cookie, spec.login_domain) and str(cookie.get("value") or "").strip()
+    }
+    return has_login_cookie(live, spec) and all(name in names for name in spec.capture_cookies)
 
 
 def describe(cookies: list[dict[str, Any]], spec: SiteSpec) -> dict[str, Any]:

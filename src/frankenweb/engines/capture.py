@@ -15,6 +15,7 @@ import regex
 
 from ..hosts import url_host
 from ..sessions import SiteSpec, has_login_cookie
+from ..sessions.sites import has_capture_login
 
 type Cookies = list[dict[str, Any]]
 
@@ -85,9 +86,14 @@ def wait(context: Any, page: Any, args: argparse.Namespace, site: SiteSpec) -> C
         if done:
             if done.search(page.url, timeout=0.05):
                 return jar
-        elif has_login_cookie(jar, site):
+        elif has_capture_login(jar, site):
             return jar
-        elif site.home_url and not visited and has_login_cookie(jar, site, any_domain=True):
+        elif (
+            site.home_url
+            and not visited
+            and not has_login_cookie(jar, site)
+            and has_login_cookie(jar, site, any_domain=True)
+        ):
             sister = sister or time.monotonic()
             if time.monotonic() - sister >= 5:
                 visited = True

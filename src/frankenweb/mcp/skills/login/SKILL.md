@@ -59,6 +59,15 @@ The helper opens MakerWorld. Tell the user to click Sign in, complete
 sign-in in the browser window, and return to MakerWorld. The helper saves
 automatically once it detects the MakerWorld login cookie.
 
+For `/web:login amazon`, choose `web-sessions` and select or create
+`Amazon session`. Run
+`site-login capture --site amazon --vault web-sessions --item "Amazon session"`.
+The helper opens Amazon UK sign-in in a browser window. The user signs in
+there and completes any Amazon check or one-time code themselves. The
+helper saves automatically after both Amazon UK login cookies arrive.
+If the window gets stuck, use the Firefox flow above with
+`site-login import-firefox --site amazon --vault web-sessions --item "Amazon session"`.
+
 Use only the helper's help and name listings for discovery. Keep passwords,
 codes, cookies, browser state and raw helper output out of the conversation
 and any recordings. Leave router configuration alone. If discovery fails
