@@ -4,6 +4,7 @@ import asyncio
 import copy
 import gzip
 import tomllib
+from pathlib import Path
 
 import pytest
 from routefakes import CORPUS, REPO, Replay, Store, broken_store, context
@@ -13,7 +14,7 @@ from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser
 from frankenweb.engines.trafilatura import MainContent
 from frankenweb.envelope.convert import Converted, html_to_markdown
-from frankenweb.envelope.types import ProductFacts, Variants
+from frankenweb.envelope.types import Price, ProductFacts, Variants
 from frankenweb.routes import amazon
 from frankenweb.routes.base import Session
 
@@ -410,3 +411,62 @@ def test_different_product_never_reaches_conversion_or_swatches(destination: str
     res = asyncio.run(runner(http, stealth).run(URL_1D))
     assert res.status == "error" and res.no_cache and not res.markdown and not res.blocks
     assert http.calls == [URL_1D] and not stealth.calls
+
+
+def test_recorded_resale_offer_retains_price_condition_and_note() -> None:
+    html = (Path(__file__).parent / "fixtures" / "amazon-echo-resale.html").read_text()
+    url = "https://www.amazon.co.uk/dp/B09B8X9RGM"
+    result = asyncio.run(amazon.AmazonRoute().enrich(context(url, fetcher=Page()), html, url))
+    assert result is not None
+    (facts,) = result.blocks
+    assert isinstance(facts, ProductFacts)
+    assert facts.seller == "Amazon Resale"
+    assert facts.price == Price(
+        48.39, "GBP", "amazon_resale", "Good", "Minor cosmetic imperfections on the item."
+    )
+    assert facts.other_price is None
+    assert (
+        "£48.39 (Amazon Resale, Good) - Minor cosmetic imperfections on the item."
+        in result.markdown
+    )
+
+
+def test_new_price_wins_when_used_offer_is_also_shown() -> None:
+    html = (Path(__file__).parent / "fixtures" / "amazon-echo-resale.html").read_text()
+    html = html.replace('id="usedOnlyBuybox"', 'id="used_buybox_desktop"')
+    html = html.replace(
+        "</body>", '<div id="buyNewSection"><span class="offer-price">£54.99</span></div></body>'
+    )
+    facts = amazon.product_facts.facts(html, "https://www.amazon.co.uk/dp/B09B8X9RGM")
+    block = amazon.product_facts.block(facts)
+    assert block.price == Price(54.99, "GBP", "new")
+    assert block.seller == ""
+    assert block.other_price == Price(
+        48.39,
+        "GBP",
+        "amazon_resale",
+        "Good",
+        "Minor cosmetic imperfections on the item.",
+        "Amazon Resale",
+    )
+    assert "**Other offer:** £48.39 (Amazon Resale, Good)" in amazon.product_facts.markdown(facts)
+
+
+def test_recorded_new_offer_and_variants_without_full_twister() -> None:
+    html = (Path(__file__).parent / "fixtures" / "amazon-air-duster-new.html").read_text()
+
+    async def fetch_unexpected(*args: object) -> EngineReply:
+        pytest.fail("Inline swatches must work without a price request")
+
+    result = asyncio.run(amazon.sheet(html, URL_1D, "", fetch_unexpected, None))
+    assert result is not None
+    facts, variants = result.blocks
+    assert isinstance(facts, ProductFacts) and isinstance(variants, Variants)
+    assert facts.price == Price(17.19, "GBP", "new")
+    assert facts.seller == "jinchane" and facts.other_price is None
+    assert variants.dimensions == ["Colour"]
+    selected, alternate = variants.rows
+    assert selected.asin == "B0GC4RH7HT" and selected.price == facts.price
+    assert alternate.asin == "B0GC5536J3" and alternate.price is None
+    assert "Zt7400 Violent Turbo Fan-color Box" in result.markdown
+    assert "| unknown |" in result.markdown
