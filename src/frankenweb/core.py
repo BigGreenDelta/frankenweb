@@ -482,16 +482,6 @@ class Core:
                         result[0].available_on_request = self.payload_inventory.cached(
                             payload_owner, hit.ref
                         )
-                        if (
-                            result[0].available_on_request is None
-                            and result[1].step == "route:printables"
-                            and any(
-                                isinstance(block, Table) and block.caption == "Files"
-                                for block in result[0].blocks
-                            )
-                        ):
-                            # Cached page text has no live source for file capabilities.
-                            break
                     return result
         with logs.REDACTOR.protect(cookies or []) as clean:
             # Canonicalizing a product URL must never grant a route a session
@@ -657,15 +647,6 @@ class Core:
                 and candidate.item.size > payloads.MAX_DOWNLOAD_BYTES
             ):
                 return blocked("File exceeds the 100 MB download limit")
-            if candidate.load is not None:
-                try:
-                    body = await candidate.load()
-                except routes_mod.base.ResponseTooLarge:
-                    return blocked("File exceeds the 100 MB download limit")
-                except routes_mod.base.budget.LimitExceeded:
-                    return blocked("The file metadata exceeded the response limit")
-                except TimeoutError:
-                    return blocked("File download timed out")
             if not body:
                 return blocked("The file is unavailable")
             if not current():

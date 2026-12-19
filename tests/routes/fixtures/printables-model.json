@@ -120,67 +120,54 @@
       ],
       "stls": [
         {
-          "id": "6828925",
           "name": "Improved Lid for Original Gasket - WPR.3mf",
           "fileSize": 2419390
         },
         {
-          "id": "101",
           "name": "Improved Lid for 3mm Foam - WPR.3mf",
           "fileSize": 2268281
         },
         {
-          "id": "102",
           "name": "Improved Latch (Clasp) - WPR.3mf",
           "fileSize": 30391
         },
         {
-          "id": "103",
           "name": "TPU Gasket v2 For 3mm Seal Lid - WPR.3mf",
           "fileSize": 87274
         },
         {
-          "id": "104",
           "name": "Desiccant Top v2 - WPR.3mf",
           "fileSize": 70496
         },
         {
-          "id": "105",
           "name": "Desiccant Base v2 - WPR.3mf",
           "fileSize": 111700
         },
         {
-          "id": "106",
           "name": "Improved Rewinder Nut - WPR.3mf",
           "fileSize": 210582
         },
         {
-          "id": "107",
           "name": "Round Hygrometer Adapter - WPR.3mf",
           "fileSize": 14214
         },
         {
-          "id": "108",
           "name": "WPR_Remixed_Lid_OriginalGasket_TopFilamentFeed_v2.3mf",
           "fileSize": 2308454
         },
         {
-          "id": "109",
           "name": "WPR_Remixed_Lid_3mmGasketFoam_TopFilamentFeed_v2.3mf",
           "fileSize": 2307851
         },
         {
-          "id": "110",
           "name": "Modified Rewinder Pin (More Secure).3mf",
           "fileSize": 52718
         },
         {
-          "id": "111",
           "name": "Modified Rewinder Arms (More Secure).3mf",
           "fileSize": 1424600
         },
         {
-          "id": "112",
           "name": "WPR_Remixed_Better_Clasp_0.5mmLonger.3mf",
           "fileSize": 30645
         }

@@ -8,7 +8,7 @@ import secrets
 import shlex
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from urllib.parse import SplitResult, unquote, urlsplit
 
@@ -266,7 +266,6 @@ class Candidate:
     url: str = field(repr=False)
     body: bytes = field(default=b"", repr=False)
     binary: bool = False
-    load: Callable[[], Awaitable[bytes]] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)

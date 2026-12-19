@@ -40,7 +40,7 @@ from ..sessions import SessionStore as SessionStore
 if TYPE_CHECKING:
     from ..chains import Pacer, RequestOpts
     from ..envelope.convert import Converted
-    from ..payloads import Candidate, Discovery
+    from ..payloads import Candidate
 
 # What a route needs from the core: a fetcher (the http step's free engine), a
 # browser (the site rule's browser engine), an OCR parser (a DocParser with the
@@ -271,7 +271,6 @@ class RouteResult:
     evidence: dict[FieldName, list[Observation]] = field(default_factory=dict, repr=False)
     evidence_page: EngineReply | None = field(default=None, repr=False)
     attachment: Candidate | None = field(default=None, repr=False)
-    discovered: Discovery | None = field(default=None, repr=False)
 
 
 @runtime_checkable
