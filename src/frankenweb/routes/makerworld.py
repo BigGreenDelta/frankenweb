@@ -152,8 +152,8 @@ class MakerWorldRoute:
         if not session or session.name != _SITE or session.state != "logged_in" or not ctx.sessions:
             return login_needed()
 
-        url, name = ctx.url, ""
-        design_details = url.removesuffix("/model") if url.endswith("/model") else ""
+        design_details = ctx.url.removesuffix("/model") if ctx.url.endswith("/model") else ""
+        url, name = design_details or ctx.url, ""
         for _ in range(5):
             origin = _destination(url)
             cookies, bearer = [], ""
@@ -215,23 +215,6 @@ class MakerWorldRoute:
                 )
             link, filename = _link(reply, doc) if reply.status == "ok" else ("", "")
             if not link:
-                if (
-                    url == ctx.url
-                    and design_details
-                    and reply.http_status == 200
-                    and (
-                        isinstance(doc, list)
-                        or (
-                            isinstance(doc, dict)
-                            and doc.get("code", 0) == 0
-                            and "error" not in doc
-                            and "captchaId" not in doc
-                        )
-                    )
-                ):
-                    # The design may have a print profile but no downloadable raw files.
-                    url = design_details
-                    continue
                 break
             try:
                 url = urljoin(url, link)

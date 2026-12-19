@@ -95,7 +95,7 @@ def test_signed_in_download_is_offered_as_a_caller_scoped_payload(
         )
     router.sessions = OpSessionStore(refs_from({"makerworld": (REF, ())}), vault)
     direct = mode in {"direct", "legacy"}
-    url = DESIGN if direct or mode == "default-instance" else INSTANCE
+    url = DESIGN if mode == "default-instance" else INSTANCE
     details = DESIGN.removesuffix("/model")
     seen = []
 
@@ -117,13 +117,9 @@ def test_signed_in_download_is_offered_as_a_caller_scoped_payload(
         status = 200
         headers = {"content-type": "application/octet-stream"}
         body = THREE_MF
-        if mode == "default-instance" and target in {DESIGN, details}:
+        if mode == "default-instance" and target == details:
             headers["content-type"] = "application/json"
-            body = (
-                b"[]"
-                if target == DESIGN
-                else (REPO_ROOT / "tests/fixtures/makerworld-design.json").read_bytes()
-            )
+            body = (REPO_ROOT / "tests/fixtures/makerworld-design.json").read_bytes()
         elif target in {url, DEFAULT_INSTANCE}:
             if direct:
                 headers["content-disposition"] = "attachment; filename*=UTF-8''test%20part.stl"
@@ -183,7 +179,7 @@ def test_signed_in_download_is_offered_as_a_caller_scoped_payload(
     assert response.headers["content-disposition"].startswith("attachment; filename*=UTF-8''")
     assert web.get(download["url"]).content == response.content
     if mode == "default-instance":
-        assert seen == [DESIGN, details, DEFAULT_INSTANCE, CDN]
+        assert seen == [details, DEFAULT_INSTANCE, CDN]
     else:
         assert seen == ([url] if direct else [url, CDN])
     vault._loaded = False
@@ -198,7 +194,7 @@ def test_non_file_warning_reports_only_safe_response_metadata(reader, monkeypatc
     router.sessions = OpSessionStore(refs_from({"makerworld": (REF, ())}), vault)
 
     async def fetch(client, target, **opts):
-        assert target == DESIGN
+        assert target == INSTANCE
         opts["content_callback"](
             json.dumps(
                 {
@@ -217,7 +213,7 @@ def test_non_file_warning_reports_only_safe_response_metadata(reader, monkeypatc
         )
 
     monkeypatch.setattr(AsyncSession, "get", fetch)
-    response = web.post("/v0/fetch", json={"url": DESIGN, "format": "json"})
+    response = web.post("/v0/fetch", json={"url": INSTANCE, "format": "json"})
     result = doc(response.json()["blocks"][0])
     assert result["status"] == "error"
     assert not result.get("available_on_request")
@@ -228,22 +224,29 @@ def test_non_file_warning_reports_only_safe_response_metadata(reader, monkeypatc
     assert all(secret not in response.text for secret in (COOKIE, CDN, "dummy-challenge"))
 
 
-@pytest.mark.parametrize("status", [200, 403])
-def test_json_login_error_is_blocked(reader, monkeypatch, status: int) -> None:
+@pytest.mark.parametrize(("url", "status"), [(DESIGN, 200), (INSTANCE, 403)])
+def test_json_login_error_is_blocked(reader, monkeypatch, url: str, status: int) -> None:
     from types import SimpleNamespace
 
     router, web, vault = reader
     router.sessions = OpSessionStore(refs_from({"makerworld": (REF, ())}), vault)
 
     async def fetch(client, target, **opts):
-        assert target == DESIGN
+        if target == DESIGN.removesuffix("/model"):
+            opts["content_callback"](
+                (REPO_ROOT / "tests/fixtures/makerworld-design.json").read_bytes()
+            )
+            return SimpleNamespace(
+                status_code=200, headers={"content-type": "application/json"}, url=target
+            )
+        assert target == (DEFAULT_INSTANCE if url == DESIGN else INSTANCE)
         opts["content_callback"](b'{"code":1,"error":"Please log in to download models."}')
         return SimpleNamespace(
             status_code=status, headers={"content-type": "application/json"}, url=target
         )
 
     monkeypatch.setattr(AsyncSession, "get", fetch)
-    response = web.post("/v0/fetch", json={"url": DESIGN, "format": "json"})
+    response = web.post("/v0/fetch", json={"url": url, "format": "json"})
     result = doc(response.json()["blocks"][0])
     assert result["status"] == "blocked"
     assert not result.get("available_on_request")
@@ -268,7 +271,7 @@ def test_large_download_explains_the_reported_size(reader, monkeypatch) -> None:
         raise RequestException("file too large", CurlECode.FILESIZE_EXCEEDED, response)
 
     monkeypatch.setattr(AsyncSession, "get", oversized)
-    response = web.post("/v0/fetch", json={"url": DESIGN, "format": "json"})
+    response = web.post("/v0/fetch", json={"url": INSTANCE, "format": "json"})
     result = doc(response.json()["blocks"][0])
     assert result["status"] == "error"
     assert "100 MB download limit (reported size 125,000,000 bytes)" in result["warnings"][0]
