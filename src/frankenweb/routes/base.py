@@ -176,7 +176,8 @@ class RouteContext:
         )
         transfer = self.fetcher.fetch(url, opts)
         reply = await transfer if limit is None or when is None else await _outlast(transfer, limit)
-        return _checked(reply, raw_limit=max_bytes if raw else budget.MAX_BYTES)
+        raw_limit = max(max_bytes, budget.MAX_BYTES) if raw else budget.MAX_BYTES
+        return _checked(reply, raw_limit=raw_limit)
 
     async def post_json(self, url: str, payload: dict[str, Any]) -> EngineReply:
         """Read a public JSON endpoint through the route's HTTP engine."""
@@ -230,7 +231,9 @@ async def _outlast(
 def _checked(reply: EngineReply, *, raw_limit: int = budget.MAX_BYTES) -> EngineReply:
     """A route must not turn an oversized response into a retriable miss."""
     if reply.status == "too_large" or len(reply.raw or b"") > raw_limit:
-        raise ResponseTooLarge(reply.content_length)
+        if raw_limit > budget.MAX_BYTES:
+            raise ResponseTooLarge(reply.content_length)
+        raise budget.LimitExceeded
     for text in (reply.html, reply.markdown):
         if len(text) > budget.MAX_BYTES // 4:
             budget.check_size(text)
