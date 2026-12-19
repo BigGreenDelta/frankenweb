@@ -70,9 +70,9 @@ async def download_file(
         }
     )
     try:
-        await StreamingResponse(
-            chunks(), headers=headers, media_type=download.item.content_type
-        )(scope, receive, finish_body)
+        await StreamingResponse(chunks(), headers=headers, media_type=download.item.content_type)(
+            scope, receive, finish_body
+        )
     finally:
         inventory.finish(token, download, complete=complete)
 

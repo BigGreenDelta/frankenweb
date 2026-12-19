@@ -478,6 +478,16 @@ class Core:
                         result[0].available_on_request = self.payload_inventory.cached(
                             payload_owner, hit.ref
                         )
+                        if (
+                            result[0].available_on_request is None
+                            and result[1].step == "route:printables"
+                            and any(
+                                isinstance(block, Table) and block.caption == "Files"
+                                for block in result[0].blocks
+                            )
+                        ):
+                            # Cached page text has no live source for file capabilities.
+                            break
                     return result
         with logs.REDACTOR.protect(cookies or []) as clean:
             # Canonicalizing a product URL must never grant a route a session
@@ -577,6 +587,8 @@ class Core:
                 env.fetched_at,
                 authorized=authorized,
             )
+            if env.available_on_request is None:
+                env.warnings.append("File exceeds the available download capacity")
         if (
             not wanted
             and env.status in {"ok", "partial"}
@@ -629,19 +641,25 @@ class Core:
             result, item, candidate.url, parent.captured_at, "metadata"
         )
         body = candidate.body
+
         def current() -> bool:
             return self.payload_inventory.select(owner, result, item) is not None
 
         if candidate.binary:
             if not download_origin:
                 return blocked("A public HTTP origin is required for a download link")
-            if candidate.item.size is not None and candidate.item.size > payloads.MAX_DOWNLOAD_BYTES:
+            if (
+                candidate.item.size is not None
+                and candidate.item.size > payloads.MAX_DOWNLOAD_BYTES
+            ):
                 return blocked("File exceeds the 100 MB download limit")
             if candidate.load is not None:
                 try:
                     body = await candidate.load()
                 except routes_mod.base.ResponseTooLarge:
                     return blocked("File exceeds the 100 MB download limit")
+                except routes_mod.base.budget.LimitExceeded:
+                    return blocked("The file metadata exceeded the response limit")
                 except TimeoutError:
                     return blocked("File download timed out")
             if not body:
@@ -830,7 +848,9 @@ def make_app(
                     attempts=attempts,
                     download_origin=payloads.download_origin(
                         str(req.url), req.headers.get("x-forwarded-proto", "")
-                    ) if not admin else "",
+                    )
+                    if not admin
+                    else "",
                 )
                 call.engines_tried = [a.stats() for a in attempts]
                 call.status, call.wall_s = env.status, env.cost.wall_s

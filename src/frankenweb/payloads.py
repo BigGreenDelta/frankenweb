@@ -82,7 +82,10 @@ def media_type(value: str) -> str:
 
 
 def download_origin(url: str, forwarded_proto: str = "") -> str:
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
     if not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]{1,5})?", parts.netloc):
         return ""
     scheme = forwarded_proto if forwarded_proto in ("http", "https") else parts.scheme
@@ -446,9 +449,17 @@ class Inventory:
         if ttl <= 0 or not (discovery.candidates or discovery.omitted):
             return None
         binary_bytes = sum(len(c.body) for c in discovery.candidates if c.binary)
-        if binary_bytes and binary_bytes + sum(
-            len(c.body) for p in self.parents.values() for c in p.candidates.values() if c.binary
-        ) > MAX_RETAINED_BYTES:
+        if (
+            binary_bytes
+            and binary_bytes
+            + sum(
+                len(c.body)
+                for p in self.parents.values()
+                for c in p.candidates.values()
+                if c.binary
+            )
+            > MAX_RETAINED_BYTES
+        ):
             return None
         if len(self.parents) >= MAX_RESULTS:
             self.forget(next(iter(self.parents)))
