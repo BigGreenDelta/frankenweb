@@ -242,6 +242,28 @@ def test_http_ok_stops_the_chain():
 
 
 @pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.bargainhardware.co.uk/search?q=sxm2",
+        "https://www.etb-tech.com/catalogsearch/result/?q=sxm2",
+    ],
+)
+def test_cloudflare_managed_challenge_stops_the_chain(url: str):
+    fixture = REPO / "tests/fixtures/extraction/cloudflare-managed-challenge.html"
+    html = fixture.read_text()
+    http = FakeFetcher("h", reply=EngineReply("blocked", 403, url, "text/html", html=html))
+    browser = FakeBrowser("b", reply=ok())
+
+    result = run(full(http=["h"], stealth=["b"]), slots(http, browser), url)
+
+    assert result.status == "blocked"
+    assert result.engine_id == "h"
+    assert result.markdown == result.html == ""
+    assert result.warnings == ["Cloudflare blocks automated reads (managed challenge)"]
+    assert browser.calls == []
+
+
+@pytest.mark.parametrize(
     ("url", "fixture", "fields"),
     [
         (
@@ -371,6 +393,7 @@ def test_404_stops_at_the_first_step():
     http, br = FakeFetcher("h", reply=gone), FakeBrowser("b", reply=ok())
     res = run(full(http=["h"], browser=["b"]), slots(http, br))
     assert res.status == "error" and res.step == "http" and res.engine_id == "h"
+    assert res.warnings == ["Page not found (HTTP 404)"]
     assert res.tiers_tried == ["http: not_found (HTTP 404)"] and br.calls == []
 
 

@@ -2333,6 +2333,7 @@ class Runner:
                     return finish("ok", got)
                 if verdict.kind == "not_found":
                     # A real "not found" is an answer, not a bot wall: stop here.
+                    warnings.append(f"Page not found ({verdict.reason})")
                     return finish(
                         "error",
                         None,

@@ -951,6 +951,13 @@ def inspect_html(
             else Classification("unknown", "low", ("unreadable HTML",))
         )
         return assess(page, intent, primary or {})
+    if tree.xpath(
+        "boolean(//head/title[normalize-space(.) = 'Just a moment...']"
+        " and //head/meta[@http-equiv='content-security-policy'"
+        " and contains(@content, 'https://challenges.cloudflare.com')]"
+        " and //body//noscript//*[@id='challenge-error-text'])"
+    ):
+        return access_barrier("Cloudflare blocks automated reads (managed challenge)", "html:body")
     mains = tree.xpath(
         "(//main | //*[@role='main'])[not(ancestor-or-self::*[@hidden or @aria-hidden='true'])]"
     )
