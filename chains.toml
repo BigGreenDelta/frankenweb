@@ -248,6 +248,14 @@ route = "thingiverse"
 browser = "patchright-stealth"
 
 [[site]]
+match = "printables.com/model/*"
+route = "printables"
+
+[[site]]
+match = "www.printables.com/model/*"
+route = "printables"
+
+[[site]]
 match = "reddit.com/*"
 route = "reddit-json"
 

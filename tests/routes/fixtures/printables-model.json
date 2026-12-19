@@ -1,0 +1,180 @@
+{
+  "data": {
+    "print": {
+      "name": "\"Best\" Remix: Improved Lid, Latches, Desiccant Holder, Nut, Filament Hinges, Original or TPU Gasket, Round Hygrometer, Filament Top Feed",
+      "description": "<p>Print the clasps vertically for strength.</p><p>Use filament hinges.</p>",
+      "tags": [
+        {
+          "name": "spool"
+        },
+        {
+          "name": "nut"
+        },
+        {
+          "name": "holder"
+        },
+        {
+          "name": "original"
+        },
+        {
+          "name": "drybox"
+        },
+        {
+          "name": "lid"
+        },
+        {
+          "name": "rewinder"
+        },
+        {
+          "name": "filament"
+        },
+        {
+          "name": "storage"
+        },
+        {
+          "name": "tpu"
+        },
+        {
+          "name": "round"
+        },
+        {
+          "name": "clasp"
+        },
+        {
+          "name": "latch"
+        },
+        {
+          "name": "gasket"
+        },
+        {
+          "name": "desiccant"
+        },
+        {
+          "name": "hygrometer"
+        },
+        {
+          "name": "remix"
+        },
+        {
+          "name": "clasps"
+        },
+        {
+          "name": "rewinders"
+        }
+      ],
+      "user": {
+        "publicUsername": "ModelAuthor"
+      },
+      "images": [
+        {
+          "filePath": "media/prints/100/images/0/example.jpg"
+        },
+        {
+          "filePath": "media/prints/100/images/1/example.jpg"
+        },
+        {
+          "filePath": "media/prints/100/images/2/example.jpg"
+        },
+        {
+          "filePath": "media/prints/100/images/3/example.jpg"
+        },
+        {
+          "filePath": "media/prints/100/images/4/example.jpg"
+        },
+        {
+          "filePath": "media/prints/100/images/5/example.jpg"
+        },
+        {
+          "filePath": "media/prints/100/images/6/example.jpg"
+        },
+        {
+          "filePath": "media/prints/100/images/7/example.jpg"
+        },
+        {
+          "filePath": "media/prints/100/images/8/example.jpg"
+        },
+        {
+          "filePath": "media/prints/100/images/9/example.jpg"
+        },
+        {
+          "filePath": "media/prints/100/images/10/example.jpg"
+        },
+        {
+          "filePath": "media/prints/100/images/11/example.jpg"
+        },
+        {
+          "filePath": "media/prints/100/images/12/example.jpg"
+        },
+        {
+          "filePath": "media/prints/100/images/13/example.jpg"
+        },
+        {
+          "filePath": "media/prints/100/images/14/example.jpg"
+        },
+        {
+          "filePath": "media/prints/100/images/15/example.jpg"
+        },
+        {
+          "filePath": "media/prints/100/images/16/example.jpg"
+        }
+      ],
+      "stls": [
+        {
+          "name": "Improved Lid for Original Gasket - WPR.3mf",
+          "fileSize": 2419390
+        },
+        {
+          "name": "Improved Lid for 3mm Foam - WPR.3mf",
+          "fileSize": 2268281
+        },
+        {
+          "name": "Improved Latch (Clasp) - WPR.3mf",
+          "fileSize": 30391
+        },
+        {
+          "name": "TPU Gasket v2 For 3mm Seal Lid - WPR.3mf",
+          "fileSize": 87274
+        },
+        {
+          "name": "Desiccant Top v2 - WPR.3mf",
+          "fileSize": 70496
+        },
+        {
+          "name": "Desiccant Base v2 - WPR.3mf",
+          "fileSize": 111700
+        },
+        {
+          "name": "Improved Rewinder Nut - WPR.3mf",
+          "fileSize": 210582
+        },
+        {
+          "name": "Round Hygrometer Adapter - WPR.3mf",
+          "fileSize": 14214
+        },
+        {
+          "name": "WPR_Remixed_Lid_OriginalGasket_TopFilamentFeed_v2.3mf",
+          "fileSize": 2308454
+        },
+        {
+          "name": "WPR_Remixed_Lid_3mmGasketFoam_TopFilamentFeed_v2.3mf",
+          "fileSize": 2307851
+        },
+        {
+          "name": "Modified Rewinder Pin (More Secure).3mf",
+          "fileSize": 52718
+        },
+        {
+          "name": "Modified Rewinder Arms (More Secure).3mf",
+          "fileSize": 1424600
+        },
+        {
+          "name": "WPR_Remixed_Better_Clasp_0.5mmLonger.3mf",
+          "fileSize": 30645
+        }
+      ],
+      "gcodes": [],
+      "slas": [],
+      "otherFiles": []
+    }
+  }
+}
