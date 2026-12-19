@@ -1,0 +1,95 @@
+import asyncio
+import json
+import tomllib
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from routefakes import HERE, REPO, context
+from scrapling.fetchers import AsyncFetcher
+
+from frankenweb import chains, routes
+from frankenweb.engines.base import EngineContext, EngineReply
+from frankenweb.engines.fakes import FakeFetcher
+from frankenweb.engines.scrapling import HttpEngine
+from frankenweb.envelope.types import Images, Table
+from frankenweb.routes.printables import API, PrintablesRoute
+
+BASE = "https://www.printables.com/model/1618268"
+FIXTURE = HERE / "printables-model.json"
+
+
+@pytest.mark.parametrize("suffix", ["", "/files"])
+def test_crawl_model_and_files(suffix: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    async def post(url: str, **kwargs: Any) -> SimpleNamespace:
+        calls.append(url)
+        assert kwargs["json"]["variables"] == {"id": "1618268"}
+        assert "print(id: $id)" in kwargs["json"]["query"]
+        assert kwargs["impersonate"] is None and kwargs["stealthy_headers"] is False
+        assert kwargs["follow_redirects"] is False
+        assert "cookies" not in kwargs
+        body = FIXTURE.read_bytes()
+        assert kwargs["content_callback"](body) == len(body)
+        return SimpleNamespace(status=200, url=url, headers={"content-type": "application/json"})
+
+    monkeypatch.setattr(AsyncFetcher, "post", staticmethod(post))
+    engine_id = "scrapling-http"
+    runner = chains.Runner(
+        chains.parse(tomllib.loads((REPO / "chains.toml").read_text())),
+        {engine_id: chains.Slot(HttpEngine(EngineContext(engine_id, "0.5.1")), "free")},
+        None,
+        env={},
+        routes=routes.load(),
+    )
+    result = asyncio.run(runner.run(BASE + "-improved-lid" + suffix, 5))
+    assert result.status == "ok"
+    assert result.final_url == BASE + suffix
+    assert "Improved Lid" in result.title
+    assert "**Author:** ModelAuthor" in result.markdown
+    assert "**Tags:**" in result.markdown
+    assert "Print the clasps vertically" in result.markdown
+    files, images = result.blocks
+    assert isinstance(files, Table) and len(files.rows) == 13
+    assert files.rows[0] == ["Improved Lid for Original Gasket - WPR.3mf", "2419390"]
+    assert isinstance(images, Images) and len(images.items) == 17
+    assert (
+        images.items[0].src == "https://media.printables.com/media/prints/100/images/0/example.jpg"
+    )
+    assert calls == [API]
+
+
+def test_sliced_file_settings() -> None:
+    data = json.loads(FIXTURE.read_bytes())
+    data["data"]["print"]["gcodes"] = [
+        {
+            "name": "example.bgcode",
+            "fileSize": 0,
+            "printer": {"name": "Example Printer"},
+            "material": {"name": "PETG"},
+            "layerHeight": "0.20",
+            "nozzleDiameter": "0.40",
+            "weight": 10,
+        }
+    ]
+    fetcher = FakeFetcher("http", reply=EngineReply("ok", 200, API, raw=json.dumps(data).encode()))
+    result = asyncio.run(PrintablesRoute().run(context(BASE, fetcher=fetcher)))
+    files, settings, _ = result.blocks
+    assert isinstance(files, Table) and files.rows[-1] == ["example.bgcode", "0"]
+    assert isinstance(settings, Table)
+    assert settings.rows == [
+        ["example.bgcode", "Example Printer", "PETG", "0.20 mm", "0.40 mm", "10 g", "", ""]
+    ]
+
+
+@pytest.mark.parametrize("body", [b"<html>Challenge</html>", b'{"data":{"print":null}}'])
+def test_invalid_or_missing_model_falls_back(body: bytes) -> None:
+    fetcher = FakeFetcher("http", reply=EngineReply("ok", 200, API, raw=body))
+    result = asyncio.run(PrintablesRoute().run(context(BASE, fetcher=fetcher)))
+    assert result.status == "failed"
+
+
+@pytest.mark.parametrize("url", [BASE + "/comments", "https://example.com/model/1618268"])
+def test_target_rejects_other_pages(url: str) -> None:
+    assert PrintablesRoute().target(url) is None
