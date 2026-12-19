@@ -238,12 +238,20 @@ def test_skills_extension(web: TestClient) -> None:
         text = rpc(web, "resources/read", uri=uri)[-1]["result"]["contents"][0]["text"]
         assert entry["frontmatter"] == yaml.safe_load(text.split("---", 2)[1])
         if entry["frontmatter"]["name"] == "login":
-            step = text.split('4. Ask "How do you want to save the login?"', 1)[1]
-            picker = step.split("Run the selected command", 1)[0]
+            setup, step = text.split('4. Ask "How do you want to save the login?"', 1)
+            picker, save_and_verify = step.split("5. Run the selected command", 1)
+            assert (
+                setup.index("0. Run `site-login capture --help`")
+                < setup.index('Only after "Update"')
+                < setup.index("2. Run `site-login vaults`")
+            )
             assert (
                 picker.index('- "Import from Firefox"')
                 < picker.index('- "Start login"')
                 < picker.index('- "Cancel"')
+            )
+            assert save_and_verify.index("6. After either command saves successfully") < (
+                save_and_verify.index("`site_sessions`")
             )
         for result in (listing, lookup):
             assert result["ttlMs"] == 0

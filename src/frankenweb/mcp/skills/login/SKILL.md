@@ -6,16 +6,23 @@ argument-hint: "[site]"
 
 # Guided site login
 
-Use the installed `site-login` helper on the user's desktop, or run it as
-`uv run site-login` from a Frankenweb checkout on that desktop. Ask one
+Use the installed `site-login` helper on the user's desktop. Ask one
 question at a time with the client's clickable question tool (such as
 `AskUserQuestion`) and wait for each answer. Include Cancel at every step.
 Cancel, dismissal or a missing answer ends the flow without launching login.
 If you cannot run commands on the user's interactive desktop or cannot ask
 clickable questions, explain which capability is missing and stop.
 
-1. Run `site-login capture --help` and take the supported site names from
-   `--site`. Use a supplied site argument if it matches a supported name
+0. Run `site-login capture --help` and read the supported site names from
+   `--site`. If the helper is missing or a supplied site is absent from
+   that list (case-insensitively), explain that the installed helper may
+   be out of date or missing. Ask "Update the login helper?" with "Update"
+   and "Cancel". Only after "Update", run
+   `uv tool install --force 'frankenweb @ git+https://github.com/BigGreenDelta/frankenweb'`
+   on the desktop. If the update succeeds, run `site-login capture --help`
+   again and use the new list. If the update or help command fails, explain
+   the blocker and stop.
+1. Use a supplied site argument if it matches a supported name
    case-insensitively. Otherwise explain any unknown argument and ask
    "Which site do you want to sign in to?" with the supported names.
 2. Run `site-login vaults` and ask "Which vault should hold the login?"
@@ -43,19 +50,28 @@ clickable questions, explain which capability is missing and stop.
    can create the vault. If the client allows selection of an unavailable
    option, return to the choice without running the helper.
 
-Run the selected command on the same desktop, passing each chosen name
-as one literal argument:
+5. Run the selected command on the same desktop, passing each chosen name
+   as one literal argument:
 
-- For "Import from Firefox", ask "Is Firefox closed?" with "Yes, closed"
-  and "Cancel". After "Yes, closed", run
-  `site-login import-firefox --site SITE --vault VAULT --item ITEM`.
-  Report success only if the helper exits with status zero. Summarize its
-  `Importable cookies` line using only cookie names and counts.
-- For "Start login", run `site-login capture --site SITE --vault VAULT --item ITEM`.
-  Add `--new-vault` only for a confirmed new vault. Tell the user to finish
-  signing in themselves in the window the helper opens. Leave all browser
-  interaction to them. Report whether the helper succeeded using its exit
-  status.
+   - For "Import from Firefox", ask "Is Firefox closed?" with "Yes, closed"
+     and "Cancel". After "Yes, closed", run
+     `site-login import-firefox --site SITE --vault VAULT --item ITEM`.
+     Report success only if the helper exits with status zero. Summarize its
+     `Importable cookies` line using only cookie names and counts.
+   - For "Start login", run `site-login capture --site SITE --vault VAULT --item ITEM`.
+     Add `--new-vault` only for a confirmed new vault. Tell the user to finish
+     signing in themselves in the window the helper opens. Leave all browser
+     interaction to them. Report whether the helper succeeded using its exit
+     status.
+
+6. After either command saves successfully, call the web MCP `site_sessions`
+   tool with no arguments. Look for SITE in `sessions`. If its entry has
+   `state: logged_in`, report that the router lists the session as loaded
+   and signed in. If it has `state: expired`, report that the router lists
+   an expired session. If the site is missing or the entry has no state,
+   say "The router does not load this site yet." Ask the user to tell Larry.
+   If the tool call fails or is unavailable, say the login was saved and
+   router status could not be verified.
 
 Refreshing a login uses the same flow, with the existing item selected.
 
