@@ -343,6 +343,8 @@ def test_explicit_guest_response_has_guest_prices_even_with_stable_cookies() -> 
         store=store,
     )
     assert "guest prices" in res.markdown and res.no_cache and not res.cache_variant
+    assert "did not accept the stored session" in res.markdown
+    assert "Log in again with site-login" in res.markdown
     assert set(all_prices(res.blocks)) == {12.04}
 
 
@@ -397,6 +399,7 @@ def test_cookie_expiry_during_load_suppresses_welcome_deal() -> None:
     )
     res = run(br, pid=WELCOME, store=store)
     assert res.no_cache and not res.cache_variant and "expired" in res.markdown
+    assert "attribution unknown" in res.markdown and "Log in again with site-login" in res.markdown
     assert "4.89" not in res.markdown and 4.89 not in all_prices(res.blocks)
 
 

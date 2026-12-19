@@ -399,10 +399,11 @@ def session_line(state: str | None, why: str = "") -> str:
         "(welcome deal) sale prices, and this sheet leaves them out"
     )
     reason = f" ({why})" if why else ""
+    relogin = " Log in again with site-login on a desktop." if why else ""
     if state == PriceState.UNKNOWN:
-        return f"- **Prices:** attribution unknown{reason}, regular prices only."
+        return f"- **Prices:** attribution unknown{reason}, regular prices only.{relogin}"
     if state == PriceState.GUEST:
-        return f"- **Prices:** guest prices, {regular}."
+        return f"- **Prices:** guest prices{reason}, {regular}.{relogin}"
     if state == EXPIRED:
         return (
             f"- **Prices:** your AliExpress session has expired or was not accepted{reason}, "
@@ -966,6 +967,7 @@ class AliExpressRoute:
                     load.price_state = PriceState.SIGNED_IN
                 elif signed_in is False:
                     load.price_state = PriceState.GUEST
+                    load.problem = "AliExpress did not accept the stored session"
             elif not before_markers or not _login_marker(remaining):
                 load.problem = "the login cookie was missing or expired"
         return load
