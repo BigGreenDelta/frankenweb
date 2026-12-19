@@ -40,6 +40,8 @@ class SiteSpec:
     # The selector is a fallback when a probe cannot confirm sign-in.
     login_selector: str = ""
     login_pages: tuple[str, ...] = ()
+    # Account domains whose cookies can also establish sign-in for this site.
+    login_account_domains: tuple[str, ...] = ()
 
     @property
     def login_domain(self) -> str:
@@ -91,8 +93,9 @@ SITES: dict[str, SiteSpec] = {
         name="makerworld",
         title="MakerWorld",
         login_url="https://makerworld.com/en",
-        domains=("makerworld.com",),
+        domains=("makerworld.com", "bambulab.com"),
         login_cookies=(("token", ""),),
+        login_account_domains=("bambulab.com",),
     ),
 }
 
@@ -154,11 +157,11 @@ def _on_domain(cookie: dict[str, Any], domain: str) -> bool:
 
 
 def _login_cookies(
-    cookies: list[dict[str, Any]], spec: SiteSpec, domain: str | None
+    cookies: list[dict[str, Any]], spec: SiteSpec, domains: tuple[str, ...]
 ) -> list[dict[str, Any]]:
     out = []
     for cookie in cookies:
-        if domain and not _on_domain(cookie, domain):
+        if domains and not any(_on_domain(cookie, domain) for domain in domains):
             continue
         for name, must in spec.login_cookies:
             value = cookie.get("value")
@@ -177,11 +180,11 @@ def has_login_cookie(
 ) -> bool:
     """Whether the cookies include one that only a signed-in browser holds.
 
-    Only cookies on the site's main domain count, unless any_domain.
+    The site's main and account domains count, unless any_domain is set.
     """
     now = time.time() if now is None else now
-    domain = None if any_domain else spec.login_domain
-    for cookie in _login_cookies(cookies, spec, domain):
+    domains = () if any_domain else (spec.login_domain, *spec.login_account_domains)
+    for cookie in _login_cookies(cookies, spec, domains):
         expires = cookie.get("expires", -1)
         if expires == -1 or expires > now:
             return True
@@ -189,11 +192,11 @@ def has_login_cookie(
 
 
 def login_expiry(cookies: list[dict[str, Any]], spec: SiteSpec) -> float | None:
-    """When the main domain's login cookies run out (Unix seconds); None for
+    """When the site's login cookies run out (Unix seconds); None for
     browser-session cookies."""
     times = [
         c["expires"]
-        for c in _login_cookies(cookies, spec, spec.login_domain)
+        for c in _login_cookies(cookies, spec, (spec.login_domain, *spec.login_account_domains))
         if isinstance(c.get("expires"), int | float) and c["expires"] > 0
     ]
     return max(times) if times else None

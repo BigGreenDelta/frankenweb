@@ -145,6 +145,7 @@ class RouteContext:
         raw: bool = False,
         follow_redirects: bool = True,
         cookies: Cookies | None = None,
+        bearer_token: str = "",
         max_bytes: int = 20_000_000,
         timeout_s: float | None = None,
         page: bool = False,
@@ -159,7 +160,7 @@ class RouteContext:
             raise RuntimeError("no fetcher")
         if self.pacer:
             await self.pacer.wait(url)
-        if cookies:
+        if cookies or bearer_token:
             self._check_session()
         timeout = timeout_s or self.timeout_s
         limit = self.limit if page else None
@@ -172,6 +173,7 @@ class RouteContext:
             max_bytes=max_bytes,
             follow_redirects=follow_redirects,
             cookies=cookies,
+            bearer_token=bearer_token,
             want=frozenset({"raw"}) if raw else frozenset({"html"}),
         )
         transfer = self.fetcher.fetch(url, opts)

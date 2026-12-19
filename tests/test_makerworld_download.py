@@ -37,7 +37,8 @@ def reader(paths: Paths):
         json.dumps(
             {
                 "cookies": [
-                    {"name": "token", "value": COOKIE, "domain": ".makerworld.com"},
+                    {"name": "token", "value": COOKIE, "domain": "bambulab.com"},
+                    {"name": "refreshToken", "value": "dummy-refresh", "domain": "bambulab.com"},
                     {"name": "token", "value": "foreign", "domain": ".bblmw.com"},
                 ]
             }
@@ -66,34 +67,50 @@ def test_missing_session_blocks_before_the_site_is_called(reader, monkeypatch, u
     assert not result.get("available_on_request")
 
 
-@pytest.mark.parametrize("mode", ["direct", "redirect", "json", "foreign-redirect", "denied"])
+@pytest.mark.parametrize(
+    "mode", ["direct", "redirect", "json", "foreign-redirect", "denied-401", "denied-403", "legacy"]
+)
 def test_signed_in_download_is_offered_as_a_caller_scoped_payload(
     reader, monkeypatch, mode
 ) -> None:
     from types import SimpleNamespace
 
     router, web, vault = reader
+    if mode == "legacy":
+        vault = Reader(
+            json.dumps(
+                {"cookies": [{"name": "token", "value": COOKIE, "domain": ".makerworld.com"}]}
+            ).encode()
+        )
     router.sessions = OpSessionStore(refs_from({"makerworld": (REF, ())}), vault)
-    url = DESIGN if mode == "direct" else INSTANCE
+    direct = mode in {"direct", "legacy"}
+    url = DESIGN if direct else INSTANCE
     seen = []
 
     async def fetch(client, target: str, **opts):
         seen.append(target)
         assert opts["allow_redirects"] is False
         if target == url:
-            assert [(c.name, c.value) for c in opts["cookies"].jar] == [("token", COOKIE)]
+            [cookie] = list(opts["cookies"].jar)
+            assert (cookie.name, cookie.value) == ("token", COOKIE)
+            if mode == "legacy":
+                assert "headers" not in opts
+            else:
+                assert cookie.domain == "makerworld.com" and cookie.secure
+                assert opts["headers"] == {"Authorization": f"Bearer {COOKIE}"}
         else:
             assert target == CDN
             assert "cookies" not in opts
+            assert "headers" not in opts
         status = 200
         headers = {"content-type": "application/octet-stream"}
         body = THREE_MF
         if target == url:
-            if mode == "direct":
+            if direct:
                 headers["content-disposition"] = "attachment; filename*=UTF-8''test%20part.stl"
                 body = STL
-            elif mode == "denied":
-                status, body = 403, b"<html>Please sign in</html>"
+            elif mode.startswith("denied-"):
+                status, body = int(mode.rsplit("-", 1)[-1]), COOKIE.encode()
             elif mode == "json":
                 headers["content-type"] = "application/json"
                 body = json.dumps({"url": CDN, "name": "plate.3mf"}).encode()
@@ -108,18 +125,24 @@ def test_signed_in_download_is_offered_as_a_caller_scoped_payload(
     result = doc(response.json()["blocks"][0])
     assert vault.reads == [REF]
     assert all(secret not in response.text for secret in (COOKIE, "dummy-capability", "dummy-key"))
-    if mode in {"foreign-redirect", "denied"}:
+    if mode.startswith("denied-"):
         assert seen == [url] and not result.get("available_on_request")
-        assert result["status"] == ("blocked" if mode == "denied" else "error")
+        assert result["status"] == "blocked"
+        warning = " ".join(result["warnings"])
+        assert f"HTTP {mode.rsplit('-', 1)[-1]}" in warning and "fresh import" in warning
+        return
+    if mode == "foreign-redirect":
+        assert seen == [url] and not result.get("available_on_request")
+        assert result["status"] == "error"
         return
     assert result["status"] == "ok"
     assert result["final_url"] == url
     assert not result["markdown"] and not result["blocks"]
     listing = result["available_on_request"]
     [item] = listing["items"]
-    name = "test part.stl" if mode == "direct" else "plate.3mf"
-    media = "model/stl" if mode == "direct" else "model/3mf"
-    size = len(STL if mode == "direct" else THREE_MF)
+    name = "test part.stl" if direct else "plate.3mf"
+    media = "model/stl" if direct else "model/3mf"
+    size = len(STL if direct else THREE_MF)
     assert (item["name"], item["size"], item["content_type"]) == (name, size, media)
     args = {"result": listing["result"], "id": item["id"], "format": "json"}
 
@@ -135,12 +158,12 @@ def test_signed_in_download_is_offered_as_a_caller_scoped_payload(
     assert COOKIE not in download["url"] and "dummy-capability" not in download["url"]
     response = web.get(download["url"])
     assert response.status_code == 200
-    assert response.content == (STL if mode == "direct" else THREE_MF)
+    assert response.content == (STL if direct else THREE_MF)
     assert response.headers["content-length"] == str(size)
     assert response.headers["content-type"] == media
     assert response.headers["content-disposition"].startswith("attachment; filename*=UTF-8''")
     assert web.get(download["url"]).content == response.content
-    assert seen == ([url] if mode == "direct" else [url, CDN])
+    assert seen == ([url] if direct else [url, CDN])
     vault._loaded = False
     assert select()["status"] == "blocked"
     assert web.get(download["url"]).status_code == 404
