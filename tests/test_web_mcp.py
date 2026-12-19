@@ -237,6 +237,29 @@ def test_skills_extension(web: TestClient) -> None:
         assert lookup["skill"] == entry
         text = rpc(web, "resources/read", uri=uri)[-1]["result"]["contents"][0]["text"]
         assert entry["frontmatter"] == yaml.safe_load(text.split("---", 2)[1])
+        if entry["frontmatter"]["name"] == "login":
+            setup, step = text.split('4. Ask "How do you want to save the login?"', 1)
+            picker, save_and_verify = step.split("5. Run the selected command", 1)
+            assert (
+                setup.index("0. Run `site-login capture --help`")
+                < setup.index('Only after "Update"')
+                < setup.index("2. Run `site-login vaults`")
+            )
+            assert (
+                picker.index('- "Import from Firefox"')
+                < picker.index('- "Start login"')
+                < picker.index('- "Cancel"')
+            )
+            _, verify = save_and_verify.split("6. After either command saves successfully", 1)
+            verify, _ = verify.split("Refreshing a login", 1)
+            assert "`site_sessions`" in verify
+            assert 'tool with `{"refresh": true}`' in verify
+            assert "`refresh.status` is `refreshed`, match SITE" in verify
+            assert "Wait `retry_after_s` seconds (up to 60), then call once" in verify
+            for status in ("rate_limited", "disabled", "locked", "unavailable"):
+                assert f"- `{status}`:" in verify
+            for status in ("loaded", "saved", "failed", "not saved", "unknown"):
+                assert f"- `{status}`" in verify
         for result in (listing, lookup):
             assert result["ttlMs"] == 0
             assert result["cacheScope"] == "private"
