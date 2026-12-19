@@ -80,6 +80,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: tools/provenance/copycheck
         run: |
@@ -88,3 +90,14 @@ jobs:
           else
             echo "::notice::tools/provenance/copycheck is not in the repo yet; skipped"
           fi
+      - name: Review changed dependency licences
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git diff --name-only "$BASE" "$PR_HEAD" > "$RUNNER_TEMP/pin-paths"
+          if ! grep -Eq '^(engines\.toml|engines\.lock|uv\.lock|engines/mise/mise\.lock|engines/groups/[^/]+/uv\.lock)$' "$RUNNER_TEMP/pin-paths"; then
+            exit 0
+          fi
+          uv run --frozen python scripts/check_engine_licences.py "$BASE"
