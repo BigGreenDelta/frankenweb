@@ -37,6 +37,7 @@ from collections.abc import Callable, Generator
 from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any
+from weakref import ref as weakref
 
 from . import cache as cache_mod
 from . import chains as chains_mod
@@ -47,7 +48,7 @@ from .corpus import proof
 from .engines.base import EngineContext, PageWait, roles_of
 from .envelope import cursor as cursor_mod
 from .envelope.render import InputError, RenderOpts, parse_options, render, restore_cursor, to_json
-from .envelope.types import Cost, EngineRef, Envelope, PayloadProvenance
+from .envelope.types import Cost, EngineRef, Envelope, PayloadProvenance, Table
 from .kinds import browsers, cargo
 from .mcp.access import FD, AccessKey
 from .pacing import Pacer
@@ -407,7 +408,7 @@ class Core:
             if self.sessions is None or not self.sessions.configured(wanted):
                 if wanted == "ebay":
                     notes.append(f"eBay session is missing. {LOGIN_HINT}.")
-                else:
+                elif not (wanted == "makerworld" and site and site.route == "makerworld-download"):
                     notes.append(f"session {wanted} is not configured; fetched logged out")
             else:
                 try:
@@ -511,6 +512,11 @@ class Core:
             res.content_type = clean(res.content_type)
             res.markdown = public(res.markdown)
             res.warnings = [public(w) for w in res.warnings]
+            attachment = res.attachment
+            if attachment:
+                res.attachment = replace(
+                    attachment, item=replace(attachment.item, name=clean(attachment.item.name))
+                )
             for attempt in res.attempts:
                 attempt.reason = public(attempt.reason)
             evidence = (
@@ -556,6 +562,21 @@ class Core:
                 res.cache_ref = stored.ref
                 env.cached_at, env.expires_at = stored.cached_at, stored.expires_at
         env.warnings.extend(notes)
+        if res.attachment and session and applied and eligible() and self.sessions:
+            store, session_ref = self.sessions, weakref(session)
+
+            def authorized() -> bool:
+                current = session_ref()
+                return current is not None and store.current(current)
+
+            env.available_on_request = self.payload_inventory.add(
+                payloads.Discovery((res.attachment,)),
+                payload_owner,
+                None,
+                payloads.MAX_AGE,
+                env.fetched_at,
+                authorized=authorized,
+            )
         if (
             not wanted
             and env.status in {"ok", "partial"}
@@ -642,6 +663,15 @@ class Core:
         envelope.status = "ok" if parser != "opaque" else "partial"
         if parser == "opaque":
             envelope.warnings.append("Payload content is opaque. Only metadata is available.")
+            if candidate.item.size is not None:
+                envelope.blocks.append(
+                    Table(
+                        columns=["Name", "Size (bytes)", "Type"],
+                        rows=[
+                            [candidate.item.name, str(candidate.item.size), envelope.content_type]
+                        ],
+                    )
+                )
         cost, credits = chains_mod.total_cost(attempts)
         envelope.cost = Cost(cost, time.monotonic() - started, credits)
         return envelope

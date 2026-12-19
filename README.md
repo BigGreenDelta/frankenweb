@@ -187,6 +187,10 @@ in on both sites before pressing Enter in the terminal. Put the reference
 printed by the helper in `chains.local.toml` as `[session.ebay]` with its
 `ref` set to that value.
 
+Use `/web:login makerworld` and save the login as `MakerWorld session` in
+`web-sessions`. Add the printed reference to the router's `chains.local.toml`
+as `[session.makerworld]` with its `ref` set to that value.
+
 `uv run crawl-capture --help` lists the export options. Select the site
 with `--site` or an HTTPS `--start-url`. Use `--output op://VAULT/ITEM/FIELD`
 or a dedicated pipe such as `--output fd:3`. Files are refused. Export keeps
