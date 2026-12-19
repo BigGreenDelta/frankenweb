@@ -128,12 +128,23 @@ def test_signed_in_download_is_offered_as_a_caller_scoped_payload(
 
     assert select(headers={"X-FW-Payload-Scope": "other"})["status"] == "blocked"
     selected = select()
-    assert selected["status"] == "partial"
-    assert selected["blocks"][0]["rows"] == [[name, str(size), media]]
+    assert selected["status"] == "ok"
+    download = selected["download"]
+    assert (download["filename"], download["size"], download["content_type"]) == (name, size, media)
     assert selected["payload"]["source"] == url
+    assert COOKIE not in download["url"] and "dummy-capability" not in download["url"]
+    response = web.get(download["url"])
+    assert response.status_code == 200
+    assert response.content == (STL if mode == "direct" else THREE_MF)
+    assert response.headers["content-length"] == str(size)
+    assert response.headers["content-type"] == media
+    assert response.headers["content-disposition"].startswith("attachment; filename*=UTF-8''")
+    assert web.get(download["url"]).status_code == 404
+    pending = select()["download"]["url"]
     assert seen == ([url] if mode == "direct" else [url, CDN])
     vault._loaded = False
     assert select()["status"] == "blocked"
+    assert web.get(pending).status_code == 404
 
 
 def test_large_download_explains_the_reported_size(reader, monkeypatch) -> None:

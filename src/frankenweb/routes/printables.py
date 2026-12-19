@@ -174,7 +174,7 @@ def _files(ctx: RouteContext, model: dict[str, Any], print_id: str) -> Discovery
             basename = original.replace("\\", "/").rsplit("/", 1)[-1]
             name = re.sub(r"[^\w.() -]", "_", basename).strip(" .")
             suffix = "." + name.rpartition(".")[2].lower() if "." in name else ""
-            if not name or len(name.encode()) > 160:
+            if name in {"", "-"} or len(name.encode()) > 160:
                 name = "model" + (suffix if len(suffix) <= 12 else "")
             size = entry.get("fileSize")
             size = size if type(size) is int and size >= 0 else None
