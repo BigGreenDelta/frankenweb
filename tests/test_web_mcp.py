@@ -253,6 +253,7 @@ def test_skills_extension(web: TestClient) -> None:
             assert save_and_verify.index("6. After either command saves successfully") < (
                 save_and_verify.index("`site_sessions`")
             )
+            assert 'tool with `{"refresh": true}`' in save_and_verify
         for result in (listing, lookup):
             assert result["ttlMs"] == 0
             assert result["cacheScope"] == "private"

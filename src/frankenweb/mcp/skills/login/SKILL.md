@@ -65,11 +65,11 @@ clickable questions, explain which capability is missing and stop.
      status.
 
 6. After either command saves successfully, call the web MCP `site_sessions`
-   tool with no arguments. Look for SITE in `sessions`. If its entry has
+   tool with `{"refresh": true}`. Look for SITE in `sessions`. If its entry has
    `state: logged_in`, report that the router lists the session as loaded
    and signed in. If it has `state: expired`, report that the router lists
    an expired session. If the site is missing or the entry has no state,
-   say "The router does not load this site yet." Ask the user to tell Larry.
+   say "The router has not loaded this site's session yet."
    If the tool call fails or is unavailable, say the login was saved and
    router status could not be verified.
 
