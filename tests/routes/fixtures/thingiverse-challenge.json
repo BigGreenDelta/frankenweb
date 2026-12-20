@@ -1,0 +1,10 @@
+{
+  "url": "https://www.thingiverse.com/thing:763622",
+  "status": 403,
+  "headers": {
+    "cf-mitigated": "challenge",
+    "content-type": "text/html; charset=UTF-8",
+    "server": "cloudflare"
+  },
+  "body": "<title>Just a moment...</title>"
+}
