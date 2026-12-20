@@ -258,7 +258,7 @@ def test_skills_extension(web: TestClient) -> None:
             assert "Wait `retry_after_s` seconds (up to 60), then call once" in verify
             for status in ("rate_limited", "disabled", "locked", "unavailable"):
                 assert f"- `{status}`:" in verify
-            for status in ("loaded", "saved", "failed", "not saved", "unknown"):
+            for status in ("loaded", "saved", "failed", "expired", "not saved", "unknown"):
                 assert f"- `{status}`" in verify
         for result in (listing, lookup):
             assert result["ttlMs"] == 0
@@ -509,7 +509,7 @@ def test_private_status_and_scope(web: TestClient, router: Core) -> None:
         ),
         (
             b'{"cookies":[{"name":"at-acbuk","domain":".amazon.co.uk","value":"test","expires":1}]}',
-            "failed",
+            "expired",
             "expired",
         ),
         (None, "failed", None),
@@ -558,6 +558,8 @@ def test_site_sessions_reports_discovered_items(
     sessions = result["sessions"]
     amazon = next(item for item in sessions if item["site"] == "amazon")
     assert amazon.get("state") == expected_state
+    if expected_status == "expired":
+        assert amazon["message"] == "Login expired: run /web:login amazon"
     status = {item["site"]: item["status"] for item in sessions}
     assert status == {
         "aliexpress": "not saved",

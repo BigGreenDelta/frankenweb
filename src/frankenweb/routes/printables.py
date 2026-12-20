@@ -195,7 +195,9 @@ async def _download_file(
         cookies=cookies,
         bearer_token=token,
     )
-    if reply.http_status in {401, 403} or reply.status == "blocked":
+    if reply.cloudflare_challenge or reply.http_status in {403, 429, 503}:
+        raise DownloadBlocked(_UNAVAILABLE)
+    if cookies and reply.http_status == 401:
         ctx.reject_session()
         raise DownloadBlocked(_LOGIN)
     if reply.status != "ok" or not reply.raw:

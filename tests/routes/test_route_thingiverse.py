@@ -273,10 +273,56 @@ def test_official_api_blocks_without_access(monkeypatch, status):
     )
     assert result.status == "final" and result.block and result.no_cache
     suffix = f" (HTTP {status})" if status else ""
-    assert result.reason == f"Cloudflare challenge blocked access{suffix}"
+    assert result.reason == (
+        "Thingiverse token rejected: replace it in 1Password"
+        if status == 401
+        else f"Cloudflare challenge blocked access{suffix}"
+    )
     assert canary not in repr(result)
     assert not br.calls
     assert fetcher.calls == (["https://api.thingiverse.com/things/42"] if status else [])
+
+
+def test_app_token_retry_window_and_token_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    holder = TokenHolder()
+    holder.set(b"fake-service-account")
+    now = 0.0
+    attempts = []
+    answers = iter((OpError("read failed"), b"", b"app-token-one", b"app-token-two"))
+
+    def read(ref: str) -> bytes:
+        attempts.append(now)
+        answer = next(answers)
+        if isinstance(answer, OpError):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(holder, "read", read)
+    route = tv.ThingiverseRoute(holder, clock=lambda: now)
+    fetcher = FakeFetcher("http", reply=EngineReply("blocked", 401, ""))
+    ctx = context(URL, fetcher=fetcher, fetcher_id=fetcher.id)
+
+    async def exercise() -> None:
+        nonlocal now
+        for instant in (0, 1, 299, 300, 301, 599):
+            now = instant
+            result = await route.run(ctx)
+            assert result.reason == "Cloudflare challenge blocked access"
+        assert attempts == [0, 300] and not fetcher.calls
+
+        for instant in (600, 601):
+            now = instant
+            result = await route.run(ctx)
+            assert result.reason == "Thingiverse token rejected: replace it in 1Password"
+        assert attempts == [0, 300, 600]
+        assert [opts.bearer_token for opts in fetcher.opts] == ["app-token-one"] * 2
+
+        holder.set(b"replacement-service-account")
+        await route.run(ctx)
+        assert attempts == [0, 300, 600, 601]
+        assert fetcher.opts[-1].bearer_token == "app-token-two"
+
+    asyncio.run(exercise())
 
 
 def test_official_api_stops_at_recorded_challenge(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -303,6 +303,32 @@ def test_a_session_without_a_live_login_is_expired():
     assert got2 is not None and got2.state == "expired"
 
 
+@pytest.mark.parametrize("replacement_live", [True, False])
+def test_rejected_session_retries_once_and_forgets_on_reference_change(replacement_live):
+    name = "aliexpress"
+    reader = Reader(json.dumps(state()).encode())
+    sessions = store(reader)
+    first = asyncio.run(sessions.get(name))
+    assert first is not None
+    sessions.reject(first)
+    reader.answer = json.dumps(state(login=replacement_live)).encode()
+    second = asyncio.run(sessions.get(name))
+    assert second is not None and second is not first
+    sessions.reject(first)
+    assert asyncio.run(sessions.get(name)) is second
+    if replacement_live:
+        assert sessions.current(second)
+        sessions.reject(second)
+        assert not sessions.current(second)
+    expired = asyncio.run(sessions.get(name))
+    assert expired and expired.state == "expired" and len(reader.reads) == 2
+
+    sessions.refs[name] = refs_from({name: ("op://example-vault/replacement/state", ())})[name]
+    reader.answer = json.dumps(state()).encode()
+    replaced = asyncio.run(sessions.get(name))
+    assert replaced and replaced.state == "logged_in" and len(reader.reads) == 3
+
+
 def test_login_expires_during_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
     reader = Reader(json.dumps(state(expires=101)).encode())
     sessions = store(reader)

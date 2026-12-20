@@ -164,6 +164,7 @@ class OpSessionStore:
         self.reader = reader
         self.clock = clock
         self._kept: dict[str, Session] = {}
+        self._rejected: dict[str, SessionRef] = {}
         self._lock = threading.Lock()
         self._reads: dict[str, asyncio.Lock] = {}
         self._generation = 0
@@ -299,6 +300,7 @@ class OpSessionStore:
         for name in self._kept:
             self._unwatch(name)
         self._kept.clear()
+        self._rejected.clear()
 
     def sweep(self) -> None:
         """Forget sessions when the token is cleared and drop expired cookies."""
@@ -306,17 +308,24 @@ class OpSessionStore:
             self.forget()
             return
         with self._lock:
-            for name in tuple(self._kept):
+            for name in self._kept.keys() | self._rejected.keys():
                 self._kept_session_locked(name)
 
     def reject(self, session: Session) -> None:
         with self._lock:
             # A late response can only invalidate the jar it actually used.
             name = session.name
-            if self._kept.get(name) is session:
+            if self._kept.get(name) is session and session.state == "logged_in":
+                entry = self._identities[name][0]
                 del self._kept[name]
                 self._identities.pop(name, None)
                 self._unwatch(name)
+                if self.refs.get(name) != entry:
+                    return
+                if self._rejected.get(name) == entry:
+                    self._kept[name] = self._bind(entry, Session(name, "expired"))
+                else:
+                    self._rejected[name] = entry
 
     def _unwatch(self, name: str) -> None:
         if self.watch is not None:
@@ -350,10 +359,12 @@ class OpSessionStore:
             return self._kept_session_locked(name)
 
     def _kept_session_locked(self, name: str) -> Session | None:
+        entry = self.refs.get(name)
+        if self._rejected.get(name) != entry:
+            self._rejected.pop(name, None)
         session = self._kept.get(name)
         if session is None:
             return None
-        entry = self.refs.get(name)
         if entry is None or self._identities[name][0] != entry:
             del self._kept[name]
             self._identities.pop(name, None)
@@ -367,6 +378,7 @@ class OpSessionStore:
 
     async def get(self, name: str) -> Session | None:
         if name not in self.refs:
+            self._kept_session(name)
             return None
         lock = self._reads.setdefault(name, asyncio.Lock())
         async with lock:  # serialize refreshes and readers of this name
@@ -382,9 +394,20 @@ class OpSessionStore:
                 generation = self._generation
             try:
                 session = await asyncio.to_thread(self._read, entry)
-            except SessionError, asyncio.CancelledError:
+            except SessionError:
                 with self._lock:
-                    self._identities.pop(name, None)
+                    if generation != self._generation or self._rejected.get(name) != entry:
+                        raise
+                session = Session(name, "expired")
+            except asyncio.CancelledError:
+                # The worker thread may already have spent the one retry.
+                with self._lock:
+                    if (
+                        generation == self._generation
+                        and self._rejected.get(name) == entry
+                        and self.refs.get(name) == entry
+                    ):
+                        self._kept[name] = self._bind(entry, Session(name, "expired"))
                 raise
             with self._lock:
                 if (
@@ -424,6 +447,14 @@ class OpSessionStore:
         if cookies and (not entry.spec.login_cookies or has_login_cookie(cookies, entry.spec)):
             return Session(entry.name, "logged_in", cookies)
         return Session(entry.name, "expired", cookies, f"no live {entry.spec.title} login cookie")
+
+    def expired_warning(self, name: str) -> str:
+        with self._lock:
+            session = self._kept_session_locked(name)
+            if session is None or session.state != "expired":
+                return ""
+            title = self._identities[name][0].spec.title
+        return f"{title} login expired: run /web:login {name} to sign in again"
 
     def logged_in(self, name: str, cookies: Cookies) -> bool:
         entry = self.refs.get(name)
@@ -472,7 +503,9 @@ class OpSessionStore:
             kept = self._kept_session(name)
             if kept is not None:
                 item.update(state=kept.state, **describe(kept.cookies, entry.spec))
-                item["status"] = "loaded" if kept.state == "logged_in" else "failed"
+                item["status"] = "loaded" if kept.state == "logged_in" else "expired"
+                if kept.state == "expired":
+                    item["message"] = f"Login expired: run /web:login {name}"
             else:
                 item["status"] = "saved"
             out.append(item)

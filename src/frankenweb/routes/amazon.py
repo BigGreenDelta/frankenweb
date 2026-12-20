@@ -34,7 +34,7 @@ import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote, urljoin, urlparse
 
 from lxml import html as lxml_html
@@ -410,7 +410,10 @@ type SlotFetcher = Callable[[str, Cookies | None], Awaitable[EngineReply | None]
 
 
 class PriceBlocked(Exception):
-    """Stop a corpus request at the first blocked batch."""
+    """Stop at a blocked price batch, carrying any sign-in rejection."""
+
+    def __init__(self, *, auth_rejected: bool = False) -> None:
+        self.auth_rejected = auth_rejected
 
 
 async def price_variants(
@@ -734,28 +737,43 @@ def _challenge(reply: EngineReply) -> bool:
     body = reply.raw[: judge.CHALLENGE_SCAN].decode("utf-8", "replace") if reply.raw else reply.html
     return (
         reply.status == "blocked"
+        or reply.cloudflare_challenge
         or reply.http_status in (403, 429, 503)
         or "validatecaptcha" in reply.final_url.lower()
         or judge.looks_blocked(body[: judge.CHALLENGE_SCAN], body)
     )
 
 
-def session_barrier(url: str, reply: EngineReply) -> bool:
+def session_barrier(url: str, reply: EngineReply) -> Literal["challenge", "login required"] | None:
     """A signed-in robot check or sign-in wall, including an unfollowed redirect."""
-    destination = urlparse(urljoin(url, reply.redirect_to or reply.final_url)).path.casefold()
+    target = urlparse(urljoin(url, reply.redirect_to or reply.final_url))
+    destination = target.path.casefold()
     body = reply.raw[: judge.CHALLENGE_SCAN].decode("utf-8", "replace") if reply.raw else reply.html
-    return (
-        _challenge(reply)
+    if (
+        reply.cloudflare_challenge
         or "validatecaptcha" in destination
-        or destination.rstrip("/") in {"/ap/signin", "/gp/sign-in.html"}
-        or bool(re.search(r"<title>\s*[^<]*(?:robot check|amazon sign.in)\b", body, re.I))
-        or bool(re.search(r'<form\b[^>]*(?:/ap/signin|name=["\']signIn["\'])', body, re.I))
-    )
+        or re.search(r"<title>\s*[^<]*robot check\b", body, re.I)
+        or judge.looks_blocked(body[: judge.CHALLENGE_SCAN], body)
+    ):
+        return "challenge"
+    if (
+        target.scheme == "https"
+        and _UK_HOST.search(target.hostname or "")
+        and (
+            destination.rstrip("/") in {"/ap/signin", "/gp/sign-in.html"}
+            or re.search(r"<title>\s*[^<]*amazon sign.in\b", body, re.I)
+            or re.search(r'<form\b[^>]*(?:/ap/signin|name=["\']signIn["\'])', body, re.I)
+        )
+    ):
+        return "login required"
+    return "challenge" if _challenge(reply) else None
 
 
-def session_blocked(ctx: RouteContext, engine_id: str) -> RouteResult:
-    ctx.reject_session()
-    return RouteResult("final", engine_id, reason=SESSION_BLOCKED, block=True, no_cache=True)
+def session_blocked(ctx: RouteContext, engine_id: str, *, auth_rejected: bool) -> RouteResult:
+    if auth_rejected:
+        ctx.reject_session()
+    reason = SESSION_BLOCKED if auth_rejected else "Amazon access challenge"
+    return RouteResult("final", engine_id, reason=reason, block=True, no_cache=True)
 
 
 class AmazonRoute:
@@ -781,10 +799,9 @@ class AmazonRoute:
                 timeout_s=SLOT_TIMEOUT_S,
                 follow_redirects=False,
             )
-            if (cookies and session_barrier(url, reply)) or (
-                ctx.opts.stop_on_block and _challenge(reply)
-            ):
-                raise PriceBlocked
+            barrier = session_barrier(url, reply) if scoped else None
+            if barrier or (ctx.opts.stop_on_block and _challenge(reply)):
+                raise PriceBlocked(auth_rejected=barrier == "login required")
             return reply
 
         return fetch
@@ -795,8 +812,8 @@ class AmazonRoute:
         reply = await ctx.get(
             ctx.url, cookies=info.cookies, page=True, follow_redirects=not info.cookies
         )
-        if info.cookies and session_barrier(ctx.url, reply):
-            return session_blocked(ctx, ctx.fetcher_id)
+        if info.cookies and (barrier := session_barrier(ctx.url, reply)):
+            return session_blocked(ctx, ctx.fetcher_id, auth_rejected=barrier == "login required")
         if info.cookies and reply.redirect_to:
             return RouteResult(
                 "final", ctx.fetcher_id, reason="unexpected product destination", no_cache=True
@@ -835,7 +852,9 @@ class AmazonRoute:
                     reason = check.page.reasons[0]
             if reason:
                 if info.cookies:
-                    return session_blocked(ctx, ctx.fetcher_id)
+                    return session_blocked(
+                        ctx, ctx.fetcher_id, auth_rejected=reason == "login required"
+                    )
                 return RouteResult(
                     "final", ctx.fetcher_id, reason=reason, block=True, final_url=location
                 )
@@ -881,9 +900,9 @@ class AmazonRoute:
                 isolated=ctx.opts.stop_on_block,
                 greeting=greeting,
             )
-        except PriceBlocked:
+        except PriceBlocked as exc:
             if info.cookies:
-                return session_blocked(ctx, ctx.fetcher_id)
+                return session_blocked(ctx, ctx.fetcher_id, auth_rejected=exc.auth_rejected)
             return RouteResult("blocked", ctx.fetcher_id, reason="prices blocked", tried=tried)
         if out is None:
             # An unavailable product may still have a useful description.
