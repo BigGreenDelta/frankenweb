@@ -429,15 +429,20 @@ class ThingiverseRoute:
         self._clock = clock
         self._token_lock = threading.Lock()
         self._app_token: asyncio.Task[tuple[str, float]] | None = None
+        self._app_rejected_until = float("-inf")
         if tokens is not None:
             tokens.on_change(self._forget_app_token)
 
     def _forget_app_token(self) -> None:
         with self._token_lock:
             self._app_token = None
+            self._app_rejected_until = float("-inf")
 
     async def _load_app_token(self, tokens: TokenHolder) -> tuple[str, float]:
-        token = await asyncio.to_thread(self._read_app_token, tokens)
+        try:
+            token = await asyncio.to_thread(self._read_app_token, tokens)
+        except Exception:  # noqa: BLE001 - treat any reader failure as an empty read
+            token = ""
         return token, float("inf") if token else self._clock() + _APP_RETRY_S
 
     def _read_app_token(self, tokens: TokenHolder) -> str:
@@ -450,9 +455,12 @@ class ThingiverseRoute:
     async def _run_api(self, ctx: RouteContext, tokens: TokenHolder, found: str) -> RouteResult:
         engine = ctx.fetcher_id
         blocked = "Cloudflare challenge blocked access"
+        rejected = "Thingiverse token rejected: replace it in 1Password"
         if not tokens.loaded:
             return RouteResult("final", engine, reason=blocked, block=True, no_cache=True)
         with self._token_lock:
+            if self._clock() < self._app_rejected_until:
+                return RouteResult("final", engine, reason=rejected, block=True, no_cache=True)
             task = self._app_token
             if (
                 task is None
@@ -483,10 +491,14 @@ class ThingiverseRoute:
                 )
                 status = reply.http_status
                 if status == 401 and not reply.cloudflare_challenge:
+                    with self._token_lock:
+                        if task is self._app_token:
+                            self._app_token = None
+                            self._app_rejected_until = self._clock() + _APP_RETRY_S
                     return RouteResult(
                         "final",
                         engine,
-                        reason="Thingiverse token rejected: replace it in 1Password",
+                        reason=rejected,
                         block=True,
                         no_cache=True,
                     )

@@ -283,17 +283,20 @@ def test_official_api_blocks_without_access(monkeypatch, status):
     assert fetcher.calls == (["https://api.thingiverse.com/things/42"] if status else [])
 
 
-def test_app_token_retry_window_and_token_change(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("failure", [OpError("read failed"), RuntimeError("unexpected failure")])
+def test_app_token_retry_window_and_token_change(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
     holder = TokenHolder()
     holder.set(b"fake-service-account")
     now = 0.0
     attempts = []
-    answers = iter((OpError("read failed"), b"", b"app-token-one", b"app-token-two"))
+    answers = iter((failure, b"", b"app-token-one", b"app-token-two", b"app-token-three"))
 
     def read(ref: str) -> bytes:
         attempts.append(now)
         answer = next(answers)
-        if isinstance(answer, OpError):
+        if isinstance(answer, Exception):
             raise answer
         return answer
 
@@ -310,17 +313,22 @@ def test_app_token_retry_window_and_token_change(monkeypatch: pytest.MonkeyPatch
             assert result.reason == "Cloudflare challenge blocked access"
         assert attempts == [0, 300] and not fetcher.calls
 
-        for instant in (600, 601):
+        for instant in (600, 601, 899):
             now = instant
             result = await route.run(ctx)
             assert result.reason == "Thingiverse token rejected: replace it in 1Password"
         assert attempts == [0, 300, 600]
-        assert [opts.bearer_token for opts in fetcher.opts] == ["app-token-one"] * 2
+        assert [opts.bearer_token for opts in fetcher.opts] == ["app-token-one"]
 
+        now = 900
+        await route.run(ctx)
+        assert attempts == [0, 300, 600, 900]
+        assert fetcher.opts[-1].bearer_token == "app-token-two"
+        now = 901
         holder.set(b"replacement-service-account")
         await route.run(ctx)
-        assert attempts == [0, 300, 600, 601]
-        assert fetcher.opts[-1].bearer_token == "app-token-two"
+        assert attempts == [0, 300, 600, 900, 901]
+        assert fetcher.opts[-1].bearer_token == "app-token-three"
 
     asyncio.run(exercise())
 

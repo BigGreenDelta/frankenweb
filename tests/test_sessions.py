@@ -303,6 +303,44 @@ def test_a_session_without_a_live_login_is_expired():
     assert got2 is not None and got2.state == "expired"
 
 
+@pytest.mark.parametrize("answer", [OpError("missing item"), b"invalid storage state"])
+def test_failed_read_waits_between_attempts_until_refresh_or_token_change(monkeypatch, answer):
+    holder = TokenHolder()
+    holder.set(b"first")
+    now = 0.0
+    calls = []
+
+    def read(ref: str) -> bytes:
+        calls.append((ref, now))
+        if isinstance(answer, OpError):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(holder, "read", read)
+    refs = refs_from({}, "aliexpress=op://test/ali/state,amazon=op://test/amazon/state")
+    sessions = OpSessionStore(refs, holder, clock=lambda: now)
+
+    async def exercise() -> None:
+        nonlocal now
+        for instant in (0, 1, 299, 300, 301):
+            now = instant
+            with pytest.raises(SessionError):
+                await sessions.get("aliexpress")
+        assert [instant for _, instant in calls] == [0, 300]
+        with pytest.raises(SessionError):
+            await sessions.get("amazon")
+        assert calls[-1] == (refs["amazon"].ref, 301)
+        assert await sessions.refresh() == {"status": "refreshed"}
+        with pytest.raises(SessionError):
+            await sessions.get("aliexpress")
+        holder.set(b"second")
+        with pytest.raises(SessionError):
+            await sessions.get("aliexpress")
+        assert [instant for _, instant in calls] == [0, 300, 301, 301, 301]
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("replacement_live", [True, False])
 def test_rejected_session_retries_once_and_forgets_on_reference_change(replacement_live):
     name = "aliexpress"

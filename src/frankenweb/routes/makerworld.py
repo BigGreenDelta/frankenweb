@@ -220,6 +220,7 @@ class MakerWorldRoute:
                 url = f"https://{origin}{_API}/instance/{instance}/f3mf?type=download"
                 continue
             if attachment := _attachment(reply, name, ctx.url):
+                ctx.sessions.accept(session)
                 return RouteResult(
                     "ok",
                     ctx.fetcher_id,

@@ -399,6 +399,21 @@ def test_rejected_login_expires_and_refresh_recovers(paths: Paths, monkeypatch) 
             assert "your own, logged in" in env["markdown"]
             assert warning not in env["warnings"] and reader.reads == 3
 
+            # A re-read must survive a signed-in response before earning another retry.
+            http.rejects = True
+            env, result = await app.fetch(uk.URL_1D, opts=chains.RequestOpts(fresh=True))
+            assert result.status == "blocked" and warning not in env["warnings"]
+            http.rejects = False
+            env, result = await app.fetch(uk.URL_1D, opts=chains.RequestOpts(fresh=True))
+            assert result.cache_variant == "session" and reader.reads == 4
+            now += 3600
+            http.rejects = True
+            env, result = await app.fetch(uk.URL_1D, opts=chains.RequestOpts(fresh=True))
+            assert result.status == "blocked" and warning not in env["warnings"]
+            http.rejects = False
+            env, result = await app.fetch(uk.URL_1D, opts=chains.RequestOpts(fresh=True))
+            assert result.cache_variant == "session" and reader.reads == 5
+
         asyncio.run(exercise())
 
 

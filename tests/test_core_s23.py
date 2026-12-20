@@ -771,6 +771,9 @@ def test_private_hits_require_the_current_readable_session(
     monkeypatch.setattr(reader, "read", lambda ref: payload)
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
+    assert c.sessions is not None
+    now = 0.0
+    c.sessions.clock = lambda: now
     client = TestClient(authenticated(c))
     try:
         post(client, url=ITEM)
@@ -782,6 +785,8 @@ def test_private_hits_require_the_current_readable_session(
         assert post(client, url=ITEM)["warnings"]
         assert len(http.calls) == 2  # only the public page is eligible
         monkeypatch.setattr(reader, "read", lambda ref: payload)
+        assert post(client, url=ITEM)["from_cache"]  # still in the failed-read cooldown
+        now = 300.0
         assert not post(client, url=ITEM)["from_cache"]
         reader.set(b"replacement")
         assert not post(client, url=ITEM)["from_cache"]
@@ -793,6 +798,7 @@ def test_private_hits_require_the_current_readable_session(
         assert post(client, url=ITEM, fresh=True)["warnings"]
         assert http.opts[-1].cookies is None
         monkeypatch.setattr(reader, "read", lambda ref: payload)
+        now += 300.0
         assert not post(client, url=ITEM)["from_cache"]
         assert http.opts[6].cookies
     finally:

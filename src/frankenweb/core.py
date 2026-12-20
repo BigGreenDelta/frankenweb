@@ -511,6 +511,8 @@ class Core:
             res = await self.runner(resolved, clean if cookies else None).run(
                 url, timeout_s, attempts, opts, cookies
             )
+            if self.sessions and session and applied and res.cache_variant == "session":
+                self.sessions.accept(session)
             # Sanitize engine-controlled fields before both serialization paths.
             base = res.final_url or url
             private = res.discovered.private_targets

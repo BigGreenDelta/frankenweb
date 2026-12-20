@@ -167,6 +167,7 @@ async def _download(ctx: RouteContext, print_id: str, file_id: str, file_type: s
         ctx = replace(ctx, resolved=session)
         async with asyncio.timeout(ctx.timeout_s):
             body = await _download_file(ctx, print_id, file_id, file_type, cookies, token)
+            store.accept(session)
     except SessionError:
         raise DownloadBlocked(_LOGIN) from None
     session_ref = weakref.ref(session)
