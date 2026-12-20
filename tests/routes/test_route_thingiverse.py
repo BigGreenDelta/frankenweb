@@ -183,7 +183,7 @@ def run(br: FakeBrowser, url: str = URL):
 
 
 def test_official_api_reads_one_token_for_concurrent_requests(monkeypatch):
-    # Synthetic responses. Both authenticated recording requests returned 403.
+    # Exercise the success path independently of the recorded access block.
     detail_url = "https://api.thingiverse.com/things/42"
     files_url = f"{detail_url}/files"
     payloads = {
@@ -277,6 +277,39 @@ def test_official_api_blocks_without_access(monkeypatch, status):
     assert canary not in repr(result)
     assert not br.calls
     assert fetcher.calls == (["https://api.thingiverse.com/things/42"] if status else [])
+
+
+def test_official_api_stops_at_recorded_challenge(monkeypatch: pytest.MonkeyPatch) -> None:
+    record = json.loads((HERE / "thingiverse-api-challenge.json").read_text())
+    holder = TokenHolder()
+    holder.set(b"fake-1password-token")
+    monkeypatch.setattr(holder, "read", lambda _: b"fake-app-token")
+    fetcher = FakeFetcher(
+        "http",
+        reply=EngineReply(
+            "blocked",
+            record["status"],
+            record["url"],
+            record["headers"]["content-type"],
+            raw=record["body"].encode(),
+            cloudflare_challenge=record["headers"]["cf-mitigated"] == "challenge",
+        ),
+    )
+    br = browser()
+    ctx = context(
+        "https://www.thingiverse.com/thing:763622",
+        fetcher=fetcher,
+        fetcher_id=fetcher.id,
+        browser=br,
+        browser_id=br.id,
+    )
+
+    result = asyncio.run(load(holder)[tv.NAME].run(ctx))
+
+    assert result.status == "final" and result.block and result.no_cache
+    assert result.reason == "Cloudflare challenge blocked access (HTTP 403)"
+    assert fetcher.calls == [record["url"]]
+    assert not br.calls
 
 
 @pytest.mark.parametrize("capture_empty", [True, False], ids=["empty-capture", "missing-capture"])
