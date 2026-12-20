@@ -10,6 +10,7 @@ import json
 import logging
 import tomllib
 from dataclasses import replace
+from importlib.metadata import version
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,12 +24,14 @@ from frankenweb.cache import Cache
 from frankenweb.corpus.score import failures
 from frankenweb.engines import _browser
 from frankenweb.engines.base import Captured, EngineContext, EngineReply, ReplyStatus
-from frankenweb.engines.fakes import FakeBrowser
+from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.envelope.types import Links, Table
 from frankenweb.extraction import Intent
 from frankenweb.pacing import Pacer
 from frankenweb.paths import Paths
+from frankenweb.routes import load
 from frankenweb.routes import thingiverse as tv
+from frankenweb.secrets import OpError, TokenHolder
 
 THING = {
     "id": 42,
@@ -177,6 +180,136 @@ def browser(*captured: Captured, status: ReplyStatus = "ok", http: int = 200) ->
 def run(br: FakeBrowser, url: str = URL):
     ctx = context(url, browser=br, browser_id=br.id)
     return asyncio.run(tv.ThingiverseRoute().run(ctx))
+
+
+def test_official_api_reads_one_token_for_concurrent_requests(monkeypatch):
+    # Exercise the success path independently of the recorded access block.
+    detail_url = "https://api.thingiverse.com/things/42"
+    files_url = f"{detail_url}/files"
+    payloads = {
+        detail_url: {
+            "id": 42,
+            "name": "Example bracket",
+            "creator": {
+                "name": "example-maker",
+                "public_url": "https://www.thingiverse.com/example-maker",
+            },
+            "license": "Creative Commons - Attribution",
+            "like_count": 12,
+            "collect_count": 7,
+            "download_count": 19,
+            "added": "2026-01-10T01:02:03Z",
+        },
+        files_url: [
+            {"id": 101, "name": "bracket.stl", "size": 1024},
+            {
+                "id": 102,
+                "name": "bracket-cap.stl",
+                "size": 4096,
+                "public_url": "https://www.thingiverse.com/download:102",
+            },
+        ],
+    }
+
+    def reply(url: str) -> EngineReply:
+        return EngineReply(
+            "ok", 200, url, "application/json", raw=json.dumps(payloads[url]).encode()
+        )
+
+    reads = []
+    canary = "fake-app-token"
+    holder = TokenHolder()
+    holder.set(b"fake-1password-token")
+
+    def read(ref: str) -> bytes:
+        reads.append(ref)
+        return canary.encode()
+
+    monkeypatch.setattr(holder, "read", read)
+    route = load(holder)[tv.NAME]
+    fetcher = FakeFetcher("http", reply=reply)
+
+    async def exercise():
+        return await asyncio.gather(
+            *(route.run(context(URL, fetcher=fetcher, fetcher_id=fetcher.id)) for _ in range(2))
+        )
+
+    assert reads == []
+    for result in asyncio.run(exercise()):
+        assert result.status == "ok" and result.title == "Example bracket"
+        assert "[example-maker](https://www.thingiverse.com/example-maker)" in result.markdown
+        assert "Creative Commons - Attribution" in result.markdown
+        assert "Likes 12, Collects 7, Files 2, Downloads 19" in result.markdown
+        assert "## Files (2)" in result.markdown
+        assert "[bracket.stl](https://www.thingiverse.com/download:101) (1.0 KB)" in result.markdown
+        assert len(result.evidence["files"][0].value) == 2
+        assert canary not in repr(result)
+    assert reads == ["op://web-sessions/Thingiverse API/credential"]
+    assert fetcher.calls.count(detail_url) == fetcher.calls.count(files_url) == 2
+    assert all(opt.bearer_token == canary and not opt.follow_redirects for opt in fetcher.opts)
+    assert {opt.user_agent for opt in fetcher.opts} == {
+        f"frankenweb/{version('frankenweb')} (+https://github.com/BigGreenDelta/frankenweb)"
+    }
+
+
+@pytest.mark.parametrize("status", [None, 401, 403])
+def test_official_api_blocks_without_access(monkeypatch, status):
+    canary = "fake-app-token"
+    holder = TokenHolder()
+    holder.set(b"fake-1password-token")
+
+    def read(ref: str) -> bytes:
+        if status is None:
+            raise OpError(canary)
+        return canary.encode()
+
+    monkeypatch.setattr(holder, "read", read)
+    fetcher = FakeFetcher("http", reply=EngineReply("blocked", status, "", raw=canary.encode()))
+    br = browser()
+    result = asyncio.run(
+        load(holder)[tv.NAME].run(
+            context(URL, fetcher=fetcher, fetcher_id=fetcher.id, browser=br, browser_id=br.id)
+        )
+    )
+    assert result.status == "final" and result.block and result.no_cache
+    suffix = f" (HTTP {status})" if status else ""
+    assert result.reason == f"Cloudflare challenge blocked access{suffix}"
+    assert canary not in repr(result)
+    assert not br.calls
+    assert fetcher.calls == (["https://api.thingiverse.com/things/42"] if status else [])
+
+
+def test_official_api_stops_at_recorded_challenge(monkeypatch: pytest.MonkeyPatch) -> None:
+    record = json.loads((HERE / "thingiverse-api-challenge.json").read_text())
+    holder = TokenHolder()
+    holder.set(b"fake-1password-token")
+    monkeypatch.setattr(holder, "read", lambda _: b"fake-app-token")
+    fetcher = FakeFetcher(
+        "http",
+        reply=EngineReply(
+            "blocked",
+            record["status"],
+            record["url"],
+            record["headers"]["content-type"],
+            raw=record["body"].encode(),
+            cloudflare_challenge=record["headers"]["cf-mitigated"] == "challenge",
+        ),
+    )
+    br = browser()
+    ctx = context(
+        "https://www.thingiverse.com/thing:763622",
+        fetcher=fetcher,
+        fetcher_id=fetcher.id,
+        browser=br,
+        browser_id=br.id,
+    )
+
+    result = asyncio.run(load(holder)[tv.NAME].run(ctx))
+
+    assert result.status == "final" and result.block and result.no_cache
+    assert result.reason == "Cloudflare challenge blocked access (HTTP 403)"
+    assert fetcher.calls == [record["url"]]
+    assert not br.calls
 
 
 @pytest.mark.parametrize("capture_empty", [True, False], ids=["empty-capture", "missing-capture"])

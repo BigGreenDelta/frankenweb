@@ -98,6 +98,45 @@ def test_large_raw_download_is_rejected_from_headers() -> None:
         listener.server_close()
 
 
+def test_explicit_app_identity_and_bearer_are_sent_without_following_redirects() -> None:
+    seen: list[tuple[str, str | None, str | None, str | None]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen.append(
+                (
+                    self.path,
+                    self.headers.get("User-Agent"),
+                    self.headers.get("Authorization"),
+                    self.headers.get("Sec-CH-UA"),
+                )
+            )
+            self.send_response(302)
+            self.send_header("Location", "/unexpected")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    listener = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=listener.serve_forever, args=(0.02,), daemon=True).start()
+    try:
+        engine = HttpEngine(EngineContext("http", "0.5.1"))
+        reply = asyncio.run(
+            engine.fetch(
+                f"http://127.0.0.1:{listener.server_port}/thing",
+                FetchOpts(
+                    want=frozenset({"raw"}),
+                    bearer_token="test-token",
+                    user_agent="frankenweb/test",
+                ),
+            )
+        )
+        assert reply.http_status == 302
+        assert seen == [("/thing", "frankenweb/test", "Bearer test-token", None)]
+    finally:
+        listener.shutdown()
+        listener.server_close()
+
+
 def test_http_drops_expired_cookies_but_keeps_session_cookies() -> None:
     seen: list[str] = []
     listener = server(seen)

@@ -60,6 +60,9 @@ class HttpEngine:
             extra["cookies"] = cookie_jar(scoped)  # in memory only; never logged or returned
         if opts.bearer_token:
             extra["headers"] = {"Authorization": f"Bearer {opts.bearer_token}"}
+        if opts.user_agent:
+            extra.setdefault("headers", {})["User-Agent"] = opts.user_agent
+        plain = bool(opts.user_agent) or opts.post_json is not None
         follow_redirects = opts.follow_redirects and not opts.bearer_token
         # Single-response raw downloads (seller text and OCR images) can
         # stop curl as soon as decoded chunks would exceed the byte budget.
@@ -93,7 +96,7 @@ class HttpEngine:
                 ) as client:
                     resp = await client.get(
                         url,
-                        impersonate="chrome",
+                        impersonate=None if plain else "chrome",
                         allow_redirects=False,
                         timeout=opts.timeout_s,
                         **extra,
@@ -104,8 +107,7 @@ class HttpEngine:
                 if opts.post_json is not None:
                     request = AsyncFetcher.post
                     extra["json"] = opts.post_json
-                    extra.setdefault("headers", {})["User-Agent"] = "frankenweb"
-                plain = opts.post_json is not None
+                    extra.setdefault("headers", {}).setdefault("User-Agent", "frankenweb")
                 resp = await request(
                     url,
                     impersonate=None if plain else "chrome",
@@ -168,6 +170,7 @@ class HttpEngine:
                 wall_s=wall,
                 redirect_to=str(headers.get("location", "")) if 300 <= status < 400 else "",
                 content_disposition=str(headers.get("content-disposition", "")),
+                cloudflare_challenge=headers.get("cf-mitigated", "").lower() == "challenge",
             )
         html = (
             body.decode(getattr(resp, "encoding", None) or "utf-8", errors="replace")
