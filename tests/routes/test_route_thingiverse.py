@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from routefakes import CORPUS, context
+from routefakes import CORPUS, HERE, context
 from test_core import _core
 from test_recovery import ReplayPage
 
@@ -658,6 +658,33 @@ def _replay_browser(monkeypatch: pytest.MonkeyPatch, page: CaptureReplay) -> _br
         _browser, "asyncio", SimpleNamespace(**(vars(asyncio) | {"sleep": page.advance}))
     )
     return engine
+
+
+def test_listing_challenge_returns_clear_block(
+    monkeypatch: pytest.MonkeyPatch, paths: Paths
+) -> None:
+    response = json.loads((HERE / "thingiverse-challenge.json").read_text())
+    url = response["url"]
+    headers = response["headers"]
+    capture = Captured(url, response["status"], headers["content-type"], response["body"].encode())
+    page = CaptureReplay([(0.1, capture, headers)], navigation_s=0.1)
+    engine = _replay_browser(monkeypatch, page)
+    router, recorder = _core(paths)
+    router.chains = replace(
+        chains.http_only([]),
+        sites=(chains.Site("www.thingiverse.com/thing:*", route=tv.NAME, browser=engine.id),),
+    )
+    router.slots[engine.id] = chains.Slot(engine, "free")
+    router.routes[tv.NAME] = tv.ThingiverseRoute()
+    try:
+        env, result = asyncio.run(router.fetch_envelope(f"{url}/files"))
+    finally:
+        recorder.close()
+
+    assert page.navigations == [url] and page.closed
+    assert env.status == "blocked" and result.step == "route:thingiverse"
+    assert env.warnings == ["thingiverse: Cloudflare challenge blocked access (HTTP 403)"]
+    assert not (env.markdown or env.blocks)
 
 
 @pytest.mark.parametrize(

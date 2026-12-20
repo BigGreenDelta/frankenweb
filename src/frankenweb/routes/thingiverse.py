@@ -467,9 +467,10 @@ class ThingiverseRoute:
         )
         reply = await ctx.run_page(opts, within_route_deadline=True)
         if reply.error == "capture-access-stop":
-            return RouteResult(
-                "final", ctx.browser_id, reason="page access stopped", block=True, no_cache=True
-            )
+            reason = "Cloudflare challenge blocked access"
+            if reply.http_status is not None:
+                reason += f" (HTTP {reply.http_status})"
+            return RouteResult("final", ctx.browser_id, reason=reason, block=True, no_cache=True)
         thing = files = None
         files_partial = False
         for capture in reply.captured:
