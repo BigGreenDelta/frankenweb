@@ -82,6 +82,7 @@ from .engines.base import (
     MainContent,
     PageWait,
     ParseOpts,
+    request_cookies,
 )
 from .envelope import blocks as blocks_mod
 from .envelope import budget, normalise
@@ -1844,7 +1845,7 @@ class Runner:
 
         def reject_login(slot: Slot) -> bool:
             if (
-                cookies
+                request_cookies(url, cookies)
                 and slot.cost not in REMOTE_COSTS
                 and self.sessions
                 and isinstance(self.resolved, Session)
@@ -2145,7 +2146,11 @@ class Runner:
                         report,
                         payloads.Discovery(),
                     )
-                    return finish("blocked", got, no_cache=reject_login(slot))
+                    return finish(
+                        "blocked",
+                        got,
+                        no_cache=not reply.cloudflare_challenge and reject_login(slot),
+                    )
                 if not reading and reply.cut_document is not None:
                     # A successful final response named a document, then its transfer
                     # ran out. Never read the cut bytes, fetch again or ask the guard:
@@ -2261,7 +2266,11 @@ class Runner:
                         or recovering
                     ):
                         warnings.append(verdict.reason)
-                        rejected = verdict.reason == "login required" and reject_login(slot)
+                        rejected = (
+                            verdict.reason == "login required"
+                            and not reply.cloudflare_challenge
+                            and reject_login(slot)
+                        )
                         return finish("blocked", blocked_page, no_cache=rejected)
                     cloudflare_block = blocked_page
                 if (opts.stop_on_block or reading) and verdict.kind == "challenge":

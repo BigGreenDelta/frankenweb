@@ -258,7 +258,7 @@ def test_skills_extension(web: TestClient) -> None:
             assert "Wait `retry_after_s` seconds (up to 60), then call once" in verify
             for status in ("rate_limited", "disabled", "locked", "unavailable"):
                 assert f"- `{status}`:" in verify
-            for status in ("loaded", "saved", "failed", "not saved", "unknown"):
+            for status in ("loaded", "saved", "failed", "expired", "not saved", "unknown"):
                 assert f"- `{status}`" in verify
         for result in (listing, lookup):
             assert result["ttlMs"] == 0
@@ -509,7 +509,7 @@ def test_private_status_and_scope(web: TestClient, router: Core) -> None:
         ),
         (
             b'{"cookies":[{"name":"at-acbuk","domain":".amazon.co.uk","value":"test","expires":1}]}',
-            "failed",
+            "expired",
             "expired",
         ),
         (None, "failed", None),
@@ -558,6 +558,8 @@ def test_site_sessions_reports_discovered_items(
     sessions = result["sessions"]
     amazon = next(item for item in sessions if item["site"] == "amazon")
     assert amazon.get("state") == expected_state
+    if expected_status == "expired":
+        assert amazon["message"] == "Login expired: run /web:login amazon"
     status = {item["site"]: item["status"] for item in sessions}
     assert status == {
         "aliexpress": "not saved",
@@ -572,6 +574,47 @@ def test_site_sessions_reports_discovered_items(
         ["item", "list", "--vault", "vaultid", "--format", "json"],
         ["read", "--no-newline", "op://vaultid/amazonitem/storage_state"],
     ]
+
+
+def test_explicit_site_sessions_refresh_verifies_one_site(
+    web: TestClient, router: Core, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from frankenweb.sessions import OpSessionStore, refs_from
+
+    holder = TokenHolder()
+    holder.set(b"test token")
+    ref = "op://example/amazon/state"
+    refs = refs_from({}, f"amazon={ref},ebay=op://example/ebay/state")
+    calls = []
+
+    def stub_op(args: list[str]) -> bytes:
+        calls.append(args)
+        return b'{"cookies":[{"name":"at-acbuk","domain":".amazon.co.uk","value":"test"}]}'
+
+    monkeypatch.setattr(holder, "run_op", stub_op)
+    store = router.sessions = OpSessionStore(refs, holder, clock=lambda: 0.0)
+
+    async def expire() -> None:
+        for _ in range(2):
+            session = await store.get("amazon")
+            assert session and session.state == "logged_in"
+            store.reject(session)
+        assert store.expired_warning("amazon")
+
+    asyncio.run(expire())
+    first = call(web, "site_sessions", refresh=True, site="amazon")
+    second = call(web, "site_sessions", refresh=True, site="amazon")
+    result = json.loads(first["content"][0]["text"])
+    assert result["refresh"] == {"status": "refreshed"}
+    assert {item["site"]: item["status"] for item in result["sessions"]} == {
+        "amazon": "loaded",
+        "ebay": "saved",
+    }
+    assert json.loads(second["content"][0]["text"])["refresh"] == {
+        "status": "rate_limited",
+        "retry_after_s": 60,
+    }
+    assert calls == [["read", "--no-newline", ref]] * 3
 
 
 def test_search_content_stats_and_no_model_approval(web: TestClient, router: Core) -> None:

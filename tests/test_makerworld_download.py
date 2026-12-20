@@ -144,7 +144,11 @@ def test_signed_in_download_is_offered_as_a_caller_scoped_payload(
         assert seen == [url] and not result.get("available_on_request")
         assert result["status"] == "blocked"
         warning = " ".join(result["warnings"])
-        assert f"HTTP {mode.rsplit('-', 1)[-1]}" in warning and "fresh import" in warning
+        assert f"HTTP {mode.rsplit('-', 1)[-1]}" in warning
+        assert ("fresh import" in warning) == (mode == "denied-401")
+        assert router.sessions.status()[0]["status"] == (
+            "saved" if mode == "denied-401" else "loaded"
+        )
         return
     if mode == "foreign-redirect":
         assert seen == [url] and not result.get("available_on_request")

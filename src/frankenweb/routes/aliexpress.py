@@ -796,6 +796,15 @@ class Load:
     region: dict = field(default_factory=dict)
     price_state: PriceState = PriceState.UNKNOWN
     product_url: str = ""
+    auth_rejected: bool = False
+
+
+def login_destination(url: str) -> bool:
+    parts = urlparse(url)
+    return parts.scheme == "https" and parts.hostname in {
+        "login.aliexpress.com",
+        "login.aliexpress.us",
+    }
 
 
 def outcome(reply: EngineReply, pid: str) -> Load:
@@ -804,6 +813,8 @@ def outcome(reply: EngineReply, pid: str) -> Load:
     blocked = page_blocked(reply.final_url, reply.html)
     if blocked:
         return Load(None, blocked, status, price_state=PriceState.CHALLENGE)
+    if login_destination(reply.final_url):
+        return Load(None, None, status, auth_rejected=True)
     if reply.status != "ok" or status != 200:
         return Load(None, None, status)
     final = urlparse(reply.final_url)
@@ -815,6 +826,7 @@ def outcome(reply: EngineReply, pid: str) -> Load:
         return Load(None, "unexpected item destination", status)
     problem = None
     product = None
+    auth_rejected = False
     for c in reply.captured:
         if PUNISH in c.url:
             blocked = f"{BLOCKED} (slider CAPTCHA page)"
@@ -826,6 +838,12 @@ def outcome(reply: EngineReply, pid: str) -> Load:
         if reason := blocked_reason(answer):
             blocked = reason
             continue
+        ret = answer.get("ret") if answer else None
+        if isinstance(ret, list) and any(
+            isinstance(code, str) and code.partition("::")[0] == "FAIL_SYS_SESSION_EXPIRED"
+            for code in ret
+        ):
+            auth_rejected = True
         if c.status != 200:
             continue
         result = pdp_result(answer)
@@ -835,7 +853,7 @@ def outcome(reply: EngineReply, pid: str) -> Load:
             problem = "the item data request failed or returned unrelated data"
     if blocked:
         return Load(None, blocked, status, price_state=PriceState.CHALLENGE)
-    return product or Load(None, problem, status)
+    return product or Load(None, problem, status, auth_rejected=auth_rejected)
 
 
 def _login_marker(cookies: Cookies) -> bool:
@@ -934,12 +952,11 @@ class AliExpressRoute:
         reply = await ctx.run_page(opts, keep_cookies, authenticated=bool(cookies))
         # A valid product and a slider may arrive in the same capture batch.
         # Inspect every capture before accepting a product or reading seller assets.
-        if reply.status == "blocked" or (
-            ctx.opts.stop_on_block
-            and (
-                reply.http_status in (403, 429, 503)
-                or any(c.status in (403, 429, 503) for c in reply.captured)
-            )
+        if (
+            reply.status == "blocked"
+            or reply.cloudflare_challenge
+            or reply.http_status in (403, 429, 503)
+            or (ctx.opts.stop_on_block and any(c.status in (403, 429, 503) for c in reply.captured))
         ):
             return Load(None, BLOCKED, reply.http_status, price_state=PriceState.CHALLENGE)
         load = outcome(reply, item_id(ctx.url) or "")
@@ -1033,13 +1050,15 @@ class AliExpressRoute:
             )
         result = pdp_result(load.answer)
         if result is None:
-            blocked = load.price_state == PriceState.CHALLENGE
-            if blocked and cookies:
+            blocked = load.price_state == PriceState.CHALLENGE or load.auth_rejected
+            if load.auth_rejected and cookies:
                 ctx.reject_session()
             code = load.status
             reason = (
                 "slider CAPTCHA"
-                if blocked
+                if load.price_state == PriceState.CHALLENGE
+                else "login required"
+                if load.auth_rejected
                 else "item data request failed"
                 if load.problem
                 else f"HTTP {code}"

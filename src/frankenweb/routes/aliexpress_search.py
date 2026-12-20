@@ -136,18 +136,23 @@ class AliExpressSearchRoute:
             )
         if (
             reply.status == "blocked"
+            or reply.cloudflare_challenge
             or reply.http_status in (403, 429, 503)
             or ae.page_blocked(reply.final_url, reply.html)
             or any(ae.PUNISH in response.url for response in reply.captured)
         ):
-            if cookies:
-                ctx.reject_session()
             return RouteResult(
                 "final",
                 ctx.browser_id,
                 reason="AliExpress access challenge",
                 block=True,
                 no_cache=True,
+            )
+        if ae.login_destination(reply.final_url):
+            if cookies:
+                ctx.reject_session()
+            return RouteResult(
+                "final", ctx.browser_id, reason="login required", block=True, no_cache=True
             )
         parts = urlsplit(reply.final_url)
         if (

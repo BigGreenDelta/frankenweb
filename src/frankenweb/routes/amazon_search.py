@@ -133,8 +133,8 @@ class AmazonSearchRoute:
         except SessionError:
             return RouteResult("final", engine_id, reason="Amazon session changed", no_cache=True)
 
-        if info.cookies and amazon.session_barrier(ctx.url, reply):
-            return amazon.session_blocked(ctx, engine_id)
+        if info.cookies and (barrier := amazon.session_barrier(ctx.url, reply)):
+            return amazon.session_blocked(ctx, engine_id, auth_rejected=barrier == "login required")
         if amazon._challenge(reply):
             return RouteResult(
                 "final", ctx.browser_id, reason="Amazon access challenge", block=True, no_cache=True

@@ -3,6 +3,9 @@
 import asyncio
 import json
 import re
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from html import escape
@@ -30,6 +33,7 @@ _APP_USER_AGENT = (
     f"frankenweb/{version('frankenweb')} (+https://github.com/BigGreenDelta/frankenweb)"
 )
 _APP_REF = "op://web-sessions/Thingiverse API/credential"
+_APP_RETRY_S = 300
 _HOST = re.compile(r"^(www\.)?thingiverse\.com$", re.IGNORECASE)
 _THING_PATH = re.compile(r"^/thing:(\d+)(/[a-z]*)?/?$", re.IGNORECASE)
 # How long to wait for the page's own API answers once it has loaded.
@@ -417,10 +421,29 @@ def _evidence(
 class ThingiverseRoute:
     name = NAME
 
-    def __init__(self, tokens: TokenHolder | None = None) -> None:
+    def __init__(
+        self, tokens: TokenHolder | None = None, *, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self.needs: frozenset[Need] = frozenset({"browser"}) if tokens is None else frozenset()
         self._tokens = tokens
-        self._app_token: asyncio.Task[str] | None = None
+        self._clock = clock
+        self._token_lock = threading.Lock()
+        self._app_token: asyncio.Task[tuple[str, float]] | None = None
+        self._app_rejected_until = float("-inf")
+        if tokens is not None:
+            tokens.on_change(self._forget_app_token)
+
+    def _forget_app_token(self) -> None:
+        with self._token_lock:
+            self._app_token = None
+            self._app_rejected_until = float("-inf")
+
+    async def _load_app_token(self, tokens: TokenHolder) -> tuple[str, float]:
+        try:
+            token = await asyncio.to_thread(self._read_app_token, tokens)
+        except Exception:  # noqa: BLE001 - treat any reader failure as an empty read
+            token = ""
+        return token, float("inf") if token else self._clock() + _APP_RETRY_S
 
     def _read_app_token(self, tokens: TokenHolder) -> str:
         try:
@@ -432,12 +455,21 @@ class ThingiverseRoute:
     async def _run_api(self, ctx: RouteContext, tokens: TokenHolder, found: str) -> RouteResult:
         engine = ctx.fetcher_id
         blocked = "Cloudflare challenge blocked access"
+        rejected = "Thingiverse token rejected: replace it in 1Password"
         if not tokens.loaded:
             return RouteResult("final", engine, reason=blocked, block=True, no_cache=True)
-        if self._app_token is None:
-            self._app_token = asyncio.create_task(asyncio.to_thread(self._read_app_token, tokens))
-        token = await asyncio.shield(self._app_token)
-        if not token or not tokens.loaded:
+        with self._token_lock:
+            if self._clock() < self._app_rejected_until:
+                return RouteResult("final", engine, reason=rejected, block=True, no_cache=True)
+            task = self._app_token
+            if (
+                task is None
+                or task.cancelled()
+                or (task.done() and self._clock() >= task.result()[1])
+            ):
+                task = self._app_token = asyncio.create_task(self._load_app_token(tokens))
+        token, _ = await asyncio.shield(task)
+        if not token or task is not self._app_token or not tokens.loaded:
             return RouteResult("final", engine, reason=blocked, block=True, no_cache=True)
         if ctx.fetcher is None:
             return RouteResult("final", engine, reason="Thingiverse API needs the HTTP engine")
@@ -448,7 +480,7 @@ class ThingiverseRoute:
         warnings = []
         with REDACTOR.protect([{"name": "Authorization", "value": token}]):
             for path in (detail_path, files_path):
-                if not tokens.loaded:
+                if task is not self._app_token or not tokens.loaded:
                     return RouteResult("final", engine, reason=blocked, block=True, no_cache=True)
                 reply: EngineReply = await ctx.get(
                     API + path,
@@ -458,6 +490,18 @@ class ThingiverseRoute:
                     user_agent=_APP_USER_AGENT,
                 )
                 status = reply.http_status
+                if status == 401 and not reply.cloudflare_challenge:
+                    with self._token_lock:
+                        if task is self._app_token:
+                            self._app_token = None
+                            self._app_rejected_until = self._clock() + _APP_RETRY_S
+                    return RouteResult(
+                        "final",
+                        engine,
+                        reason=rejected,
+                        block=True,
+                        no_cache=True,
+                    )
                 if reply.cloudflare_challenge or status in (401, 403):
                     suffix = f" (HTTP {status})" if status is not None else ""
                     return RouteResult(

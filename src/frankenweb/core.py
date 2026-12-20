@@ -426,8 +426,8 @@ class Core:
                     read_error = exc
                     notes.append("session locked" if exc.locked else str(exc))
                 if session is not None:
-                    if session.state != "logged_in":
-                        notes.append(f"session {wanted} expired: {session.why}")
+                    if warning := self.sessions.expired_warning(wanted):
+                        notes.append(warning)
                     cookies = self.sessions.cookies_for(session, url)
         applied = session.cache_scope if session and cookies else ""
         if on_session and applied and session and opts.fresh and opts.cursor is None:
@@ -511,6 +511,8 @@ class Core:
             res = await self.runner(resolved, clean if cookies else None).run(
                 url, timeout_s, attempts, opts, cookies
             )
+            if self.sessions and session and applied and res.cache_variant == "session":
+                self.sessions.accept(session)
             # Sanitize engine-controlled fields before both serialization paths.
             base = res.final_url or url
             private = res.discovered.private_targets
@@ -582,6 +584,9 @@ class Core:
             if stored is not None:
                 res.cache_ref = stored.ref
                 env.cached_at, env.expires_at = stored.cached_at, stored.expires_at
+        if wanted and self.sessions and (warning := self.sessions.expired_warning(wanted)):
+            if warning not in notes:
+                notes.append(warning)
         env.warnings.extend(notes)
         if res.attachment and session and applied and eligible() and self.sessions:
             store, session_ref = self.sessions, weakref(session)

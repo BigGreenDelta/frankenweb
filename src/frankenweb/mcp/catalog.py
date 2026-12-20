@@ -86,7 +86,8 @@ def register(name: str, description: str, props: Object, *required: str) -> None
 register(
     "crawl",
     "Read URLs in order. Try ?action=raw on MediaWiki, the public PMC S3 "
-    "collection for open articles and E-utilities for PubMed metadata.",
+    "collection for open articles and E-utilities for PubMed metadata. "
+    "If a result says a login expired, tell the user to run /web:login <site>.",
     dict(
         **READ,
         **FETCH,
@@ -190,8 +191,9 @@ register(
     "Show session references and in-memory status. Set refresh=true after saving a login "
     "to refresh inventory. Pass site to verify just that saved login. Per-site status values: "
     "loaded (live login cookies in memory), saved (reference available, no cookies in memory), "
-    "not saved (no matching item in the last inventory), failed (missing live login cookies "
-    "or could not read the item during verification), unknown (no inventory yet).",
+    "not saved (no matching item in the last inventory), failed (could not read the item during "
+    "verification), expired (saved login needs renewal), unknown (no inventory yet). "
+    "If a result says a login expired, tell the user to run /web:login <site>.",
     dict(refresh=FLAG, site=dict(**OPTIONAL, description="Session name to verify.")),
 )
 register(

@@ -227,6 +227,25 @@ def test_price_call_status_is_reported():
     assert res.warnings == ["variant prices: price call answered HTTP 503"]
 
 
+@pytest.mark.parametrize("auth_rejected", [False, True])
+def test_signed_in_price_slot_distinguishes_login_from_a_challenge(auth_rejected: bool) -> None:
+    class SlotBarrier(Page):
+        async def fetch(self, url, opts):
+            if amazon.SLOT_PATH in url:
+                assert opts.cookies
+                if auth_rejected:
+                    return EngineReply("ok", 302, url, redirect_to="/ap/signin")
+                return EngineReply("blocked", 503, url, "text/html", html="busy")
+            return await super().fetch(url, opts)
+
+    session = Session("amazon", "logged_in", COOKIES)
+    store = Store({"amazon": session})
+    greeting = PAGE_1D.replace(">Hello, sign in<", ">Hello, Pat<")
+    res = run(SlotBarrier(greeting), sessions=store, session="amazon")
+    assert res.status == "final" and res.block and res.no_cache
+    assert store.rejected == ([session] if auth_rejected else [])
+
+
 @pytest.mark.parametrize("fault", ["apex", "foreign", "query", "redirect", "engine"])
 def test_unverified_swatch_cannot_supply_or_cache_prices(
     fault: str, monkeypatch: pytest.MonkeyPatch
@@ -349,9 +368,9 @@ def test_signed_in_fallback_veto_and_recovery() -> None:
     http.status = 503
     fallback = asyncio.run(r.run(URL_1D, 5, opts=chains.RequestOpts(fresh=True)))
     assert fallback.status == "blocked" and fallback.no_cache and not fallback.cache_variant
-    assert amazon.SESSION_BLOCKED in repr(fallback)
+    assert "Amazon access challenge" in repr(fallback)
     assert not browser.calls and http.opts[-1].cookies
-    assert store.rejected == [session]
+    assert not store.rejected
     http.status = 200
     restored = asyncio.run(r.run(URL_1D, 5))
     assert restored.cache_variant == "session" and not restored.no_cache

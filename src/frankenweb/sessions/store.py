@@ -44,6 +44,7 @@ type SessionState = Literal["logged_in", "expired"]
 
 SESSION_VAULT = "web-sessions"
 DISCOVERY_COOLDOWN_S = 60
+READ_RETRY_S = 300
 STARTUP_RETRY_DELAYS_S = (30, 60, 120)
 
 
@@ -90,6 +91,10 @@ class SessionStore(Protocol):
 
     def reject(self, session: Session) -> None:
         """Forget a session rejected by the site."""
+        ...
+
+    def accept(self, session: Session) -> None:
+        """Restore the retry allowance after a signed-in response."""
         ...
 
     def current(self, session: Session) -> bool:
@@ -164,6 +169,8 @@ class OpSessionStore:
         self.reader = reader
         self.clock = clock
         self._kept: dict[str, Session] = {}
+        self._rejected: dict[str, SessionRef] = {}
+        self._failed: dict[str, tuple[SessionRef, float, str]] = {}
         self._lock = threading.Lock()
         self._reads: dict[str, asyncio.Lock] = {}
         self._generation = 0
@@ -225,9 +232,9 @@ class OpSessionStore:
             result = await self.refresh(startup=True)
 
     async def refresh(self, *, startup: bool = False) -> dict[str, str | int]:
-        """Discover saved sites at startup or on an explicit status request."""
+        """Reload saved sites on request and discover their references in auto mode."""
         reader = self.reader
-        if not self._discover or not isinstance(reader, TokenHolder):
+        if self._discover and not isinstance(reader, TokenHolder):
             return {"status": "disabled"}
         async with self._discovery_lock:
             with self._lock:
@@ -243,8 +250,12 @@ class OpSessionStore:
                     }
                 if not startup:
                     self._next_discovery = now + DISCOVERY_COOLDOWN_S
+                if not self._discover:
+                    self._forget_locked()
+                    return {"status": "refreshed"}
                 generation = self._generation
                 vault = self._vault_id or SESSION_VAULT
+            assert isinstance(reader, TokenHolder)
             try:
                 raw = await asyncio.to_thread(
                     reader.run_op, ["item", "list", "--vault", vault, "--format", "json"]
@@ -299,6 +310,8 @@ class OpSessionStore:
         for name in self._kept:
             self._unwatch(name)
         self._kept.clear()
+        self._rejected.clear()
+        self._failed.clear()
 
     def sweep(self) -> None:
         """Forget sessions when the token is cleared and drop expired cookies."""
@@ -306,17 +319,34 @@ class OpSessionStore:
             self.forget()
             return
         with self._lock:
-            for name in tuple(self._kept):
+            for name in self._kept.keys() | self._rejected.keys():
                 self._kept_session_locked(name)
 
     def reject(self, session: Session) -> None:
         with self._lock:
             # A late response can only invalidate the jar it actually used.
             name = session.name
-            if self._kept.get(name) is session:
+            if self._kept.get(name) is session and session.state == "logged_in":
+                entry = self._identities[name][0]
                 del self._kept[name]
                 self._identities.pop(name, None)
                 self._unwatch(name)
+                if self.refs.get(name) != entry:
+                    return
+                if self._rejected.get(name) == entry:
+                    self._kept[name] = self._bind(entry, Session(name, "expired"))
+                else:
+                    self._rejected[name] = entry
+
+    def accept(self, session: Session) -> None:
+        with self._lock:
+            name = session.name
+            if (
+                self._kept.get(name) is session
+                and session.state == "logged_in"
+                and self._rejected.get(name) == self.refs.get(name)
+            ):
+                self._rejected.pop(name, None)
 
     def _unwatch(self, name: str) -> None:
         if self.watch is not None:
@@ -350,10 +380,14 @@ class OpSessionStore:
             return self._kept_session_locked(name)
 
     def _kept_session_locked(self, name: str) -> Session | None:
+        entry = self.refs.get(name)
+        if self._rejected.get(name) != entry:
+            self._rejected.pop(name, None)
+        if (failed := self._failed.get(name)) and failed[0] != entry:
+            self._failed.pop(name)
         session = self._kept.get(name)
         if session is None:
             return None
-        entry = self.refs.get(name)
         if entry is None or self._identities[name][0] != entry:
             del self._kept[name]
             self._identities.pop(name, None)
@@ -367,6 +401,7 @@ class OpSessionStore:
 
     async def get(self, name: str) -> Session | None:
         if name not in self.refs:
+            self._kept_session(name)
             return None
         lock = self._reads.setdefault(name, asyncio.Lock())
         async with lock:  # serialize refreshes and readers of this name
@@ -380,11 +415,30 @@ class OpSessionStore:
                 return kept
             with self._lock:
                 generation = self._generation
+                if (failed := self._failed.get(name)) and failed[0] == entry:
+                    if self.clock() < failed[1]:
+                        raise SessionError(failed[2])
+                    self._failed.pop(name)
             try:
                 session = await asyncio.to_thread(self._read, entry)
-            except SessionError, asyncio.CancelledError:
+            except SessionError as exc:
                 with self._lock:
-                    self._identities.pop(name, None)
+                    if generation != self._generation or self.refs.get(name) != entry:
+                        raise
+                    if self._rejected.get(name) != entry:
+                        if not exc.locked:
+                            self._failed[name] = (entry, self.clock() + READ_RETRY_S, str(exc))
+                        raise
+                session = Session(name, "expired")
+            except asyncio.CancelledError:
+                # The worker thread may already have spent the one retry.
+                with self._lock:
+                    if (
+                        generation == self._generation
+                        and self._rejected.get(name) == entry
+                        and self.refs.get(name) == entry
+                    ):
+                        self._kept[name] = self._bind(entry, Session(name, "expired"))
                 raise
             with self._lock:
                 if (
@@ -424,6 +478,14 @@ class OpSessionStore:
         if cookies and (not entry.spec.login_cookies or has_login_cookie(cookies, entry.spec)):
             return Session(entry.name, "logged_in", cookies)
         return Session(entry.name, "expired", cookies, f"no live {entry.spec.title} login cookie")
+
+    def expired_warning(self, name: str) -> str:
+        with self._lock:
+            session = self._kept_session_locked(name)
+            if session is None or session.state != "expired":
+                return ""
+            title = self._identities[name][0].spec.title
+        return f"{title} login expired: run /web:login {name} to sign in again"
 
     def logged_in(self, name: str, cookies: Cookies) -> bool:
         entry = self.refs.get(name)
@@ -472,7 +534,9 @@ class OpSessionStore:
             kept = self._kept_session(name)
             if kept is not None:
                 item.update(state=kept.state, **describe(kept.cookies, entry.spec))
-                item["status"] = "loaded" if kept.state == "logged_in" else "failed"
+                item["status"] = "loaded" if kept.state == "logged_in" else "expired"
+                if kept.state == "expired":
+                    item["message"] = f"Login expired: run /web:login {name}"
             else:
                 item["status"] = "saved"
             out.append(item)

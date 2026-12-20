@@ -165,21 +165,17 @@ class EbayRoute:
             within_route_deadline=True,
         )
         verdict = judge.judge(reply, reply.markdown, reply.html, "rendered", ctx.thresholds)
-        if (
-            verdict.kind == "challenge"
-            or reply.http_status in (401, 403, 429, 503)
-            or (
-                urlsplit(reply.final_url).hostname
-                in {
-                    "signin.ebay.co.uk",
-                    "signin.ebay.com",
-                }
-            )
-        ):
+        signin = urlsplit(urljoin(ctx.url, reply.redirect_to or reply.final_url))
+        auth_rejected = signin.scheme == "https" and signin.hostname in {
+            "signin.ebay.co.uk",
+            "signin.ebay.com",
+        }
+        challenge = verdict.kind == "challenge" or reply.cloudflare_challenge
+        if auth_rejected and not challenge:
             ctx.reject_session()
-            return RouteResult(
-                "final", ctx.browser_id, reason="session blocked", block=True, no_cache=True
-            )
+        if auth_rejected or challenge or reply.http_status in (401, 403, 429, 503):
+            reason = "login required" if auth_rejected and not challenge else "eBay access blocked"
+            return RouteResult("final", ctx.browser_id, reason=reason, block=True, no_cache=True)
         if (
             reply.status == "ok"
             and reply.http_status not in judge.FINAL_STATUSES

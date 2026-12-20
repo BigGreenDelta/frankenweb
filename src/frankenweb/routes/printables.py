@@ -167,6 +167,7 @@ async def _download(ctx: RouteContext, print_id: str, file_id: str, file_type: s
         ctx = replace(ctx, resolved=session)
         async with asyncio.timeout(ctx.timeout_s):
             body = await _download_file(ctx, print_id, file_id, file_type, cookies, token)
+            store.accept(session)
     except SessionError:
         raise DownloadBlocked(_LOGIN) from None
     session_ref = weakref.ref(session)
@@ -195,7 +196,9 @@ async def _download_file(
         cookies=cookies,
         bearer_token=token,
     )
-    if reply.http_status in {401, 403} or reply.status == "blocked":
+    if reply.cloudflare_challenge or reply.http_status in {403, 429, 503}:
+        raise DownloadBlocked(_UNAVAILABLE)
+    if cookies and reply.http_status == 401:
         ctx.reject_session()
         raise DownloadBlocked(_LOGIN)
     if reply.status != "ok" or not reply.raw:

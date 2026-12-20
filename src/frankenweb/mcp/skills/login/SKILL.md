@@ -84,8 +84,8 @@ clickable questions, explain which capability is missing and stop.
    - `loaded`: "The router loaded the saved session and found live login cookies."
    - `saved`: "The router found the saved session. Its login cookies have not
      been verified in memory."
-   - `failed`: "The login was saved. The router could not read the saved item
-     or find live login cookies in it."
+   - `failed`: "The login was saved. The router could not read the saved item."
+   - `expired`: "Login expired: run /web:login SITE." Replace SITE with the site name.
    - `not saved`: "The login was saved, but the router did not find a session
      for this site under the default item title in web-sessions."
    - `unknown` or a missing entry: "The login was saved. The router could

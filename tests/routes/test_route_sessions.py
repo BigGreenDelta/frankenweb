@@ -14,7 +14,7 @@ from public_app import authenticated
 from starlette.testclient import TestClient
 
 from frankenweb import cache, chains, core, routes, stats
-from frankenweb.engines.base import Cookies, EngineReply, FetchOpts
+from frankenweb.engines.base import Captured, Cookies, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser
 from frankenweb.envelope.types import Cursor
 from frankenweb.pacing import Pacer
@@ -64,7 +64,7 @@ def combined(
             "shop": ("op://example/shop/state", ("aliexpress.com",)),
         }
     )
-    store = OpSessionStore(refs, reader)
+    store = OpSessionStore(refs, reader, discover=True)
     entries = cache.Cache(paths.cache, runner.chains)
     pacer = Pace()
     recorder = stats.Recorder(paths.stats_db)
@@ -175,15 +175,15 @@ def test_amazon_signed_in_offer_and_location(paths: Paths, search: bool) -> None
 
 @pytest.mark.parametrize("search", [False, True])
 @pytest.mark.parametrize(
-    ("status", "html", "redirect"),
+    ("status", "html", "redirect", "auth_rejected"),
     [
-        (200, "<title>Robot Check</title><p>PRIVATE-MARKER</p>", ""),
-        (200, '<form name="signIn"><p>PRIVATE-MARKER</p></form>', ""),
-        (302, "", "/ap/signin?openid.return_to=PRIVATE-MARKER"),
+        (200, "<title>Robot Check</title><p>PRIVATE-MARKER</p>", "", False),
+        (200, '<form name="signIn"><p>PRIVATE-MARKER</p></form>', "", True),
+        (302, "", "/ap/signin?openid.return_to=PRIVATE-MARKER", True),
     ],
 )
 def test_amazon_signed_in_barrier_stops(
-    paths: Paths, search: bool, status: int, html: str, redirect: str
+    paths: Paths, search: bool, status: int, html: str, redirect: str, auth_rejected: bool
 ) -> None:
     url = uk_search.URL if search else uk.URL_1D
 
@@ -195,10 +195,12 @@ def test_amazon_signed_in_barrier_stops(
 
     http = Barrier()
     browser = FakeBrowser("patchright-stealth")
-    with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, entries, _, _):
+    with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, entries, store, _):
         env, result = asyncio.run(app.fetch(url))
         assert result.status == "blocked" and result.no_cache
-        assert uk.amazon.SESSION_BLOCKED in json.dumps(env)
+        assert (uk.amazon.SESSION_BLOCKED in json.dumps(env)) == auth_rejected
+        amazon = next(item for item in store.status() if item["site"] == "amazon")
+        assert amazon["status"] == ("saved" if auth_rejected else "loaded")
         assert "PRIVATE-MARKER" not in json.dumps(env)
         assert http.calls == [url] and not browser.calls and entries.size() == 0
         assert http.opts[0].cookies and not http.opts[0].follow_redirects
@@ -324,31 +326,119 @@ def test_private_sheet_fresh_fallback_and_recovery(
             other = asyncio.run(original("aliexpress"))
             assert other is not None and other.state == "logged_in"
             http.status = 503
-            fallback = post(fresh=True)
-            assert fallback["status"] == "blocked"
-            assert uk.amazon.SESSION_BLOCKED in json.dumps(fallback)
-            assert not browser.calls and http.opts[-1].cookies
-            assert entries.size() == 0
+            for _ in range(10):
+                fallback = post(fresh=True)
+                assert fallback["status"] == "blocked"
+                assert "Amazon access challenge" in json.dumps(fallback)
+                assert not browser.calls and http.opts[-1].cookies
+                assert entries.size() == 0
             assert reader.reads == 2
             assert asyncio.run(original("aliexpress")) is other
             http.status = 200
             restored = post()
             assert not restored["from_cache"] and "your own" in restored["markdown"]
-            assert len(http.opts) == 5 and http.opts[4].cookies
-            assert entries.get(key) is None and entries.get(fallback_key) is None
+            assert len(http.opts) == 14 and http.opts[-1].cookies
+            assert entries.get(key) is not None and entries.get(fallback_key) is None
             recovered = lookups[-1]
-            assert recovered is not None and recovered.cache_scope != session.cache_scope
+            assert recovered is session
             assert entries.get(
                 cache.make_key(uk.URL_1D, recovered.cache_scope, cache_variant="session")
             )
             assert entries.get(cache.make_key(uk.URL_1D)) is None
-            assert len(pace.calls) == len(http.calls) == 5
-            assert reader.reads == 3
-    rows = list(reversed(stats.recent(paths.stats_db, 30)))
-    assert [bool(r["cache_hit"]) for r in rows] == [False] + [True] * 24 + [False, False]
-    assert all(rows[i]["route"] == "amazon-variants" for i in [0, 25, 26])
+            assert len(pace.calls) == len(http.calls) == 14
+            assert reader.reads == 2
+    rows = list(reversed(stats.recent(paths.stats_db, 40)))
+    assert [bool(r["cache_hit"]) for r in rows] == [False] + [True] * 24 + [False] * 11
+    assert all(row["route"] == "amazon-variants" for row in rows if not row["cache_hit"])
     assert all(r["domain"] == "www.amazon.co.uk" for r in rows)
     assert "B0GC4RH7HT" not in json.dumps(rows)
+
+
+def test_rejected_login_expires_and_refresh_recovers(paths: Paths, monkeypatch) -> None:
+    signin = "/ap/signin"
+
+    class LoginWall(uk.Page):
+        rejects = True
+
+        async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+            if url == uk.URL_1D and self.rejects and opts.cookies:
+                self.calls.append(url)
+                self.opts.append(opts)
+                return EngineReply("ok", 302, url, redirect_to=signin)
+            return await super().fetch(url, opts)
+
+    reader = Reader(uk.COOKIES[:1])
+    http = LoginWall(GREETING)
+    runner = uk.runner(http, FakeBrowser("patchright-stealth"))
+    warning = "Amazon login expired: run /web:login amazon to sign in again"
+    monkeypatch.setattr(reader, "run_op", lambda _: b"[]")
+    with combined(paths, runner, reader) as (app, _, store, _):
+        now = 0.0
+        store.clock = lambda: now
+
+        async def exercise() -> None:
+            nonlocal now
+            for i in range(100):
+                now = i * 36
+                env, result = await app.fetch(uk.URL_1D)
+                assert result.status == ("blocked" if i < 2 else "ok")
+                assert "your own, logged in" not in env["markdown"]
+                assert (warning in env["warnings"]) == (i >= 1)
+            assert reader.reads == 2
+            assert all(opts.cookies for opts in http.opts[:2])
+            assert all(not opts.cookies for opts in http.opts[2:])
+            status = next(item for item in store.status() if item["site"] == "amazon")
+            assert status["status"] == "expired"
+            assert status["message"] == "Login expired: run /web:login amazon"
+
+            http.rejects = False
+            assert (await store.refresh())["status"] == "refreshed"
+            status = next(item for item in await store.verify("amazon") if item["site"] == "amazon")
+            assert status["status"] == "loaded"
+            env, _ = await app.fetch(uk.URL_1D)
+            assert "your own, logged in" in env["markdown"]
+            assert warning not in env["warnings"] and reader.reads == 3
+
+            # A re-read must survive a signed-in response before earning another retry.
+            http.rejects = True
+            env, result = await app.fetch(uk.URL_1D, opts=chains.RequestOpts(fresh=True))
+            assert result.status == "blocked" and warning not in env["warnings"]
+            http.rejects = False
+            env, result = await app.fetch(uk.URL_1D, opts=chains.RequestOpts(fresh=True))
+            assert result.cache_variant == "session" and reader.reads == 4
+            now += 3600
+            http.rejects = True
+            env, result = await app.fetch(uk.URL_1D, opts=chains.RequestOpts(fresh=True))
+            assert result.status == "blocked" and warning not in env["warnings"]
+            http.rejects = False
+            env, result = await app.fetch(uk.URL_1D, opts=chains.RequestOpts(fresh=True))
+            assert result.cache_variant == "session" and reader.reads == 5
+
+        asyncio.run(exercise())
+
+
+def test_aliexpress_sliders_keep_the_jar(paths: Paths) -> None:
+    body = (ali.FIX / "punish.jsonp").read_bytes()
+    slot = ali.pdp_capture(ali.A)
+    challenge = Captured(slot.url, 200, "application/javascript", body)
+    browser = ali.Browser(ali.page(challenge))
+    runner, _ = ali.shipped_runner(browser)
+    reader = Reader(ali.COOKIES)
+    with combined(paths, runner, reader) as (app, entries, store, _):
+        now = 0.0
+        store.clock = lambda: now
+
+        async def exercise() -> None:
+            nonlocal now
+            for i in range(20):
+                now = i * 180
+                _, result = await app.fetch(ali.url(ali.A))
+                assert result.status == "blocked" and result.no_cache
+            assert reader.reads == 1 and entries.size() == 0
+            assert len(browser.opts) == 20
+            assert all(ali.ae._login_marker(opts.cookies or []) for opts in browser.opts)
+
+        asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("session", ["amazon", "uk-shop"])
