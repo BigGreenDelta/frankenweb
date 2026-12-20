@@ -30,6 +30,43 @@ COOKIES = [
 
 
 @pytest.mark.parametrize(
+    ("url", "fixture", "delivery", "prime"),
+    [
+        (URL_1D, "amazon-paid-delivery.html", "£3.99 delivery 31 December - 7 January", False),
+        (
+            "https://www.amazon.co.uk/dp/B0DSW7R4VN",
+            "amazon-prime-delivery.html",
+            "FREE delivery Today 18:00 - 22:00 Order within 2 hrs 13 mins",
+            True,
+        ),
+    ],
+)
+def test_sheet_prime_describes_the_displayed_offer(
+    url: str, fixture: str, delivery: str, prime: bool
+) -> None:
+    html = (Path(__file__).with_name("fixtures") / fixture).read_text()
+    if not prime:
+        # Replay the captured Twister config with the signed-in flag. Include
+        # a badge outside the displayed offer to exercise the other old fallback.
+        html += '<i id="primeBadge"></i>' + PAGE_1D.replace("&isPrime=0", "&isPrime=1")
+        tw = amazon.twister(html)
+        assert tw is not None and "&isPrime=1" in tw.ajax_params
+    info = amazon.SessionInfo(COOKIES, True)
+    page = Page()
+
+    async def fetch_slot(slot_url: str, cookies: list[dict] | None) -> EngineReply:
+        return await page.fetch(slot_url, FetchOpts(cookies=cookies))
+
+    result = asyncio.run(amazon.sheet(html, url, "", fetch_slot, info, greeting=amazon.LOGGED_IN))
+    assert result is not None
+    facts = result.blocks[0]
+    assert isinstance(facts, ProductFacts)
+    assert facts.delivery == delivery
+    assert ("(Prime)" in facts.prices) == prime
+    assert ("(Prime)" in result.markdown) == prime
+
+
+@pytest.mark.parametrize(
     ("url", "target"),
     [
         (URL_1D, URL_1D),

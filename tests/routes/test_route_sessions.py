@@ -103,9 +103,13 @@ def test_amazon_signed_in_offer_and_location(paths: Paths, search: bool) -> None
             1,
         ).replace("£1,599.00", "£1,499.00")
     else:
+        primary_delivery = (
+            '<div class="a-spacing-base" '
+            'id="mir-layout-DELIVERY_BLOCK-slot-PRIMARY_DELIVERY_MESSAGE_LARGE">'
+        )
         html = html.replace(
-            '<div id="mir-layout-DELIVERY_BLOCK">',
-            '<div id="mir-layout-DELIVERY_BLOCK"><span class="a-icon-prime"></span>'
+            primary_delivery,
+            primary_delivery + '<span class="a-icon-prime"></span>'
             "<p>Deliver to Fictionville ZZ0 0ZZ</p>"
             "<p>Delivering to <span>Fictionville ZZ0 0ZZ</span> - <a>Update location</a></p>"
             "<a>Update location</a>"

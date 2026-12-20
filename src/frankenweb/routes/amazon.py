@@ -132,7 +132,6 @@ class Twister:
     labels: list[str]
     variants: list[Variant]
     ajax_params: str = ""
-    prime: bool = False
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -310,7 +309,6 @@ def twister(html: str) -> Twister | None:
         labels=labels,
         variants=variants,
         ajax_params=params,
-        prime=bool(re.search(r"[&?]isPrime=1(&|$)", params)),
     )
 
 
@@ -722,7 +720,7 @@ async def sheet(
         blocks.append(variants_block(tw, avail, currency))
         if problems:
             warnings.append("variant prices: " + "; ".join(dict.fromkeys(problems)))
-    line = session_line(login, bool(found.get("Prime") or (tw and tw.prime)), info)
+    line = session_line(login, found.get("Prime") == "Yes", info)
     for block in blocks:
         if isinstance(block, Variants) and warnings and not any(row.price for row in block.rows):
             block.prices = "Variant prices unavailable."
