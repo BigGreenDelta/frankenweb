@@ -85,7 +85,7 @@ def test_auto_discovers_only_at_startup_and_on_refresh(monkeypatch):
                     {"title": f"{spec.title} session", "id": name, "vault": {"id": "vaultid"}}
                     for name, spec in saved.items()
                 ]
-                + [{"title": "Unrelated item", "id": "other", "vault": {"id": "vaultid"}}]
+                + [{"title": "Thingiverse API", "id": "other", "vault": {"id": "vaultid"}}]
             ).encode()
         assert args[:2] == ["read", "--no-newline"]
         vault, name, field = args[2].removeprefix("op://").split("/")

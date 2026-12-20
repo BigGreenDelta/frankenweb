@@ -4,6 +4,7 @@ ROUTES maps the route name a [[site]] rule gives to the route's class. The runne
 (chains.Runner) calls a route before the chain for the URLs its site rule matches.
 """
 
+from ..secrets import TokenHolder
 from .aliexpress import AliExpressRoute
 from .aliexpress_search import AliExpressSearchRoute
 from .amazon import AmazonRoute
@@ -37,9 +38,12 @@ ROUTES: dict[str, type[Route]] = {
 NAMES = frozenset(ROUTES)
 
 
-def load() -> dict[str, Route]:
+def load(tokens: TokenHolder | None = None) -> dict[str, Route]:
     """One instance of every route, by name."""
-    return {name: cls() for name, cls in ROUTES.items()}
+    routes = {name: cls() for name, cls in ROUTES.items()}
+    if tokens is not None:
+        routes[ThingiverseRoute.name] = ThingiverseRoute(tokens)
+    return routes
 
 
 __all__ = [

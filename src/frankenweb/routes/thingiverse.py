@@ -1,15 +1,4 @@
-"""Thingiverse thing pages: counts, files and print settings from the site's own API answers.
-
-Thing pages (/thing:<id> and its tabs) are a Next.js app: the served HTML holds only
-the JSON-LD product block and the description, and every count, the file list and
-the print settings are fetched by the page's own scripts from www.thingiverse.com/api.
-Those calls carry a token the page gets for itself, and Cloudflare turns them away
-from a plain headless browser. The route opens the thing page in the site's stealth
-browser, keeps the JSON answers to two of the page's own requests
-(/api/v2/things/<id>/complete and /api/things/<id>/files) and writes them out. It
-sends no request of its own and uses no account or API key. The public listing's
-JSON-LD supports a partial answer when the detail request is unavailable.
-"""
+"""Thingiverse details and file lists from the official API and browser captures."""
 
 import asyncio
 import json
@@ -24,15 +13,19 @@ from urllib.parse import urlparse
 from lxml import etree
 from lxml.html import fromstring
 
-from ..engines.base import BrowserOpts, Captured, CaptureVerdict, ResponseMatch
+from ..engines.base import BrowserOpts, Captured, CaptureVerdict, EngineReply, ResponseMatch
 from ..envelope.types import LinkItem, Links, Table
 from ..extraction import FieldName, Observation, ResourceFile, resource_file
+from ..logs import REDACTOR
 from ..payloads import MAX_SCAN, public_observations, safe_url
+from ..secrets import OpError, SessionLocked, TokenHolder
 from ._html import inline, to_markdown
 from .base import Need, RouteContext, RouteResult
 
 NAME = "thingiverse"
 SITE = "https://www.thingiverse.com"
+API = "https://api.thingiverse.com"
+_APP_REF = "op://web-sessions/Thingiverse API/credential"
 _HOST = re.compile(r"^(www\.)?thingiverse\.com$", re.IGNORECASE)
 _THING_PATH = re.compile(r"^/thing:(\d+)(/[a-z]*)?/?$", re.IGNORECASE)
 # How long to wait for the page's own API answers once it has loaded.
@@ -228,7 +221,7 @@ def thing_markdown(thing: dict, files: list | None, url: str) -> str:
     rows = [
         f"- [{n}]({link})" + (f" ({size})" if size else "")
         if link
-        else "- " + re.sub(r"([\\\[\]<>&*_\x60])", r"\\\1", n)
+        else "- " + re.sub(r"([\\\[\]<>&*_\x60])", r"\\\1", n) + (f" ({size})" if size else "")
         for n, link, size in _files(thing, files)
     ]
     if rows:
@@ -419,7 +412,112 @@ def _evidence(
 
 class ThingiverseRoute:
     name = NAME
-    needs: frozenset[Need] = frozenset({"browser"})
+
+    def __init__(self, tokens: TokenHolder | None = None) -> None:
+        self.needs: frozenset[Need] = frozenset({"browser"}) if tokens is None else frozenset()
+        self._tokens = tokens
+        self._app_token: asyncio.Task[str] | None = None
+
+    def _read_app_token(self, tokens: TokenHolder) -> str:
+        try:
+            token = tokens.read(_APP_REF).decode("ascii").strip()
+        except OpError, SessionLocked, OSError, UnicodeError:
+            return ""
+        return token if re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token) else ""
+
+    async def _run_api(self, ctx: RouteContext, tokens: TokenHolder, found: str) -> RouteResult:
+        engine = ctx.fetcher_id
+        blocked = "Cloudflare challenge blocked access"
+        if not tokens.loaded:
+            return RouteResult("final", engine, reason=blocked, block=True, no_cache=True)
+        if self._app_token is None:
+            self._app_token = asyncio.create_task(asyncio.to_thread(self._read_app_token, tokens))
+        token = await asyncio.shield(self._app_token)
+        if not token or not tokens.loaded:
+            return RouteResult("final", engine, reason=blocked, block=True, no_cache=True)
+        if ctx.fetcher is None:
+            return RouteResult("final", engine, reason="Thingiverse API needs the HTTP engine")
+
+        detail_path = f"/things/{found}"
+        files_path = f"{detail_path}/files"
+        values = []
+        warnings = []
+        with REDACTOR.protect([{"name": "Authorization", "value": token}]):
+            for path in (detail_path, files_path):
+                if not tokens.loaded:
+                    return RouteResult("final", engine, reason=blocked, block=True, no_cache=True)
+                reply: EngineReply = await ctx.get(
+                    API + path, raw=True, follow_redirects=False, bearer_token=token
+                )
+                status = reply.http_status
+                if status in (401, 403):
+                    return RouteResult(
+                        "final",
+                        engine,
+                        reason=f"{blocked} (HTTP {status})",
+                        block=True,
+                        no_cache=True,
+                    )
+                if status != 200 or reply.status != "ok":
+                    reason = (
+                        f"Thingiverse API returned HTTP {status}"
+                        if status
+                        else "Thingiverse API request failed"
+                    )
+                    return RouteResult("final", engine, reason=reason, no_cache=True)
+                body = reply.raw or b""
+                if token.encode() in body:
+                    return RouteResult(
+                        "final", engine, reason="Unexpected Thingiverse API response", no_cache=True
+                    )
+                verdict, value = _capture_data(
+                    Captured(API + path, status, reply.content_type, body),
+                    found,
+                    detail=path == detail_path,
+                )
+                if value is None:
+                    return RouteResult(
+                        "final", engine, reason="Unreadable Thingiverse API response", no_cache=True
+                    )
+                if verdict == "partial":
+                    warnings.append("the file list has rows the route could not read")
+                values.append(value)
+
+        detail, files = values
+        creator = detail.get("creator")
+        thing = {
+            "id": detail["id"],
+            "name": detail["name"],
+            "creator": {
+                "name": creator.get("name") or creator.get("username"),
+                "public_url": safe_url(SITE, str(creator.get("public_url") or "")),
+            }
+            if isinstance(creator, dict)
+            else {},
+            "created_at": detail.get("created_at") or detail.get("added"),
+            "license": detail.get("license"),
+            **{key: detail[key] for _, key in COUNTS if _count(detail.get(key))},
+        }
+        if isinstance(description := detail.get("description_html"), str):
+            thing["description_html"] = description
+        for row in files:
+            file_id = str(row.get("id", ""))
+            row["public_url"] = safe_url(
+                SITE, str(row.get("public_url") or row.get("download_url") or "")
+            ) or (f"{SITE}/download:{file_id}" if re.fullmatch(r"[0-9]+", file_id) else "")
+        declared = thing.setdefault("file_count", len(files))
+        if declared != len(files):
+            warnings.append("the file list does not match the published file count")
+        return RouteResult(
+            "partial" if warnings else "ok",
+            engine,
+            title=thing["name"],
+            markdown=await asyncio.to_thread(thing_markdown, thing, files, ctx.url),
+            blocks=await asyncio.to_thread(thing_blocks, thing, files),
+            warnings=warnings,
+            final_url=ctx.url,
+            evidence=_evidence(thing, files, ctx.url, detail_path, files_path),
+        )
 
     def target(self, url: str) -> str | None:
         found = thing_id(url)
@@ -427,6 +525,8 @@ class ThingiverseRoute:
 
     async def run(self, ctx: RouteContext) -> RouteResult:
         found = thing_id(ctx.url) or ""
+        if self._tokens is not None:
+            return await self._run_api(ctx, self._tokens, found)
         complete_path = f"/api/v2/things/{found}/complete"
         files_path = f"/api/things/{found}/files"
         complete = ResponseMatch(
