@@ -297,7 +297,7 @@ class Core:
             discover=session_setting.strip().lower() in ("", "auto"),
         )
         core.pacer = Pacer.from_chains(core.chains)
-        core.routes = routes_mod.load()
+        core.routes = routes_mod.load(tokens)
         return core
 
     def engines(self) -> list[Any]:
