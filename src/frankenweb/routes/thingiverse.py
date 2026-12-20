@@ -1,4 +1,4 @@
-"""Thingiverse details and file lists from the official API and browser captures."""
+"""Thingiverse details, file lists and downloads."""
 
 import asyncio
 import json
@@ -18,13 +18,21 @@ from lxml import etree
 from lxml.html import fromstring
 
 from ..engines.base import BrowserOpts, Captured, CaptureVerdict, EngineReply, ResponseMatch
-from ..envelope.types import LinkItem, Links, Table
+from ..envelope.types import LinkItem, Links, PayloadItem, Table
 from ..extraction import FieldName, Observation, ResourceFile, resource_file
 from ..logs import REDACTOR
-from ..payloads import MAX_SCAN, public_observations, safe_url
+from ..payloads import (
+    MAX_DOWNLOAD_BYTES,
+    MAX_SCAN,
+    Candidate,
+    Discovery,
+    media_type,
+    public_observations,
+    safe_url,
+)
 from ..secrets import OpError, SessionLocked, TokenHolder
 from ._html import inline, to_markdown
-from .base import Need, RouteContext, RouteResult
+from .base import Need, ResponseTooLarge, RouteContext, RouteResult
 
 NAME = "thingiverse"
 SITE = "https://www.thingiverse.com"
@@ -36,6 +44,10 @@ _APP_REF = "op://web-sessions/Thingiverse API/credential"
 _APP_RETRY_S = 300
 _HOST = re.compile(r"^(www\.)?thingiverse\.com$", re.IGNORECASE)
 _THING_PATH = re.compile(r"^/thing:(\d+)(/[a-z]*)?/?$", re.IGNORECASE)
+_PUBLIC_FILE = re.compile(r"/download:([0-9]+)/?", re.IGNORECASE)
+_API_FILE = re.compile(r"/(?:v2/)?files/([0-9]+)(?:/download)?/?")
+_API_LIST = re.compile(r"/things/([0-9]+)/files/?")
+_ZIP = re.compile(r"/thing:([0-9]+)/zip/?", re.IGNORECASE)
 # How long to wait for the page's own API answers once it has loaded.
 WAIT_MS = 12000
 
@@ -52,6 +64,35 @@ def thing_id(url: str) -> str | None:
 def _md(html: str | None) -> str:
     # Thingiverse links other things as "/thing:123".
     return to_markdown(html, SITE)
+
+
+def _file_attachment(
+    reply: EngineReply, metadata: dict, source: str, token: bytes
+) -> Candidate | None:
+    body = reply.raw
+    media = media_type(reply.content_type)
+    if (
+        reply.status != "ok"
+        or reply.http_status != 200
+        or reply.cloudflare_challenge
+        or not body
+        or media
+        in {"text/html", "application/xhtml+xml", "application/json", "application/xml", "text/xml"}
+        or media.endswith(("+json", "+xml"))
+        or token in body
+    ):
+        return None
+    size = metadata.get("size")
+    if type(size) is int and size != len(body):
+        return None
+    name = metadata["name"].replace("\\", "/").rsplit("/", 1)[-1]
+    name = re.sub(r"[^\w.() -]", "_", name).strip(" .")[:160] or "file"
+    return Candidate(
+        PayloadItem("", name, "observed", media or "application/octet-stream", len(body)),
+        source,
+        body,
+        binary=True,
+    )
 
 
 def _size(value: Any) -> str:
@@ -474,12 +515,23 @@ class ThingiverseRoute:
         if ctx.fetcher is None:
             return RouteResult("final", engine, reason="Thingiverse API needs the HTTP engine")
 
+        path = urlparse(ctx.url).path
+        file = _PUBLIC_FILE.fullmatch(path)
+        listing = _API_LIST.fullmatch(path)
+        zipped = _ZIP.fullmatch(path)
         detail_path = f"/things/{found}"
         files_path = f"{detail_path}/files"
+        if file:
+            file_path = f"/files/{file[1]}"
+            download_path = f"{file_path}/download"
+            paths = (file_path, download_path)
+        else:
+            file_path = download_path = ""
+            paths = (files_path,) if listing or zipped else (detail_path, files_path)
         values = []
         warnings = []
         with REDACTOR.protect([{"name": "Authorization", "value": token}]):
-            for path in (detail_path, files_path):
+            for path in paths:
                 if task is not self._app_token or not tokens.loaded:
                     return RouteResult("final", engine, reason=blocked, block=True, no_cache=True)
                 reply: EngineReply = await ctx.get(
@@ -511,6 +563,8 @@ class ThingiverseRoute:
                         block=True,
                         no_cache=True,
                     )
+                if path == download_path and status in (301, 302, 303, 307, 308):
+                    return await self._download(ctx, reply.redirect_to, values[0], token)
                 if status != 200 or reply.status != "ok":
                     reason = (
                         f"Thingiverse API returned HTTP {status}"
@@ -522,6 +576,28 @@ class ThingiverseRoute:
                 if token.encode() in body:
                     return RouteResult(
                         "final", engine, reason="Unexpected Thingiverse API response", no_cache=True
+                    )
+                if path == file_path:
+                    try:
+                        metadata = json.loads(body)
+                    except ValueError, RecursionError:
+                        metadata = None
+                    if (
+                        file
+                        and isinstance(metadata, dict)
+                        and str(metadata.get("id")) == file[1]
+                        and isinstance(metadata.get("name"), str)
+                        and metadata["name"].strip()
+                        and not metadata.get("error")
+                    ):
+                        values.append(metadata)
+                        continue
+                if file:
+                    return RouteResult(
+                        "final",
+                        engine,
+                        reason="Unexpected Thingiverse file response",
+                        no_cache=True,
                     )
                 verdict, value = _capture_data(
                     Captured(API + path, status, reply.content_type, body),
@@ -536,11 +612,11 @@ class ThingiverseRoute:
                     warnings.append("the file list has rows the route could not read")
                 values.append(value)
 
-        detail, files = values
+        detail, files = ({}, values[0]) if listing or zipped else values
         creator = detail.get("creator")
         thing = {
-            "id": detail["id"],
-            "name": detail["name"],
+            "id": found,
+            "name": detail.get("name") or f"Thingiverse files for thing:{found}",
             "creator": {
                 "name": creator.get("name") or creator.get("username"),
                 "public_url": safe_url(SITE, str(creator.get("public_url") or "")),
@@ -561,6 +637,10 @@ class ThingiverseRoute:
         declared = thing.setdefault("file_count", len(files))
         if declared != len(files):
             warnings.append("the file list does not match the published file count")
+        if zipped:
+            warnings.append(
+                "No ZIP URL was available from the Thingiverse API. Use the file links."
+            )
         return RouteResult(
             "partial" if warnings else "ok",
             engine,
@@ -569,16 +649,76 @@ class ThingiverseRoute:
             blocks=await asyncio.to_thread(thing_blocks, thing, files),
             warnings=warnings,
             final_url=ctx.url,
-            evidence=_evidence(thing, files, ctx.url, detail_path, files_path),
+            evidence=_evidence(thing if detail else None, files, ctx.url, detail_path, files_path),
+        )
+
+    @staticmethod
+    async def _download(
+        ctx: RouteContext, redirect: str, metadata: dict, token: str
+    ) -> RouteResult:
+        engine = ctx.fetcher_id
+        try:
+            parts = urlparse(redirect)
+        except ValueError:
+            parts = None
+        if (
+            parts is None
+            or parts.scheme != "https"
+            or parts.netloc.lower() != "cdn.thingiverse.com"
+            or token in redirect
+        ):
+            return RouteResult(
+                "final", engine, reason="Unexpected Thingiverse download destination", no_cache=True
+            )
+        try:
+            reply = await ctx.get(
+                redirect,
+                raw=True,
+                follow_redirects=False,
+                max_bytes=MAX_DOWNLOAD_BYTES,
+                user_agent=_APP_USER_AGENT,
+            )
+        except ResponseTooLarge:
+            return RouteResult(
+                "final",
+                engine,
+                reason="Thingiverse file exceeds the 100 MB download limit",
+                no_cache=True,
+            )
+        if attachment := _file_attachment(reply, metadata, ctx.url, token.encode()):
+            return RouteResult(
+                "ok",
+                engine,
+                title=attachment.item.name,
+                content_type=attachment.item.content_type,
+                discovered=Discovery((attachment,)),
+                no_cache=True,
+            )
+        return RouteResult(
+            "final", engine, reason="Thingiverse CDN did not return the file", no_cache=True
         )
 
     def target(self, url: str) -> str | None:
+        parts = urlparse(url)
+        if self._tokens is not None:
+            if parts.hostname == "api.thingiverse.com":
+                if file := _API_FILE.fullmatch(parts.path):
+                    return f"{SITE}/download:{file[1]}"
+                if listing := _API_LIST.fullmatch(parts.path):
+                    return f"{API}/things/{listing[1]}/files"
+            if _HOST.fullmatch(parts.hostname or ""):
+                if file := _PUBLIC_FILE.fullmatch(parts.path):
+                    return f"{SITE}/download:{file[1]}"
+                if zipped := _ZIP.fullmatch(parts.path):
+                    return f"{SITE}/thing:{zipped[1]}/zip"
         found = thing_id(url)
         return f"{SITE}/thing:{found}" if found else None
 
     async def run(self, ctx: RouteContext) -> RouteResult:
         found = thing_id(ctx.url) or ""
         if self._tokens is not None:
+            if listing := _API_LIST.fullmatch(urlparse(ctx.url).path):
+                found = listing[1]
             return await self._run_api(ctx, self._tokens, found)
         complete_path = f"/api/v2/things/{found}/complete"
         files_path = f"/api/things/{found}/files"
