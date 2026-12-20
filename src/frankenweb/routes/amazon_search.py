@@ -159,7 +159,7 @@ class AmazonSearchRoute:
         if count:
             title += f" ({count})"
         login = amazon.LOGGED_IN if logged_in else amazon.LOGGED_OUT
-        prices = amazon.session_line(login, False, info)
+        prices = amazon.session_line(login, info)
         columns = [*_COLUMNS[:-1], "Prime", _COLUMNS[-1]] if logged_in else _COLUMNS
         table = Table(title, columns, rows)
         return RouteResult(
