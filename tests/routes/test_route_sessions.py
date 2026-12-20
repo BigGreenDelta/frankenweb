@@ -170,7 +170,7 @@ def test_amazon_signed_in_offer_and_location(paths: Paths, search: bool) -> None
             facts = env["blocks"][0]
             assert facts["price"]["amount"] == 17.19
             assert "FREE delivery Saturday Order within 3 hrs" == facts["delivery"]
-            assert "(Prime)" in facts["prices"]
+            assert facts["prices"] == "your own, logged in with your Amazon session."
 
 
 @pytest.mark.parametrize("search", [False, True])

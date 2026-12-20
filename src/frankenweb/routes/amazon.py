@@ -563,11 +563,10 @@ def scrub_session_page(html: str) -> str:
     return lxml_html.tostring(tree, encoding="unicode")
 
 
-def session_line(login: str | None, prime: bool, info: SessionInfo | None) -> str:
+def session_line(login: str | None, info: SessionInfo | None) -> str:
     """The sheet's first line: whose prices and delivery dates these are."""
     if login == LOGGED_IN:
-        who = "your own, logged in with your Amazon session" + (" (Prime)" if prime else "")
-        return f"- **Prices and delivery:** {who}."
+        return "- **Prices and delivery:** your own, logged in with your Amazon session."
     why = ""
     if info is not None and info.configured:
         why = f" ({info.why or 'the Amazon session was not accepted'})"
@@ -720,7 +719,7 @@ async def sheet(
         blocks.append(variants_block(tw, avail, currency))
         if problems:
             warnings.append("variant prices: " + "; ".join(dict.fromkeys(problems)))
-    line = session_line(login, found.get("Prime") == "Yes", info)
+    line = session_line(login, info)
     for block in blocks:
         if isinstance(block, Variants) and warnings and not any(row.price for row in block.rows):
             block.prices = "Variant prices unavailable."

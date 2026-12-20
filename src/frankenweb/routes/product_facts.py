@@ -102,9 +102,6 @@ def _amazon_offers(tree: Any, facts: dict[str, str]) -> None:
 
 
 _AMAZON_DELIVERY = '//*[@id="mir-layout-DELIVERY_BLOCK" or @id="deliveryBlockMessage"]'
-_AMAZON_PRIMARY_DELIVERY = (
-    './/*[starts-with(@id,"mir-layout-DELIVERY_BLOCK-slot-PRIMARY_DELIVERY_MESSAGE")]'
-)
 _ORDER_CUTOFF = re.compile(r"\bOrder within\s+(?:\d+\s*(?:hours?|hrs?|minutes?|mins?)\b\s*)+", re.I)
 
 
@@ -115,23 +112,6 @@ def amazon_prime(node: Any) -> bool:
             'contains(concat(" ",normalize-space(@class)," ")," a-icon-prime ")'
             ' or @aria-label="Amazon Prime" or @aria-label="Prime"'
             ' or translate(@data-csa-c-delivery-benefit,"PRIME","prime")="prime"]'
-        )
-    )
-
-
-def _amazon_offer_prime(panel: Any) -> bool:
-    # The secondary message can advertise Prime, and other panels can describe
-    # other offers. Use the same delivery panel as the displayed estimate.
-    primary = panel.xpath(_AMAZON_PRIMARY_DELIVERY)
-    delivery = primary[0] if primary else panel
-    if delivery.xpath(
-        './/*[contains(concat(" ",normalize-space(@class)," ")," prime-signup-ingress ")]'
-    ):
-        return False
-    return amazon_prime(delivery) or bool(
-        delivery.xpath(
-            './/*[@data-csa-c-delivery-benefit-program-id="prime"'
-            ' or @data-csa-c-delivery-benefit-program-id="dame_deliverable"]'
         )
     )
 
@@ -201,8 +181,6 @@ def _amazon(tree: Any, *, signed_in: bool = False) -> dict[str, str]:
             text = " ".join(panel.itertext())
             if estimate := amazon_delivery(text):
                 facts["Delivery"] = estimate
-            if _amazon_offer_prime(panel):
-                facts["Prime"] = "Yes"
     seller = _first_text(
         tree,
         [
