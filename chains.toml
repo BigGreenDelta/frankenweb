@@ -302,6 +302,26 @@ route = "thingiverse"
 browser = "patchright-stealth"
 
 [[site]]
+match = "thingiverse.com/download:*"
+route = "thingiverse"
+
+[[site]]
+match = "www.thingiverse.com/download:*"
+route = "thingiverse"
+
+[[site]]
+match = "api.thingiverse.com/files/*"
+route = "thingiverse"
+
+[[site]]
+match = "api.thingiverse.com/v2/files/*"
+route = "thingiverse"
+
+[[site]]
+match = "api.thingiverse.com/things/*/files*"
+route = "thingiverse"
+
+[[site]]
 match = "printables.com/model/*"
 route = "printables"
 
