@@ -10,6 +10,7 @@ import json
 import logging
 import tomllib
 from dataclasses import replace
+from importlib.metadata import version
 from types import SimpleNamespace
 from typing import Any
 
@@ -246,6 +247,9 @@ def test_official_api_reads_one_token_for_concurrent_requests(monkeypatch):
     assert reads == ["op://web-sessions/Thingiverse API/credential"]
     assert fetcher.calls.count(detail_url) == fetcher.calls.count(files_url) == 2
     assert all(opt.bearer_token == canary and not opt.follow_redirects for opt in fetcher.opts)
+    assert {opt.user_agent for opt in fetcher.opts} == {
+        f"frankenweb/{version('frankenweb')} (+https://github.com/BigGreenDelta/frankenweb)"
+    }
 
 
 @pytest.mark.parametrize("status", [None, 401, 403])

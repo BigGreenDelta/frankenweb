@@ -129,6 +129,7 @@ class FetchOpts:
     public_address: str = ""  # single verified address for an explicitly selected payload
     post_json: dict[str, Any] | None = field(default=None, repr=False)
     bearer_token: str = field(default="", repr=False)
+    user_agent: str = ""
 
 
 @dataclass(frozen=True)
@@ -199,6 +200,7 @@ class EngineReply:
     redirect_to: str = field(default="", repr=False)
     content_disposition: str = field(default="", repr=False)
     content_length: int | None = None
+    cloudflare_challenge: bool = False
 
 
 @dataclass(frozen=True)

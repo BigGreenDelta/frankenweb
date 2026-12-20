@@ -6,6 +6,7 @@ import re
 from dataclasses import replace
 from datetime import datetime
 from html import escape
+from importlib.metadata import version
 from typing import Any
 from unicodedata import category
 from urllib.parse import urlparse
@@ -25,6 +26,9 @@ from .base import Need, RouteContext, RouteResult
 NAME = "thingiverse"
 SITE = "https://www.thingiverse.com"
 API = "https://api.thingiverse.com"
+_APP_USER_AGENT = (
+    f"frankenweb/{version('frankenweb')} (+https://github.com/BigGreenDelta/frankenweb)"
+)
 _APP_REF = "op://web-sessions/Thingiverse API/credential"
 _HOST = re.compile(r"^(www\.)?thingiverse\.com$", re.IGNORECASE)
 _THING_PATH = re.compile(r"^/thing:(\d+)(/[a-z]*)?/?$", re.IGNORECASE)
@@ -447,14 +451,19 @@ class ThingiverseRoute:
                 if not tokens.loaded:
                     return RouteResult("final", engine, reason=blocked, block=True, no_cache=True)
                 reply: EngineReply = await ctx.get(
-                    API + path, raw=True, follow_redirects=False, bearer_token=token
+                    API + path,
+                    raw=True,
+                    follow_redirects=False,
+                    bearer_token=token,
+                    user_agent=_APP_USER_AGENT,
                 )
                 status = reply.http_status
-                if status in (401, 403):
+                if reply.cloudflare_challenge or status in (401, 403):
+                    suffix = f" (HTTP {status})" if status is not None else ""
                     return RouteResult(
                         "final",
                         engine,
-                        reason=f"{blocked} (HTTP {status})",
+                        reason=blocked + suffix,
                         block=True,
                         no_cache=True,
                     )

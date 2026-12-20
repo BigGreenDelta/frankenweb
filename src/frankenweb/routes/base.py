@@ -153,6 +153,7 @@ class RouteContext:
         follow_redirects: bool = True,
         cookies: Cookies | None = None,
         bearer_token: str = "",
+        user_agent: str = "",
         max_bytes: int = 20_000_000,
         timeout_s: float | None = None,
         page: bool = False,
@@ -181,6 +182,7 @@ class RouteContext:
             follow_redirects=follow_redirects,
             cookies=cookies,
             bearer_token=bearer_token,
+            user_agent=user_agent,
             want=frozenset({"raw"}) if raw else frozenset({"html"}),
         )
         transfer = self.fetcher.fetch(url, opts)
