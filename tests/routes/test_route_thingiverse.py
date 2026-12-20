@@ -168,6 +168,9 @@ def _api(path: str, body: object, status: int = 200) -> Captured:
     )
 
 
+URL5141773 = "https://www.thingiverse.com/thing:5141773"
+
+
 def browser(*captured: Captured, status: ReplyStatus = "ok", http: int = 200) -> FakeBrowser:
     return FakeBrowser(
         "stealth",
@@ -271,12 +274,16 @@ def test_official_api_blocks_without_access(monkeypatch, status):
             context(URL, fetcher=fetcher, fetcher_id=fetcher.id, browser=br, browser_id=br.id)
         )
     )
-    assert result.status == "final" and result.block and result.no_cache
-    suffix = f" (HTTP {status})" if status else ""
-    assert result.reason == (
-        "Thingiverse token rejected: replace it in 1Password"
-        if status == 401
-        else f"Cloudflare challenge blocked access{suffix}"
+    assert result.status == "final" and result.no_cache
+    # Only a refusal by the site is a block; a token problem is not.
+    assert result.block == (status == 403)
+    assert (
+        result.reason
+        == {
+            None: "Thingiverse token read failed, retry in 300 s",
+            401: tv.REJECTED_REASON,
+            403: "Thingiverse API refused access (HTTP 403)",
+        }[status]
     )
     assert canary not in repr(result)
     assert not br.calls
@@ -307,16 +314,21 @@ def test_app_token_retry_window_and_token_change(
 
     async def exercise() -> None:
         nonlocal now
-        for instant in (0, 1, 299, 300, 301, 599):
+        for instant, left in ((0, 300), (1, 299), (299, 1), (300, 300), (301, 299), (599, 1)):
             now = instant
             result = await route.run(ctx)
-            assert result.reason == "Cloudflare challenge blocked access"
+            assert result.reason == f"Thingiverse token read failed, retry in {left} s"
+            assert not result.block
         assert attempts == [0, 300] and not fetcher.calls
 
-        for instant in (600, 601, 899):
+        for instant, reason in (
+            (600, tv.REJECTED_REASON),
+            (601, f"{tv.REJECTED_REASON}, retry in 299 s"),
+            (899, f"{tv.REJECTED_REASON}, retry in 1 s"),
+        ):
             now = instant
             result = await route.run(ctx)
-            assert result.reason == "Thingiverse token rejected: replace it in 1Password"
+            assert result.reason == reason and not result.block
         assert attempts == [0, 300, 600]
         assert [opts.bearer_token for opts in fetcher.opts] == ["app-token-one"]
 
@@ -361,9 +373,103 @@ def test_official_api_stops_at_recorded_challenge(monkeypatch: pytest.MonkeyPatc
     result = asyncio.run(load(holder)[tv.NAME].run(ctx))
 
     assert result.status == "final" and result.block and result.no_cache
-    assert result.reason == "Cloudflare challenge blocked access (HTTP 403)"
+    assert result.reason == (
+        "Cloudflare challenge blocked access to the Thingiverse API (HTTP 403); "
+        "the token was not checked"
+    )
     assert fetcher.calls == [record["url"]]
     assert not br.calls
+
+
+def _challenge_reply() -> EngineReply:
+    """The scrubbed Cloudflare challenge the live router got from the API on 2026-12-20."""
+    record = json.loads((HERE / "thingiverse-api-challenge-live.json").read_text())
+    return EngineReply(
+        "blocked",
+        record["status"],
+        record["url"],
+        record["headers"]["content-type"],
+        raw=record["body"].encode(),
+        cloudflare_challenge=record["headers"]["cf-mitigated"] == "challenge",
+    )
+
+
+def test_api_challenge_window_keeps_the_token_and_recovers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 97: Cloudflare challenged every API request for about 20 minutes.
+
+    The token loaded fine. Each call made one request that the Cloudflare edge
+    answered with a challenge, so the reason must say challenge, not token.
+    No floor may follow a challenge: once Cloudflare lets requests through, the
+    same route answers with the token it already holds.
+    """
+    holder = TokenHolder()
+    holder.set(b"fake-1password-token")
+    reads: list[str] = []
+
+    def read(ref: str) -> bytes:
+        reads.append(ref)
+        return b"fake-app-token"
+
+    monkeypatch.setattr(holder, "read", read)
+    detail = "https://api.thingiverse.com/things/5141773"
+    challenged = True
+
+    def reply(url: str) -> EngineReply:
+        if challenged:
+            return _challenge_reply()
+        body: object = (
+            {"id": 5141773, "name": "Example lock", "like_count": 3}
+            if url == detail
+            else [{"id": 1, "name": "lock.stl", "size": 10}]
+        )
+        return EngineReply("ok", 200, url, "application/json", raw=json.dumps(body).encode())
+
+    fetcher = FakeFetcher("http", reply=reply)
+    route = tv.ThingiverseRoute(holder, clock=lambda: 0.0)
+    expected = (
+        "Cloudflare challenge blocked access to the Thingiverse API (HTTP 403); "
+        "the token was not checked"
+    )
+
+    async def exercise() -> None:
+        nonlocal challenged
+        for url in ("https://www.thingiverse.com/download:11105949", URL5141773, URL5141773):
+            result = await route.run(context(url, fetcher=fetcher, fetcher_id=fetcher.id))
+            assert result.status == "final" and result.block and result.no_cache
+            assert result.reason == expected
+        # One API request per call, and the token was read once.
+        assert fetcher.calls == ["https://api.thingiverse.com/files/11105949", detail, detail]
+        assert reads == ["op://web-sessions/Thingiverse API/credential"]
+
+        challenged = False
+        result = await route.run(context(URL5141773, fetcher=fetcher, fetcher_id=fetcher.id))
+        assert result.status == "ok" and result.title == "Example lock"
+        assert len(reads) == 1
+
+    asyncio.run(exercise())
+
+
+def test_token_reasons_are_distinct(monkeypatch: pytest.MonkeyPatch) -> None:
+    holder = TokenHolder()
+    fetcher = FakeFetcher("http", reply=_challenge_reply())
+    route = tv.ThingiverseRoute(holder, clock=lambda: 0.0)
+    ctx = context(URL, fetcher=fetcher, fetcher_id=fetcher.id)
+
+    missing = asyncio.run(route.run(ctx))
+    assert missing.reason == tv.NO_SESSION_REASON and not missing.block
+    assert not fetcher.calls
+
+    holder.set(b"fake-1password-token")
+    monkeypatch.setattr(holder, "read", lambda _: b"")
+    failed = asyncio.run(route.run(ctx))
+    assert failed.reason == "Thingiverse token read failed, retry in 300 s"
+    assert not failed.block and not fetcher.calls
+
+    reasons = {missing.reason, failed.reason, tv.REJECTED_REASON, tv.CHANGED_REASON}
+    assert len(reasons) == 4
+    assert not any("Cloudflare" in reason for reason in reasons)
 
 
 @pytest.mark.parametrize("capture_empty", [True, False], ids=["empty-capture", "missing-capture"])

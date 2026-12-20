@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import math
 import re
 import threading
 import time
@@ -42,6 +43,10 @@ _APP_USER_AGENT = (
 )
 _APP_REF = "op://web-sessions/Thingiverse API/credential"
 _APP_RETRY_S = 300
+NO_SESSION_REASON = "Thingiverse token missing: no 1Password session is loaded"
+CHANGED_REASON = "Thingiverse token changed during the request, try again"
+REJECTED_REASON = "Thingiverse token rejected (HTTP 401): replace it in 1Password"
+API_CHALLENGE = "Cloudflare challenge blocked access to the Thingiverse API"
 _HOST = re.compile(r"^(www\.)?thingiverse\.com$", re.IGNORECASE)
 _THING_PATH = re.compile(r"^/thing:(\d+)(/[a-z]*)?/?$", re.IGNORECASE)
 _PUBLIC_FILE = re.compile(r"/download:([0-9]+)/?", re.IGNORECASE)
@@ -59,6 +64,11 @@ def thing_id(url: str) -> str | None:
         return None
     found = _THING_PATH.match(parts.path or "")
     return found.group(1) if found else None
+
+
+def _retry_in(seconds: float) -> int:
+    """Whole seconds until the next token read, at least 1."""
+    return max(1, math.ceil(seconds))
 
 
 def _md(html: str | None) -> str:
@@ -495,23 +505,34 @@ class ThingiverseRoute:
 
     async def _run_api(self, ctx: RouteContext, tokens: TokenHolder, found: str) -> RouteResult:
         engine = ctx.fetcher_id
-        blocked = "Cloudflare challenge blocked access"
-        rejected = "Thingiverse token rejected: replace it in 1Password"
+
+        def token_problem(reason: str) -> RouteResult:
+            # A token problem is not a site block, so it is not reported as one.
+            return RouteResult("final", engine, reason=reason, no_cache=True)
+
+        def changed() -> RouteResult | None:
+            if not tokens.loaded:
+                return token_problem(NO_SESSION_REASON)
+            if task is not self._app_token:
+                return token_problem(CHANGED_REASON)
+            return None
+
         if not tokens.loaded:
-            return RouteResult("final", engine, reason=blocked, block=True, no_cache=True)
+            return token_problem(NO_SESSION_REASON)
         with self._token_lock:
-            if self._clock() < self._app_rejected_until:
-                return RouteResult("final", engine, reason=rejected, block=True, no_cache=True)
+            now = self._clock()
+            if now < self._app_rejected_until:
+                left = _retry_in(self._app_rejected_until - now)
+                return token_problem(f"{REJECTED_REASON}, retry in {left} s")
             task = self._app_token
-            if (
-                task is None
-                or task.cancelled()
-                or (task.done() and self._clock() >= task.result()[1])
-            ):
+            if task is None or task.cancelled() or (task.done() and now >= task.result()[1]):
                 task = self._app_token = asyncio.create_task(self._load_app_token(tokens))
-        token, _ = await asyncio.shield(task)
-        if not token or task is not self._app_token or not tokens.loaded:
-            return RouteResult("final", engine, reason=blocked, block=True, no_cache=True)
+        token, retry_at = await asyncio.shield(task)
+        if problem := changed():
+            return problem
+        if not token:
+            left = _retry_in(retry_at - self._clock())
+            return token_problem(f"Thingiverse token read failed, retry in {left} s")
         if ctx.fetcher is None:
             return RouteResult("final", engine, reason="Thingiverse API needs the HTTP engine")
 
@@ -532,8 +553,8 @@ class ThingiverseRoute:
         warnings = []
         with REDACTOR.protect([{"name": "Authorization", "value": token}]):
             for path in paths:
-                if task is not self._app_token or not tokens.loaded:
-                    return RouteResult("final", engine, reason=blocked, block=True, no_cache=True)
+                if problem := changed():
+                    return problem
                 reply: EngineReply = await ctx.get(
                     API + path,
                     raw=True,
@@ -547,19 +568,21 @@ class ThingiverseRoute:
                         if task is self._app_token:
                             self._app_token = None
                             self._app_rejected_until = self._clock() + _APP_RETRY_S
+                    return token_problem(REJECTED_REASON)
+                if reply.cloudflare_challenge:
+                    # Cloudflare answers before Thingiverse sees the token.
                     return RouteResult(
                         "final",
                         engine,
-                        reason=rejected,
+                        reason=f"{API_CHALLENGE} (HTTP {status}); the token was not checked",
                         block=True,
                         no_cache=True,
                     )
-                if reply.cloudflare_challenge or status in (401, 403):
-                    suffix = f" (HTTP {status})" if status is not None else ""
+                if status == 403:
                     return RouteResult(
                         "final",
                         engine,
-                        reason=blocked + suffix,
+                        reason=f"Thingiverse API refused access (HTTP {status})",
                         block=True,
                         no_cache=True,
                     )
