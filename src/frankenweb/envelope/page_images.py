@@ -26,6 +26,10 @@ _GALLERY_NAV = re.compile(r"(?:^|[\s_-])(?:thumbnails?|preview)(?:$|[\s_-])", re
 _AMAZON_INITIAL = re.compile(r"""['"]colorImages['"]\s*:\s*\{\s*['"]initial['"]\s*:\s*""")
 _AMAZON_PARSE_JSON = re.compile(r"A\.\$\.parseJSON\(\s*'\s*")
 _AMAZON_PARSE_END = re.compile(r"\s*'\s*\)")
+_AMAZON_ASSET = re.compile(
+    r"/images/(?:W/[^/]+/images/)?I/([\w+%=-]+)(?:\._[\w,%-]+_)?\.(jpe?g|png|webp|avif)$",
+    re.I,
+)
 _SRCSET_TOKEN = re.compile(r"[\s,]*([^\s]+)")
 
 
@@ -107,12 +111,20 @@ def _products(value: Any) -> Iterator[dict[str, Any]]:
             pending.extend(node[key] for key in ("@graph", "mainEntity") if key in node)
 
 
-def _amazon_images(root: HtmlElement, url: str) -> Iterator[str]:
-    parts = urlsplit(url)
-    if parts.hostname not in {"amazon.co.uk", "www.amazon.co.uk"} or not re.search(
-        r"/(?:dp|gp/product)/[A-Z0-9]{10}(?:/|$)", parts.path, re.I
-    ):
-        return
+def _amazon_unique(sources: Iterable[str]) -> Iterator[str]:
+    seen = set()
+    for src in sources:
+        if not src:
+            continue
+        asset = _AMAZON_ASSET.fullmatch(urlsplit(src).path)
+        key = asset[1] if asset else src
+        if key not in seen:
+            seen.add(key)
+            yield src
+
+
+def _amazon_initial(root: HtmlElement, url: str) -> list[str]:
+    partial: list[str] = []
     for script in root.iter("script"):
         text = script.text or ""
         if not (match := _AMAZON_INITIAL.search(text)):
@@ -138,11 +150,56 @@ def _amazon_images(root: HtmlElement, url: str) -> Iterator[str]:
                         url, entry.get("large") if isinstance(entry.get("large"), str) else None
                     ):
                         urls.append(src)
-            if urls:
-                yield from urls
-                return
-    for node in root.cssselect("img#landingImage, img#imgBlkFront"):
-        yield image_source(url, node.attrib)
+            unique = list(_amazon_unique(urls))
+            if len(unique) >= 2:
+                return unique
+            if not partial:
+                partial = unique
+    return partial
+
+
+def _amazon_dynamic(node: HtmlElement) -> Iterator[str]:
+    try:
+        images = json.loads(node.get("data-a-dynamic-image", "{}"))
+    except ValueError, RecursionError:
+        return
+    if isinstance(images, dict):
+        yield from images
+
+
+def _amazon_upgrade(url: str, value: str) -> str:
+    if not (src := image_url(url, value)):
+        return ""
+    parts = urlsplit(src)
+    if not (asset := _AMAZON_ASSET.fullmatch(parts.path)):
+        return ""
+    path = parts.path[: asset.end(1)] + f"._AC_SL1500_.{asset[2]}"
+    return parts._replace(path=path).geturl()
+
+
+def _amazon_images(root: HtmlElement, url: str) -> Iterator[str]:
+    parts = urlsplit(url)
+    if parts.hostname not in {"amazon.co.uk", "www.amazon.co.uk"} or not re.search(
+        r"/(?:dp|gp/product)/[A-Z0-9]{10}(?:/|$)", parts.path, re.I
+    ):
+        return
+    initial = _amazon_initial(root, url)
+    if len(initial) >= 2:
+        yield from initial
+        return
+
+    heroes = root.cssselect("img#landingImage, img#imgBlkFront")
+    hero = next((src for node in heroes if (src := image_url(url, node.get("data-old-hires")))), "")
+    if not hero:
+        src = next((src for node in heroes if (src := image_source(url, node.attrib))), "")
+        hero = _amazon_upgrade(url, src) or src
+    candidates = [hero] if hero else initial
+    for node in heroes:
+        candidates.extend(_amazon_upgrade(url, value) for value in _amazon_dynamic(node))
+    for node in root.cssselect("#altImages img"):
+        candidates.extend(_amazon_upgrade(url, value) for value in _amazon_dynamic(node))
+        candidates.append(_amazon_upgrade(url, image_source(url, node.attrib)))
+    yield from _amazon_unique(candidates)
 
 
 def _gallery(root: HtmlElement) -> Iterator[HtmlElement]:
@@ -177,6 +234,7 @@ def product_images(html: str, page_url: str, base: str, content: Images | None) 
             "og:image",
             "gallery",
             "colorimages",
+            "altimages",
             "product-image",
             "productimages",
             "product-media",

@@ -28,7 +28,7 @@ from ..envelope.tokens import LINK
 from ..envelope.types import EngineRef, Envelope, Images, LinkItem, Links
 from ..envelope.urls import resolve
 from ..hosts import url_host
-from ..routes import reddit
+from ..routes import amazon, reddit
 from ..routes.base import RouteContext
 from .catalog import Object
 
@@ -75,6 +75,7 @@ def history(core: Core, name: str, days: int) -> Object:
 def view(page: Page, args: Object, options: RenderOpts) -> list[str]:
     env, ref = page
     blocks = env.blocks
+    warnings = env.warnings
     text = env.markdown
     if args.get("dedup_mode") == "exact":
         text = normalise.deduplicate(text)
@@ -86,8 +87,14 @@ def view(page: Page, args: Object, options: RenderOpts) -> list[str]:
         blocks = [b for b in blocks if not isinstance(b, Links)]
     if args.get("images") is False:
         blocks = [b for b in blocks if not isinstance(b, Images)]
+    elif (
+        env.status in {"ok", "partial"}
+        and amazon.uk_product(env.final_url or env.url)
+        and sum(len(b.items) for b in blocks if isinstance(b, Images)) == 1
+    ):
+        warnings = [*warnings, "Amazon gallery not found; returned the main image only"]
     return render(
-        replace(env, markdown=text, blocks=blocks),
+        replace(env, markdown=text, blocks=blocks, warnings=warnings),
         replace(options, cursor_variant=variant),
         entry=ref,
     ).texts
