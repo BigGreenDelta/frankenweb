@@ -789,6 +789,7 @@ def _read_page(
     judge.Verdict,
     extraction_mod.PageExtraction | None,
     payloads.Discovery,
+    convert_mod.Converted | None,
 ]:
     warnings: list[str] = []
     discovery = payloads.Discovery()
@@ -806,7 +807,7 @@ def _read_page(
                 and reply.http_status not in judge.FINAL_STATUSES
             ):
                 verdict = judge.Verdict("challenge", report.page.reasons[0])
-                return "", "", [], warnings, verdict, report, discovery
+                return "", "", [], warnings, verdict, report, discovery, None
             discovery = _discover_payloads(reply, report, observed, discover_payloads)
             if reply.status == "ok" and reply.http_status not in judge.FINAL_STATUSES:
                 from .routes.ebay import read_page
@@ -815,7 +816,7 @@ def _read_page(
                     title, md = ebay
                     budget.check_size(md)
                     verdict = judge.Verdict("ok", "read eBay page details")
-                    return title, md, [], warnings, verdict, report, discovery
+                    return title, md, [], warnings, verdict, report, discovery, None
         elif shape != "document" and reply.markdown:
             page = extraction_mod.Classification("unknown", "low", ("HTML structure unavailable",))
             report = extraction_mod.assess(page, intent, {})
@@ -828,6 +829,7 @@ def _read_page(
                 judge.judge(reply, "", "", shape, thresholds),
                 report,
                 discovery,
+                None,
             )
         title, md, html, blocks = convert_blocks(
             reply, main, converter, warnings, keep_duplicates=keep_duplicates
@@ -839,6 +841,7 @@ def _read_page(
         verdict = judge.judge(
             reply, md, html, shape, thresholds, ignore_login_prompt=readable_article
         )
+        recovered_shell = None
         if (
             shape == "rendered"
             and verdict.kind == "shell"
@@ -864,6 +867,13 @@ def _read_page(
                 title, md, verdict = candidate.title, candidate.markdown, recovered_verdict
                 blocks.extend(block for block in candidate.blocks if block not in blocks)
                 warnings.extend(note for note in candidate.warnings if note not in warnings)
+            elif (
+                recovered_verdict.kind == "shell"
+                and not recovered_verdict.redirect
+                and not judge.loading_shell(candidate.markdown)
+                and len(candidate.markdown) > len(md)
+            ):
+                recovered_shell = candidate
         if (
             verdict.kind == "thin"
             and not verdict.free_only
@@ -899,7 +909,7 @@ def _read_page(
                 page, intent, {}, ("body", "main p, article p, #app p, #root p")
             )
             verdict = judge.Verdict("shell", page.reasons[0])
-        return title, md, blocks, warnings, verdict, report, discovery
+        return title, md, blocks, warnings, verdict, report, discovery, recovered_shell
     except budget.LimitExceeded, MemoryError:
         raise
     except Exception as exc:
@@ -1828,6 +1838,8 @@ class Runner:
         partial: _Got | None = None  # HTTP fallback worth another render
         http_shell_seen = False
         shell: _Got | None = None  # a browser rendered, content never came
+        recovered_shell: _Got | None = None
+        recovered_warnings: tuple[str, ...] = ()
         redirect: _Got | None = None  # only useful if no destination answered
         # A hash route is a script app by definition, like an http shell, whether or not
         # the chain has an http step to skip.
@@ -1879,9 +1891,18 @@ class Runner:
                 return True
             return False
 
+        def finish_recovered(got: _Got) -> ChainResult:
+            warnings.extend(note for note in recovered_warnings if note not in warnings)
+            warnings.append(f"Incomplete page: {got.step} main-content retry recovered more text")
+            return finish("partial", got)
+
         def limited(step: str, engine_id: str, reason: str) -> ChainResult:
             warnings.append(reason)
             fallback = best or shell or redirect
+            if recovered_shell and (
+                not fallback or len(recovered_shell.markdown) > len(fallback.markdown)
+            ):
+                return finish_recovered(recovered_shell)
             if fallback:
                 return finish("partial", fallback)
             return finish("error", None, step=step, engine_id=engine_id)
@@ -2215,6 +2236,7 @@ class Runner:
                 t = replace(self.thresholds, min_chars=min_chars)
                 report = None
                 discovery = payloads.Discovery()
+                retry = None
                 try:
                     if kind or (reply.status != "ok" and not reply.html):
                         title, md, blocks = "", "", []
@@ -2253,6 +2275,7 @@ class Runner:
                             verdict,
                             report,
                             discovery,
+                            retry,
                         ) = await asyncio.to_thread(budget.run, job, seconds)
                         warnings.extend(notes)
                 except budget.LimitExceeded:
@@ -2446,6 +2469,20 @@ class Runner:
                             after_block = blocked_seen
                     elif shell is None or len(md) > len(shell.markdown):
                         shell = got
+                    # Keep a useful retry available without changing the shell verdict
+                    # or stopping the next browser step.
+                    if retry and (
+                        recovered_shell is None
+                        or len(retry.markdown) >= len(recovered_shell.markdown)
+                    ):
+                        recovered_shell = replace(
+                            got,
+                            title=retry.title,
+                            markdown=retry.markdown,
+                            blocks=blocks
+                            + [block for block in retry.blocks if block not in blocks],
+                        )
+                        recovered_warnings = retry.warnings
                     break
                 if verdict.kind in ("challenge", "failed"):
                     blocked_seen = True
@@ -2476,6 +2513,11 @@ class Runner:
         if best is not None and best is partial and shell is not None:
             if len(shell.markdown) > len(best.markdown):
                 best, partial = None, None
+        fallback = best or shell
+        if recovered_shell and (
+            not fallback or len(recovered_shell.markdown) > len(fallback.markdown)
+        ):
+            return finish_recovered(recovered_shell)
         if best is None and shell is not None:
             warnings.append(
                 f"Incomplete page: {shell.verdict.reason}; "

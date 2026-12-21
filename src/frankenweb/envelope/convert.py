@@ -445,7 +445,7 @@ def _unavailable(node: HtmlElement) -> bool:
         "hidden" in node.attrib
         or "inert" in node.attrib
         or node.get("aria-hidden") == "true"
-        or bool(_DISPLAY_NONE.search(node.get("style", "")))
+        or bool(_DISPLAY_NONE.search(node.get("style") or ""))
     )
 
 
@@ -466,6 +466,8 @@ def recover_rendered_main(
     if any(_unavailable(node) for node in (region, *region.iterancestors())):
         return None
     for node in list(region.iterdescendants()):
+        if not isinstance(node.tag, str):
+            continue
         if node.tag in ("nav", "aside", "footer", "form", "template") or _unavailable(node):
             node.drop_tree()
     source = etree.tostring(region, encoding="unicode", method="html")

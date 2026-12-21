@@ -1100,26 +1100,33 @@ def test_single_loading_message_is_not_readable_prose(evidence: str, recover: bo
 
 
 @pytest.mark.parametrize(
-    ("fixture", "size", "expected"),
+    ("fixture", "size", "status", "expected"),
     [
-        ("partsouq", 202_643, "[8601 **RADIO RECEIVER & AMPLIFIER & CONDENSER**]"),
-        ("choose", 230_000, "\n\nLexus LBX\n\n"),
-        ("ct", 362_847, "Lexus CT 2010-2021"),
-        ("lexus", 265_000, "Explore Genuine Parts"),
+        ("partsouq", 202_643, "ok", "[8601 **RADIO RECEIVER & AMPLIFIER & CONDENSER**]"),
+        ("choose", 357_481, "partial", "\n\nLexus LBX\n\n"),
+        ("ct", 362_847, "ok", "Lexus CT 2010-2021"),
+        ("lexus", 452_485, "partial", "Explore Genuine Parts"),
     ],
 )
-def test_sparse_render_recovers_main_content(fixture: str, size: int, expected: str) -> None:
+def test_sparse_render_recovers_main_content(
+    fixture: str, size: int, status: str, expected: str
+) -> None:
     source = (REPO / "tests" / "fixtures" / "rendered-shell" / f"{fixture}.html").read_text()
     # Restore the size of inline assets removed during scrubbing.
-    html = source.replace("</head>", f"<style>/*{'x' * (size - len(source))}*/</style></head>")
+    padding = size - len(source) - len("<style>/**/</style>")
+    html = source.replace("</head>", f"<style>/*{'x' * padding}*/</style></head>")
+    assert len(html) == size
     reply = ok(html)
     _, baseline, _ = chains.convert(reply, MAIN, CONV)
     assert judge.rendered_shell(baseline, html)
     assert expected not in baseline
     http, stealth = FakeFetcher("h", reply=reply), FakeBrowser("s", reply=reply)
     result = run(full(http=["h"], stealth=["s"]), slots(http, stealth))
-    assert result.step == "stealth" and result.status == "ok", result.tiers_tried
+    assert result.step == "stealth" and result.status == status, result.tiers_tried
     assert expected in result.markdown
+    assert len(result.markdown) > len(baseline)
+    if status == "partial":
+        assert any("stealth main-content retry" in note for note in result.warnings)
     if fixture == "lexus":
         assert (
             "Our highly trained technicians will only ever fit genuine Lexus parts."
@@ -1144,13 +1151,29 @@ def test_short_main_content_on_large_browser_page_continues_to_stealth() -> None
     source = (REPO / "tests" / "fixtures" / "rendered-shell" / "lexus.html").read_text()
     html = source.replace("</head>", f"<style>/*{'x' * 450_000}*/</style></head>")
     http = FakeFetcher("h", reply=ok(html))
-    browser, stealth = FakeBrowser("b", reply=ok(html)), FakeBrowser("s", reply=ok())
+    browser = FakeBrowser("b", reply=ok(html))
+    stealth = FakeBrowser("s", reply=ok(ARTICLE))
     result = run(full(http=["h"], browser=["b"], stealth=["s"]), slots(http, browser, stealth))
     assert (
         next(attempt for attempt in result.attempts if attempt.step == "browser").outcome == "shell"
     )
     assert result.step == "stealth" and result.status == "ok"
     assert "Part 3" in result.markdown
+    assert len(result.markdown) > 2_222
+
+
+def test_main_content_retry_survives_comment_and_later_shell() -> None:
+    source = (REPO / "tests" / "fixtures" / "rendered-shell" / "lexus.html").read_text()
+    html = source.replace("</head>", f"<style>/*{'x' * 450_000}*/</style></head>")
+    html = html.replace("<main>", "<main><!-- promo slot -->", 1)
+    http = FakeFetcher("h", reply=ok(html))
+    browser = FakeBrowser("b", reply=ok(html))
+    stealth = FakeBrowser("s", reply=ok(html.replace("<main>", "<main hidden>", 1)))
+    result = run(full(http=["h"], browser=["b"], stealth=["s"]), slots(http, browser, stealth))
+    assert any(a.step == "stealth" and a.outcome == "shell" for a in result.attempts)
+    assert result.step == "browser" and result.status == "partial"
+    assert "Explore Genuine Parts" in result.markdown
+    assert any("browser main-content retry" in note for note in result.warnings)
 
 
 def test_sparse_render_keeps_price_and_excludes_unavailable_main_content() -> None:

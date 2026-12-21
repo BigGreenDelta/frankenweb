@@ -3,8 +3,9 @@
 These reduced fragments come from the first Patchright snapshot after the load
 settle step on 2026-12-21. The fixtures keep the original content structure and
 remove scripts, styles, site chrome, personal data and tracking attributes.
-The regression tests add inert markup to exercise the rendered-shell size
-threshold with the reduced content.
+The regression tests restore each original snapshot's HTML character count
+with inert style markup. The reduced model selector and Lexus UK snapshots
+exercise the partial fallback even after the retry finds their main content.
 
 - `partsouq.html` contains the vehicle group summary and its one linked diagram.
   The rendered group page has the diagram code 8601. The parts table lives on
