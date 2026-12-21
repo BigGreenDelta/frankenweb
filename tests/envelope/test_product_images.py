@@ -216,7 +216,6 @@ def test_amazon_uses_hero_and_thumbnails_from_live_markup() -> None:
     (images,) = [block for block in page.blocks if isinstance(block, Images)]
     assert [item.src for item in images.items] == [
         "https://m.media-amazon.com/images/I/71ZPUabQHML._AC_SL1500_.jpg",
-        "https://m.media-amazon.com/images/I/41in2FTSOKL._AC_SL1500_.jpg",
         "https://m.media-amazon.com/images/I/41YnwJFcC+L._AC_SL1500_.jpg",
         "https://m.media-amazon.com/images/I/515JFvLtyXL._AC_SL1500_.jpg",
         "https://m.media-amazon.com/images/I/41EIPHs6HgL._AC_SL1500_.jpg",
@@ -226,28 +225,36 @@ def test_amazon_uses_hero_and_thumbnails_from_live_markup() -> None:
     ]
 
 
-def test_amazon_partial_array_uses_dynamic_images_and_treatment_thumbnails() -> None:
+def test_amazon_fallback_skips_selected_and_prefers_thumbnail_hires() -> None:
     cdn = "https://m.media-amazon.com/images"
     treatment = f"{cdn}/W/BW_MEDIAX_AVIF_MEASUREMENT_1306696-T4/images/I"
     plain = f"{cdn}/I"
     html = f"""
     <script>var data = {{'colorImages': {{'initial': [
-        {{"hiRes": "{plain}/front._AC_SL1500_.jpg"}},
-        {{"large": "{plain}/front._AC_.jpg"}}
+        {{"hiRes": "{plain}/sideHires._AC_SL2000_.jpg",
+          "thumb": "{plain}/side._AC_US40_.jpg"}}
     ]}}}};</script>
     <img id="landingImage" data-old-hires="{treatment}/front._AC_SL1500_.jpg"
          data-a-dynamic-image='{{"{plain}/front._SX300_.jpg": [300, 300],
-                               "{plain}/side._SX300_.jpg": [300, 300]}}'>
+                               "{plain}/angle._SX300_.jpg": [300, 300]}}'>
     <ul id="altImages">
         <li><img src="{treatment}/side._AC_US40_.jpg"></li>
-        <li><img src="{treatment}/rear._SS40_.jpg" data-a-dynamic-image="invalid"></li>
-        <li><img src="{treatment}/video.SS40_BG85,85,85_BR-120_PKdp-play-icon-overlay__.png"></li>
+        <li class="item selected"><img src="{plain}/frontThumb._AC_US40_.jpg"></li>
+        <li><img src="{treatment}/rear._SS40_.jpg"
+                 data-a-dynamic-image='{{"{plain}/rear._SX2000_.jpg": [2000, 1500],
+                                        "{plain}/rear._SX300_.jpg": [300, 225]}}'></li>
+        <li><img src="{treatment}/detail._SS40_.jpg"
+                 data-a-dynamic-image='{{"{plain}/detail._SX40_.jpg": [40, 30]}}'></li>
+        <li><img src="{treatment}/video.SS40_BG85,85,85_BR-120_PKdp-play-icon-overlay__.png"
+                 data-a-dynamic-image="invalid"></li>
     </ul>
     """
     page = html_to_markdown(html, AMAZON, MAIN, CONVERTER)
     (images,) = [block for block in page.blocks if isinstance(block, Images)]
     assert [item.src for item in images.items] == [
         f"{treatment}/front._AC_SL1500_.jpg",
-        f"{plain}/side._AC_SL1500_.jpg",
-        f"{treatment}/rear._AC_SL1500_.jpg",
+        f"{plain}/angle._AC_SL1500_.jpg",
+        f"{plain}/sideHires._AC_SL2000_.jpg",
+        f"{plain}/rear._SX2000_.jpg",
+        f"{treatment}/detail._AC_SL1500_.jpg",
     ]

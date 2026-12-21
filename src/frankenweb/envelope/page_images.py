@@ -111,20 +111,25 @@ def _products(value: Any) -> Iterator[dict[str, Any]]:
             pending.extend(node[key] for key in ("@graph", "mainEntity") if key in node)
 
 
+def _amazon_key(src: str) -> str:
+    asset = _AMAZON_ASSET.fullmatch(urlsplit(src).path)
+    return asset[1] if asset else src
+
+
 def _amazon_unique(sources: Iterable[str]) -> Iterator[str]:
     seen = set()
     for src in sources:
         if not src:
             continue
-        asset = _AMAZON_ASSET.fullmatch(urlsplit(src).path)
-        key = asset[1] if asset else src
+        key = _amazon_key(src)
         if key not in seen:
             seen.add(key)
             yield src
 
 
-def _amazon_initial(root: HtmlElement, url: str) -> list[str]:
+def _amazon_initial(root: HtmlElement, url: str) -> tuple[list[str], dict[str, str]]:
     partial: list[str] = []
+    hires_by_thumbnail: dict[str, str] = {}
     for script in root.iter("script"):
         text = script.text or ""
         if not (match := _AMAZON_INITIAL.search(text)):
@@ -143,28 +148,52 @@ def _amazon_initial(root: HtmlElement, url: str) -> list[str]:
         if isinstance(entries, list):
             urls = []
             for entry in entries:
-                if isinstance(entry, dict):
-                    if src := image_url(
-                        url, entry.get("hiRes") if isinstance(entry.get("hiRes"), str) else None
-                    ) or image_url(
-                        url, entry.get("large") if isinstance(entry.get("large"), str) else None
-                    ):
-                        urls.append(src)
+                if not isinstance(entry, dict):
+                    continue
+                sources = {
+                    key: image_url(url, value)
+                    for key in ("hiRes", "large", "thumb")
+                    if isinstance(value := entry.get(key), str)
+                }
+                hires = sources.get("hiRes")
+                if src := hires or sources.get("large"):
+                    urls.append(src)
+                if hires:
+                    for key in ("large", "thumb"):
+                        if thumbnail := sources.get(key):
+                            hires_by_thumbnail.setdefault(_amazon_key(thumbnail), hires)
             unique = list(_amazon_unique(urls))
             if len(unique) >= 2:
-                return unique
+                return unique, hires_by_thumbnail
             if not partial:
                 partial = unique
-    return partial
+    return partial, hires_by_thumbnail
 
 
-def _amazon_dynamic(node: HtmlElement) -> Iterator[str]:
+def _amazon_dynamic(node: HtmlElement) -> dict[str, Any]:
     try:
         images = json.loads(node.get("data-a-dynamic-image", "{}"))
     except ValueError, RecursionError:
-        return
-    if isinstance(images, dict):
-        yield from images
+        return {}
+    return images if isinstance(images, dict) else {}
+
+
+def _amazon_largest_dynamic(node: HtmlElement, url: str) -> str:
+    largest = ""
+    area = 0
+    for value, size in _amazon_dynamic(node).items():
+        if (
+            isinstance(size, list)
+            and len(size) == 2
+            and all(type(dimension) is int and dimension > 0 for dimension in size)
+            # The thumbnail's large master is about 500 px.
+            and max(size) > 500
+            and size[0] * size[1] > area
+            and (src := image_url(url, value))
+        ):
+            largest = src
+            area = size[0] * size[1]
+    return largest
 
 
 def _amazon_upgrade(url: str, value: str) -> str:
@@ -183,7 +212,7 @@ def _amazon_images(root: HtmlElement, url: str) -> Iterator[str]:
         r"/(?:dp|gp/product)/[A-Z0-9]{10}(?:/|$)", parts.path, re.I
     ):
         return
-    initial = _amazon_initial(root, url)
+    initial, hires_by_thumbnail = _amazon_initial(root, url)
     if len(initial) >= 2:
         yield from initial
         return
@@ -196,9 +225,26 @@ def _amazon_images(root: HtmlElement, url: str) -> Iterator[str]:
     candidates = [hero] if hero else initial
     for node in heroes:
         candidates.extend(_amazon_upgrade(url, value) for value in _amazon_dynamic(node))
-    for node in root.cssselect("#altImages img"):
-        candidates.extend(_amazon_upgrade(url, value) for value in _amazon_dynamic(node))
-        candidates.append(_amazon_upgrade(url, image_source(url, node.attrib)))
+    thumbnails = root.cssselect("#altImages img")
+    main = (root.cssselect("#altImages li.selected img") or thumbnails[:1]) if hero else []
+    for node in thumbnails:
+        if node in main:
+            continue
+        src = image_source(url, node.attrib)
+        candidates.append(
+            image_url(url, node.get("data-old-hires"))
+            or hires_by_thumbnail.get(_amazon_key(src))
+            or _amazon_largest_dynamic(node, url)
+            or _amazon_upgrade(url, src)
+            or next(
+                (
+                    upgraded
+                    for value in _amazon_dynamic(node)
+                    if (upgraded := _amazon_upgrade(url, value))
+                ),
+                "",
+            )
+        )
     yield from _amazon_unique(candidates)
 
 
