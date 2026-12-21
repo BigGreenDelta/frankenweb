@@ -437,3 +437,32 @@ def html_to_markdown(
         products = absolute_links(converter.convert(cards, base), base, page.warnings)
         return result(f"{md.rstrip()}\n\n{products}".lstrip(), f"{selected}\n{cards}")
     return result(md, selected)
+
+
+def recover_rendered_main(
+    html: str, url: str, converter: Converter, markdown: str
+) -> tuple[Converted, str] | None:
+    """Retry a sparse render inside its declared main content with the full-page converter."""
+    html = _without_storefront_rails(html)
+    page = _Page(html, url)
+    try:
+        root = fromstring(page.cleaned())
+    except etree.ParserError, ValueError:
+        return None
+    regions = root.cssselect("main, [role=main]") or root.cssselect("section.page-content")
+    if len(regions) != 1:
+        return None
+    region = regions[0]
+    if region.xpath("ancestor-or-self::*[@hidden or @aria-hidden='true']"):
+        return None
+    for node in region.cssselect(
+        "nav, aside, footer, form, [hidden], [aria-hidden=true], template"
+    ):
+        node.drop_tree()
+    source = etree.tostring(region, encoding="unicode", method="html")
+    md = absolute_links(converter.convert_page(source, page.base), page.base, page.warnings)
+    budget.check_size(md)
+    if len(_flat(md)) <= len(_flat(markdown)):
+        return None
+    blocks = generic_blocks(source, page.base, page.warnings)
+    return Converted(page.title, md, blocks=tuple(blocks), warnings=tuple(page.warnings)), source

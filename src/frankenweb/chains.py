@@ -840,6 +840,36 @@ def _read_page(
             reply, md, html, shape, thresholds, ignore_login_prompt=readable_article
         )
         if (
+            shape == "rendered"
+            and verdict.kind == "shell"
+            and not verdict.redirect
+            and not judge.loading_shell(md)
+            and main is not None
+            and converter is not None
+            and reply.html
+            and _is_html(reply.content_type)
+            and (
+                recovered := convert_mod.recover_rendered_main(html, reply.final_url, converter, md)
+            )
+        ):
+            candidate, main_html = recovered
+            recovered_verdict = judge.judge(
+                reply,
+                candidate.markdown,
+                main_html,
+                shape,
+                thresholds,
+                ignore_login_prompt=readable_article,
+            )
+            if recovered_verdict.kind == "ok":
+                title, md, blocks, verdict = (
+                    candidate.title,
+                    candidate.markdown,
+                    list(candidate.blocks),
+                    recovered_verdict,
+                )
+                warnings.extend(note for note in candidate.warnings if note not in warnings)
+        if (
             verdict.kind == "thin"
             and not verdict.free_only
             and not verdict.incomplete_render

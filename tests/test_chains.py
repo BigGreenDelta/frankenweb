@@ -1098,6 +1098,46 @@ def test_single_loading_message_is_not_readable_prose(evidence: str, recover: bo
         assert res.status == "partial" and res.step == "http" and LOADING_MESSAGE in res.markdown
 
 
+@pytest.mark.parametrize(
+    ("fixture", "size", "expected"),
+    [
+        ("partsouq", 202_643, "[8601 **RADIO RECEIVER & AMPLIFIER & CONDENSER**]"),
+        ("choose", 357_481, "\n\nLexus LBX\n\n"),
+        ("ct", 362_847, "Lexus CT 2010-2021"),
+        ("lexus", 452_485, "Explore Genuine Parts"),
+    ],
+)
+def test_sparse_render_recovers_main_content(fixture: str, size: int, expected: str) -> None:
+    source = (REPO / "tests" / "fixtures" / "rendered-shell" / f"{fixture}.html").read_text()
+    # Restore the size of inline assets removed during scrubbing.
+    html = source.replace("</head>", f"<style>/*{'x' * (size - len(source))}*/</style></head>")
+    reply = ok(html)
+    _, baseline, _ = chains.convert(reply, MAIN, CONV)
+    assert judge.rendered_shell(baseline, html)
+    assert expected not in baseline
+    http, stealth = FakeFetcher("h", reply=reply), FakeBrowser("s", reply=reply)
+    result = run(full(http=["h"], stealth=["s"]), slots(http, stealth))
+    assert result.step == "stealth" and result.status == "ok", result.tiers_tried
+    assert expected in result.markdown
+    if fixture == "lexus":
+        assert (
+            "Our highly trained technicians will only ever fit genuine Lexus parts."
+            in result.markdown
+        )
+    if fixture == "partsouq":
+        assert "/radio-receiver-amplifier-condenser-d9he/plain/)" in result.markdown
+
+
+def test_sparse_render_with_hidden_main_stays_partial() -> None:
+    source = (REPO / "tests" / "fixtures" / "rendered-shell" / "choose.html").read_text()
+    html = source.replace("</head>", f"<style>/*{'x' * 350_000}*/</style></head>")
+    html = html.replace('<section class="page-content">', '<section class="page-content" hidden>')
+    http, stealth = FakeFetcher("h", reply=ok(html)), FakeBrowser("s", reply=ok(html))
+    result = run(full(http=["h"], stealth=["s"]), slots(http, stealth))
+    assert result.status == "partial", result.tiers_tried
+    assert "Lexus LBX" not in result.markdown
+
+
 @pytest.mark.parametrize("key", ["widget", "j3", "j8"])
 @pytest.mark.parametrize("step", ["browser", "stealth"])
 @pytest.mark.parametrize("evidence", [WEAK_MOUNT, INLINE_CODE], ids=["weak", "inline"])
