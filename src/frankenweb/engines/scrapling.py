@@ -55,11 +55,13 @@ class HttpEngine:
 
         start = time.monotonic()
         extra: dict[str, Any] = {"proxy": opts.proxy} if opts.proxy else {}
+        if opts.headers:
+            extra["headers"] = dict(opts.headers)
         scoped = request_cookies(url, opts.cookies)
         if scoped:
             extra["cookies"] = cookie_jar(scoped)  # in memory only; never logged or returned
         if opts.bearer_token:
-            extra["headers"] = {"Authorization": f"Bearer {opts.bearer_token}"}
+            extra.setdefault("headers", {})["Authorization"] = f"Bearer {opts.bearer_token}"
         if opts.user_agent:
             extra.setdefault("headers", {})["User-Agent"] = opts.user_agent
         plain = bool(opts.user_agent) or opts.post_json is not None
