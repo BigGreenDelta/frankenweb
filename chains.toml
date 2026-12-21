@@ -80,6 +80,20 @@ gap_s = [0.5, 3.0]
 # [engines] id that plays the browser step (and the route's browser) on the site.
 # session names the site session a route uses (S2.3 holds them, in memory).
 
+[[site]]
+match = "uk.webuy.com/search"
+route = "cex-search"
+browser = "patchright-stealth"
+
+[[site]]
+match = "uk.webuy.com/search/"
+route = "cex-search"
+browser = "patchright-stealth"
+
+[[site]]
+match = "wss2.cex.uk.webuy.io/v3/boxes"
+route = "cex-search-api"
+
 # MakerWorld downloads require a captured login and have no guest fallback.
 
 [[site]]

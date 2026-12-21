@@ -154,6 +154,7 @@ class RouteContext:
         cookies: Cookies | None = None,
         bearer_token: str = "",
         user_agent: str = "",
+        headers: dict[str, str] | None = None,
         max_bytes: int = 20_000_000,
         timeout_s: float | None = None,
         page: bool = False,
@@ -183,6 +184,7 @@ class RouteContext:
             cookies=cookies,
             bearer_token=bearer_token,
             user_agent=user_agent,
+            headers=headers or {},
             want=frozenset({"raw"}) if raw else frozenset({"html"}),
         )
         transfer = self.fetcher.fetch(url, opts)

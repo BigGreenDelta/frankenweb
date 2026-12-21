@@ -19,6 +19,7 @@ from .base import (
     SessionError,
     SessionStore,
 )
+from .cex import CexApiRoute, CexSearchRoute
 from .drive import DriveHonestJohnRoute
 from .ebay import EbayRoute
 from .group1 import Group1Route
@@ -36,6 +37,8 @@ ROUTES: dict[str, type[Route]] = {
     AliExpressSearchRoute.name: AliExpressSearchRoute,
     EbayRoute.name: EbayRoute,
     Group1Route.name: Group1Route,
+    CexApiRoute.name: CexApiRoute,
+    CexSearchRoute.name: CexSearchRoute,
     MakerWorldRoute.name: MakerWorldRoute,
     PrintablesRoute.name: PrintablesRoute,
     ThingiverseRoute.name: ThingiverseRoute,

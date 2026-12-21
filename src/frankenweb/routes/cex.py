@@ -1,0 +1,154 @@
+"""Public CeX UK search cards and the direct search API."""
+
+import asyncio
+import json
+import re
+from dataclasses import asdict
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
+
+from lxml import html
+
+from ..engines.base import BrowserOpts, PageWait
+from ..envelope.render import block_markdown
+from ..envelope.types import Table
+from ..judge import looks_blocked
+from .base import Need, RouteContext, RouteResult
+
+_SITE = "https://uk.webuy.com"
+_API = "wss2.cex.uk.webuy.io"
+_CARD = '//*[contains(concat(" ",normalize-space(@class)," ")," search-product-card ")]'
+_PRICE = re.compile(r"£\s*[\d,]+(?:\.\d{2})?")
+_GRADE = re.compile(r"(?:,\s*|\bGrade\s+)([ABCFS])$", re.I)
+_TRADE_IN = re.compile(r"\b(?:trade-in|we buy|cash|voucher)\b", re.I)
+_STOCK = re.compile(
+    r"\b(?:out of stock(?: online)?|(?<![£\d.,])\d+ in stock(?: online)?|"
+    r"in stock(?: online)?|available (?:online|in store)|unavailable online)\b",
+    re.I,
+)
+
+
+def _target(url: str, host: str, path: str, query: str) -> str | None:
+    parts = urlsplit(url)
+    terms = parse_qs(parts.query).get(query, [])
+    if (
+        parts.scheme in ("http", "https")
+        and parts.netloc == host
+        and parts.path.rstrip("/") == path.rstrip("/")
+        and any(term.strip() for term in terms)
+    ):
+        return urlunsplit(("https", host, path, parts.query, ""))
+    return None
+
+
+def _cards(source: str) -> list[list[str]]:
+    if not source.strip():
+        return []
+    tree = html.fromstring(source)
+    rows: list[list[str]] = []
+    for card in tree.xpath(_CARD):
+        links = card.xpath('.//a[starts-with(@href,"/product-detail?")]')
+        if not links:
+            continue
+        link = links[0]
+        ident = parse_qs(urlsplit(link.get("href")).query).get("id", [""])[0]
+        names = [
+            " ".join(anchor.text_content().split())
+            for anchor in links
+            if anchor.get("href") == link.get("href")
+        ]
+        names += link.xpath("@title|.//img/@alt")
+        name = next((name for name in names if name), "")
+        if not ident or not name:
+            continue
+        text = " ".join(" ".join(card.itertext()).split())
+        # Avoid using a trade-in quote when a card only displays cash or voucher.
+        display_price = _TRADE_IN.split(text.removeprefix(name).lstrip(), maxsplit=1)[0]
+        price = _PRICE.search(display_price)
+        grade = _GRADE.search(name)
+        stock = _STOCK.search(text)
+        rows.append(
+            [
+                name,
+                grade[1].upper() if grade else "",
+                price[0].replace(" ", "") if price else "",
+                stock[0] if stock else "",
+                f"{_SITE}/product-detail?{urlencode({'id': ident})}",
+            ]
+        )
+    return rows
+
+
+class CexSearchRoute:
+    name = "cex-search"
+    needs: frozenset[Need] = frozenset({"browser"})
+
+    def target(self, url: str) -> str | None:
+        return _target(url, "uk.webuy.com", "/search/", "stext")
+
+    async def run(self, ctx: RouteContext) -> RouteResult:
+        reply = await ctx.run_page(
+            BrowserOpts(
+                timeout_s=ctx.timeout_s,
+                wait=ctx.opts.wait or PageWait(ms=2800),
+                skip_resources=frozenset({"image", "font", "media"}),
+            ),
+            within_route_deadline=True,
+        )
+        engine = ctx.browser_id
+        if reply.status == "blocked" or reply.cloudflare_challenge or looks_blocked("", reply.html):
+            return RouteResult("final", engine, block=True, reason="CeX search access blocked")
+        if reply.status != "ok" or not self.target(reply.final_url):
+            return RouteResult("final", engine, reason="CeX search page unavailable")
+        source = ctx.mask(reply.html) if ctx.mask else reply.html
+        rows = await asyncio.to_thread(_cards, source)
+        title = "CeX UK search results"
+        if rows:
+            table = Table(title, ["Box name", "Grade", "Sell price", "Stock", "URL"], rows)
+            incomplete = any(not row[2] for row in rows)
+            return RouteResult(
+                "partial" if incomplete else "ok",
+                engine,
+                title=title,
+                markdown=block_markdown(asdict(table)),
+                blocks=[table],
+                final_url=reply.final_url,
+                warnings=["CeX did not show a sell price for some cards"] if incomplete else [],
+            )
+        return RouteResult("final", engine, reason="CeX search cards did not load")
+
+
+class CexApiRoute:
+    name = "cex-search-api"
+    needs: frozenset[Need] = frozenset({"fetcher"})
+
+    def target(self, url: str) -> str | None:
+        return _target(url, _API, "/v3/boxes", "q")
+
+    async def run(self, ctx: RouteContext) -> RouteResult:
+        reply = await ctx.get(
+            ctx.url,
+            raw=True,
+            follow_redirects=False,
+            user_agent="frankenweb",
+            headers={"Origin": _SITE, "Referer": f"{_SITE}/", "Accept": "application/json"},
+        )
+        engine = ctx.fetcher_id
+        sample = (reply.raw or b"")[:6000].lower()
+        if reply.cloudflare_challenge or b"attention required! | cloudflare" in sample:
+            reason = "CeX search API blocked by Cloudflare"
+        elif reply.status == "blocked":
+            reason = "CeX search API denied access"
+        else:
+            try:
+                if reply.status == "ok" and "json" in reply.content_type:
+                    data = json.loads(reply.raw or b"")
+                    source = json.dumps(data, ensure_ascii=False, indent=2)
+                    if ctx.mask:
+                        source = ctx.mask(source)
+                    markdown = f"```json\n{source}\n```"
+                    return RouteResult("ok", engine, title="CeX UK search API", markdown=markdown)
+            except ValueError, RecursionError:
+                pass
+            return RouteResult("final", engine, reason="CeX search API returned no usable JSON")
+        status = f" (HTTP {reply.http_status})" if reply.http_status else ""
+        return RouteResult("final", engine, block=True, reason=reason + status)
