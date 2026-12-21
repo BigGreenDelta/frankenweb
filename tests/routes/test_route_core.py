@@ -2,6 +2,7 @@
 
 import copy
 import json
+import re
 import tomllib
 
 import pytest
@@ -176,17 +177,22 @@ def test_core_runner_hands_over_routes_and_sessions(paths):
 
 
 @pytest.mark.parametrize(
-    ("asin", "fixture", "count", "first_two"),
+    ("asin", "fixture", "count", "first_two", "thumbnails_only"),
     [
-        ("B0F6X332N6", "amazon-B0F6X332N6.html", 8, ["613NQd5zsjL", "71se7r+TJxL"]),
-        ("B0HB8VXFQZ", "amazon-B0HB8VXFQZ-gallery.html", 9, ["71ZPUabQHML", "6110OJ0JmWL"]),
+        ("B0F6X332N6", "amazon-B0F6X332N6.html", 8, ["613NQd5zsjL", "71se7r+TJxL"], False),
+        ("B0HB8VXFQZ", "amazon-B0HB8VXFQZ-gallery.html", 9, ["71ZPUabQHML", "6110OJ0JmWL"], False),
+        ("B0F6X332N6", "amazon-B0F6X332N6.html", 7, ["613NQd5zsjL", "416Pg3rkwML"], True),
+        ("B0HB8VXFQZ", "amazon-B0HB8VXFQZ-gallery.html", 8, ["71ZPUabQHML", "41in2FTSOKL"], True),
     ],
 )
 def test_crawl_amazon_gallery(
-    paths: Paths, asin: str, fixture: str, count: int, first_two: list[str]
+    paths: Paths, asin: str, fixture: str, count: int, first_two: list[str], thumbnails_only: bool
 ) -> None:
     url = f"https://www.amazon.co.uk/dp/{asin}"
     html = (REPO / "tests" / "fixtures" / "product-images" / fixture).read_text()
+    if thumbnails_only:
+        html, removed = re.subn(r"<script>.*?</script>", "", html, flags=re.S)
+        assert removed == 1
     http = FakeFetcher("scrapling-http", reply=EngineReply("ok", 200, url, "text/html", html=html))
     plan = chains.parse(tomllib.loads((REPO / "chains.toml").read_text()))
     recorder = stats.Recorder(paths.stats_db)

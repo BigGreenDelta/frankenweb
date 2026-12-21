@@ -202,10 +202,44 @@ def test_amazon_single_image_from_live_evidence() -> None:
     ]
 
 
-def test_amazon_uses_hero_when_only_thumbnail_markup_is_available() -> None:
+def test_amazon_uses_hero_and_thumbnails_from_live_markup() -> None:
     html = (FIXTURES / "amazon-B0HB8VXFQZ.html").read_text()
     page = html_to_markdown(html, "https://www.amazon.co.uk/dp/B0HB8VXFQZ", MAIN, CONVERTER)
     (images,) = [block for block in page.blocks if isinstance(block, Images)]
     assert [item.src for item in images.items] == [
         "https://m.media-amazon.com/images/I/71ZPUabQHML._AC_SL1500_.jpg",
+        "https://m.media-amazon.com/images/I/41in2FTSOKL._AC_SL1500_.jpg",
+        "https://m.media-amazon.com/images/I/41YnwJFcC+L._AC_SL1500_.jpg",
+        "https://m.media-amazon.com/images/I/515JFvLtyXL._AC_SL1500_.jpg",
+        "https://m.media-amazon.com/images/I/41EIPHs6HgL._AC_SL1500_.jpg",
+        "https://m.media-amazon.com/images/I/41Zen4m2I9L._AC_SL1500_.jpg",
+        "https://m.media-amazon.com/images/I/41OWqpEYdXL._AC_SL1500_.jpg",
+        "https://m.media-amazon.com/images/I/41CS8YaFrzL._AC_SL1500_.jpg",
+    ]
+
+
+def test_amazon_partial_array_uses_dynamic_images_and_treatment_thumbnails() -> None:
+    cdn = "https://m.media-amazon.com/images"
+    treatment = f"{cdn}/W/BW_MEDIAX_AVIF_MEASUREMENT_1306696-T4/images/I"
+    plain = f"{cdn}/I"
+    html = f"""
+    <script>var data = {{'colorImages': {{'initial': [
+        {{"hiRes": "{plain}/front._AC_SL1500_.jpg"}},
+        {{"large": "{plain}/front._AC_.jpg"}}
+    ]}}}};</script>
+    <img id="landingImage" data-old-hires="{treatment}/front._AC_SL1500_.jpg"
+         data-a-dynamic-image='{{"{plain}/front._SX300_.jpg": [300, 300],
+                               "{plain}/side._SX300_.jpg": [300, 300]}}'>
+    <ul id="altImages">
+        <li><img src="{treatment}/side._AC_US40_.jpg"></li>
+        <li><img src="{treatment}/rear._SS40_.jpg" data-a-dynamic-image="invalid"></li>
+        <li><img src="{treatment}/video.SS40_BG85,85,85_BR-120_PKdp-play-icon-overlay__.png"></li>
+    </ul>
+    """
+    page = html_to_markdown(html, AMAZON, MAIN, CONVERTER)
+    (images,) = [block for block in page.blocks if isinstance(block, Images)]
+    assert [item.src for item in images.items] == [
+        f"{treatment}/front._AC_SL1500_.jpg",
+        f"{plain}/side._AC_SL1500_.jpg",
+        f"{treatment}/rear._AC_SL1500_.jpg",
     ]
