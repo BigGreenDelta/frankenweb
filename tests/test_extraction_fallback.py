@@ -3,12 +3,15 @@
 import asyncio
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from test_recovery import URL, app, reply
 
 from frankenweb import chains, extraction
+from frankenweb.engines.base import EngineContext
 from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
+from frankenweb.engines.trafilatura import MainContent
 from frankenweb.paths import Paths
 
 
@@ -153,3 +156,23 @@ def test_structured_offer_evidence_requires_unambiguous_values(
     assert fields["price"].state == price_state and fields["price"].value == price
     if price_state == "present":
         assert fields["currency"].value == "GBP"
+
+
+def test_discontinued_laptops_direct_uses_product_body(paths: Paths) -> None:
+    url = (
+        "https://www.laptopsdirect.co.uk/hp-zgx-nano-g1n-ai-nvidia-gb10-128gb-ram-1tb"
+        "-ssd-no-os-mini-workstation-pc-cz9k1et/version.asp"
+    )
+    html = (
+        Path(__file__).parent / "fixtures/extraction/laptops-direct-discontinued.html"
+    ).read_text()
+    router, _ = app(paths, reply(html, url))
+    router.main = MainContent(EngineContext("trafilatura", "test"))
+    envelope, result = asyncio.run(router.fetch(url, timeout_s=5))
+    assert result.status == "partial"
+    assert "HP ZGX Nano G1n" in envelope["markdown"]
+    assert "128GB RAM 1TB SSD" in envelope["markdown"]
+    assert "This product is no longer available." in envelope["markdown"]
+    assert "Maximum Storage Duration" not in envelope["markdown"]
+    assert "4455.97" not in json.dumps(envelope)
+    assert envelope["extraction"]["fields"]["price"]["state"] == "unavailable"

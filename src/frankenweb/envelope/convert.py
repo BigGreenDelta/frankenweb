@@ -210,15 +210,16 @@ def lost_too_many(lost: int, kept: int) -> bool:
     return lost >= LOST_MIN and lost >= LOST_SHARE * kept
 
 
-def _without_storefront_rails(html: str) -> str:
-    """Keep recommendation text out of both content selection and card recovery."""
+def _without_page_chrome(html: str) -> str:
+    """Keep consent dialogs and recommendations out of content selection."""
     woo = "woocommerce" in html and any(
         rail in html for rail in ("related", "upsells", "up-sells", "cross-sells")
     )
     shopify = "product-recommendations" in html or (
         "shopify" in html and ("related-products" in html or "complementary-products" in html)
     )
-    if not (woo or shopify):
+    cookiebot = "CybotCookiebotDialog" in html
+    if not (woo or shopify or cookiebot):
         return html
     try:
         root = fromstring(html)
@@ -227,6 +228,8 @@ def _without_storefront_rails(html: str) -> str:
     rails = (root.cssselect(_WOO_RAILS) if woo else []) + (
         root.cssselect(_SHOPIFY_RAILS) if shopify else []
     )
+    if cookiebot:
+        rails.extend(root.cssselect("#CybotCookiebotDialog"))
     if not rails:
         return html
     for rail in rails:
@@ -411,7 +414,7 @@ def html_to_markdown(
     own boilerplate removal.
     """
     budget.check_size(html)
-    html = _without_storefront_rails(html)
+    html = _without_page_chrome(html)
     page = _Page(html, url)
     html = page.cleaned()
     base = page.base
@@ -431,6 +434,20 @@ def html_to_markdown(
         return result(absolute_links(selected, base, page.warnings), selected)
     if main is None:
         return whole_page()
+    if "productpagewrapper" in html and urlsplit(url).hostname in {
+        "laptopsdirect.co.uk",
+        "www.laptopsdirect.co.uk",
+    }:
+        root = fromstring(html)
+        panels = root.cssselect(
+            "#productpagewrapper #ProductTitle h1, #productpagewrapper #topcontent, #productpagewrapper #productpagebottom"
+        )
+        if len(panels) == 3:
+            source = "".join(
+                etree.tostring(node, encoding="unicode", method="html") for node in panels
+            )
+            md = absolute_links(converter.convert_page(source, base), base, page.warnings)
+            return result(md, source)
     selected = flatten_pre(main.select(html, url))
     md = absolute_links(converter.convert(selected, base), base, page.warnings)
     if lost_too_many(*_loss(page.anchors, md, base)):
@@ -454,7 +471,7 @@ def recover_rendered_main(
     html: str, url: str, converter: Converter, markdown: str
 ) -> Converted | None:
     """Retry a sparse render inside its declared main content with the full-page converter."""
-    html = _without_storefront_rails(html)
+    html = _without_page_chrome(html)
     page = _Page(html, url)
     try:
         root = fromstring(page.cleaned())
