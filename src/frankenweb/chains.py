@@ -817,6 +817,42 @@ def _read_page(
                     budget.check_size(md)
                     verdict = judge.Verdict("ok", "read eBay page details")
                     return title, md, [], warnings, verdict, report, discovery, None
+                if converter is not None and (
+                    search := convert_mod.toyota_product_search(
+                        reply.html, reply.final_url, converter
+                    )
+                ):
+                    page_result, items = search
+                    md = page_result.markdown
+                    budget.check_size(md)
+                    if judge.looks_blocked(md, reply.html):
+                        verdict = judge.Verdict("challenge", "challenge page")
+                    elif items is None:
+                        verdict = judge.Verdict(
+                            "shell", "Toyota product search results did not load"
+                        )
+                    else:
+                        verdict = judge.Verdict("ok", "read Toyota product search results")
+                    report = None
+                    if items is not None:
+                        listing = extraction_mod.Classification(
+                            "listing", "medium", ("WooCommerce product search",)
+                        )
+                        entries = extraction_mod.Observation(
+                            tuple(extraction_mod.Entry(name, href) for name, href in items),
+                            "html:product search loop" if items else "html:empty results",
+                        )
+                        report = extraction_mod.assess(listing, intent, {"entries": [entries]})
+                    return (
+                        page_result.title,
+                        md,
+                        list(page_result.blocks),
+                        list(page_result.warnings),
+                        verdict,
+                        report,
+                        discovery,
+                        None,
+                    )
         elif shape != "document" and reply.markdown:
             page = extraction_mod.Classification("unknown", "low", ("HTML structure unavailable",))
             report = extraction_mod.assess(page, intent, {})

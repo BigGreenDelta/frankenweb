@@ -21,7 +21,7 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from lxml import etree
 from lxml.html import HtmlElement, fromstring
@@ -272,6 +272,59 @@ def _card_fields(card: HtmlElement) -> list[str]:
 def _field_text(field: HtmlElement) -> str:
     text = " ".join(" ".join(field.itertext()).split())
     return re.sub(r"([$£€])\s+(?=\d)", r"\1", text)
+
+
+def toyota_product_search(
+    html: str, url: str, converter: Converter
+) -> tuple[Converted, tuple[tuple[str, str], ...] | None] | None:
+    """Read the Mobex WooCommerce search loop and its explicit empty state."""
+    parts = urlsplit(url)
+    if parts.hostname not in {"toyotadirectparts.co.uk", "www.toyotadirectparts.co.uk"}:
+        return None
+    query = parse_qs(parts.query)
+    if "s" not in query or not (parts.path == "/shop/" or query.get("post_type") == ["product"]):
+        return None
+    page = _Page(html, url)
+    try:
+        root = fromstring(page.cleaned())
+    except etree.ParserError, ValueError:
+        return Converted(page.title, ""), None
+
+    listing = etree.Element("ul")
+    entries: dict[str, str] = {}
+    for card in root.cssselect("#loop-products > li.product")[:LINKS_MAX]:
+        links = [
+            (resolve(page.base, link.get("href")), _field_text(link))
+            for link in card.cssselect("a[href*='/product/']:not(.button)")
+        ]
+        href, name = max(links, key=lambda link: len(link[1]), default=("", ""))
+        if not name or not href.startswith(("https://", "http://")) or href in entries:
+            continue
+        entries[href] = name
+        item = etree.SubElement(listing, "li")
+        etree.SubElement(item, "a", href=href).text = name
+        fields = dict.fromkeys(_card_fields(card))
+        classes = card.get("class", "").split()
+        for marker, label in (
+            ("instock", "In stock"),
+            ("outofstock", "Out of stock"),
+            ("onbackorder", "Available on backorder"),
+        ):
+            if marker in classes:
+                fields.setdefault(label)
+        for field in fields:
+            etree.SubElement(item, "p").text = field
+
+    if entries:
+        source = etree.tostring(listing, encoding="unicode", method="html")
+        md = absolute_links(converter.convert(source, page.base), page.base, page.warnings)
+        blocks = tuple(generic_blocks(source, page.base, page.warnings))
+        return Converted(page.title, md, blocks=blocks, warnings=tuple(page.warnings)), tuple(
+            (name, href) for href, name in entries.items()
+        )
+    if root.cssselect("body.woocommerce.search-no-results.post-type-archive-product"):
+        return Converted(page.title, "No products matched your search."), ()
+    return Converted(page.title, ""), None
 
 
 def _storefront_cards(root: HtmlElement, base: str) -> Iterator[tuple[str, str, list[str]]]:

@@ -1055,7 +1055,7 @@ def inspect_html(
     for name, values in (primary or {}).items():
         observations.setdefault(name, []).extend(values)
 
-    def add(name: FieldName, value: Value, source: str) -> None:
+    def add(name: FieldName, value: Value | None, source: str) -> None:
         observations.setdefault(name, []).append(Observation(value, source))
 
     if headings:

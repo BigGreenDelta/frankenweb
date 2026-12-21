@@ -167,12 +167,49 @@ def test_discontinued_laptops_direct_uses_product_body(paths: Paths) -> None:
         Path(__file__).parent / "fixtures/extraction/laptops-direct-discontinued.html"
     ).read_text()
     router, _ = app(paths, reply(html, url))
-    router.main = MainContent(EngineContext("trafilatura", "test"))
+    router.main_content = MainContent(EngineContext("trafilatura", "test"))
     envelope, result = asyncio.run(router.fetch(url, timeout_s=5))
-    assert result.status == "partial"
+    assert result.status == "partial", (result.warnings, result.attempts)
     assert "HP ZGX Nano G1n" in envelope["markdown"]
     assert "128GB RAM 1TB SSD" in envelope["markdown"]
     assert "This product is no longer available." in envelope["markdown"]
     assert "Maximum Storage Duration" not in envelope["markdown"]
     assert "4455.97" not in json.dumps(envelope)
     assert envelope["extraction"]["fields"]["price"]["state"] == "unavailable"
+
+
+def test_toyota_search_emits_linked_priced_products(paths: Paths) -> None:
+    url = "https://toyotadirectparts.co.uk/?s=oil+filter&post_type=product"
+    final = "https://toyotadirectparts.co.uk/shop/?s=oil%20filter"
+    html = (Path(__file__).parent / "fixtures/extraction/toyota-search-results.html").read_text()
+    router, _ = app(paths, reply(html, final))
+    envelope, result = asyncio.run(router.fetch(url, timeout_s=5))
+    assert result.status == "ok"
+    assert (
+        "[Toyota Oil Filter](https://toyotadirectparts.co.uk/product/toyota-oil-filter/)"
+        in envelope["markdown"]
+    )
+    assert "£13.74" in envelope["markdown"]
+    assert "In stock" in envelope["markdown"]
+    assert "£25.81" in envelope["markdown"]
+    assert "Available on backorder" in envelope["markdown"]
+    assert len(envelope["extraction"]["fields"]["entries"]["value"]) == 2
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_toyota_search_distinguishes_empty_from_unloaded(paths: Paths, empty: bool) -> None:
+    url = "https://toyotadirectparts.co.uk/?s=86130-76632&post_type=product"
+    final = "https://toyotadirectparts.co.uk/shop/?s=86130-76632"
+    classes = "search-no-results post-type-archive-product woocommerce" if empty else "search"
+    html = f"<html><body class='{classes}'><p>Delivery and opening hours</p></body></html>"
+    page = replace(reply("", final), html=html)
+    router, _ = app(paths, page)
+    router.slots["browser"] = chains.Slot(FakeBrowser("browser", reply=page), "free")
+    envelope, result = asyncio.run(router.fetch(url, timeout_s=5))
+    if empty:
+        assert result.status == "ok"
+        assert envelope["markdown"] == "No products matched your search."
+        assert envelope["extraction"]["fields"]["entries"]["value"] == []
+    else:
+        assert result.status == "partial", (result.warnings, result.attempts)
+        assert any("Toyota product search results did not load" in note for note in result.warnings)
