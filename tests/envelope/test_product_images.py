@@ -41,6 +41,12 @@ AMAZON = "https://www.amazon.co.uk/dp/B000000001"
             17,
             "-10-2_2000x.png?h=2000&q=80&w=2000",
         ),
+        (
+            "amazon-B0F6X332N6",
+            "https://www.amazon.co.uk/dp/B0F6X332N6",
+            8,
+            "613NQd5zsjL._AC_SL1500_.jpg",
+        ),
     ],
 )
 def test_scrubbed_live_gallery(site: str, url: str, count: int, first: str) -> None:
@@ -48,6 +54,7 @@ def test_scrubbed_live_gallery(site: str, url: str, count: int, first: str) -> N
     page = html_to_markdown(html, url, MAIN, CONVERTER)
     (images,) = [block for block in page.blocks if isinstance(block, Images)]
     assert len(images.items) == count
+    assert len({item.src for item in images.items}) == count
     assert images.items[0].src.endswith(first)
     env = Envelope(
         url=url, final_url=url, status="ok", markdown=page.markdown, blocks=list(page.blocks)
@@ -192,4 +199,13 @@ def test_amazon_single_image_from_live_evidence() -> None:
     (images,) = [block for block in page.blocks if isinstance(block, Images)]
     assert [item.src for item in images.items] == [
         "https://m.media-amazon.com/images/I/613NQd5zsjL._AC_SL1500_.jpg",
+    ]
+
+
+def test_amazon_uses_hero_when_only_thumbnail_markup_is_available() -> None:
+    html = (FIXTURES / "amazon-B0HB8VXFQZ.html").read_text()
+    page = html_to_markdown(html, "https://www.amazon.co.uk/dp/B0HB8VXFQZ", MAIN, CONVERTER)
+    (images,) = [block for block in page.blocks if isinstance(block, Images)]
+    assert [item.src for item in images.items] == [
+        "https://m.media-amazon.com/images/I/71ZPUabQHML._AC_SL1500_.jpg",
     ]

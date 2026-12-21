@@ -24,6 +24,8 @@ _GALLERY = re.compile(
 )
 _GALLERY_NAV = re.compile(r"(?:^|[\s_-])(?:thumbnails?|preview)(?:$|[\s_-])", re.I)
 _AMAZON_INITIAL = re.compile(r"""['"]colorImages['"]\s*:\s*\{\s*['"]initial['"]\s*:\s*""")
+_AMAZON_PARSE_JSON = re.compile(r"A\.\$\.parseJSON\(\s*'\s*")
+_AMAZON_PARSE_END = re.compile(r"\s*'\s*\)")
 _SRCSET_TOKEN = re.compile(r"[\s,]*([^\s]+)")
 
 
@@ -115,9 +117,16 @@ def _amazon_images(root: HtmlElement, url: str) -> Iterator[str]:
         text = script.text or ""
         if not (match := _AMAZON_INITIAL.search(text)):
             continue
+        # ImageBlockATF can pass the initial array as a string to Amazon's
+        # JSON parser. Read the JSON inside the call directly.
+        wrapped = _AMAZON_PARSE_JSON.match(text, match.end())
         try:
-            entries, _ = json.JSONDecoder().raw_decode(text, match.end())
+            entries, end = json.JSONDecoder().raw_decode(
+                text, wrapped.end() if wrapped else match.end()
+            )
         except ValueError, RecursionError:
+            continue
+        if wrapped and not _AMAZON_PARSE_END.match(text, end):
             continue
         if isinstance(entries, list):
             urls = []
