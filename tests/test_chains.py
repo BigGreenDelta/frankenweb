@@ -279,8 +279,73 @@ def test_cloudflare_managed_challenge_persists_after_rendering(url: str):
     assert result.status == "blocked"
     assert result.step == "stealth" and result.engine_id == "s"
     assert result.markdown == result.html == ""
-    assert result.warnings == ["Cloudflare blocks automated reads (managed challenge)"]
+    assert result.warnings[-2] == (
+        "stealth: blocked (Cloudflare blocks automated reads (managed challenge) (HTTP 403))"
+    )
     assert len(browser.calls) == len(stealth.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("fixture", "url", "final_url", "status", "reason"),
+    [
+        (
+            "trustpilot",
+            "https://www.trustpilot.com/review/example.com",
+            "",
+            403,
+            "AWS WAF connection verification challenge",
+        ),
+        (
+            "bgp-tools",
+            "https://bgp.tools/as/215136",
+            "https://bgp.tools/captcha?rdt=%2Fas%2F215136",
+            200,
+            "bgp.tools CAPTCHA page",
+        ),
+        (
+            "allegro",
+            "https://allegro.pl/listing?string=8612076171",
+            "",
+            403,
+            "DataDome challenge",
+        ),
+        (
+            "nvidia-marketplace",
+            "https://marketplace.nvidia.com/en-gb/developer/dgx-spark/",
+            "https://marketplace.nvidia.com/en-gb/enterprise/personal-ai-supercomputers/dgx-spark/",
+            403,
+            "Akamai access denied",
+        ),
+    ],
+)
+def test_live_barrier_excerpts_explain_block(fixture, url, final_url, status, reason):
+    # Only page titles and barrier signatures were retained from the live responses.
+    html = (REPO / "tests/fixtures/fetch-failures" / f"{fixture}.html").read_text()
+    reply = EngineReply(
+        "ok" if status == 200 else "blocked", status, final_url or url, "text/html", html=html
+    )
+    result = run(full(http=["h"], stealth=[]), slots(FakeFetcher("h", reply=reply)), url)
+    assert result.status == "blocked" and not result.markdown and not result.engine_id
+    assert result.warnings == [f"http: blocked ({reason} (HTTP {status}))"]
+
+
+def test_all_failed_steps_explain_transport_and_http_errors():
+    url = "https://store.group1auto.co.uk/shop/lexus/car-parts"
+    http = FakeFetcher("h", reply=EngineReply("failed", 500, url, "text/html"))
+    browser = FakeBrowser(
+        "s",
+        reply=EngineReply(
+            "failed", None, url, error="private request data", transport_failure="DNS lookup failed"
+        ),
+    )
+    config = full(http=["h"], stealth=["s"])
+    result = run(config, slots(http, browser), url)
+    assert result.status == "error" and not result.engine_id
+    assert result.warnings == ["http: error (HTTP 500)", "stealth: error (DNS lookup failed)"]
+
+    browser.reply = EngineReply("failed", 500, url, "text/html")
+    result = run(config, slots(http, browser), url)
+    assert result.warnings == ["http: error (HTTP 500)", "stealth: error (HTTP 500)"]
 
 
 @pytest.mark.parametrize(
@@ -413,7 +478,7 @@ def test_404_stops_at_the_first_step():
     http, br = FakeFetcher("h", reply=gone), FakeBrowser("b", reply=ok())
     res = run(full(http=["h"], browser=["b"]), slots(http, br))
     assert res.status == "error" and res.step == "http" and res.engine_id == "h"
-    assert res.warnings == ["Page not found (HTTP 404)"]
+    assert res.warnings == ["http: not_found (HTTP 404)", "Page not found (HTTP 404)"]
     assert res.tiers_tried == ["http: not_found (HTTP 404)"] and br.calls == []
 
 
@@ -1496,7 +1561,10 @@ def test_input_limit_never_escalates_to_paid(monkeypatch):
     res = run(
         full(http=["h"], paid=["p"]), {**slots(http), **slots(paid, cost="paid")}, guard=guard
     )
-    assert res.status == "error" and res.warnings == ["response size limit"]
+    assert res.status == "error" and res.warnings == [
+        "http: error (response size limit)",
+        "response size limit",
+    ]
     assert not paid.calls and not guard.asked
 
 
@@ -1677,7 +1745,7 @@ def test_http_limit_never_asks_for_paid_fallback(
     assert calls == [url] and not parser.seen
     assert not ledger.asked and not ledger.spends and not paid.calls
     assert res.status == "error" and res.tiers_tried == ["http: error (response size limit)"]
-    assert res.warnings == ["response size limit"]
+    assert res.warnings == ["http: error (response size limit)", "response size limit"]
 
 
 @pytest.mark.parametrize("url", [URL, URL + ".pdf"])
@@ -1698,7 +1766,7 @@ def test_oversized_raw_reply_stops_before_metered_parser(
     assert http.calls == [url]
     assert not ledger.asked and not ledger.spends and not parser.calls and not paid.calls
     assert res.status == "error" and res.tiers_tried == ["http: error (response size limit)"]
-    assert res.warnings == ["response size limit"]
+    assert res.warnings == ["http: error (response size limit)", "response size limit"]
 
 
 def test_size_limit_keeps_earlier_partial_page() -> None:

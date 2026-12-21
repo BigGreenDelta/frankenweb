@@ -17,6 +17,7 @@ reach it); the settle rule is the load event, bounded, then the caller's PageWai
 import asyncio
 import importlib
 import logging
+import re
 import time
 from collections.abc import Callable
 from itertools import count
@@ -97,6 +98,16 @@ def reply_status(code: int | None) -> ReplyStatus:
     if code is None or code >= 400:
         return "failed"
     return "ok"
+
+
+def navigation_failure(exc: Exception) -> str:
+    if type(exc).__name__ == "TimeoutError":
+        return "browser navigation timed out"
+    # Chromium puts its error code before the requested URL in Page.goto errors.
+    match = re.match(r"Page\.goto: net::(ERR_[A-Z0-9_]+)\b", str(exc))
+    if match:
+        return f"browser navigation failed ({match[1]})"
+    return f"browser failed ({type(exc).__name__})"
 
 
 def _left_ms(deadline: float) -> float:
@@ -217,7 +228,14 @@ class PageBrowser:
                 LOG.info(
                     "capture id=%d stopped reason=deadline ms=%d", capture_id, round(elapsed * 1000)
                 )
-            return EngineReply("failed", None, url, error="TimeoutError", wall_s=elapsed)
+            return EngineReply(
+                "failed",
+                None,
+                url,
+                error="TimeoutError",
+                wall_s=elapsed,
+                transport_failure="browser deadline exceeded",
+            )
         except asyncio.CancelledError:
             if capture_id is not None:
                 LOG.info(
@@ -512,6 +530,7 @@ class PageBrowser:
                 capture_limited=capture_limited,
                 wall_s=time.monotonic() - start,
                 recovery_note=recovery_note,
+                cloudflare_challenge=headers.get("cf-mitigated", "").lower() == "challenge",
             )
             if capture_id is not None:
                 LOG.info(
@@ -536,6 +555,7 @@ class PageBrowser:
                 None,
                 url,
                 error=type(exc).__name__,
+                transport_failure=navigation_failure(exc),
                 captured=list(captured),
                 wall_s=time.monotonic() - start,
             )

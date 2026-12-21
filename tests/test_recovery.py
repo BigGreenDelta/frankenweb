@@ -185,7 +185,9 @@ def test_t4_confirmed_barriers_stop(paths: Paths, fixture: str, reason: str) -> 
     assert result.status == "blocked"
     assert source.calls == [response.final_url] and not source.opts[0].cookies
     assert len(result.attempts) == 1 and result.credits == 0
-    assert result.attempts[0].reason == reason
+    detail = f"{reason} (HTTP {response.http_status})"
+    assert result.attempts[0].reason == detail
+    assert f"http: blocked ({detail})" in env["warnings"]
     assert env["extraction"]["fields"]["barrier"]["value"] == reason
     assert not env["markdown"]
 

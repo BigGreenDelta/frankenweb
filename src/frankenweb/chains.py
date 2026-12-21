@@ -826,7 +826,7 @@ def _read_page(
                 "",
                 [],
                 warnings,
-                judge.judge(reply, "", "", shape, thresholds),
+                judge.judge(reply, "", reply.html, shape, thresholds),
                 report,
                 discovery,
                 None,
@@ -1487,7 +1487,12 @@ class Runner:
             outcome: judge.Outcome = (
                 "document" if ok else "blocked" if reply.status == "blocked" else "error"
             )
-            reason = "bytes for the docs step" if ok else f"no bytes (HTTP {reply.http_status})"
+            if ok:
+                reason = "bytes for the docs step"
+            elif reply.http_status is not None:
+                reason = f"no bytes (HTTP {reply.http_status})"
+            else:
+                reason = reply.transport_failure or "engine returned no document bytes"
             attempts.append(Attempt("http", eid, outcome, wall, reason))
             if local_only and (reply.status == "blocked" or reply.http_status in (401, 403, 429)):
                 return replace(reply, status="blocked")
@@ -1861,8 +1866,26 @@ class Runner:
         recovery_attempt: Attempt | None = None
         intent = opts.intent or extraction_mod.Intent()
 
-        def finish(status: Status, got: _Got | None, step: str = "", **kw: Any) -> ChainResult:
+        def finish(
+            status: Status, got: _Got | None, step: str = "", *, failure: str = "", **kw: Any
+        ) -> ChainResult:
             kw.setdefault("final_url", url)
+            if status in {"blocked", "error"}:
+                failed = [
+                    attempt.label()
+                    for attempt in attempts
+                    if attempt.outcome in {"blocked", "error", "not_found", "down"}
+                ]
+                if failure:
+                    failed.append(f"{step}: {status} ({failure})")
+                if not failed:
+                    failed = [attempt.label() for attempt in attempts if attempt.step == step]
+                if not failed:
+                    failed = [attempt.label() for attempt in attempts]
+                if not failed:
+                    reason = warnings[-1] if warnings else "no engine could read the page"
+                    failed = [f"{step or 'chain'}: {status} ({reason})"]
+                warnings[:0] = dict.fromkeys(failed)
             res = ChainResult(status, attempts=attempts, warnings=warnings, step=step, **kw)
             if got is not None:
                 slot = self.engines[got.slot_id]
@@ -1905,7 +1928,7 @@ class Runner:
                 return finish_recovered(recovered_shell)
             if fallback:
                 return finish("partial", fallback)
-            return finish("error", None, step=step, engine_id=engine_id)
+            return finish("error", None, step=step, failure=reason, engine_id=engine_id)
 
         def end_recovery(reason: str) -> ChainResult:
             assert recover_from is not None
@@ -2023,7 +2046,7 @@ class Runner:
                     attempts.append(Attempt(name, eid, "skipped", reason="local documents only"))
                     continue
                 if reading and eid == "docling" and not isinstance(slot.engine, DocParser):
-                    return finish("error", None, step=name)
+                    return finish("error", None, step=name, failure="document parser unavailable")
                 if reading and eid == "docling" and doc_kind == "office":
                     mime = doc_bytes.content_type.lower() if doc_bytes else ""
                     if not (
@@ -2069,20 +2092,32 @@ class Runner:
                 if reading and doc_bytes is not None:
                     destination = self.chains.site_for(doc_bytes.final_url)
                     if destination and destination.chain == ():
-                        return finish("error", None, step="http", no_cache=True)
+                        return finish(
+                            "error",
+                            None,
+                            step="http",
+                            failure="redirect requires a site route",
+                            no_cache=True,
+                        )
                     if not doc_bytes.raw or doc_bytes.http_status not in (None, 200):
-                        return finish("error", None, step="http")
+                        return finish(
+                            "error", None, step="http", failure="no complete document bytes"
+                        )
                     if eid == "docling" and not doc_bytes.raw.lstrip().startswith(
                         (b"%PDF-", b"PK\x03\x04")
                     ):
-                        return finish("error", None, step="http")
+                        return finish(
+                            "error", None, step="http", failure="invalid document signature"
+                        )
                 # A URL reader cannot replay a private byte fetch.
                 if (
                     reading
                     and not isinstance(slot.engine, DocParser)
                     and (cookies or proxy or opts.session)
                 ):
-                    return finish("error", None, step=name)
+                    return finish(
+                        "error", None, step=name, failure="URL reader cannot replay a private fetch"
+                    )
                 guarded: GuardRequest | None = None
                 if name == "paid" or slot.cost in PAID_COSTS:
                     if partial and partial.verdict.free_only:
@@ -2173,7 +2208,9 @@ class Runner:
                         "login required", "HTTP authentication redirect"
                     )
                     attempt.outcome, attempt.reason = "blocked", "login required"
-                    warnings.append(attempt.reason)
+                    if reply.http_status is not None:
+                        attempt.reason += f" (HTTP {reply.http_status})"
+                    warnings.append("login required")
                     evidence = replace(
                         reply,
                         final_url=extraction_mod.login_location(url, destination_url),
@@ -2305,6 +2342,12 @@ class Runner:
                     discovery,
                 )
                 attempt.outcome, attempt.reason = verdict.outcome, verdict.reason
+                if (
+                    verdict.kind == "challenge"
+                    and reply.http_status is not None
+                    and verdict.reason != f"HTTP {reply.http_status}"
+                ):
+                    attempt.reason = f"{verdict.reason} (HTTP {reply.http_status})"
                 if report and report.page.kind == "access_barrier" and verdict.kind == "challenge":
                     blocked_page = replace(got, reply=replace(got.reply, html=""))
                     if (
@@ -2448,7 +2491,9 @@ class Runner:
                     # B1: never read a document as text. The documents chain takes over.
                     doc_kind = verdict.document
                     if local_docs and reply.raw is None:
-                        return finish("error", None, step=name, engine_id=eid)
+                        return finish(
+                            "error", None, step=name, failure="no document bytes", engine_id=eid
+                        )
                     discovery_proxy = proxy
                     doc_bytes = reply if reply.raw is not None else None
                     min_chars = self.chains.chains["documents"].min_chars

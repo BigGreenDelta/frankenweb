@@ -397,7 +397,8 @@ def test_a_timed_out_document_reply_stops_the_chain(
     seen = cut_transfer(monkeypatch, *EVIDENCE[evidence])
     parts = transport(via)
     result = run(parts)
-    assert result.status == "error" and result.warnings == ["document deadline"]
+    assert result.status == "error"
+    assert result.warnings[-2:] == [f"{via}: error (document deadline)", "document deadline"]
     last = result.attempts[-1]
     assert (last.step, last.outcome, last.reason) == (via, "error", "document deadline")
     # Identified: no parser, no other reader, no retry, no paid step, no guard.
@@ -414,7 +415,8 @@ def test_a_document_cut_before_the_deadline_is_still_final(
     cut_transfer(monkeypatch, 200, mime, b"", late=False)
     parts = transport(via)
     result = run(parts)
-    assert result.status == "error" and result.warnings == ["document timeout"]
+    assert result.status == "error"
+    assert result.warnings[-2:] == [f"{via}: error (document timeout)", "document timeout"]
     assert result.attempts[-1].reason == "document timeout"
     assert parts.calls() == reached(via) and not asked(parts)
 
@@ -448,7 +450,7 @@ def test_a_cut_text_pdf_reply_ends_on_its_first_identified_response(
         parts.runner.guard = refusing
     result = run(parts)
     reason = "document deadline" if late else "document timeout"
-    assert result.status == "error" and result.warnings == [reason]
+    assert result.status == "error" and result.warnings[-2:] == [f"{via}: error ({reason})", reason]
     denied = [("http", "blocked", "HTTP 403"), ("browser", "blocked", "HTTP 403")]
     denied += [("stealth", "blocked", "HTTP 403")]
     before = denied if via == "vpn" else []
@@ -491,7 +493,7 @@ def test_an_ordinary_timeout_still_falls_through(
     result = run(parts)
     assert result.status == "ok" and result.step == "paid"
     cut = [a for a in result.attempts if a.step == via]
-    assert [(a.outcome, a.reason) for a in cut] == [("error", "failed")]
+    assert [(a.outcome, a.reason) for a in cut] == [("error", "request timed out")]
     assert parts.calls() == reached(via, paid=1) | dict(b=1, s=1, v=1)
     assert asked(parts) == [("paid", "p", "paid")]
     no_document_reason(result)
@@ -506,7 +508,10 @@ def test_an_html_timeout_recovers_in_the_browser_whatever_its_parameters(
     parts = transport("http")
     result = run(parts)
     assert result.status == "ok" and result.step == "browser"
-    assert [(a.step, a.reason) for a in result.attempts] == [("http", "failed"), ("browser", "")]
+    assert [(a.step, a.reason) for a in result.attempts] == [
+        ("http", "request timed out"),
+        ("browser", ""),
+    ]
     assert parts.calls() == dict(h=1, b=1, s=0, v=0, p=0, docling=0, fallback=0)
     assert not asked(parts)
     no_document_reason(result)
@@ -701,7 +706,7 @@ def test_a_cut_named_download_ends_before_a_backup_engine(
     plan["http"] = replace(plan["http"], engines=("h", "v"))
     result = run(parts, NAMED)
     reason = reason_for(late)
-    assert result.status == "error" and result.warnings == [reason]
+    assert result.status == "error" and result.warnings[-1] == reason
     assert steps(result) == ([] if late else [("http", "h", "error", reason)])
     assert parts.calls() == NONE_ELSE and pacer.waits == 1 and len(seen) == 1
     assert not asked(parts)
@@ -719,7 +724,8 @@ def test_a_named_download_cut_on_an_alias_ends_before_a_backup_engine(
     plan["http"] = replace(plan["http"], engines=("h", "v"))
     result = run(parts, NAMED)
     if mime in ALIASES:
-        assert result.status == "error" and result.warnings == ["document timeout"]
+        assert result.status == "error"
+        assert result.warnings == ["http: error (document timeout)", "document timeout"]
         assert steps(result) == [("http", "h", "error", "document timeout")]
         assert parts.calls() == NONE_ELSE
     else:

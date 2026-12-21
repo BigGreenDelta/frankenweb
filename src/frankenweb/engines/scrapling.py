@@ -135,6 +135,7 @@ class HttpEngine:
                 None,
                 url,
                 error=type(exc).__name__,
+                transport_failure=transport_failure(exc),
                 wall_s=time.monotonic() - start,
                 cut_document=None if oversized else cut_document(exc, bytes(buffer), url),
                 content_length=length,
@@ -185,6 +186,7 @@ class HttpEngine:
             html=html,
             wall_s=wall,
             redirect_to=str(headers.get("location", "")) if 300 <= status < 400 else "",
+            cloudflare_challenge=headers.get("cf-mitigated", "").lower() == "challenge",
         )
 
     async def _public_payload(self, url: str, opts: FetchOpts) -> EngineReply:
@@ -241,6 +243,23 @@ class HttpEngine:
 
 # A successful status whose response carries a body. 204 and 205 carry none.
 BODY_STATUSES = frozenset(range(200, 300)) - {204, 205}
+
+
+def transport_failure(exc: Exception) -> str:
+    from curl_cffi import CurlECode
+    from curl_cffi.requests.exceptions import RequestException
+
+    if isinstance(exc, RequestException):
+        return {
+            CurlECode.COULDNT_RESOLVE_HOST: "DNS lookup failed",
+            CurlECode.COULDNT_RESOLVE_PROXY: "proxy DNS lookup failed",
+            CurlECode.COULDNT_CONNECT: "connection failed",
+            CurlECode.OPERATION_TIMEDOUT: "request timed out",
+            CurlECode.SSL_CONNECT_ERROR: "TLS handshake failed",
+            CurlECode.PEER_FAILED_VERIFICATION: "TLS certificate verification failed",
+            CurlECode.TOO_MANY_REDIRECTS: "redirect limit exceeded",
+        }.get(exc.code, type(exc).__name__)
+    return type(exc).__name__
 
 
 def cut_document(exc: Exception, received: bytes, url: str) -> Literal["pdf", "office"] | None:
