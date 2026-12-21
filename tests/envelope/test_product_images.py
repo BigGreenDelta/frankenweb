@@ -200,6 +200,14 @@ def test_amazon_single_image_from_live_evidence() -> None:
     assert [item.src for item in images.items] == [
         "https://m.media-amazon.com/images/I/613NQd5zsjL._AC_SL1500_.jpg",
     ]
+    env = Envelope(AMAZON, AMAZON, status="ok", blocks=[images])
+    for enabled in (True, False):
+        args = arguments("crawl", {"urls": [AMAZON], "format": "json", "images": enabled})
+        (payload,) = view((env, None), args, parse_options(args))
+        result = json.loads(payload)
+        assert result["warnings"] == (
+            ["Amazon gallery not found; returned the main image only"] if enabled else []
+        )
 
 
 def test_amazon_uses_hero_and_thumbnails_from_live_markup() -> None:
