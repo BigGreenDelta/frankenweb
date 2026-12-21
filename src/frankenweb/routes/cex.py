@@ -21,6 +21,7 @@ _PRICE = re.compile(r"£\s*[\d,]+(?:\.\d{2})?")
 _GRADE = re.compile(r"(?:,\s*|\bGrade\s+)([ABCFS])$", re.I)
 _TRADE_IN = re.compile(r"\b(?:trade-in|we buy|cash|voucher)\b", re.I)
 _QUOTE_SUFFIX = re.compile(r"^\s*(?:in\s+|for\s+)?(?:cash|voucher|trade-in)\b", re.I)
+_WORD = re.compile(r"[^\W_]+")
 _STOCK = re.compile(
     r"\b(?:out of stock(?: online)?|(?<![£\d.,])\d+ in stock(?: online)?|"
     r"in stock(?: online)?|available (?:online|in store)|unavailable online)\b",
@@ -64,13 +65,18 @@ def _cards(source: str) -> list[list[str]]:
         text = " ".join(" ".join(card.itertext()).split())
         # Product titles can themselves contain a price or words like "Cash".
         details = card.xpath(".//text()[normalize-space(.) != $name]", name=name)
-        price = _sell_price(details)
+        main_prices = card.find_class("product-main-price")
+        price = _price_text(main_prices[0].text_content()) if main_prices else _sell_price(details)
+        grades = card.find_class("grade-letter")
         grade = _GRADE.search(name)
+        grade_letter = grade[1] if grade else ""
+        if grades:
+            grade_letter = grades[0].text_content().strip() or grade_letter
         stock = _STOCK.search(text)
         rows.append(
             [
                 name,
-                grade[1].upper() if grade else "",
+                grade_letter.upper(),
                 price,
                 stock[0] if stock else "",
                 f"{_SITE}/product-detail?{urlencode({'id': ident})}",
@@ -86,15 +92,25 @@ def _sell_price(details: list[str]) -> str:
         if label is None:
             before_quotes.append(detail)
         else:
-            before_label = detail[: label.start()]
-            # A quote can show its amount and then the label in the same text node.
+            prefix = detail[: label.start()]
+            before_quotes.append(prefix)
+            before_label = " ".join(before_quotes)
+            # A quote's suffix can be in a separate text node. A label with its
+            # own following amount can also start a new quote.
+            suffix = detail[label.start() :]
             for amount in _PRICE.finditer(before_label):
-                if _QUOTE_SUFFIX.match(detail[amount.end() :]):
+                same_node = amount.start() >= len(before_label) - len(prefix)
+                if (same_node or not _PRICE.search(suffix)) and _QUOTE_SUFFIX.match(
+                    before_label[amount.end() :] + suffix
+                ):
                     before_label = before_label[: amount.start()]
                     break
-            before_quotes.append(before_label)
-            break
-    price = _PRICE.search(" ".join(before_quotes))
+            return _price_text(before_label)
+    return _price_text(" ".join(before_quotes))
+
+
+def _price_text(text: str) -> str:
+    price = _PRICE.search(text)
     return "".join(price[0].split()) if price else ""
 
 
@@ -123,16 +139,29 @@ class CexSearchRoute:
         rows = await asyncio.to_thread(_cards, source)
         title = "CeX UK search results"
         if rows:
-            table = Table(title, ["Box name", "Grade", "Sell price", "Stock", "URL"], rows)
-            incomplete = any(not row[2] for row in rows)
+            query = next(
+                term.strip() for term in parse_qs(urlsplit(ctx.url).query)["stext"] if term.strip()
+            )
+            terms = set(_WORD.findall(query.casefold()))
+            for row in rows:
+                matches = bool(terms) and terms.issubset(_WORD.findall(row[0].casefold()))
+                row.append("Yes" if matches else "No")
+            table = Table(
+                title, ["Box name", "Grade", "Sell price", "Stock", "URL", "Matches query"], rows
+            )
+            warnings = []
+            if all(row[-1] == "No" for row in rows):
+                warnings.append(f"No CeX results match {query}; the cards shown are related items")
+            if any(not row[2] for row in rows):
+                warnings.append("CeX did not show a sell price for some cards")
             return RouteResult(
-                "partial" if incomplete else "ok",
+                "partial" if warnings else "ok",
                 engine,
                 title=title,
                 markdown=block_markdown(asdict(table)),
                 blocks=[table],
                 final_url=reply.final_url,
-                warnings=["CeX did not show a sell price for some cards"] if incomplete else [],
+                warnings=warnings,
             )
         return RouteResult("failed", engine, reason="CeX search cards did not load")
 
