@@ -130,6 +130,7 @@ class FetchOpts:
     post_json: dict[str, Any] | None = field(default=None, repr=False)
     bearer_token: str = field(default="", repr=False)
     user_agent: str = ""
+    headers: dict[str, str] = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True)
