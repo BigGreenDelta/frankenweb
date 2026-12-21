@@ -817,6 +817,42 @@ def _read_page(
                     budget.check_size(md)
                     verdict = judge.Verdict("ok", "read eBay page details")
                     return title, md, [], warnings, verdict, report, discovery, None
+                if converter is not None and (
+                    search := convert_mod.toyota_product_search(
+                        reply.html, reply.final_url, converter
+                    )
+                ):
+                    page_result, items = search
+                    md = page_result.markdown
+                    budget.check_size(md)
+                    if judge.looks_blocked(md, reply.html):
+                        verdict = judge.Verdict("challenge", "challenge page")
+                    elif items is None:
+                        verdict = judge.Verdict(
+                            "shell", "Toyota product search results did not load"
+                        )
+                    else:
+                        verdict = judge.Verdict("ok", "read Toyota product search results")
+                    report = None
+                    if items is not None:
+                        listing = extraction_mod.Classification(
+                            "listing", "medium", ("WooCommerce product search",)
+                        )
+                        entries = extraction_mod.Observation(
+                            tuple(extraction_mod.Entry(name, href) for name, href in items),
+                            "html:product search loop" if items else "html:empty results",
+                        )
+                        report = extraction_mod.assess(listing, intent, {"entries": [entries]})
+                    return (
+                        page_result.title,
+                        md,
+                        list(page_result.blocks),
+                        list(page_result.warnings),
+                        verdict,
+                        report,
+                        discovery,
+                        None,
+                    )
         elif shape != "document" and reply.markdown:
             page = extraction_mod.Classification("unknown", "low", ("HTML structure unavailable",))
             report = extraction_mod.assess(page, intent, {})
@@ -1380,6 +1416,7 @@ class Runner:
         recovery_bytes: int = budget.MAX_BYTES,
         recovery_probe: Callable[[str, str, tuple[Captured, ...], float], Awaitable[bool]]
         | None = None,
+        wait_for_redirect: bool = False,
     ) -> EngineReply:
         opts = opts or RequestOpts()
         wait = opts.wait
@@ -1409,6 +1446,9 @@ class Runner:
                 recovery_selector=recovery_selector,
                 max_bytes=recovery_bytes,
                 recovery_probe=recovery_probe,
+                redirect_probe=(
+                    judge.may_wait_for_redirect if wait_for_redirect and wait is None else None
+                ),
             )
             return await eng.run_page(url, browser_opts)
         if isinstance(eng, Fetcher):
@@ -2165,6 +2205,9 @@ class Runner:
                             recovery_selector=recovery_selector,
                             recovery_bytes=recovery_bytes,
                             recovery_probe=probe if recovering and opts.wait is None else None,
+                            wait_for_redirect=not recovering
+                            and not blocked_seen
+                            and (http_shell_seen or shell is not None or redirect is not None),
                         )
                     credits = reply.credits
                 except asyncio.CancelledError:

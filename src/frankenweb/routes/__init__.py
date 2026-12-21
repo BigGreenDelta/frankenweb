@@ -19,6 +19,7 @@ from .base import (
     SessionError,
     SessionStore,
 )
+from .drive import DriveHonestJohnRoute
 from .ebay import EbayRoute
 from .makerworld import MakerWorldRoute
 from .printables import PrintablesRoute
@@ -29,6 +30,7 @@ ROUTES: dict[str, type[Route]] = {
     AmazonRoute.name: AmazonRoute,
     AmazonSearchRoute.name: AmazonSearchRoute,
     AutotraderRoute.name: AutotraderRoute,
+    DriveHonestJohnRoute.name: DriveHonestJohnRoute,
     AliExpressRoute.name: AliExpressRoute,
     AliExpressSearchRoute.name: AliExpressSearchRoute,
     EbayRoute.name: EbayRoute,
