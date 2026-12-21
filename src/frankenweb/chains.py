@@ -849,25 +849,20 @@ def _read_page(
             and reply.html
             and _is_html(reply.content_type)
             and (
-                recovered := convert_mod.recover_rendered_main(html, reply.final_url, converter, md)
+                candidate := convert_mod.recover_rendered_main(html, reply.final_url, converter, md)
             )
         ):
-            candidate, main_html = recovered
             recovered_verdict = judge.judge(
                 reply,
                 candidate.markdown,
-                main_html,
+                html,
                 shape,
                 thresholds,
                 ignore_login_prompt=readable_article,
             )
             if recovered_verdict.kind == "ok":
-                title, md, blocks, verdict = (
-                    candidate.title,
-                    candidate.markdown,
-                    list(candidate.blocks),
-                    recovered_verdict,
-                )
+                title, md, verdict = candidate.title, candidate.markdown, recovered_verdict
+                blocks.extend(block for block in candidate.blocks if block not in blocks)
                 warnings.extend(note for note in candidate.warnings if note not in warnings)
         if (
             verdict.kind == "thin"

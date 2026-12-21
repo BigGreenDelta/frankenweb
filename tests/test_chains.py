@@ -10,6 +10,7 @@ from frankenweb.engines.base import EngineContext, EngineReply, Health
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.engines.html_to_markdown import Converter
 from frankenweb.engines.trafilatura import MainContent
+from frankenweb.envelope.types import Price, ProductFacts
 
 REPO = Path(__file__).resolve().parents[1]
 BASE = tomllib.loads((REPO / "chains.toml").read_text())
@@ -1102,9 +1103,9 @@ def test_single_loading_message_is_not_readable_prose(evidence: str, recover: bo
     ("fixture", "size", "expected"),
     [
         ("partsouq", 202_643, "[8601 **RADIO RECEIVER & AMPLIFIER & CONDENSER**]"),
-        ("choose", 357_481, "\n\nLexus LBX\n\n"),
+        ("choose", 230_000, "\n\nLexus LBX\n\n"),
         ("ct", 362_847, "Lexus CT 2010-2021"),
-        ("lexus", 452_485, "Explore Genuine Parts"),
+        ("lexus", 265_000, "Explore Genuine Parts"),
     ],
 )
 def test_sparse_render_recovers_main_content(fixture: str, size: int, expected: str) -> None:
@@ -1128,14 +1129,46 @@ def test_sparse_render_recovers_main_content(fixture: str, size: int, expected: 
         assert "/radio-receiver-amplifier-condenser-d9he/plain/)" in result.markdown
 
 
-def test_sparse_render_with_hidden_main_stays_partial() -> None:
+@pytest.mark.parametrize("attribute", ["hidden", "inert", 'style="DISPLAY: none !important"'])
+def test_sparse_render_with_hidden_main_stays_partial(attribute: str) -> None:
     source = (REPO / "tests" / "fixtures" / "rendered-shell" / "choose.html").read_text()
     html = source.replace("</head>", f"<style>/*{'x' * 350_000}*/</style></head>")
-    html = html.replace('<section class="page-content">', '<section class="page-content" hidden>')
+    html = html.replace("<body>", f"<body {attribute}>")
     http, stealth = FakeFetcher("h", reply=ok(html)), FakeBrowser("s", reply=ok(html))
     result = run(full(http=["h"], stealth=["s"]), slots(http, stealth))
     assert result.status == "partial", result.tiers_tried
     assert "Lexus LBX" not in result.markdown
+
+
+def test_short_main_content_on_large_browser_page_continues_to_stealth() -> None:
+    source = (REPO / "tests" / "fixtures" / "rendered-shell" / "lexus.html").read_text()
+    html = source.replace("</head>", f"<style>/*{'x' * 450_000}*/</style></head>")
+    http = FakeFetcher("h", reply=ok(html))
+    browser, stealth = FakeBrowser("b", reply=ok(html)), FakeBrowser("s", reply=ok())
+    result = run(full(http=["h"], browser=["b"], stealth=["s"]), slots(http, browser, stealth))
+    assert (
+        next(attempt for attempt in result.attempts if attempt.step == "browser").outcome == "shell"
+    )
+    assert result.step == "stealth" and result.status == "ok"
+    assert "Part 3" in result.markdown
+
+
+def test_sparse_render_keeps_price_and_excludes_unavailable_main_content() -> None:
+    source = (REPO / "tests" / "fixtures" / "rendered-shell" / "lexus.html").read_text()
+    html = source.replace("</head>", f"<style>/*{'x' * 265_000}*/</style></head>")
+    html = html.replace(
+        "<main>",
+        '<aside class="product_main"><h1>Oil filter</h1>'
+        '<p class="price_color">£12.99</p></aside>'
+        '<main><div style="display: none">Hidden offer</div><div inert>Inactive offer</div>',
+    )
+    reply = ok(html)
+    http, stealth = FakeFetcher("h", reply=reply), FakeBrowser("s", reply=reply)
+    result = run(full(http=["h"], stealth=["s"]), slots(http, stealth))
+    assert result.step == "stealth" and result.status == "ok", result.tiers_tried
+    assert "Explore Genuine Parts" in result.markdown
+    assert "Hidden offer" not in result.markdown and "Inactive offer" not in result.markdown
+    assert ProductFacts(Price(12.99, "GBP")) in result.blocks
 
 
 @pytest.mark.parametrize("key", ["widget", "j3", "j8"])

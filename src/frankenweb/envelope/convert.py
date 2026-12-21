@@ -34,6 +34,7 @@ from .types import Block
 from .urls import resolve
 
 _PRE_TAG = re.compile(r"<(/?)pre\b[^<>]*>", re.I)
+_DISPLAY_NONE = re.compile(r"(?:^|;)\s*display\s*:\s*none\s*(?:!\s*important\s*)?(?:;|$)", re.I)
 ANCHORS_MAX = 5000
 TITLE_MAX = 1024
 
@@ -439,9 +440,18 @@ def html_to_markdown(
     return result(md, selected)
 
 
+def _unavailable(node: HtmlElement) -> bool:
+    return (
+        "hidden" in node.attrib
+        or "inert" in node.attrib
+        or node.get("aria-hidden") == "true"
+        or bool(_DISPLAY_NONE.search(node.get("style", "")))
+    )
+
+
 def recover_rendered_main(
     html: str, url: str, converter: Converter, markdown: str
-) -> tuple[Converted, str] | None:
+) -> Converted | None:
     """Retry a sparse render inside its declared main content with the full-page converter."""
     html = _without_storefront_rails(html)
     page = _Page(html, url)
@@ -453,16 +463,15 @@ def recover_rendered_main(
     if len(regions) != 1:
         return None
     region = regions[0]
-    if region.xpath("ancestor-or-self::*[@hidden or @aria-hidden='true']"):
+    if any(_unavailable(node) for node in (region, *region.iterancestors())):
         return None
-    for node in region.cssselect(
-        "nav, aside, footer, form, [hidden], [aria-hidden=true], template"
-    ):
-        node.drop_tree()
+    for node in list(region.iterdescendants()):
+        if node.tag in ("nav", "aside", "footer", "form", "template") or _unavailable(node):
+            node.drop_tree()
     source = etree.tostring(region, encoding="unicode", method="html")
     md = absolute_links(converter.convert_page(source, page.base), page.base, page.warnings)
     budget.check_size(md)
     if len(_flat(md)) <= len(_flat(markdown)):
         return None
     blocks = generic_blocks(source, page.base, page.warnings)
-    return Converted(page.title, md, blocks=tuple(blocks), warnings=tuple(page.warnings)), source
+    return Converted(page.title, md, blocks=tuple(blocks), warnings=tuple(page.warnings))
