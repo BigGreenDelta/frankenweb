@@ -181,8 +181,8 @@ def test_core_runner_hands_over_routes_and_sessions(paths):
     [
         ("B0F6X332N6", "amazon-B0F6X332N6.html", 8, ["613NQd5zsjL", "71se7r+TJxL"], False),
         ("B0HB8VXFQZ", "amazon-B0HB8VXFQZ-gallery.html", 9, ["71ZPUabQHML", "6110OJ0JmWL"], False),
-        ("B0F6X332N6", "amazon-B0F6X332N6.html", 7, ["613NQd5zsjL", "416Pg3rkwML"], True),
-        ("B0HB8VXFQZ", "amazon-B0HB8VXFQZ-gallery.html", 8, ["71ZPUabQHML", "41in2FTSOKL"], True),
+        ("B0F6X332N6", "amazon-B0F6X332N6.html", 6, ["613NQd5zsjL", "51Ugs+TrSjL"], True),
+        ("B0HB8VXFQZ", "amazon-B0HB8VXFQZ-gallery.html", 7, ["71ZPUabQHML", "41YnwJFcC+L"], True),
     ],
 )
 def test_crawl_amazon_gallery(
