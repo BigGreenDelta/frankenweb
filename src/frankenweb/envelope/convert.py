@@ -482,7 +482,7 @@ def recover_rendered_main(
 
 def _page_blocks(html: str, source: str, url: str, page: _Page) -> tuple[Block, ...]:
     blocks = generic_blocks(source, page.base, page.warnings)
-    has_images = any(isinstance(block, Images) for block in blocks)
-    if images := product_images(html, url, page.base, preview_fallback=not has_images):
+    content_images = next((block for block in blocks if isinstance(block, Images)), None)
+    if images := product_images(html, url, page.base, content_images):
         return (*[block for block in blocks if not isinstance(block, Images)], images)
     return tuple(blocks)

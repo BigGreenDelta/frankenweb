@@ -14,8 +14,7 @@ from .urls import resolve
 
 IMAGES_MAX = 200
 _DECORATION = re.compile(
-    r"(?:^|[\W_])(?:logo|logos|icons?|sprites?|tracking|pixels?|spacer|transparent|blank|"
-    r"placeholder|swatches?|badges?)(?:$|[\W_])",
+    r"(?:^|[\W_])(?:logos?|icons?|sprites?|tracking|spacer|placeholder|swatches?)(?:$|[\W_])",
     re.I,
 )
 _GALLERY = re.compile(
@@ -64,7 +63,7 @@ def image_source(base: str, attrs: Mapping[str, str | None]) -> str:
     for key in ("width", "height"):
         if re.fullmatch(r"\s*[0-2](?:px)?\s*", attrs.get(key) or "", re.I):
             return ""
-    if any(_DECORATION.search(attrs.get(key) or "") for key in ("id", "class", "alt")):
+    if any(_DECORATION.search(attrs.get(key) or "") for key in ("id", "class")):
         return ""
     sources = (
         attrs.get("data-old-hires"),
@@ -159,8 +158,8 @@ def _collect(base: str, candidates: Iterable[tuple[str, str]]) -> Images | None:
     return Images(list(images.values())) if images else None
 
 
-def product_images(html: str, page_url: str, base: str, *, preview_fallback: bool) -> Images | None:
-    """Prefer product galleries, then product metadata, then the social preview."""
+def product_images(html: str, page_url: str, base: str, content: Images | None) -> Images | None:
+    """Recover product images, with the social preview as a last resort."""
     lowered = html.lower()
     if not any(
         signal in lowered
@@ -211,13 +210,14 @@ def product_images(html: str, page_url: str, base: str, *, preview_fallback: boo
         base, ((image_source(base, node.attrib), node.get("alt", "")) for node in _gallery(root))
     ):
         return gallery
+    if structured and content:
+        (hero,) = structured.items
+        remaining = [item for item in content.items if item.src != hero.src]
+        hero = next((item for item in content.items if item.src == hero.src), hero)
+        return Images([hero, *remaining[: IMAGES_MAX - 1]])
     if structured:
         return structured
-    if not (
-        preview_fallback
-        or products
-        or root.xpath('//meta[@property="og:type"][@content="product"]')
-    ):
+    if content:
         return None
     return _collect(
         base,

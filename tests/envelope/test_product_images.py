@@ -85,7 +85,7 @@ def test_lazy_gallery_excludes_small_images_and_decorations() -> None:
         <img src="/blank.gif" data-src="/first.png" alt="Front">
         <img src="/small.png" data-srcset="/second.png 640w, /second-large.png 1280w">
         <img src="/clear.gif" data-src="/event.gif" width="1" height="1">
-        <img src="/brand.png" alt="Company logo">
+        <img src="/brand.png" class="logo" alt="Company logo">
         <img src="/images/sprites.png">
     </div>
     """
@@ -118,6 +118,56 @@ def test_json_ld_image_objects_and_open_graph_fallback() -> None:
         assert [item.src for item in images.items] == expected
 
 
+@pytest.mark.parametrize("product_url", ["/related", "/item"])
+def test_content_photos_survive_product_metadata(product_url: str) -> None:
+    url = "https://shop.test/item"
+    html = f"""
+    <meta property="og:type" content="product">
+    <meta property="og:image" content="/social-preview.jpg">
+    <script type="application/ld+json">
+      {{"@type":"Product","url":"{product_url}","image":"/angle.jpg"}}
+    </script>
+    <main>
+        <img src="/front.jpg">
+        <img src="/rear.jpg">
+        <img src="/angle.jpg" alt="Side view">
+        <img src="/detail.jpg">
+        <img src="/package.jpg">
+    </main>
+    """
+    page = html_to_markdown(html, url, None, CONVERTER)
+    (images,) = [block for block in page.blocks if isinstance(block, Images)]
+    names = ["front", "rear", "angle", "detail", "package"]
+    if product_url == "/item":
+        names.remove("angle")
+        names.insert(0, "angle")
+        assert images.items[0].alt == "Side view"
+    expected = [f"https://shop.test/{name}.jpg" for name in names]
+    assert [item.src for item in images.items] == expected
+
+
+def test_product_names_and_descriptive_alt_are_kept() -> None:
+    html = """
+    <main>
+        <img src="/google-pixel-9-pro.jpg" alt="Google Pixel 9 Pro">
+        <img src="/transparent-phone-case.jpg" alt="Transparent phone case">
+        <img src="/blank-white-t-shirt.jpg" alt="Blank white T-shirt">
+        <img src="/badge-reel.jpg" alt="Badge reel">
+        <img src="/detail.jpg" alt="Detail of the logo">
+        <img src="/pixel.gif" width="1" height="1">
+    </main>
+    """
+    page = html_to_markdown(html, "https://shop.test/item", None, CONVERTER)
+    (images,) = [block for block in page.blocks if isinstance(block, Images)]
+    assert [item.alt for item in images.items] == [
+        "Google Pixel 9 Pro",
+        "Transparent phone case",
+        "Blank white T-shirt",
+        "Badge reel",
+        "Detail of the logo",
+    ]
+
+
 def test_amazon_initial_gallery_prefers_hires_and_ignores_other_variants() -> None:
     html = """
     <script>
@@ -133,4 +183,13 @@ def test_amazon_initial_gallery_prefers_hires_and_ignores_other_variants() -> No
     assert [item.src for item in images.items] == [
         "https://media.test/front.jpg",
         "https://www.amazon.co.uk/side.jpg",
+    ]
+
+
+def test_amazon_single_image_from_live_evidence() -> None:
+    html = (FIXTURES / "amazon.html").read_text()
+    page = html_to_markdown(html, "https://www.amazon.co.uk/dp/B0F6X332N6", MAIN, CONVERTER)
+    (images,) = [block for block in page.blocks if isinstance(block, Images)]
+    assert [item.src for item in images.items] == [
+        "https://m.media-amazon.com/images/I/613NQd5zsjL._AC_SL1500_.jpg",
     ]
