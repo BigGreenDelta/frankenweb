@@ -95,11 +95,13 @@ class ProductFacts:
     type: Literal["product_facts"] = "product_facts"
     prices: str = ""  # whose prices, even when only this block is requested
     other_price: Price | None = None
+    attributes: dict[str, str] | None = None
+    specifications: dict[str, dict[str, str]] | None = None
 
 
 OPTIONAL_OFFER_FIELDS = {
     Price: ("offer_type", "condition", "condition_note", "seller"),
-    ProductFacts: ("other_price",),
+    ProductFacts: ("other_price", "attributes", "specifications"),
 }
 
 

@@ -52,6 +52,7 @@ from .types import (
     Images,
     Links,
     Price,
+    ProductFacts,
     Table,
     Variants,
     price_label,
@@ -204,8 +205,10 @@ def to_json(env: Envelope) -> dict[str, Any]:
                     for field_name in OPTIONAL_OFFER_FIELDS[Price]:
                         if price[field_name] is None:
                             del price[field_name]
-        if block["type"] == "product_facts" and block["other_price"] is None:
-            del block["other_price"]
+        if block["type"] == "product_facts":
+            for field_name in OPTIONAL_OFFER_FIELDS[ProductFacts]:
+                if block[field_name] is None:
+                    del block[field_name]
     cost = out["cost"]
     out["cost"] = {"class": cost.pop("cost_class"), **cost}
     return out
@@ -376,8 +379,18 @@ def block_markdown(block: dict[str, Any]) -> str:
     """One block as a heading and a Markdown table."""
     kind = block["type"]
     if kind == "product_facts":
-        rows = [[k, v] for k, v in block.items() if k != "type" and v not in (None, "")]
-        return "### Product facts\n\n" + _table(["field", "value"], rows)
+        skipped = {"type", "attributes", "specifications"}
+        rows = [[k, v] for k, v in block.items() if k not in skipped and v not in (None, "")]
+        rows.extend([k, v] for k, v in (block.get("attributes") or {}).items())
+        parts = ["### Product facts", _table(["field", "value"], rows)]
+        for group, specs in (block.get("specifications") or {}).items():
+            parts.extend(
+                (
+                    f"#### {_cell(group)}",
+                    _table(["field", "value"], [[k, v] for k, v in specs.items()]),
+                )
+            )
+        return "\n\n".join(parts)
     if kind == "variants":
         dims = list(block["dimensions"])
         ids = [k for k in ("asin", "sku") if any(r[k] for r in block["rows"])]
