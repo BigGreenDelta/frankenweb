@@ -3,7 +3,32 @@ out. The converter bake-off (bench/convert) kept it as the default; the core's
 converter turns its HTML into Markdown.
 """
 
+import re
+
+from lxml.html import HtmlElement
+
 from .base import EngineContext, Health
+
+_BUTTON = re.compile(r"<button\b", re.IGNORECASE)
+_VALUE_BUTTONS = (
+    "(//p[preceding-sibling::*[1][self::p and normalize-space()]]"
+    " | //dd[preceding-sibling::*[1][self::dt or self::dd]])"
+    "/button[not(ancestor-or-self::*[self::nav or self::form or @hidden or @aria-hidden='true'])]"
+)
+
+
+def _keep_button_values(root: HtmlElement) -> None:
+    """Keep text from buttons that occupy a label/value row's entire value."""
+    for button in root.xpath(_VALUE_BUTTONS):
+        value = button.getparent()
+        if (
+            len(value) == 1
+            and not (value.text or "").strip()
+            and not (button.tail or "").strip()
+            and button.get("type", "button").strip().lower() == "button"
+        ):
+            # Trafilatura removes buttons with their contents during cleaning.
+            button.drop_tag()
 
 
 class MainContent:
@@ -34,9 +59,13 @@ class MainContent:
         """
         import trafilatura
 
+        source = html
+        if _BUTTON.search(html) and (root := trafilatura.load_html(html)) is not None:
+            _keep_button_values(root)
+            source = root
         return (
             trafilatura.extract(
-                html,
+                source,
                 output_format="html",
                 include_links=True,
                 include_tables=True,

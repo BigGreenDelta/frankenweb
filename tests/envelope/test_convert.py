@@ -1,6 +1,7 @@
 """The core's HTML to Markdown glue: title, nested <pre>, base URL, link-loss fallback."""
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
@@ -13,6 +14,7 @@ from frankenweb.envelope import convert
 MAIN = MainContent(EngineContext("trafilatura", "2.4.0"))
 CONV = Converter(EngineContext("html-to-markdown", "4.0.3"))
 URL = "https://x.test/docs/page.html"
+OVERVIEW_FIXTURES = Path(__file__).parents[1] / "fixtures" / "overview"
 
 
 class Passthrough:
@@ -83,6 +85,40 @@ def test_the_engine_page_pass_is_the_aggressive_preset():
     assert CONV.convert_page(html, URL) == "Body text of the page.\n"
     md = CONV.convert(html, URL)
     assert "Aside text here" in md and "Footer text here" in md and "Body text" in md
+
+
+@pytest.mark.parametrize(
+    ("listing", "mileage", "warranty"),
+    [("202611107798042", "71,000 miles", None), ("202612098598614", "97,500 miles", "3 months")],
+)
+def test_overview_keeps_button_values(listing: str, mileage: str, warranty: str | None) -> None:
+    html = (OVERVIEW_FIXTURES / f"autotrader-{listing}.html").read_text()
+    md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert f"Mileage\n\n{mileage}" in md
+    assert "Emission class\n\nEuro 6" in md
+    if warranty:
+        assert f"Warranty\n\n{warranty}" in md
+    assert "View all spec and features" not in md
+
+
+def test_definition_values_keep_button_text_and_anchor_targets() -> None:
+    html = """
+    <main><h2>Specifications</h2>
+    <dl>
+      <dt>Warranty</dt><dd><button type="button"><span>3 years</span></button></dd>
+      <dt>Manual</dt><dd><a href="../manual">Download manual</a></dd>
+      <dt>Private</dt><dd hidden><button>Hidden value</button></dd>
+    </dl>
+    <form><p>Account</p><p><button type="submit">Submit form</button></p></form>
+    <p>This model is covered by the standard manufacturer warranty. The full rules
+    and eligibility requirements are in the manual supplied with the product.</p>
+    </main>
+    """
+    md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert "3 years" in md
+    assert "[Download manual](https://x.test/manual)" in md
+    assert "Hidden value" not in md
+    assert "Submit form" not in md
 
 
 @pytest.mark.parametrize(
