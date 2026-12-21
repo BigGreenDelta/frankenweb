@@ -8,7 +8,7 @@ from patchright.sync_api import Error, sync_playwright
 from starlette.testclient import TestClient
 
 from frankenweb import chains, core, routes
-from frankenweb.engines.base import Captured, EngineReply
+from frankenweb.engines.base import Captured, EngineReply, PageWait
 from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.paths import resolve
 from frankenweb.routes.hetzner import _DEDICATED_CARDS
@@ -47,6 +47,7 @@ def test_hetzner_cloud_reads_all_three_families() -> None:
     envelope = _fetch(_CLOUD, browser, fetcher)
     assert fetcher.calls == []
     assert envelope["status"] == "ok"
+    assert envelope["blocks"][0]["columns"][-1] == "Availability"
     rows = envelope["blocks"][0]["rows"]
     assert len(rows) == 26
     assert all(all(row) for row in rows)
@@ -58,10 +59,11 @@ def test_hetzner_cloud_reads_all_three_families() -> None:
         "20 GB NVMe",
         "20 TB (HEL1)",
         "€ 5.49 per month, excl. VAT",
+        "Available",
     ]
-    assert by_name["CX23"][-1] == "€ 5.99 per month, excl. VAT"
-    assert by_name["CCX13"][-1] == "€ 36.99 per month, excl. VAT"
-    assert by_name["CPX11"][-2] == "1 TB (HIL), 1 TB (ASH)"
+    assert by_name["CX23"][-2:] == ["€ 5.99 per month, excl. VAT", "Currently not available"]
+    assert by_name["CCX13"][-2] == "€ 36.99 per month, excl. VAT"
+    assert by_name["CPX11"][-3] == "1 TB (HIL), 1 TB (ASH)"
 
 
 def test_hetzner_cloud_reports_partial_when_a_family_fails() -> None:
@@ -100,17 +102,22 @@ def test_hetzner_dedicated_catalog_prices_all_fifteen_plans() -> None:
     envelope = _fetch(_DEDICATED, browser)
     assert any(match.matches_url(_CATALOG) for match in browser.opts[0].capture)
     assert envelope["status"] == "ok"
-    rows = dict(envelope["blocks"][0]["rows"])
+    assert envelope["blocks"][0]["columns"] == [
+        "Plan",
+        "Starting monthly price (VAT basis not stated)",
+        "Setup (VAT basis not stated)",
+    ]
+    rows = {name: (price, setup) for name, price, setup in envelope["blocks"][0]["rows"]}
     assert len(rows) == 15
-    assert all(rows.values())
-    assert rows["AX42"] == "€ 99.00"
-    assert rows["GEX430"] == "€ 3,599.00"
+    assert all(price for price, _ in rows.values())
+    assert rows["AX42"] == ("€ 99.00", "€ 49.00")
+    assert rows["GEX430"] == ("€ 3,599.00", "")
 
 
-def test_hetzner_without_plan_cards_falls_back_to_the_chain() -> None:
+def test_hetzner_failed_selector_wait_falls_back_to_the_chain() -> None:
     browser = FakeBrowser(
         "patchright-stealth",
-        reply=EngineReply("ok", 200, _CLOUD, html="<main>Cloud overview</main>"),
+        reply=EngineReply("failed", None, _CLOUD, error="TimeoutError"),
     )
     overview = "Compare cloud servers with flexible configurations and storage. " * 12
     fetcher = FakeFetcher(
@@ -121,6 +128,7 @@ def test_hetzner_without_plan_cards_falls_back_to_the_chain() -> None:
     envelope = _fetch(_CLOUD, browser, fetcher)
 
     assert browser.calls == [_CLOUD]
+    assert browser.opts[0].wait == PageWait(selector=".matrix-card-group", selector_timeout_ms=5000)
     assert fetcher.calls == [_CLOUD]
     assert envelope["status"] == "ok"
     assert envelope["engine"]["id"] == "scrapling-http"

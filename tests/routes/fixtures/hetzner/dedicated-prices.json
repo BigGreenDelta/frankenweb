@@ -1,6 +1,6 @@
 {
   "server": [
-    {"name": "AX42", "priceData": {"price": 99}},
+    {"name": "AX42", "priceData": {"price": 99, "setupPrice": 49}},
     {"name": "EX63", "priceData": {"price": 149}},
     {"name": "GEX45", "priceData": {"price": 214}},
     {"name": "AX102", "priceData": {"price": 259}},

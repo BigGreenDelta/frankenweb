@@ -24,6 +24,7 @@ _FAMILIES = {
     "/cloud/general-purpose/": "General Purpose",
 }
 _CATALOG_PATH = "/_resources/app/data/app/live_data_en_"
+_SELECTOR_TIMEOUT_MS = 5000
 _CATALOGS = {
     ResponseMatch(f"{_CATALOG_PATH}{currency}.json", origin=_ORIGIN): symbol
     for currency, symbol in (("EUR", "€"), ("USD", "$"))
@@ -52,7 +53,17 @@ def _text(node: HtmlElement, selector: str) -> str:
     return " ".join(" ".join(elements[0].itertext()).split()) if elements else ""
 
 
-def _catalog(captures: list[Captured]) -> dict[str, str]:
+def _catalog_price(amount: object, symbol: str, *, minimum: float) -> str:
+    if (
+        isinstance(amount, (int, float))
+        and not isinstance(amount, bool)
+        and minimum <= amount <= 1e9
+    ):
+        return f"{symbol} {amount:,.2f}"
+    return ""
+
+
+def _catalog(captures: list[Captured]) -> dict[str, tuple[str, str]]:
     for capture in captures:
         if capture.status != 200:
             continue
@@ -65,21 +76,20 @@ def _catalog(captures: list[Captured]) -> dict[str, str]:
             continue
         if not isinstance(data, dict) or not isinstance(servers := data.get("server"), list):
             continue
-        rows: dict[str, str] = {}
+        rows: dict[str, tuple[str, str]] = {}
         for server in servers:
             if not isinstance(server, dict) or not isinstance(name := server.get("name"), str):
                 continue
             if not re.fullmatch(r"(?:AX|EX|GEX|SX|DX)\d+(?:-[A-Z])?", name):
                 continue
             prices = server.get("priceData")
-            amount = prices.get("price") if isinstance(prices, dict) else None
-            rows[name] = (
-                f"{symbol} {amount:,.2f}"
-                if isinstance(amount, (int, float))
-                and not isinstance(amount, bool)
-                and 0.01 <= amount <= 1e9
-                else ""
-            )
+            if isinstance(prices, dict):
+                rows[name] = (
+                    _catalog_price(prices.get("price"), symbol, minimum=0.01),
+                    _catalog_price(prices.get("setupPrice"), symbol, minimum=0),
+                )
+            else:
+                rows[name] = ("", "")
         if rows:
             return rows
     return {}
@@ -111,6 +121,7 @@ def _cloud_types(source: str, family: str) -> list[list[str]]:
                 _text(card, ".drive-cell"),
                 traffic,
                 price,
+                "Currently not available" if "not-available" in card.classes else "Available",
             ]
         )
     return rows
@@ -163,7 +174,8 @@ class HetznerPricingRoute:
                 timeout_s=ctx.timeout_s,
                 wait=ctx.opts.wait
                 or PageWait(
-                    selector=".product-list-element" if dedicated else ".matrix-card-group"
+                    selector=".product-list-element" if dedicated else ".matrix-card-group",
+                    selector_timeout_ms=_SELECTOR_TIMEOUT_MS,
                 ),
                 capture=tuple(_CATALOGS) if dedicated else (),
                 capture_ms=3000 if dedicated else 0,
@@ -186,14 +198,20 @@ class HetznerPricingRoute:
         missing_families = False
         if dedicated:
             catalog = _catalog(reply.captured)
+            columns = ["Plan", "Starting monthly price (VAT basis not stated)"]
             if catalog:
                 rendered = dict(rows)
-                rows = [[name, price or rendered.get(name, "")] for name, price in catalog.items()]
+                rows = [
+                    [name, price or rendered.get(name, "")] for name, (price, _) in catalog.items()
+                ]
                 rows.extend(
                     [name, price] for name, price in rendered.items() if name not in catalog
                 )
+                if any(setup for _, setup in catalog.values()):
+                    columns.append("Setup (VAT basis not stated)")
+                    for row in rows:
+                        row.append(catalog.get(row[0], ("", ""))[1])
             title = "Hetzner dedicated servers"
-            columns = ["Plan", "Starting monthly price"]
         else:
             source = ctx.mask(reply.html) if ctx.mask else reply.html
             rows, missing_families = await self._read_cloud(ctx, source)
@@ -206,6 +224,7 @@ class HetznerPricingRoute:
                 "Disk",
                 "Included traffic",
                 "Starting monthly price",
+                "Availability",
             ]
             if not rows:
                 rows = await asyncio.to_thread(_cloud, source)
@@ -245,7 +264,9 @@ class HetznerPricingRoute:
             reply = await replace(ctx, url=url).run_page(
                 BrowserOpts(
                     timeout_s=ctx.timeout_s,
-                    wait=PageWait(selector=".cloud-matrix-product"),
+                    wait=PageWait(
+                        selector=".cloud-matrix-product", selector_timeout_ms=_SELECTOR_TIMEOUT_MS
+                    ),
                     skip_resources=frozenset({"image", "font", "media"}),
                 ),
                 within_route_deadline=True,
