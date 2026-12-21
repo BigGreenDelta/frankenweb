@@ -737,6 +737,21 @@ def test_expired_deadline_never_disables_driver_timeouts() -> None:
     assert not page.waits
 
 
+def test_selector_timeout_caps_wait_and_fails_the_browser_step(monkeypatch) -> None:
+    async def missing_selector(self: Page, selector: str, timeout: float) -> None:
+        assert selector == "#missing"
+        assert timeout == 5000
+        raise TimeoutError
+
+    monkeypatch.setattr(Page, "wait_for_selector", missing_selector)
+    reply = run(
+        engine(Api()),
+        BrowserOpts(timeout_s=30, wait=PageWait(selector="#missing", selector_timeout_ms=5000)),
+    )
+    assert reply.status == "failed"
+    assert reply.error == "TimeoutError"
+
+
 def test_page_deadline_includes_action_and_closes_context() -> None:
     async def slow(page: Page) -> None:
         await asyncio.sleep(1)

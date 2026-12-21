@@ -189,7 +189,10 @@ class PageBrowser:
         if wait is None:
             return
         if wait.selector:
-            await page.wait_for_selector(wait.selector, timeout=_left_ms(deadline))
+            selector_timeout = _left_ms(deadline)
+            if wait.selector_timeout_ms is not None:
+                selector_timeout = min(selector_timeout, wait.selector_timeout_ms)
+            await page.wait_for_selector(wait.selector, timeout=selector_timeout)
         if wait.text:
             await page.wait_for_function(
                 "t => document.body && document.body.innerText.includes(t)",

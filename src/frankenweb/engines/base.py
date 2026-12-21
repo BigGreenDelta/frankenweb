@@ -73,6 +73,7 @@ class PageWait:
     selector: str | None = None
     text: str | None = None
     ms: int = 0
+    selector_timeout_ms: int | None = None
 
     @property
     def explicit(self) -> bool:
