@@ -213,6 +213,12 @@ match = "autotrader.co.uk/car-details/*"
 route = "autotrader-car-details"
 browser = "patchright-stealth"
 
+[[site]]
+match = "drive.co.uk/"
+query = "from=hj"
+route = "drive-honest-john"
+browser = "patchright-stealth"
+
 # AliExpress item pages are read by the route only (chain = []): any other step
 # would return the logged-out page, whose sale prices are new-shopper prices, with
 # no line saying whose prices they are. Hosts are spelled out (bare and sub-domain)

@@ -1416,6 +1416,7 @@ class Runner:
         recovery_bytes: int = budget.MAX_BYTES,
         recovery_probe: Callable[[str, str, tuple[Captured, ...], float], Awaitable[bool]]
         | None = None,
+        wait_for_redirect: bool = False,
     ) -> EngineReply:
         opts = opts or RequestOpts()
         wait = opts.wait
@@ -1445,6 +1446,9 @@ class Runner:
                 recovery_selector=recovery_selector,
                 max_bytes=recovery_bytes,
                 recovery_probe=recovery_probe,
+                redirect_probe=(
+                    judge.may_wait_for_redirect if wait_for_redirect and wait is None else None
+                ),
             )
             return await eng.run_page(url, browser_opts)
         if isinstance(eng, Fetcher):
@@ -2201,6 +2205,9 @@ class Runner:
                             recovery_selector=recovery_selector,
                             recovery_bytes=recovery_bytes,
                             recovery_probe=probe if recovering and opts.wait is None else None,
+                            wait_for_redirect=not recovering
+                            and not blocked_seen
+                            and (http_shell_seen or shell is not None or redirect is not None),
                         )
                     credits = reply.credits
                 except asyncio.CancelledError:

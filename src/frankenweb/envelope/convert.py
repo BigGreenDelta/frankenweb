@@ -493,7 +493,8 @@ def html_to_markdown(
     }:
         root = fromstring(html)
         panels = root.cssselect(
-            "#productpagewrapper #ProductTitle h1, #productpagewrapper #topcontent, #productpagewrapper #productpagebottom"
+            "#productpagewrapper #ProductTitle h1, #productpagewrapper #topcontent,"
+            " #productpagewrapper #productpagebottom"
         )
         if len(panels) == 3:
             source = "".join(

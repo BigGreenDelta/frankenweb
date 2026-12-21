@@ -544,6 +544,11 @@ def rendered_shell(markdown: str, html: str) -> str | None:
     return None
 
 
+def may_wait_for_redirect(html: str) -> bool:
+    """Only let a shell settle while the response still looks like a normal page."""
+    return not looks_blocked("", html)
+
+
 def empty_app_root(body_chars: int | None) -> str | None:
     """An app root that only scripts fill: the text came from metadata tags only."""
     if body_chars is None or body_chars >= EMPTY_BODY_CHARS:

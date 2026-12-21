@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from test_recovery import URL, app, reply
 
-from frankenweb import chains, extraction
+from frankenweb import chains, extraction, routes
 from frankenweb.engines.base import EngineContext
 from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.engines.trafilatura import MainContent
@@ -213,3 +213,22 @@ def test_toyota_search_distinguishes_empty_from_unloaded(paths: Paths, empty: bo
     else:
         assert result.status == "partial", (result.warnings, result.attempts)
         assert any("Toyota product search results did not load" in note for note in result.warnings)
+
+
+def test_drive_referral_reads_the_linked_notice(paths: Paths) -> None:
+    url = "https://drive.co.uk/?from=hj"
+    dest = "https://drive.co.uk/looking-for-honestjohn-welcome-to-drive"
+    html = (Path(__file__).parent / "fixtures/extraction/drive-honest-john.html").read_text()
+    router, source = app(paths, reply("", url), shipped=True)
+    browser = FakeBrowser("patchright-stealth", reply=replace(reply("", dest), html=html))
+    router.slots[browser.id] = chains.Slot(browser, "free")
+    router.routes = routes.load()
+    envelope, result = asyncio.run(router.fetch(url, timeout_s=5))
+    assert browser.calls == [dest]
+    assert not source.calls
+    assert result.step == "route:drive-honest-john"
+    assert result.status == "ok"
+    assert result.final_url == dest
+    assert "Honest John has moved to Drive" in envelope["title"]
+    for path in ("/cars/reviews", "/guides", "/cars/used"):
+        assert f"(https://drive.co.uk{path})" in envelope["markdown"]

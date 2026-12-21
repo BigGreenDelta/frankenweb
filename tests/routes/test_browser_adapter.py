@@ -70,6 +70,7 @@ class Page:
         self.ctx = ctx
         self.context = ctx
         self.url = ""
+        self.main_frame = object()
         self.handlers: list = []
         self.waits: list = []
 
@@ -92,7 +93,24 @@ class Page:
                 delay, lambda r=resp: [h(r) for h in self.handlers]
             )
         status = plan.get("status", 200)
-        return SimpleNamespace(status=status, headers={"content-type": "text/html; charset=utf-8"})
+        return SimpleNamespace(
+            status=status, url=self.url, headers={"content-type": "text/html; charset=utf-8"}
+        )
+
+    async def wait_for_url(self, predicate, wait_until, timeout):
+        assert wait_until == "commit"
+        assert 0 < timeout <= _browser.REDIRECT_SETTLE_S * 1000
+        self.waits.append(("redirect", None))
+        destination = self.ctx.browser.plan.get("client_redirect")
+        if destination is None:
+            raise TimeoutError
+        assert not predicate(self.url + "#section")
+        assert predicate(destination)
+        self.url = destination
+        response = Response(destination, self.ctx.browser.plan.get("redirect_status", 200))
+        response.request = SimpleNamespace(resource_type="document", frame=self.main_frame)
+        for handler in self.handlers:
+            handler(response)
 
     async def wait_for_load_state(self, state, timeout):
         self.waits.append(("load", state))
@@ -107,6 +125,8 @@ class Page:
         self.waits.append(("ms", ms))
 
     async def content(self) -> str:
+        if self.url == self.ctx.browser.plan.get("client_redirect"):
+            return "<html><body>Redirected page</body></html>"
         return "<html><body>" + "x" * 100 + "</body></html>"
 
 
@@ -182,6 +202,8 @@ class Driver:
 
 
 class Api:
+    TimeoutError = TimeoutError
+
     def __init__(self, plan: dict | None = None) -> None:
         self.plan = plan or {}
         self.launches: list[dict] = []
@@ -224,6 +246,24 @@ def run(e, opts: BrowserOpts, action=None):
             await e.stop()
 
     return asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    ("target", "status", "accepted"),
+    [
+        ("https://shop.test/notice", 200, True),
+        ("https://shop.test/missing", 404, True),
+        ("https://other.test/notice", 200, False),
+        (None, 200, False),
+    ],
+)
+def test_shell_redirect_wait(target: str | None, status: int, accepted: bool) -> None:
+    api = Api({"client_redirect": target, "redirect_status": status})
+    reply = run(engine(api), BrowserOpts(redirect_probe=lambda _: True))
+    assert reply.final_url == (target if accepted else URL)
+    assert reply.http_status == (status if accepted else 200)
+    assert ("Redirected page" in reply.html) is accepted
+    assert ("redirect", None) in api.browser.contexts[0].page.waits
 
 
 def test_passive_public_payload_capture() -> None:

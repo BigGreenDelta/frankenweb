@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable
 from itertools import count
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urldefrag, urlsplit
 
 from .. import payloads
 from .base import (
@@ -42,6 +42,7 @@ LOG = logging.getLogger(__name__)
 CAPTURE_IDS = count(1)
 
 LOAD_SETTLE_S = 5.0  # the load event, at most this long after domcontentloaded
+REDIRECT_SETTLE_S = 2.0
 POLL_S = 0.1
 # Page-wide limits in addition to the per-body limit. Both drivers buffer
 # response.body() and page.content() before returning them. These limits bound
@@ -118,6 +119,11 @@ def _left_ms(deadline: float) -> float:
     return max(1.0, left * 1000)
 
 
+def _same_origin(first: str, second: str) -> bool:
+    a, b = urlsplit(first), urlsplit(second)
+    return a.scheme in {"http", "https"} and (a.scheme, a.netloc) == (b.scheme, b.netloc)
+
+
 class PageBrowser:
     """Base class: subclasses set module ("playwright" or "patchright") and caps."""
 
@@ -192,6 +198,49 @@ class PageBrowser:
             )
         if wait.ms:
             await page.wait_for_timeout(min(float(wait.ms), _left_ms(deadline)))
+
+    async def _settle_redirect(
+        self,
+        page: Any,
+        resp: Any,
+        latest: Callable[[], Any],
+        deadline: float,
+        probe: Callable[[str], bool],
+    ) -> tuple[str, str, Any]:
+        original_url = page.url
+        initial_url = resp.url
+        if not _same_origin(initial_url, original_url):
+            return "", initial_url, None
+        before = await page.content()
+        if page.url != original_url:
+            return "", initial_url, None
+        original_response = latest()
+        if original_response is None or original_response.url != urldefrag(original_url).url:
+            original_response = resp
+
+        def changed(url: str) -> bool:
+            return urldefrag(url).url != urldefrag(initial_url).url
+
+        remaining = min(REDIRECT_SETTLE_S, deadline - time.monotonic() - 0.2)
+        if remaining <= 0 or not probe(before):
+            return before, original_url, original_response
+        try:
+            async with asyncio.timeout(remaining):
+                await page.wait_for_url(changed, wait_until="commit", timeout=remaining * 1000)
+                final_url = page.url
+                if not _same_origin(initial_url, final_url):
+                    return before, original_url, original_response
+                await page.wait_for_load_state("domcontentloaded", timeout=_left_ms(deadline))
+                candidate = await page.content()
+        except TimeoutError, self._api().TimeoutError:
+            return before, original_url, original_response
+        if page.url == final_url:
+            response = latest()
+            if response is not None and response.url == urldefrag(final_url).url:
+                return candidate, final_url, response
+            # History API changes have no document response.
+            return candidate, final_url, original_response
+        return before, original_url, original_response
 
     async def run_page(
         self, url: str, opts: BrowserOpts, action: PageAction | None = None
@@ -299,13 +348,20 @@ class PageBrowser:
 
                 await context.route("**/*", gate)
             page = await context.new_page()
+            document_response: Any = None
 
             # Response hook and task registration follow the maintainer's
             # crawler/site_routes.py changes in fork commit 7ec3d32.
             def on_response(response: Any) -> None:
-                nonlocal capture_limited, listening
+                nonlocal capture_limited, listening, document_response
                 if not listening:
                     return
+                if (
+                    opts.redirect_probe is not None
+                    and response.request.resource_type == "document"
+                    and response.request.frame == page.main_frame
+                ):
+                    document_response = response
                 headers = response.headers or {}
                 if (
                     opts.capture_challenge
@@ -442,7 +498,12 @@ class PageBrowser:
 
                 (reads if which else public_reads).append(asyncio.ensure_future(read()))
 
-            if opts.capture or opts.public_payloads or opts.capture_challenge:
+            if (
+                opts.capture
+                or opts.public_payloads
+                or opts.capture_challenge
+                or opts.redirect_probe
+            ):
                 page.on("response", on_response)
             finish = opts.observe(url, await context.cookies(url)) if opts.observe else None
             resp = await page.goto(url, wait_until="domcontentloaded", timeout=_left_ms(deadline))
@@ -465,6 +526,15 @@ class PageBrowser:
                 await action(page)
             html = ""
             recovery_note = ""
+            snapshot_url = ""
+            if opts.redirect_probe is not None and resp is not None and resp.status == 200:
+                html, snapshot_url, resp = await self._settle_redirect(
+                    page, resp, lambda: document_response, deadline, opts.redirect_probe
+                )
+                if resp is None:
+                    return EngineReply(
+                        "failed", None, snapshot_url, error="unstable client redirect"
+                    )
             code = resp.status if resp is not None else None
             if opts.recovery_probe is not None and code == 200:
                 original_url = page.url or url
@@ -523,7 +593,7 @@ class PageBrowser:
             reply = EngineReply(
                 status,
                 code,
-                page.url or url,
+                snapshot_url or page.url or url,
                 str(headers.get("content-type", "text/html")),
                 html=html,
                 captured=list(captured),
