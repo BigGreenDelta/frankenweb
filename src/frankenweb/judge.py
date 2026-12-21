@@ -460,6 +460,26 @@ def looks_blocked(text: str, html: str = "", *, ignore_login_prompt: bool = Fals
     )
 
 
+def challenge_reason(reply: EngineReply, html: str) -> str:
+    """Name only barriers supported by the response."""
+    sample = html[:CHALLENGE_SCAN].lower()
+    if reply.cloudflare_challenge or "challenge-platform" in sample:
+        return "Cloudflare managed challenge"
+    if "captcha-delivery.com" in sample:
+        return "DataDome challenge"
+    if "access denied" in sample and (
+        "errors.edgesuite.net" in sample or "errors&#46;edgesuite&#46;net" in sample
+    ):
+        return "Akamai access denied"
+    if "<title>verifying connection</title>" in sample:
+        return (
+            "AWS WAF connection verification challenge"
+            if ".awswaf.com" in sample
+            else "connection verification challenge"
+        )
+    return ""
+
+
 def script_shell(markdown: str, html: str, ratio: float = DEFAULT_SHELL_RATIO) -> str | None:
     """Why an http page looks like a JavaScript shell, or None."""
     if ratio <= 0 or len(html) < SHELL_MIN_HTML:
@@ -765,11 +785,19 @@ def judge(
     """
     if reply.http_status in FINAL_STATUSES or reply.status == "not_found":
         return Verdict("not_found", f"HTTP {reply.http_status or 404}")
-    if reply.status == "blocked":
-        return Verdict("challenge", f"HTTP {reply.http_status}" if reply.http_status else "blocked")
+    if reply.status == "blocked" or reply.cloudflare_challenge:
+        reason = challenge_reason(reply, html)
+        return Verdict(
+            "challenge",
+            reason or (f"HTTP {reply.http_status}" if reply.http_status else "access blocked"),
+        )
     # An error reply is an error whatever its body: never a document or a binary stop.
     if reply.status == "failed":
-        return Verdict("failed", f"HTTP {reply.http_status}" if reply.http_status else "failed")
+        return Verdict(
+            "failed",
+            reply.transport_failure
+            or (f"HTTP {reply.http_status}" if reply.http_status else "engine reported a failure"),
+        )
     if shape != "document":
         kind = reply_kind(reply)
         if kind == "binary" and is_text_type(reply.content_type):
@@ -779,8 +807,15 @@ def judge(
             return Verdict("binary", f"binary content ({reply.content_type or 'no content type'})")
         if kind is not None:
             return Verdict("document", f"document ({kind}): needs a document reader", kind)
+    if (
+        len(markdown) <= CHALLENGE_SCAN
+        and "hang on, checking your connection - bgp.tools" in html[:CHALLENGE_SCAN].lower()
+        and urlsplit(reply.final_url).hostname == "bgp.tools"
+        and urlsplit(reply.final_url).path == "/captcha"
+    ):
+        return Verdict("challenge", "bgp.tools CAPTCHA page")
     if looks_blocked(markdown, html, ignore_login_prompt=ignore_login_prompt):
-        return Verdict("challenge", "challenge page")
+        return Verdict("challenge", challenge_reason(reply, html) or "challenge page")
     text = len(markdown.strip())
     if shape == "document":
         return Verdict("ok") if text else Verdict("thin", "no text in the document")

@@ -114,7 +114,7 @@ def test_acquisition_deadline(readers: Readers, phase: str) -> None:
             assert not primary.calls and not fallback.calls
             if phase == "direct pace":
                 # Pacing used the whole budget: no download and no attempt at all.
-                assert result.warnings == ["document deadline"]
+                assert result.warnings == ["docs: error (document deadline)", "document deadline"]
                 assert not http.calls and not result.attempts
                 pacer.wait.assert_awaited_once()
             else:

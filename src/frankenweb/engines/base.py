@@ -201,6 +201,9 @@ class EngineReply:
     content_disposition: str = field(default="", repr=False)
     content_length: int | None = None
     cloudflare_challenge: bool = False
+    # Locally classified transport failures safe to include in an envelope.
+    # Engine error messages can contain request data.
+    transport_failure: str = ""
 
 
 @dataclass(frozen=True)
