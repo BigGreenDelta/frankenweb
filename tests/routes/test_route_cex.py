@@ -1,21 +1,43 @@
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
+from lxml import html
 from starlette.testclient import TestClient
 
 from frankenweb import chains, core, routes
 from frankenweb.engines.base import EngineReply
 from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.paths import resolve
-from frankenweb.routes.cex import _cards
+from frankenweb.routes.base import RouteContext, RouteResult
+from frankenweb.routes.cex import CexSearchRoute, _cards
 
 _CEX = "https://uk.webuy.com/search/?stext=DGX+Spark"
 _API = "https://wss2.cex.uk.webuy.io/v3/boxes?q=DGX+Spark"
+_FIXTURES = Path(__file__).with_name("fixtures") / "cex"
+
+
+class SearchPage:
+    def __init__(self) -> None:
+        self.selectors: list[str] = []
+
+    async def wait_for_selector(self, selector: str, *, timeout: int) -> None:
+        assert timeout == 0
+        self.selectors.append(selector)
+
+
+class PendingSearchPage(SearchPage):
+    async def wait_for_selector(self, selector: str, *, timeout: int) -> None:
+        await super().wait_for_selector(selector, timeout=timeout)
+        await asyncio.Future()
 
 
 def _fetch(url: str, *engines: FakeBrowser | FakeFetcher) -> dict[str, Any]:
+    for engine in engines:
+        if isinstance(engine, FakeBrowser) and engine.page is None:
+            engine.page = SearchPage()
     paths = resolve()
     router = core.Core(
         paths,
@@ -77,7 +99,7 @@ def test_cex_search_returns_cards_without_tracking_fields() -> None:
 
 
 def test_cex_marks_no_matches_partial_and_keeps_related_prices() -> None:
-    fixture = Path(__file__).with_name("fixtures") / "cex" / "dgx-spark.html"
+    fixture = _FIXTURES / "dgx-spark.html"
     browser = FakeBrowser(
         "patchright-stealth", reply=EngineReply("ok", 200, _CEX, html=fixture.read_text())
     )
@@ -92,14 +114,18 @@ def test_cex_marks_no_matches_partial_and_keeps_related_prices() -> None:
     ]
 
 
-def test_cex_parses_rendered_iphone_cards() -> None:
-    fixture = Path(__file__).with_name("fixtures") / "cex" / "iphone-13.html"
-    url = _CEX.replace("DGX+Spark", "iPhone%2013")
+@pytest.mark.parametrize("query", ["iPhone%2013", "iphone13%20128%20GB"])
+def test_cex_parses_rendered_iphone_cards(query: str) -> None:
+    fixture = _FIXTURES / "iphone-13.html"
+    url = _CEX.replace("DGX+Spark", query)
+    page = SearchPage()
     browser = FakeBrowser(
-        "patchright-stealth", reply=EngineReply("ok", 200, url, html=fixture.read_text())
+        "patchright-stealth", reply=EngineReply("ok", 200, url, html=fixture.read_text()), page=page
     )
     envelope = _fetch(url, browser)
     assert envelope["status"] == "ok"
+    assert page.selectors == [".search-product-card, .cx-no-results .page-heading"]
+    assert "Blank Stock means CeX does not show stock" in envelope["blocks"][0]["caption"]
     rows = envelope["blocks"][0]["rows"]
     # The captured cards offer an add-to-cart button without a stock field.
     assert [row[:4] for row in rows] == [
@@ -110,11 +136,51 @@ def test_cex_parses_rendered_iphone_cards() -> None:
     assert [row[-1] for row in rows] == ["Yes", "Yes", "Yes"]
 
 
-def test_cex_without_cards_falls_back_to_the_chain() -> None:
+def test_cex_reports_a_confirmed_empty_search() -> None:
+    url = _CEX.replace("DGX+Spark", "zzqvkwxjpt384701")
+    source = (_FIXTURES / "no-results.html").read_text()
+    browser = FakeBrowser("patchright-stealth", reply=EngineReply("ok", 200, url, html=source))
+    envelope = _fetch(url, browser)
+    assert envelope["status"] == "ok"
+    assert envelope["engine"]["step"] == "route:cex-search"
+    assert "No CeX results match zzqvkwxjpt384701" in str(envelope)
+    assert "did not load" not in str(envelope)
+
+
+def test_cex_shell_warns_when_cards_do_not_load() -> None:
     browser = FakeBrowser(
         "patchright-stealth",
         reply=EngineReply("ok", 200, _CEX, html="<main>CeX search</main>"),
     )
+    envelope = _fetch(_CEX, browser)
+    assert envelope["status"] == "partial"
+    assert envelope["engine"]["step"] == "route:cex-search"
+    assert "CeX results did not load in time" in envelope["warnings"]
+
+
+def test_cex_selector_timeout_still_reads_the_snapshot() -> None:
+    page = PendingSearchPage()
+    browser = FakeBrowser(
+        "patchright-stealth",
+        reply=EngineReply("ok", 200, _CEX, html="<main>CeX search</main>"),
+        page=page,
+    )
+    ctx = RouteContext(_CEX, 0.6, chains.RequestOpts(), browser=browser, browser_id=browser.id)
+
+    async def read() -> RouteResult:
+        async with asyncio.timeout(ctx.timeout_s) as limit:
+            ctx.limit = limit
+            return await CexSearchRoute().run(ctx)
+
+    result = asyncio.run(read())
+    assert page.selectors
+    assert result.status == "partial"
+    assert result.warnings == ["CeX results did not load in time"]
+    assert result.no_cache
+
+
+def test_cex_page_failure_falls_back_to_the_chain() -> None:
+    browser = FakeBrowser("patchright-stealth", reply=EngineReply("failed", None, _CEX))
     overview = "Search CeX for used phones, electronics, games and accessories. " * 12
     fetcher = FakeFetcher(
         "scrapling-http",
@@ -144,7 +210,7 @@ def test_cex_excludes_product_title_amounts_and_cash_quotes(prices: str, expecte
       <p>Voucher £30.00</p>
     </div>
     """
-    assert _cards(source)[0][2] == expected
+    assert _cards(html.fromstring(source))[0][2] == expected
 
 
 def test_cex_api_reports_cloudflare_without_browser_retry() -> None:

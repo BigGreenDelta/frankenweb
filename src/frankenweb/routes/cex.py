@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from lxml import html
 
-from ..engines.base import BrowserOpts, PageWait
+from ..engines.base import BrowserOpts, Page
 from ..envelope.render import block_markdown
 from ..envelope.types import Table
 from ..judge import looks_blocked
@@ -17,11 +17,14 @@ from .base import Need, RouteContext, RouteResult
 _SITE = "https://uk.webuy.com"
 _API = "wss2.cex.uk.webuy.io"
 _CARD = '//*[contains(concat(" ",normalize-space(@class)," ")," search-product-card ")]'
+_EMPTY = "cx-no-results"
+_READY = f".search-product-card, .{_EMPTY} .page-heading"
 _PRICE = re.compile(r"£\s*[\d,]+(?:\.\d{2})?")
 _GRADE = re.compile(r"(?:,\s*|\bGrade\s+)([ABCFS])$", re.I)
 _TRADE_IN = re.compile(r"\b(?:trade-in|we buy|cash|voucher)\b", re.I)
 _QUOTE_SUFFIX = re.compile(r"^\s*(?:in\s+|for\s+)?(?:cash|voucher|trade-in)\b", re.I)
 _WORD = re.compile(r"[^\W_]+")
+_LETTER_DIGIT = re.compile(r"(?<=[^\W\d_])(?=\d)|(?<=\d)(?=[^\W\d_])")
 _STOCK = re.compile(
     r"\b(?:out of stock(?: online)?|(?<![£\d.,])\d+ in stock(?: online)?|"
     r"in stock(?: online)?|available (?:online|in store)|unavailable online)\b",
@@ -42,10 +45,7 @@ def _target(url: str, host: str, path: str, query: str) -> str | None:
     return None
 
 
-def _cards(source: str) -> list[list[str]]:
-    if not source.strip():
-        return []
-    tree = html.fromstring(source)
+def _cards(tree: html.HtmlElement) -> list[list[str]]:
     rows: list[list[str]] = []
     for card in tree.xpath(_CARD):
         links = card.xpath('.//a[starts-with(@href,"/product-detail?")]')
@@ -114,6 +114,18 @@ def _price_text(text: str) -> str:
     return "".join(price[0].split()) if price else ""
 
 
+def _terms(text: str) -> list[str]:
+    return _WORD.findall(_LETTER_DIGIT.sub(" ", text.casefold()))
+
+
+def _search_results(source: str) -> tuple[list[list[str]], bool]:
+    if not source.strip():
+        return [], False
+    tree = html.fromstring(source)
+    empty = any(container.find_class("page-heading") for container in tree.find_class(_EMPTY))
+    return _cards(tree), empty
+
+
 class CexSearchRoute:
     name = "cex-search"
     needs: frozenset[Need] = frozenset({"browser"})
@@ -122,12 +134,29 @@ class CexSearchRoute:
         return _target(url, "uk.webuy.com", "/search/", "stext")
 
     async def run(self, ctx: RouteContext) -> RouteResult:
+        loop = asyncio.get_running_loop()
+        deadline = ctx.limit.when() if ctx.limit else None
+        if deadline is None:
+            deadline = loop.time() + ctx.timeout_s
+
+        async def wait_for_results(page: Page) -> None:
+            # Leave time for the browser to read the DOM and close its context.
+            wait_until = deadline - 0.5
+            if wait_until <= loop.time():
+                return
+            try:
+                async with asyncio.timeout_at(wait_until):
+                    await page.wait_for_selector(_READY, timeout=0)
+            except TimeoutError:
+                pass
+
         reply = await ctx.run_page(
             BrowserOpts(
                 timeout_s=ctx.timeout_s,
-                wait=ctx.opts.wait or PageWait(ms=2800),
+                wait=ctx.opts.wait,
                 skip_resources=frozenset({"image", "font", "media"}),
             ),
+            None if ctx.opts.wait and ctx.opts.wait.explicit else wait_for_results,
             within_route_deadline=True,
         )
         engine = ctx.browser_id
@@ -136,18 +165,21 @@ class CexSearchRoute:
         if reply.status != "ok" or not self.target(reply.final_url):
             return RouteResult("failed", engine, reason="CeX search page unavailable")
         source = ctx.mask(reply.html) if ctx.mask else reply.html
-        rows = await asyncio.to_thread(_cards, source)
+        rows, empty = await asyncio.to_thread(_search_results, source)
         title = "CeX UK search results"
+        query = next(
+            term.strip() for term in parse_qs(urlsplit(ctx.url).query)["stext"] if term.strip()
+        )
         if rows:
-            query = next(
-                term.strip() for term in parse_qs(urlsplit(ctx.url).query)["stext"] if term.strip()
-            )
-            terms = set(_WORD.findall(query.casefold()))
+            terms = set(_terms(query))
             for row in rows:
-                matches = bool(terms) and terms.issubset(_WORD.findall(row[0].casefold()))
+                matches = bool(terms) and terms.issubset(_terms(row[0]))
                 row.append("Yes" if matches else "No")
+            caption = title
+            if any(not row[3] for row in rows):
+                caption += ". Blank Stock means CeX does not show stock on those cards."
             table = Table(
-                title, ["Box name", "Grade", "Sell price", "Stock", "URL", "Matches query"], rows
+                caption, ["Box name", "Grade", "Sell price", "Stock", "URL", "Matches query"], rows
             )
             warnings = []
             if all(row[-1] == "No" for row in rows):
@@ -163,7 +195,16 @@ class CexSearchRoute:
                 final_url=reply.final_url,
                 warnings=warnings,
             )
-        return RouteResult("failed", engine, reason="CeX search cards did not load")
+        message = f"No CeX results match {query}" if empty else "CeX results did not load in time"
+        return RouteResult(
+            "ok" if empty else "partial",
+            engine,
+            title=title,
+            markdown=message,
+            final_url=reply.final_url,
+            warnings=[] if empty else [message],
+            no_cache=not empty,
+        )
 
 
 class CexApiRoute:
