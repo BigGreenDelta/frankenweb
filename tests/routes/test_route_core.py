@@ -4,15 +4,20 @@ import copy
 import json
 import tomllib
 
+import pytest
 from public_app import authenticated
 from routefakes import REPO, Replay
 from starlette.testclient import TestClient
+from test_web_mcp import HEAD, call
 
 from frankenweb import chains, core, routes, stats
 from frankenweb.engines import _browser
-from frankenweb.engines.base import EngineContext
+from frankenweb.engines.base import EngineContext, EngineReply
+from frankenweb.engines.fakes import FakeFetcher
+from frankenweb.engines.html_to_markdown import Converter
 from frankenweb.engines.trafilatura import MainContent
 from frankenweb.kinds import browsers
+from frankenweb.paths import Paths
 from frankenweb.secrets import TokenHolder
 from frankenweb.sessions import OpSessionStore
 
@@ -168,3 +173,56 @@ def test_core_runner_hands_over_routes_and_sessions(paths):
     )
     runner = c.runner()
     assert set(runner.routes) == routes.NAMES and runner.sessions is store
+
+
+@pytest.mark.parametrize(
+    ("asin", "fixture", "count", "first_two"),
+    [
+        ("B0F6X332N6", "amazon-B0F6X332N6.html", 8, ["613NQd5zsjL", "71se7r+TJxL"]),
+        ("B0HB8VXFQZ", "amazon-B0HB8VXFQZ-gallery.html", 9, ["71ZPUabQHML", "6110OJ0JmWL"]),
+    ],
+)
+def test_crawl_amazon_gallery(
+    paths: Paths, asin: str, fixture: str, count: int, first_two: list[str]
+) -> None:
+    url = f"https://www.amazon.co.uk/dp/{asin}"
+    html = (REPO / "tests" / "fixtures" / "product-images" / fixture).read_text()
+    http = FakeFetcher("scrapling-http", reply=EngineReply("ok", 200, url, "text/html", html=html))
+    plan = chains.parse(tomllib.loads((REPO / "chains.toml").read_text()))
+    recorder = stats.Recorder(paths.stats_db)
+    router = core.Core(
+        paths,
+        "test",
+        TokenHolder(),
+        recorder,
+        fetchers=[http],
+        main_content=MainContent(EngineContext("trafilatura", "test")),
+        converter=Converter(EngineContext("html-to-markdown", "test")),
+        slots={http.id: chains.Slot(http, "free")},
+        chains=plan,
+        routes=routes.load(),
+    )
+    try:
+        with TestClient(authenticated(router), base_url="http://localhost", headers=HEAD) as web:
+            result = call(
+                web,
+                "crawl",
+                urls=[url],
+                format="json",
+                fresh=True,
+                images=True,
+                fields=["blocks.images"],
+            )
+        (content,) = result["content"]
+        (block,) = json.loads(content["text"])["blocks"]
+        assert block["type"] == "images"
+        sources = [item["src"] for item in block["items"]]
+        assert len(sources) == len(set(sources)) == count
+        cdn = "https://m.media-amazon.com/images/I/"
+        assert sources[:2] == [f"{cdn}{name}._AC_SL1500_.jpg" for name in first_two]
+        assert all(src.startswith(cdn) and src.endswith("._AC_SL1500_.jpg") for src in sources)
+        assert http.calls == [url]
+    finally:
+        recorder.close()
+    (row,) = stats.recent(paths.stats_db, 10)
+    assert row["route"] == "amazon-variants" and row["status"] == "ok"
