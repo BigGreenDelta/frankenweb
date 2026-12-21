@@ -18,7 +18,7 @@ class DriveHonestJohnRoute:
         parts = urlsplit(url)
         if (
             parts.scheme in {"http", "https"}
-            and parts.netloc == _HOST
+            and parts.netloc in {_HOST, f"www.{_HOST}"}
             and parts.path in {"", "/"}
             and parse_qs(parts.query).get("from") == ["hj"]
         ):

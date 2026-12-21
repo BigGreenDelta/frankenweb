@@ -210,10 +210,10 @@ class PageBrowser:
         original_url = page.url
         initial_url = resp.url
         if not _same_origin(initial_url, original_url):
-            return "", initial_url, None
+            return "", "", resp
         before = await page.content()
         if page.url != original_url:
-            return "", initial_url, None
+            return "", "", resp
         original_response = latest()
         if original_response is None or original_response.url != urldefrag(original_url).url:
             original_response = resp
@@ -531,10 +531,6 @@ class PageBrowser:
                 html, snapshot_url, resp = await self._settle_redirect(
                     page, resp, lambda: document_response, deadline, opts.redirect_probe
                 )
-                if resp is None:
-                    return EngineReply(
-                        "failed", None, snapshot_url, error="unstable client redirect"
-                    )
             code = resp.status if resp is not None else None
             if opts.recovery_probe is not None and code == 200:
                 original_url = page.url or url

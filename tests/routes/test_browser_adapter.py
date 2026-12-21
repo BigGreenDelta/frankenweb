@@ -15,7 +15,7 @@ from test_payloads import URL as CATALOGUE
 from test_recovery import app, reply
 from test_web_mcp import HEAD, events
 
-from frankenweb import cache
+from frankenweb import cache, judge
 from frankenweb.engines import _browser
 from frankenweb.engines.base import (
     BrowserOpts,
@@ -93,9 +93,12 @@ class Page:
                 delay, lambda r=resp: [h(r) for h in self.handlers]
             )
         status = plan.get("status", 200)
-        return SimpleNamespace(
+        response = SimpleNamespace(
             status=status, url=self.url, headers={"content-type": "text/html; charset=utf-8"}
         )
+        if plan.get("already_navigated"):
+            self.url = plan["client_redirect"]
+        return response
 
     async def wait_for_url(self, predicate, wait_until, timeout):
         assert wait_until == "commit"
@@ -127,7 +130,8 @@ class Page:
     async def content(self) -> str:
         if self.url == self.ctx.browser.plan.get("client_redirect"):
             return "<html><body>Redirected page</body></html>"
-        return "<html><body>" + "x" * 100 + "</body></html>"
+        hint = self.ctx.browser.plan.get("navigation_hint", "")
+        return "<html>" + hint + "<body>" + "x" * 100 + "</body></html>"
 
 
 class Context:
@@ -249,21 +253,51 @@ def run(e, opts: BrowserOpts, action=None):
 
 
 @pytest.mark.parametrize(
-    ("target", "status", "accepted"),
+    ("target", "status", "accepted", "already_navigated"),
     [
-        ("https://shop.test/notice", 200, True),
-        ("https://shop.test/missing", 404, True),
-        ("https://other.test/notice", 200, False),
-        (None, 200, False),
+        ("https://shop.test/notice", 200, True, False),
+        ("https://shop.test/missing", 404, True, False),
+        ("https://other.test/notice", 200, False, False),
+        ("https://other.test/notice", 200, True, True),
+        (None, 200, False, False),
     ],
 )
-def test_shell_redirect_wait(target: str | None, status: int, accepted: bool) -> None:
-    api = Api({"client_redirect": target, "redirect_status": status})
-    reply = run(engine(api), BrowserOpts(redirect_probe=lambda _: True))
+def test_shell_redirect_wait(
+    target: str | None, status: int, accepted: bool, already_navigated: bool
+) -> None:
+    api = Api(
+        {
+            "client_redirect": target,
+            "redirect_status": status,
+            "already_navigated": already_navigated,
+            "navigation_hint": "<script>location.replace('/notice')</script>",
+        }
+    )
+    reply = run(engine(api), BrowserOpts(redirect_probe=judge.may_wait_for_redirect))
     assert reply.final_url == (target if accepted else URL)
     assert reply.http_status == (status if accepted else 200)
     assert ("Redirected page" in reply.html) is accepted
-    assert ("redirect", None) in api.browser.contexts[0].page.waits
+    assert (("redirect", None) in api.browser.contexts[0].page.waits) is not already_navigated
+
+
+@pytest.mark.parametrize(
+    ("hint", "waits"),
+    [
+        ("", False),
+        ('<script src="/app.js"></script>', False),
+        ("<script>if (location.href === '/notice') openMenu()</script>", False),
+        ("<script>location = '/notice'</script>", True),
+        ("<script>window.location.href = '/notice'</script>", True),
+        ("<script>history.pushState({}, '', '/notice')</script>", True),
+        ("<script>history.replaceState({}, '', '/notice')</script>", True),
+        ("""<meta content="1;url=/notice" HTTP-EQUIV='Refresh'>""", True),
+    ],
+)
+def test_shell_redirect_requires_navigation_hint(hint: str, waits: bool) -> None:
+    api = Api({"navigation_hint": hint})
+    reply = run(engine(api), BrowserOpts(redirect_probe=judge.may_wait_for_redirect))
+    assert reply.status == "ok"
+    assert (("redirect", None) in api.browser.contexts[0].page.waits) is waits
 
 
 def test_passive_public_payload_capture() -> None:

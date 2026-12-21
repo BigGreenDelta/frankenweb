@@ -218,6 +218,11 @@ match = "drive.co.uk/"
 query = "from=hj"
 route = "drive-honest-john"
 browser = "patchright-stealth"
+[[site]]
+match = "www.drive.co.uk/"
+query = "from=hj"
+route = "drive-honest-john"
+browser = "patchright-stealth"
 
 # AliExpress item pages are read by the route only (chain = []): any other step
 # would return the logged-out page, whose sale prices are new-shopper prices, with

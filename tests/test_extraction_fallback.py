@@ -215,8 +215,9 @@ def test_toyota_search_distinguishes_empty_from_unloaded(paths: Paths, empty: bo
         assert any("Toyota product search results did not load" in note for note in result.warnings)
 
 
-def test_drive_referral_reads_the_linked_notice(paths: Paths) -> None:
-    url = "https://drive.co.uk/?from=hj"
+@pytest.mark.parametrize("host", ["drive.co.uk", "www.drive.co.uk"])
+def test_drive_referral_reads_the_linked_notice(paths: Paths, host: str) -> None:
+    url = f"https://{host}/?from=hj"
     dest = "https://drive.co.uk/looking-for-honestjohn-welcome-to-drive"
     html = (Path(__file__).parent / "fixtures/extraction/drive-honest-john.html").read_text()
     router, source = app(paths, reply("", url), shipped=True)
