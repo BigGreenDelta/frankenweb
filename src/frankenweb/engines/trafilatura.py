@@ -11,7 +11,8 @@ from .base import EngineContext, Health
 
 _BUTTON = re.compile(r"<button\b", re.IGNORECASE)
 _VALUE_BUTTONS = (
-    "(//p[preceding-sibling::*[1][self::p and normalize-space()]]"
+    "(//p[preceding-sibling::*[1][self::p and normalize-space()"
+    " and string-length(normalize-space()) <= 40]]"
     " | //dd[preceding-sibling::*[1][self::dt or self::dd]])"
     "/button[not(ancestor-or-self::*[self::nav or self::form or @hidden or @aria-hidden='true'])]"
 )
