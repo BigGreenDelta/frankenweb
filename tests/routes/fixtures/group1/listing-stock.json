@@ -1,0 +1,164 @@
+{
+  "vehicleCodeId": 504900,
+  "make": "Lexus",
+  "model": "RX",
+  "specification": "2.5 450h+ 18.1kWh Takumi SUV 5dr Petrol Plug-in Hybrid E-CVT 4WD (292 ps)",
+  "price": 66350.0,
+  "regDate": "2026-11-12T00:00:00",
+  "modelYear": 2026,
+  "bodyStyle": "SUV",
+  "engineSize": "2.5L",
+  "exteriorColour": "Grey",
+  "fuelType": "Petrol Plug-in Hybrid",
+  "transmission": "Automatic",
+  "doors": 5,
+  "technicalSpecification": [
+    {
+      "category": "Performance",
+      "properties": [
+        {
+          "description": "Engine Torque - NM",
+          "value": "231"
+        },
+        {
+          "description": "Top Speed",
+          "value": "124"
+        },
+        {
+          "description": "0 to 62 mph (secs)",
+          "value": "6.6"
+        },
+        {
+          "description": "Engine Power - BHP",
+          "value": "288"
+        }
+      ]
+    },
+    {
+      "category": "Fuel & Emissions",
+      "properties": [
+        {
+          "description": "WLTP - CO2 (g/km) - Comb - TEL",
+          "value": "75"
+        },
+        {
+          "description": "Standard Emissions",
+          "value": "Euro 6"
+        },
+        {
+          "description": "WLTP - MPG - Comb",
+          "value": "85.6"
+        },
+        {
+          "description": "WLTP - MPG - Low",
+          "value": "85.6"
+        }
+      ]
+    },
+    {
+      "category": "Electric Vehicle Data",
+      "properties": [
+        {
+          "description": "WLTP - Pure Electric Range (miles) - Comb",
+          "value": "42"
+        },
+        {
+          "description": "Standard manufacturers Battery warranty - Years",
+          "value": "5"
+        },
+        {
+          "description": "Standard manufacturers Battery warranty - Mileage",
+          "value": "60000"
+        }
+      ]
+    },
+    {
+      "category": "Engine & Drive Train",
+      "properties": [
+        {
+          "description": "Cylinders",
+          "value": "4"
+        },
+        {
+          "description": "Number of Valves",
+          "value": "16"
+        }
+      ]
+    },
+    {
+      "category": "Weights & Dimensions",
+      "properties": [
+        {
+          "description": "Fuel Tank Capacity (Litres)",
+          "value": "55"
+        },
+        {
+          "description": "Luggage Capacity (Seats Up)",
+          "value": "612"
+        },
+        {
+          "description": "Minimum Kerbweight",
+          "value": "2110"
+        },
+        {
+          "description": "Gross Vehicle Weight",
+          "value": "2780"
+        },
+        {
+          "description": "Length",
+          "value": "4890"
+        },
+        {
+          "description": "Height",
+          "value": "1695"
+        },
+        {
+          "description": "Wheelbase",
+          "value": "2850"
+        }
+      ]
+    },
+    {
+      "category": "General",
+      "properties": [
+        {
+          "description": "Badge Engine CC",
+          "value": "2500"
+        },
+        {
+          "description": "Insurance Group",
+          "value": "47"
+        },
+        {
+          "description": "Insurance Group Code",
+          "value": "E"
+        },
+        {
+          "description": "Manufacturers Corrosion Perforation Guarantee - Years",
+          "value": "12"
+        },
+        {
+          "description": "Manufacturers Paintwork Guarantee - Years",
+          "value": "3"
+        },
+        {
+          "description": "Standard manufacturers warranty - Years",
+          "value": "3"
+        },
+        {
+          "description": "Standard manufacturers warranty - Mileage",
+          "value": "60000"
+        }
+      ]
+    }
+  ],
+  "locationGroup": [
+    {
+      "vehicleSpecificItems": [
+        {
+          "odometerReading": 1998
+        }
+      ]
+    }
+  ]
+}
