@@ -1,0 +1,20 @@
+{
+  "server": [
+    {"name": "AX42", "priceData": {"price": 99}},
+    {"name": "EX63", "priceData": {"price": 149}},
+    {"name": "GEX45", "priceData": {"price": 214}},
+    {"name": "AX102", "priceData": {"price": 259}},
+    {"name": "SX65", "priceData": {"price": 274}},
+    {"name": "SX135", "priceData": {"price": 449}},
+    {"name": "EX131", "priceData": {"price": 559}},
+    {"name": "AX162", "priceData": {"price": 614}},
+    {"name": "DX154", "priceData": {"price": 704}},
+    {"name": "DX182", "priceData": {"price": 724}},
+    {"name": "SX295", "priceData": {"price": 879}},
+    {"name": "DX294", "priceData": {"price": 919}},
+    {"name": "GEX63", "priceData": {"price": 999}},
+    {"name": "GEX131", "priceData": {"price": 1499}},
+    {"name": "GEX430", "priceData": {"price": 3599}}
+  ],
+  "serverCount": 15
+}
