@@ -2,6 +2,7 @@
 
 import asyncio
 import dataclasses
+import fcntl
 import json
 import os
 import pwd
@@ -221,9 +222,8 @@ def test_worker_env_is_an_allowlist_without_secrets(tmp_path, monkeypatch):
     # An inheritable descriptor in the parent (as the core's token pipe is) must not
     # reach the worker.
     r, wfd = os.pipe()
-    hi_r, hi_w = os.dup2(r, 60), os.dup2(wfd, 61)
-    os.set_inheritable(hi_r, True)
-    os.set_inheritable(hi_w, True)
+    # F_DUPFD finds free inheritable descriptors atomically.
+    hi_r, hi_w = fcntl.fcntl(r, fcntl.F_DUPFD, 60), fcntl.fcntl(wfd, fcntl.F_DUPFD, 60)
     w = _started(_spec(tmp_path, env_allow=allow))
     try:
         info = _run(w.call("engine_info", {}))
@@ -244,7 +244,7 @@ def test_worker_env_is_an_allowlist_without_secrets(tmp_path, monkeypatch):
     assert env["SEARXNG_URL"] == "http://searx.test:8080"
     assert env["HOME"] == str(tmp_path / "w" / "home")  # ours, not the allowlisted one
     assert env["PLAYWRIGHT_AUTO_INSTALL"] == "false"
-    assert "60" not in info["fds"] and "61" not in info["fds"]
+    assert str(hi_r) not in info["fds"] and str(hi_w) not in info["fds"]
     pipe_ids = {v for v in info["fds"].values() if v.startswith("pipe:")}
     assert len(pipe_ids) == 2  # its protocol stdin and stdout, nothing of the parent's
     assert info["fds"]["0"] == "/dev/null"  # the engine's own children never read the protocol
