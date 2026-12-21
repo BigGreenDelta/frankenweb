@@ -101,6 +101,15 @@ def test_overview_keeps_button_values(listing: str, mileage: str, warranty: str 
     assert "View all spec and features" not in md
 
 
+@pytest.mark.parametrize("label", ["Show more", "Copy link", "Accept all"])
+def test_lone_buttons_after_prose_are_dropped(label: str) -> None:
+    prose = "This model is covered by the standard manufacturer warranty."
+    html = f"<main><p>{prose}</p><p><button>{label}</button></p></main>"
+    md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert prose in md
+    assert label not in md
+
+
 def test_definition_values_keep_button_text_and_anchor_targets() -> None:
     html = """
     <main><h2>Specifications</h2>

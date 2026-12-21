@@ -544,6 +544,25 @@ def rendered_shell(markdown: str, html: str) -> str | None:
     return None
 
 
+_SCRIPT_BODY = re.compile(r"<script\b[^>]*>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
+_CLIENT_NAVIGATION = re.compile(
+    r"\blocation\s*(?:(?:\.\s*href\s*)?=(?!=)|\.\s*(?:assign|replace)\s*\()"
+    r"|\bhistory\s*\.\s*(?:pushState|replaceState)\s*\("
+)
+_META_REFRESH = re.compile(
+    r"""<meta\b[^>]*\shttp-equiv\s*=\s*(?:"refresh"|'refresh'|refresh(?=[\s/>]))""",
+    re.IGNORECASE,
+)
+
+
+def may_wait_for_redirect(html: str) -> bool:
+    """Wait for a shell only when its HTML hints at client navigation."""
+    has_hint = _META_REFRESH.search(html) or any(
+        _CLIENT_NAVIGATION.search(script[1]) for script in _SCRIPT_BODY.finditer(html)
+    )
+    return bool(has_hint) and not looks_blocked("", html)
+
+
 def empty_app_root(body_chars: int | None) -> str | None:
     """An app root that only scripts fill: the text came from metadata tags only."""
     if body_chars is None or body_chars >= EMPTY_BODY_CHARS:

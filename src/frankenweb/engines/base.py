@@ -163,6 +163,7 @@ class BrowserOpts:
     recovery_probe: Callable[[str, str, tuple[Captured, ...], float], Awaitable[bool]] | None = (
         field(default=None, repr=False, compare=False)
     )
+    redirect_probe: Callable[[str], bool] | None = field(default=None, repr=False, compare=False)
 
     # Reserve time after capture for the page snapshot and the route's result.
     capture_finish_reserve_s: float = 0.0

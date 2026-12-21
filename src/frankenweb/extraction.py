@@ -1055,7 +1055,7 @@ def inspect_html(
     for name, values in (primary or {}).items():
         observations.setdefault(name, []).extend(values)
 
-    def add(name: FieldName, value: Value, source: str) -> None:
+    def add(name: FieldName, value: Value | None, source: str) -> None:
         observations.setdefault(name, []).append(Observation(value, source))
 
     if headings:
@@ -1197,7 +1197,16 @@ def inspect_html(
             and "Offer" in (types := _schema_type(offer))
             and "AggregateOffer" not in types
         ]
-        if variant.state != "conflicting" and individual and len(individual) == len(offers):
+        discontinued = urlsplit(base).hostname in {
+            "laptopsdirect.co.uk",
+            "www.laptopsdirect.co.uk",
+        } and content.xpath(
+            ".//*[@id='productpagewrapper']//*[@id='topcontent']"
+            "//p[normalize-space(.)='This product is no longer available.']"
+        )
+        if discontinued:
+            add("price", None, "html:product discontinued")
+        elif variant.state != "conflicting" and individual and len(individual) == len(offers):
             selected_offers = [
                 offer
                 for offer in individual
