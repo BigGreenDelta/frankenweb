@@ -214,6 +214,16 @@ route = "autotrader-car-details"
 browser = "patchright-stealth"
 
 [[site]]
+match = "www.group1auto.co.uk/used-cars*"
+route = "group1-used-cars"
+browser = "patchright-stealth"
+
+[[site]]
+match = "group1auto.co.uk/used-cars*"
+route = "group1-used-cars"
+browser = "patchright-stealth"
+
+[[site]]
 match = "drive.co.uk/"
 query = "from=hj"
 route = "drive-honest-john"
