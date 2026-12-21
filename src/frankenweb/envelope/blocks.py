@@ -12,12 +12,12 @@ import json
 from html.parser import HTMLParser
 
 from . import normalise
+from .page_images import IMAGES_MAX, image_source
 from .types import Block, ImageItem, Images, LinkItem, Links, Table
 from .urls import resolve, warn
 
 BLOCK_BYTES_MAX = 512 * 1024
 LINKS_MAX = 500
-IMAGES_MAX = 200
 TABLES_MAX = 50
 ROWS_MAX = 500  # rows per table
 COLS_MAX = 50  # cells per row
@@ -77,7 +77,7 @@ class _Scan(HTMLParser):
             if len(self.links) < LINKS_MAX:
                 self._a = resolve(self.base, a.get("href"), self.warnings), ""
         elif tag == "img":
-            src = resolve(self.base, a.get("src"), self.warnings)
+            src = image_source(self.base, a)
             if src and src not in self.images and len(self.images) < IMAGES_MAX:
                 alt = _clip(a.get("alt") or "")
                 if self._reserve(src, alt):

@@ -84,9 +84,7 @@ def view(page: Page, args: Object, options: RenderOpts) -> list[str]:
         variant += "plain:"
         text = LINK.sub(lambda m: "" if m[0].startswith("!") else m[1], text)
         blocks = [b for b in blocks if not isinstance(b, Links)]
-    if args.get("images") is False and not any(
-        f in ("blocks", "blocks.images") for f in options.fields or ()
-    ):
+    if args.get("images") is False:
         blocks = [b for b in blocks if not isinstance(b, Images)]
     return render(
         replace(env, markdown=text, blocks=blocks),
