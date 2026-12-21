@@ -9,6 +9,7 @@ from .aliexpress import AliExpressRoute
 from .aliexpress_search import AliExpressSearchRoute
 from .amazon import AmazonRoute
 from .amazon_search import AmazonSearchRoute
+from .autotrader import AutotraderRoute
 from .base import (
     Enricher,
     Route,
@@ -27,6 +28,7 @@ from .thingiverse import ThingiverseRoute
 ROUTES: dict[str, type[Route]] = {
     AmazonRoute.name: AmazonRoute,
     AmazonSearchRoute.name: AmazonSearchRoute,
+    AutotraderRoute.name: AutotraderRoute,
     AliExpressRoute.name: AliExpressRoute,
     AliExpressSearchRoute.name: AliExpressSearchRoute,
     EbayRoute.name: EbayRoute,
