@@ -1,0 +1,204 @@
+{
+  "pager": {
+    "hasNext": true,
+    "hasPrevious": false,
+    "totalCount": 261,
+    "totalPages": 11,
+    "pageNumber": 1,
+    "pageSize": 24
+  },
+  "results": [
+    {
+      "vehicleCodeId": 505071,
+      "make": "Lexus",
+      "model": "RX",
+      "specification": "3.5 450h V6 Luxury SUV 5dr Petrol Hybrid CVT 4WD Euro 5 (299 ps)",
+      "price": 9990.0,
+      "odometerReading": 89937
+    },
+    {
+      "vehicleCodeId": 506854,
+      "make": "Lexus",
+      "model": "CT",
+      "specification": "1.8 200h Sport Hatchback 5dr Petrol Hybrid CVT (136 ps)",
+      "price": 10995.0,
+      "odometerReading": 57750
+    },
+    {
+      "vehicleCodeId": 502518,
+      "make": "Lexus",
+      "model": "CT",
+      "specification": "1.8 200h Executive Edition Hatchback 5dr Petrol Hybrid CVT (136 ps)",
+      "price": 10999.0,
+      "odometerReading": 88500
+    },
+    {
+      "vehicleCodeId": 507127,
+      "make": "Lexus",
+      "model": "CT",
+      "specification": "1.8 200h F Sport Hatchback 5dr Petrol Hybrid CVT (136 ps)",
+      "price": 11150.0,
+      "odometerReading": 77895
+    },
+    {
+      "vehicleCodeId": 506778,
+      "make": "Lexus",
+      "model": "CT",
+      "specification": "1.8 200h Hatchback 5dr Petrol Hybrid E-CVT (136 ps)",
+      "price": 13600.0,
+      "odometerReading": 73501
+    },
+    {
+      "vehicleCodeId": 4996,
+      "make": "Lexus",
+      "model": "CT",
+      "specification": "1.8 200h Premier Hatchback 5dr Petrol Hybrid CVT (136 ps)",
+      "price": 13956.0,
+      "odometerReading": 55258
+    },
+    {
+      "vehicleCodeId": 506792,
+      "make": "Lexus",
+      "model": "CT",
+      "specification": "1.8 200h Hatchback 5dr Petrol Hybrid E-CVT (136 ps)",
+      "price": 14450.0,
+      "odometerReading": 51379
+    },
+    {
+      "vehicleCodeId": 507029,
+      "make": "Lexus",
+      "model": "RC",
+      "specification": "2.5 300h Luxury CVT 2dr",
+      "price": 15500.0,
+      "odometerReading": 71100
+    },
+    {
+      "vehicleCodeId": 454300,
+      "make": "Lexus",
+      "model": "CT",
+      "specification": "1.8 200h Hatchback 5dr Petrol Hybrid E-CVT (136 ps)",
+      "price": 15656.0,
+      "odometerReading": 26661
+    },
+    {
+      "vehicleCodeId": 232567,
+      "make": "Lexus",
+      "model": "UX",
+      "specification": "2.0 250h Premium SUV 5dr Petrol Hybrid E-CVT (184 ps)",
+      "price": 15799.0,
+      "odometerReading": 62909
+    },
+    {
+      "vehicleCodeId": 506750,
+      "make": "Lexus",
+      "model": "UX",
+      "specification": "300e 54.3kWh Premium Plus SUV 5dr Electric Auto (204 ps)",
+      "price": 15800.0,
+      "odometerReading": 28976
+    },
+    {
+      "vehicleCodeId": 506816,
+      "make": "Lexus",
+      "model": "UX",
+      "specification": "2.0 250h Premium SUV 5dr Petrol Hybrid E-CVT (184 ps)",
+      "price": 15800.0,
+      "odometerReading": 52326
+    },
+    {
+      "vehicleCodeId": 387897,
+      "make": "Lexus",
+      "model": "UX",
+      "specification": "2.0 250h F Sport SUV 5dr Petrol Hybrid E-CVT (184 ps)",
+      "price": 15999.0,
+      "odometerReading": 75784
+    },
+    {
+      "vehicleCodeId": 500428,
+      "make": "Lexus",
+      "model": "UX",
+      "specification": "300e 54.3kWh Premium Plus SUV 5dr Electric Auto (204 ps)",
+      "price": 16499.0,
+      "odometerReading": 49239
+    },
+    {
+      "vehicleCodeId": 369872,
+      "make": "Lexus",
+      "model": "UX",
+      "specification": "2.0 250h Premium SUV 5dr Petrol Hybrid E-CVT (184 ps)",
+      "price": 16800.0,
+      "odometerReading": 39892
+    },
+    {
+      "vehicleCodeId": 503524,
+      "make": "Lexus",
+      "model": "NX",
+      "specification": "2.5 300h Premier SUV 5dr Petrol Hybrid E-CVT 4WD (197 ps)",
+      "price": 16995.0,
+      "odometerReading": 59667
+    },
+    {
+      "vehicleCodeId": 506818,
+      "make": "Lexus",
+      "model": "UX",
+      "specification": "300e 54.3kWh Takumi SUV 5dr Electric Auto (204 ps)",
+      "price": 17000.0,
+      "odometerReading": 19917
+    },
+    {
+      "vehicleCodeId": 506820,
+      "make": "Lexus",
+      "model": "UX",
+      "specification": "300e 54.3kWh Takumi SUV 5dr Electric Auto (204 ps)",
+      "price": 17000.0,
+      "odometerReading": 35514
+    },
+    {
+      "vehicleCodeId": 502808,
+      "make": "Lexus",
+      "model": "UX",
+      "specification": "2.0 250h F Sport (Premium Plus) SUV 5dr Petrol Hybrid E-CVT (184 ps)",
+      "price": 17499.0,
+      "odometerReading": 40876
+    },
+    {
+      "vehicleCodeId": 249932,
+      "make": "Lexus",
+      "model": "RX",
+      "specification": "3.5 450h V6 F Sport SUV 5dr Petrol Hybrid CVT 4WD (313 ps)",
+      "price": 17700.0,
+      "odometerReading": 74684
+    },
+    {
+      "vehicleCodeId": 492820,
+      "make": "Lexus",
+      "model": "UX",
+      "specification": "2.0 250h SUV 5dr Petrol Hybrid E-CVT (184 ps)",
+      "price": 17799.0,
+      "odometerReading": 18044
+    },
+    {
+      "vehicleCodeId": 502179,
+      "make": "Lexus",
+      "model": "NX",
+      "specification": "2.5 300h F Sport SUV 5dr Petrol Hybrid E-CVT 4WD (197 ps)",
+      "price": 17799.0,
+      "odometerReading": 66092
+    },
+    {
+      "vehicleCodeId": 506794,
+      "make": "Lexus",
+      "model": "UX",
+      "specification": "2.0 250h Premium Sport Edition SUV 5dr Petrol Hybrid E-CVT (184 ps)",
+      "price": 17800.0,
+      "odometerReading": 48688
+    },
+    {
+      "vehicleCodeId": 499183,
+      "make": "Lexus",
+      "model": "UX",
+      "specification": "2.0 250h Premium Sport Edition SUV 5dr Petrol Hybrid E-CVT (184 ps)",
+      "price": 18000.0,
+      "odometerReading": 46610
+    }
+  ]
+}

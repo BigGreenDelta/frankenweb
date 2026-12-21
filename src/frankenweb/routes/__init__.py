@@ -21,6 +21,7 @@ from .base import (
 )
 from .drive import DriveHonestJohnRoute
 from .ebay import EbayRoute
+from .group1 import Group1Route
 from .makerworld import MakerWorldRoute
 from .printables import PrintablesRoute
 from .reddit import RedditRoute
@@ -34,6 +35,7 @@ ROUTES: dict[str, type[Route]] = {
     AliExpressRoute.name: AliExpressRoute,
     AliExpressSearchRoute.name: AliExpressSearchRoute,
     EbayRoute.name: EbayRoute,
+    Group1Route.name: Group1Route,
     MakerWorldRoute.name: MakerWorldRoute,
     PrintablesRoute.name: PrintablesRoute,
     ThingiverseRoute.name: ThingiverseRoute,

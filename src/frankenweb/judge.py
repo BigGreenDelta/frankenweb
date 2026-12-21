@@ -27,6 +27,9 @@ from html.parser import HTMLParser
 from typing import Literal
 from urllib.parse import urlsplit
 
+from lxml import etree
+from lxml.html import fromstring
+
 from .engines.base import EngineReply
 
 type Kind = Literal["ok", "thin", "shell", "challenge", "not_found", "document", "binary", "failed"]
@@ -643,8 +646,40 @@ def needs_browser(markdown: str, html: str, t: Thresholds) -> str | None:
         return reason
     if not html:
         return None
+    if footer_only_app(html):
+        return "empty main content with scripted components and a footer"
     visible, body = visible_text(html)
     return empty_app_root(body) or partial_text(markdown, visible, t.min_coverage)
+
+
+def footer_only_app(html: str) -> bool:
+    """Recognize an empty main region even when the footer has plenty of text."""
+    lower = html.lower()
+    if not all(tag in lower for tag in ("<main", "<footer", "<script")):
+        return False
+    try:
+        tree = fromstring(html)
+    except etree.ParserError, ValueError:
+        return False
+    regions = tree.xpath("//main")
+    if len(regions) != 1 or not tree.xpath("//footer[not(ancestor::main)]"):
+        return False
+    main = regions[0]
+    if not tree.xpath(
+        "//script[@src and (not(@type) or @type='module' or @type='text/javascript')]"
+    ):
+        return False
+    if not main.xpath(".//*[contains(local-name(), '-') and not(ancestor::template)]"):
+        return False
+    if main.xpath(".//img[@src] | .//picture | .//video | .//audio | .//iframe"):
+        return False
+    return not any(
+        text.strip()
+        for text in main.xpath(
+            ".//text()[not(ancestor::script or ancestor::style or ancestor::template"
+            " or ancestor::noscript or ancestor::svg)]"
+        )
+    )
 
 
 def hash_route(url: str) -> bool:
