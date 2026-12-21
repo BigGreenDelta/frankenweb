@@ -94,6 +94,26 @@ browser = "patchright-stealth"
 match = "wss2.cex.uk.webuy.io/v3/boxes"
 route = "cex-search-api"
 
+[[site]]
+match = "www.hetzner.com/cloud/"
+route = "hetzner-pricing"
+browser = "patchright-stealth"
+
+[[site]]
+match = "www.hetzner.com/cloud"
+route = "hetzner-pricing"
+browser = "patchright-stealth"
+
+[[site]]
+match = "www.hetzner.com/dedicated-rootserver/"
+route = "hetzner-pricing"
+browser = "patchright-stealth"
+
+[[site]]
+match = "www.hetzner.com/dedicated-rootserver"
+route = "hetzner-pricing"
+browser = "patchright-stealth"
+
 # MakerWorld downloads require a captured login and have no guest fallback.
 
 [[site]]

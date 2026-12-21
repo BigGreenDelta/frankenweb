@@ -23,6 +23,7 @@ from .cex import CexApiRoute, CexSearchRoute
 from .drive import DriveHonestJohnRoute
 from .ebay import EbayRoute
 from .group1 import Group1Route
+from .hetzner import HetznerPricingRoute
 from .makerworld import MakerWorldRoute
 from .printables import PrintablesRoute
 from .reddit import RedditRoute
@@ -39,6 +40,7 @@ ROUTES: dict[str, type[Route]] = {
     Group1Route.name: Group1Route,
     CexApiRoute.name: CexApiRoute,
     CexSearchRoute.name: CexSearchRoute,
+    HetznerPricingRoute.name: HetznerPricingRoute,
     MakerWorldRoute.name: MakerWorldRoute,
     PrintablesRoute.name: PrintablesRoute,
     ThingiverseRoute.name: ThingiverseRoute,
