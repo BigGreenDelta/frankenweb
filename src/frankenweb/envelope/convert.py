@@ -30,7 +30,8 @@ from ..engines.base import Converter, MainContent
 from . import budget
 from .blocks import LINKS_MAX, generic_blocks
 from .normalise import absolute_links, link_targets
-from .types import Block
+from .page_images import product_images
+from .types import Block, Images
 from .urls import resolve
 
 _PRE_TAG = re.compile(r"<(/?)pre\b[^<>]*>", re.I)
@@ -417,7 +418,7 @@ def html_to_markdown(
 
     def result(md: str, source: str, whole: bool = False) -> Converted:
         budget.check_size(md)
-        blocks = tuple(generic_blocks(source, base, page.warnings))
+        blocks = _page_blocks(html, source, url, page)
         return Converted(page.title, md, whole, blocks, tuple(page.warnings))
 
     def whole_page() -> Converted:
@@ -475,5 +476,13 @@ def recover_rendered_main(
     budget.check_size(md)
     if len(_flat(md)) <= len(_flat(markdown)):
         return None
+    blocks = _page_blocks(html, source, url, page)
+    return Converted(page.title, md, blocks=blocks, warnings=tuple(page.warnings))
+
+
+def _page_blocks(html: str, source: str, url: str, page: _Page) -> tuple[Block, ...]:
     blocks = generic_blocks(source, page.base, page.warnings)
-    return Converted(page.title, md, blocks=tuple(blocks), warnings=tuple(page.warnings))
+    content_images = next((block for block in blocks if isinstance(block, Images)), None)
+    if images := product_images(html, url, page.base, content_images):
+        return (*[block for block in blocks if not isinstance(block, Images)], images)
+    return tuple(blocks)

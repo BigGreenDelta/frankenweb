@@ -274,6 +274,10 @@ def arguments(name: str, supplied: Object) -> Object:
     ):
         raise InputError("Invalid tool arguments. Check tools/list.")
     defaults = {k: v["default"] for k, v in props.items() if "default" in v}
+    if name == "crawl" and any(
+        field in ("blocks", "blocks.images") for field in supplied.get("fields") or ()
+    ):
+        defaults["images"] = True
     args = defaults | supplied
     apply_limits(name, args)
     return args
