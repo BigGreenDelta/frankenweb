@@ -1,0 +1,63 @@
+<!-- Price-component excerpts from the rendered dedicated server finder. -->
+<!doctype html>
+<meta charset=utf-8>
+<div class="product-list-element">
+  <div class="product-name-sf">AX42</div>
+  <div class="product-price-sf d-flex flex-column">
+    starting from
+    <ho-price-container class="price no-wrap">
+      <template shadowrootmode="open">
+        <div><slot name="start"></slot><span class="main_price">€ 99.00</span><slot name="end"></slot></div>
+      </template>
+    </ho-price-container>
+    max. per month
+    <div class="sf-hourprice">
+      <ho-price-container class="price no-wrap">
+        <template shadowrootmode="open">
+          <div><span class="main_price">€ 0.1586</span></div>
+        </template>
+      </ho-price-container>
+      per hour
+    </div>
+  </div>
+</div>
+<div class="product-list-element">
+  <div class="product-name-sf">EX63</div>
+  <div class="product-price-sf d-flex flex-column">
+    starting from
+    <ho-price-container class="price no-wrap">
+      <template shadowrootmode="open">
+        <div><slot name="start"></slot><span class="main_price">€ 149.00</span><slot name="end"></slot></div>
+      </template>
+    </ho-price-container>
+    max. per month
+    <div class="sf-hourprice">
+      <ho-price-container class="price no-wrap">
+        <template shadowrootmode="open">
+          <div><span class="main_price">€ 0.2388</span></div>
+        </template>
+      </ho-price-container>
+      per hour
+    </div>
+  </div>
+</div>
+<div class="product-list-element">
+  <div class="product-name-sf">GEX45</div>
+  <div class="product-price-sf d-flex flex-column">
+    starting from
+    <ho-price-container class="price no-wrap">
+      <template shadowrootmode="open">
+        <div><slot name="start"></slot><span class="main_price">€ 0.00</span><slot name="end"></slot></div>
+      </template>
+    </ho-price-container>
+    max. per month
+    <div class="sf-hourprice">
+      <ho-price-container class="price no-wrap">
+        <template shadowrootmode="open">
+          <div><span class="main_price">€ 0.0000</span></div>
+        </template>
+      </ho-price-container>
+      per hour
+    </div>
+  </div>
+</div>

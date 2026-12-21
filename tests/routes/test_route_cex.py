@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from typing import Any
 
 from starlette.testclient import TestClient
@@ -7,6 +8,7 @@ from frankenweb import chains, core, routes
 from frankenweb.engines.base import EngineReply
 from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.paths import resolve
+from frankenweb.routes.cex import _cards
 
 _CEX = "https://uk.webuy.com/search/?stext=DGX+Spark"
 _API = "https://wss2.cex.uk.webuy.io/v3/boxes?q=DGX+Spark"
@@ -55,6 +57,22 @@ def test_cex_search_returns_cards_without_tracking_fields() -> None:
             "https://uk.webuy.com/product-detail?id=sample",
         ],
     ]
+
+
+def test_cex_keeps_verified_sell_prices_from_related_search_cards() -> None:
+    fixture = Path(__file__).with_name("fixtures") / "cex" / "dgx-spark.html"
+    assert [row[2] for row in _cards(fixture.read_text())] == ["£18.00", "£22.00"]
+
+
+def test_cex_excludes_product_title_amounts_and_cash_quotes() -> None:
+    source = """
+    <div class="search-product-card">
+      <a href="/product-detail?id=example">Cash Register with £50 Display</a>
+      <p>£23.00 cash</p>
+      <p>Voucher £30.00</p>
+    </div>
+    """
+    assert _cards(source)[0][2] == ""
 
 
 def test_cex_api_reports_cloudflare_without_browser_retry() -> None:

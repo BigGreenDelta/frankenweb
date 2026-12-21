@@ -16,23 +16,15 @@ from .base import Need, RouteContext, RouteResult
 _HOST = "www.hetzner.com"
 _PATHS = {"/cloud/", "/dedicated-rootserver/"}
 _MONEY = re.compile(r"(?:[€$]\s*\d[\d.,]*|\d[\d.,]*\s*[€$])")
+_ZERO_MONEY = re.compile(r"(?:[€$]\s*0+(?:[.,]0+)?|0+(?:[.,]0+)?\s*[€$])")
 _DEDICATED_CARDS = r"""() => {
-    function priceText(node) {
-        if (node.nodeType === Node.TEXT_NODE) return node.textContent;
-        if (node.matches?.('style, script, [hidden], [aria-hidden="true"]')) return '';
-        if (node.matches?.('slot')) {
-            return node.assignedNodes({flatten: true}).map(priceText).join('');
-        }
-        return Array.from((node.shadowRoot ?? node).childNodes).map(priceText).join('');
-    }
     return Array.from(document.querySelectorAll('.product-list-element')).flatMap(card => {
-        const name = Array.from(card.querySelectorAll('*'))
-            .map(node => node.textContent.trim())
-            .find(text => /^(?:AX|EX|GEX|SX|DX)\d+$/.test(text));
+        const name = card.querySelector('.product-name-sf')?.textContent.trim() ?? '';
+        if (!/^(?:AX|EX|GEX|SX|DX)\d+(?:-[A-Z])?$/.test(name)) return [];
         const monthly = card.querySelector('.product-price-sf ho-price-container.price');
-        if (!name || !monthly) return [];
-        const accessible = monthly.querySelector('.visually-hidden')?.textContent;
-        return [[name, accessible || priceText(monthly)]];
+        const price = monthly?.shadowRoot?.querySelector('.main_price')?.textContent
+            || monthly?.querySelector('.visually-hidden')?.textContent || '';
+        return [[name, price]];
     });
 }"""
 
@@ -76,7 +68,9 @@ class HetznerPricingRoute:
                 text = " ".join(price.split())
                 if ctx.mask:
                     text = ctx.mask(text)
-                rows.append([name, text if _MONEY.search(text) else ""])
+                amount = _MONEY.search(text)
+                # The finder renders zero as a placeholder before pricing is available.
+                rows.append([name, text if amount and not _ZERO_MONEY.fullmatch(amount[0]) else ""])
 
         reply = await ctx.run_page(
             BrowserOpts(
@@ -91,12 +85,12 @@ class HetznerPricingRoute:
         if reply.status == "blocked" or reply.cloudflare_challenge or looks_blocked("", reply.html):
             return RouteResult("final", engine, block=True, reason="Hetzner pricing access blocked")
         if reply.status != "ok" or not self.target(reply.final_url):
-            return RouteResult("final", engine, reason="Hetzner pricing page unavailable")
+            return RouteResult("failed", engine, reason="Hetzner pricing page unavailable")
         if not dedicated:
             source = ctx.mask(reply.html) if ctx.mask else reply.html
             rows = await asyncio.to_thread(_cloud, source)
         if not rows:
-            return RouteResult("final", engine, reason="Hetzner plan cards did not load")
+            return RouteResult("failed", engine, reason="Hetzner plan cards did not load")
 
         title = "Hetzner dedicated servers" if dedicated else "Hetzner Cloud plans"
         columns = ["Plan", "Starting monthly price"]

@@ -20,6 +20,7 @@ _CARD = '//*[contains(concat(" ",normalize-space(@class)," ")," search-product-c
 _PRICE = re.compile(r"£\s*[\d,]+(?:\.\d{2})?")
 _GRADE = re.compile(r"(?:,\s*|\bGrade\s+)([ABCFS])$", re.I)
 _TRADE_IN = re.compile(r"\b(?:trade-in|we buy|cash|voucher)\b", re.I)
+_QUOTE_SUFFIX = re.compile(r"^\s*(?:in\s+|for\s+)?(?:cash|voucher|trade-in)\b", re.I)
 _STOCK = re.compile(
     r"\b(?:out of stock(?: online)?|(?<![£\d.,])\d+ in stock(?: online)?|"
     r"in stock(?: online)?|available (?:online|in store)|unavailable online)\b",
@@ -61,21 +62,40 @@ def _cards(source: str) -> list[list[str]]:
         if not ident or not name:
             continue
         text = " ".join(" ".join(card.itertext()).split())
-        # Avoid using a trade-in quote when a card only displays cash or voucher.
-        display_price = _TRADE_IN.split(text.removeprefix(name).lstrip(), maxsplit=1)[0]
-        price = _PRICE.search(display_price)
+        # Product titles can themselves contain a price or words like "Cash".
+        details = card.xpath(".//text()[normalize-space(.) != $name]", name=name)
+        price = _sell_price(details)
         grade = _GRADE.search(name)
         stock = _STOCK.search(text)
         rows.append(
             [
                 name,
                 grade[1].upper() if grade else "",
-                price[0].replace(" ", "") if price else "",
+                price,
                 stock[0] if stock else "",
                 f"{_SITE}/product-detail?{urlencode({'id': ident})}",
             ]
         )
     return rows
+
+
+def _sell_price(details: list[str]) -> str:
+    before_quotes = []
+    for detail in details:
+        label = _TRADE_IN.search(detail)
+        if label is None:
+            before_quotes.append(detail)
+        else:
+            before_label = detail[: label.start()]
+            # A quote can show its amount and then the label in the same text node.
+            for amount in _PRICE.finditer(before_label):
+                if _QUOTE_SUFFIX.match(detail[amount.end() :]):
+                    before_label = before_label[: amount.start()]
+                    break
+            before_quotes.append(before_label)
+            break
+    price = _PRICE.search(" ".join(before_quotes))
+    return "".join(price[0].split()) if price else ""
 
 
 class CexSearchRoute:
@@ -98,7 +118,7 @@ class CexSearchRoute:
         if reply.status == "blocked" or reply.cloudflare_challenge or looks_blocked("", reply.html):
             return RouteResult("final", engine, block=True, reason="CeX search access blocked")
         if reply.status != "ok" or not self.target(reply.final_url):
-            return RouteResult("final", engine, reason="CeX search page unavailable")
+            return RouteResult("failed", engine, reason="CeX search page unavailable")
         source = ctx.mask(reply.html) if ctx.mask else reply.html
         rows = await asyncio.to_thread(_cards, source)
         title = "CeX UK search results"
@@ -114,7 +134,7 @@ class CexSearchRoute:
                 final_url=reply.final_url,
                 warnings=["CeX did not show a sell price for some cards"] if incomplete else [],
             )
-        return RouteResult("final", engine, reason="CeX search cards did not load")
+        return RouteResult("failed", engine, reason="CeX search cards did not load")
 
 
 class CexApiRoute:
