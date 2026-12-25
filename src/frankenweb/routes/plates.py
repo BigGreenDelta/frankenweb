@@ -457,6 +457,7 @@ DVLA_SEARCHES = (
     _DVLA_ORIGIN + "/search/prefix-number-plates.html"
     "?searched=true&language=en&super={term}&sort=plate&sortdir=asc",
 )
+DVLA_PAGES = ("all styles page", "current page", "prefix page")
 DVLA = "dvla"
 SOURCES = (DVLA, *DEALERS)
 MERGED_COLUMNS = [
@@ -480,6 +481,11 @@ def search_urls(source: str, term: str) -> list[str]:
     if source == DVLA:
         return [url.format(term=term) for url in DVLA_SEARCHES]
     return [DEALERS[source].search_url(term)]
+
+
+def page_name(source: str, index: int) -> str:
+    """The search page a failure is reported against: DVLA asks three."""
+    return DVLA_PAGES[index] if source == DVLA else "search page"
 
 
 def search_url(source: str, term: str) -> str:
@@ -521,6 +527,15 @@ PLATESPEAK = "platespeak"
 MATCHES = (EXACT, ACROSS_AGE, PLATESPEAK)
 
 
+def _reads_from_edge(letters: str, word: str) -> bool:
+    """A word read in a current plate's five letters once the age digits are skipped. It
+    starts at a word edge (the first letter, or the first letter after the age digits)
+    and covers at least half the letters, so AE12 XYZ does not read EX."""
+    return 2 * len(word) >= len(letters) and (
+        letters.startswith(word) or letters.startswith(word, 2)
+    )
+
+
 def reads_as(registration: str, term: str) -> str:
     """How a registration reads as the term: exact (holds it), across the age digits
     (LE57 XUS reads LEXUS once the age identifier is skipped), platespeak (T4 KUM1
@@ -532,8 +547,7 @@ def reads_as(registration: str, term: str) -> str:
         return EXACT
     wanted = _letter_readings(want)
     if m := _CURRENT_LAYOUT.fullmatch(key):
-        skipped = m[1] + m[2]
-        if any(w in r for r in _letter_readings(skipped) for w in wanted):
+        if any(_reads_from_edge(r, w) for r in _letter_readings(m[1] + m[2]) for w in wanted):
             return ACROSS_AGE
     if any(w in r for r in _letter_readings(key) for w in wanted):
         return PLATESPEAK

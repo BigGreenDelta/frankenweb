@@ -31,6 +31,10 @@ from frankenweb.workers.engine import WorkerEngine
 
 ROOT = Path(__file__).parents[2]
 BIN = os.environ.get("FIRECRAWL_LOCAL_TEST_BIN", "")
+# A real Docling child converts the document. Alone it takes 2 to 3 s, but on a CPU
+# shared with a full `pytest -n auto` run it can pass the 15 s default deadline
+# ("docs: error (document deadline)"), so these fetches get a wide fixed margin.
+DOCLING_DEADLINE_S = 120.0
 CELLS = [
     "Facility / Activity",
     "Identify the hazards",
@@ -299,7 +303,7 @@ def test_primary_without_fallback(
     async def check() -> None:
         await core.start()
         try:
-            env, result = await core.fetch_envelope(f"{site.base}/{path}")
+            env, result = await core.fetch_envelope(f"{site.base}/{path}", DOCLING_DEADLINE_S)
             assert env.status == "ok" and len(env.markdown) >= minimum and phrase in env.markdown
             assert env.engine == EngineRef("docling", "2.150.1", "sample", "docs")
             assert env.cost.cost_class == "free" and env.cost.credits == 0

@@ -156,3 +156,15 @@ def test_a_word_splits_around_the_current_age_digits() -> None:
 def test_a_split_word_still_obeys_the_letters_dvla_issues() -> None:
     # LEXI would need an I in the random letters, which DVLA never issues.
     assert not any(c.reads_around_age for c in ideas(["LEXI"]))
+
+
+def test_a_free_letter_beside_a_split_word_blurs_it() -> None:
+    """CA?? RS? leaves a random letter free beside CARS: it pays the blur penalty that
+    LE?? XUS, which fills every letter, does not."""
+    ranked = ideas(["CARS"], registered="2020-09")
+    by = {c.plate: c for c in ranked}
+    assert by["CA?? RS?"].penalty == by["?C?? ARS"].penalty == 2
+    assert {c.plate: c for c in ideas(["LEXUS"], registered="2020-09")}["LE?? XUS"].penalty == 1
+    # Before the fix the split (penalty 1) beat CAR 5, which fills the whole plate.
+    order = [c.plate for c in ranked]
+    assert order.index("CAR 5") < order.index("?C?? ARS") < order.index("CA?? RS?")
