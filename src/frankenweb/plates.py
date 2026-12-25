@@ -258,7 +258,7 @@ def _place(
     around_age: bool = False,
 ) -> Candidate | None:
     """around_age: the pieces are one word split around the current age digits, which
-    stay free without blurring it."""
+    stay free without blurring it. Any other free letter beside it still blurs it."""
     runs = [r for g in shape.groups for r in g]
     slots = [s for r in runs for s in r.slots]
     gap = sum(len(r.slots) for r in shape.groups[0])
@@ -292,9 +292,11 @@ def _place(
                     return None
                 text += "#"
                 continue
+            if around_age and i - len(run.slots) == AGE_SLOT:
+                free = 0  # the age digits the word reads across
             free_here += free
             text += "".join(c or "?" for c in part)
-        if free_here and any(c not in "?#" for c in text) and not around_age:
+        if free_here and any(c not in "?#" for c in text):
             penalty += free_here  # free characters beside the word blur it
         halves.append(text)
     age = _age(shape, chars, registered, today)
@@ -386,6 +388,9 @@ def _starts(combo: tuple[Spelling, ...], size: int) -> list[list[tuple[Spelling,
     return [[(first, 0), (word, s)] for s in range(len(first.text), size - len(word.text) + 1)]
 
 
+AGE_SLOT = 2  # the first age digit of a current plate
+
+
 def _around_age(spelling: Spelling) -> list[list[tuple[Spelling, int]]]:
     """A word of 4 or 5 characters split around a current plate's age digits (slots 2
     and 3): one or two characters before them, the rest (up to three) after."""
@@ -397,7 +402,7 @@ def _around_age(spelling: Spelling) -> list[list[tuple[Spelling, int]]]:
         if len(text) - k <= 3:
             head = Spelling(text[:k], spelling.swaps, spelling.cost, spelling.squint)
             tail = Spelling(text[k:], (), 0, False)
-            found.append([(head, 2 - k), (tail, 4)])
+            found.append([(head, AGE_SLOT - k), (tail, AGE_SLOT + 2)])
     return found
 
 
