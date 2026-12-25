@@ -598,8 +598,9 @@ class Invocation:
 
 
 def _failure(page: Envelope) -> str:
-    """The reason the last step gave ("HTTP 502"), else the page status."""
-    for step in reversed(page.tiers_tried):
+    """The reason the first failing step gave ("HTTP 502" from the route, not the
+    fallback fetcher's later "HTTP 599"), else the page status."""
+    for step in page.tiers_tried:
         if step.endswith(")") and "(" in step:
             return step[step.rindex("(") + 1 : -1]
     return page.status

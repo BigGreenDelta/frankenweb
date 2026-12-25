@@ -294,6 +294,8 @@ def test_plate_search_asks_three_dvla_pages() -> None:
         ("AL12 EXY", "LEX", ""),
         ("AL12 EXY", "ALEX", plates.ACROSS_AGE),
         ("LE12 XYZ", "LEX", plates.ACROSS_AGE),
+        # A digit term read in the last three letters alone stays platespeak.
+        ("AB12 CAR", "C4R", plates.PLATESPEAK),
     ],
 )
 def test_a_plate_reads_as_the_term_exactly_across_the_age_or_in_platespeak(
@@ -339,6 +341,7 @@ def test_a_failed_dvla_page_is_named_beside_the_plates(paths: Paths) -> None:
     with TestClient(app, base_url="http://localhost", headers=HEAD) as client:
         env = json.loads(call(client, term="LEX", format="json")["content"][0]["text"])
     assert env["status"] == "partial"
-    # The route fails, the chain falls back to the fetcher, which also fails (599).
-    assert "- DVLA: 2 plates; current page failed: HTTP 599\n" in env["markdown"]
+    # The route fails (502), the chain falls back to the fetcher, which also fails (599):
+    # the route's own failure is the one named.
+    assert "- DVLA: 2 plates; current plates page failed: HTTP 502\n" in env["markdown"]
     assert "- Plates4Less: 57 plates\n" in env["markdown"]
