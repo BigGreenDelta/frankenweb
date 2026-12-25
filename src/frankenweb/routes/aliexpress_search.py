@@ -24,6 +24,7 @@ _ITEMS = re.compile(r'"itemList"\s*:\s*\{\s*"content"\s*:\s*(?=\[)')
 _WELCOME = re.compile(r"welcome|new.?(?:shopper|user|comer|buyer)|first.?order", re.I)
 _SHIP = re.compile(r"shipping|delivery", re.I)
 _COLUMNS = ["Item ID", "Link", "Title", "Price", "Deal", "Sold", "Rating", "Store", "Shipping"]
+AFTER = "After coins/coupons (logged in)"
 
 
 def _target(url: str) -> str | None:
@@ -81,8 +82,57 @@ def _point_text(point: dict) -> str:
     return ""
 
 
-def _price(item: dict, points: list[dict], page_currency: str) -> tuple[str, str]:
-    """(regular price, deal) of one card. A new-shopper or welcome-deal price never
+def card_discounts(points: list) -> dict:
+    """Coins and coupon lines a product card states, as aliexpress.discounts reads
+    them from the item page. Only the card's own text."""
+    offers: list[dict] = []
+    coins: dict | None = None
+    for point in points:
+        source = _text(point.get("source"))
+        materials = point.get("materials")
+        for material in materials if isinstance(materials, list) else []:
+            if not isinstance(material, dict) or material.get("type") != "TEXT":
+                continue
+            text = ae._plain(material.get("value"))
+            if found := ae._COINS.search(text):
+                coins = coins or {"text": text, "percent": float(found[1])}
+            elif (
+                "coupon" in source.lower()
+                or ae._AMOUNT_OVER.search(text)
+                or (ae._PERCENT_OVER.search(text) and "shipping" not in text.lower())
+                or ae._PIECES.search(text)
+            ):
+                offers.append(ae.offer(text, source))
+    return {"offers": offers, "coins": coins}
+
+
+def _after(price: tuple[float, str] | None, found: dict) -> str:
+    """ "£3.62 after Extra 2% off with coins", or that the card shows none."""
+    after = ae.after_discounts(price[0] if price else None, found)
+    if price is None:
+        return ""
+    if after is None:
+        return "none shown"
+    names = [
+        o["text"] + (f" ({ae.COLLECT})" if "coupon" in o["kind"] else "")
+        for o, _ in after["applied"]
+    ]
+    if after["coins"]:
+        names.append(after["coins"][0]["text"] + " (needs enough coins)")
+    text = (
+        f"{ae.money(after['price'], price[1])} after {', '.join(names)}"
+        if names
+        else (f"{ae.money(after['price'], price[1])}, nothing applies to one piece")
+    )
+    if after["skipped"]:
+        text += "; not applied: " + ", ".join(f"{o['text']} ({why})" for o, why in after["skipped"])
+    return text
+
+
+def _price(
+    item: dict, points: list[dict], page_currency: str
+) -> tuple[tuple[float, str] | None, str]:
+    """((price, currency), deal) of one card. A new-shopper or welcome-deal price never
     becomes the price: the regular price stays in Price and the deal goes in Deal."""
     prices = ae._module(item, "prices")
     log = ae._module(ae._module(item, "trace"), "utLogMap")
@@ -96,7 +146,7 @@ def _price(item: dict, points: list[dict], page_currency: str) -> tuple[str, str
     welcome = any(_WELCOME.search(label) for label in labels)
     currency = _text(sale.get("currencyCode") or original.get("currencyCode")) or page_currency
     if not re.fullmatch(r"[A-Z]{3}", currency):
-        return "", ""
+        return None, ""
     offer = _amount(sale.get("minPrice"))
     if offer is None:
         offer = _cents(log.get("salePriceAmount"))
@@ -106,11 +156,11 @@ def _price(item: dict, points: list[dict], page_currency: str) -> tuple[str, str
     if not welcome:
         # A guest sees the same seller discount as anyone; only welcome deals differ.
         shown = offer if offer is not None else regular
-        return ae.money(shown, currency), ""
+        return (float(shown), currency) if shown is not None else None, ""
     deal = "Welcome deal"
     if offer is not None and (regular is None or offer < regular):
         deal += f" {ae.money(offer, currency)}"
-    return ae.money(regular, currency), deal
+    return (float(regular), currency) if regular is not None else None, deal
 
 
 def _store(item: dict) -> str:
@@ -138,7 +188,7 @@ def _shipping(item: dict, points: list[dict]) -> str:
     return "; ".join(dict.fromkeys(t for t in texts + delivery if t))
 
 
-def _row(item: dict, page_currency: str = "") -> list[str] | None:
+def _row(item: dict, page_currency: str = "", logged_in: bool = False) -> list[str] | None:
     pid = _text(item.get("productId"))
     title_data = ae._module(item, "title")
     title = _text(title_data.get("displayTitle")) or _text(title_data.get("seoTitle"))
@@ -150,17 +200,20 @@ def _row(item: dict, page_currency: str = "") -> list[str] | None:
     )
     trade = ae._module(item, "trade")
     price, deal = _price(item, points, page_currency)
-    return [
+    row = [
         pid,
         f"https://www.aliexpress.com/item/{pid}.html",
         title,
-        price,
+        ae.money(*price) if price else "",
         deal,
         _text(trade.get("realTradeCount")) or _text(trade.get("tradeDesc")),
         _text(ae._module(item, "evaluation").get("starRating")),
         _store(item),
         _shipping(item, points),
     ]
+    if logged_in:
+        row.append(_after(price, card_discounts(points)))
+    return row
 
 
 def _page_currency(items: list) -> str:
@@ -250,7 +303,7 @@ class AliExpressSearchRoute:
         rows: dict[str, list[str]] = {}
         currency = _page_currency(items)
         for item in items:
-            if isinstance(item, dict) and (row := _row(item, currency)):
+            if isinstance(item, dict) and (row := _row(item, currency, logged_in)):
                 rows.setdefault(row[0], row)
         if items and not rows:
             return RouteResult(
@@ -266,7 +319,9 @@ class AliExpressSearchRoute:
         )
         caption = f"AliExpress search results ({len(rows)})"
         table = Table(
-            f"{caption}. {marker.removeprefix('- **Prices:** ')}", _COLUMNS, list(rows.values())
+            f"{caption}. {marker.removeprefix('- **Prices:** ')}",
+            [*_COLUMNS, AFTER] if logged_in else _COLUMNS,
+            list(rows.values()),
         )
         links = Links([LinkItem(row[2], row[1]) for row in rows.values()])
         return RouteResult(
