@@ -304,10 +304,22 @@ def test_reddit_posts_do_not_cache_without_the_live_session(
     assert second["from_cache"] is False and second["title"] == "r/testing: hot posts"
 
 
-def test_reddit_posts_do_not_cache_a_failure_with_a_session(web: TestClient, router: Core) -> None:
-    """Archive down and the live listing blocked while a session is saved: the error is
-    not cached, so the next call tries again (the warning may name /web:login)."""
+def test_reddit_posts_do_not_cache_a_failure_with_a_session(
+    web: TestClient, router: Core, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Archive down and the live listing blocked while a session is saved: lookup() skips
+    the cache write (the no_cache path), so the next call tries again (the warning may
+    name /web:login). The cache also refuses error envelopes; the spy pins lookup()."""
     reddit_session(router)
+    assert router.cache is not None
+    puts: list[str] = []
+    real_put = router.cache.put
+
+    def put(key: str, envelope: dict[str, Any], **kw: Any) -> Any:
+        puts.append(envelope.get("status", ""))
+        return real_put(key, envelope, **kw)
+
+    monkeypatch.setattr(router.cache, "put", put)
     up = {"ok": False}
     fallback = router.fetchers[0].reply
 
@@ -323,6 +335,7 @@ def test_reddit_posts_do_not_cache_a_failure_with_a_session(web: TestClient, rou
         call(web, "reddit_posts", format="json", subreddit="testing")["content"][0]["text"]
     )
     assert first["status"] == "error" and first["warnings"][0].startswith("Reddit failed: ")
+    assert puts == []  # lookup() did not even try to cache the failure
     up["ok"] = True
     second = json.loads(
         call(web, "reddit_posts", format="json", subreddit="testing")["content"][0]["text"]
