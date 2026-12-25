@@ -225,6 +225,10 @@ def test_reddit_posts_send_the_saved_session(web: TestClient, router: Core, answ
     assert env["status"] == "ok"
     assert env["warnings"][0] == f"signed-in Reddit listing failed ({why}); read from the archive"
     assert len(fetcher.calls) == 2
+    # Two rejections in a row mark a login dead: a block twice must not.
+    call(web, "reddit_posts", format="json", subreddit=sub, sort="top", fresh=True)
+    assert fetcher.calls[2].startswith("https://www.reddit.com/")
+    assert fetcher.opts[2].cookies  # the session was still sent the second time
     status = {
         i["site"]: i["status"]
         for i in json.loads(call(web, "site_sessions")["content"][0]["text"])["sessions"]
