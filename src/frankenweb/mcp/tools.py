@@ -343,7 +343,9 @@ class Invocation:
         }
         keyed: list[object] = [name, options]
         sessions = self.core.sessions
-        if name == "reddit_posts" and sessions and sessions.configured("reddit"):
+        # One check for the cache key and for reddit(), so the two cannot drift.
+        session_keyed = name == "reddit_posts" and bool(sessions and sessions.configured("reddit"))
+        if session_keyed:
             keyed.append("reddit-session")  # a new login does not get the logged-out answer
         key = hashlib.sha256(json.dumps(keyed, sort_keys=True).encode()).hexdigest()
         store = self.core.cache
@@ -370,7 +372,7 @@ class Invocation:
                 elif name == "plate_search":
                     no_cache = await self.plates(env, options, fresh=args["fresh"])
                 else:
-                    no_cache = await self.reddit(env, options)
+                    no_cache = await self.reddit(env, options, session_keyed=session_keyed)
             budget.check_size(env.markdown)
         except InputError:
             raise
@@ -378,7 +380,7 @@ class Invocation:
             # Codes and source names only (RedditError never carries a URL).
             env = Envelope(url, url, fetched_at=env.fetched_at, warnings=[f"Reddit failed: {exc}"])
             # With a saved session the failure may name a login that /web:login fixes.
-            no_cache = "reddit-session" in keyed
+            no_cache = session_keyed
         except Exception:
             env = Envelope(
                 url, url, fetched_at=env.fetched_at, warnings=["Provider unavailable or failed"]
@@ -440,8 +442,9 @@ class Invocation:
         env.status = "error"
         env.warnings.append("No free search provider loaded")
 
-    async def reddit(self, env: Envelope, args: Object) -> bool:
-        """Fill env; True when the signed-in listing failed or was skipped (do not cache)."""
+    async def reddit(self, env: Envelope, args: Object, *, session_keyed: bool) -> bool:
+        """Fill env; True when the signed-in listing failed or was skipped (do not cache).
+        session_keyed: lookup() keyed the cache entry on the saved Reddit session."""
         runner = self.core.runner()
         for eid in runner.chains.steps["http"].engines:
             engine = runner._free(eid)
@@ -455,8 +458,7 @@ class Invocation:
         skipped = False
         if self.call.tool == "reddit_posts":
             args |= await self.reddit_session(ctx)
-            sessions = self.core.sessions
-            skipped = bool(sessions and sessions.configured("reddit")) and "signed_in" not in args
+            skipped = session_keyed and "signed_in" not in args
         attempt = chains.Attempt("route:reddit-json", eid, "error")
         self.attempts.append(attempt)
         start = time.monotonic()

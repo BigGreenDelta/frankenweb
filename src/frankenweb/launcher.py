@@ -1,6 +1,6 @@
 """fw-launcher: PID 1's child in the web container.
 
-It holds the Service Account token in memory, runs the core of the live
+It holds the 1Password Connect token in memory, runs the core of the live
 generation as a supervised child, hands it the token over a pipe, and answers
 on the control socket (token, lock, status, use, restart). A flip restarts the
 core child, not the container, so the token survives every flip.
