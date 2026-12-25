@@ -186,6 +186,8 @@ def test_thread_markdown_orders_and_nests_comments():
     assert "\n  - **u/op** (OP) [2] deep" in md
     assert "  - _[4 more replies not loaded]_" in md
     assert "- _[2 more comments not loaded; raise comment_limit]_" in md
+    shallow = run_thread(get, max_depth=1).markdown
+    assert "  - _[4 more replies not loaded: deeper than max_depth, raise max_depth" in shallow
     assert "Archive note" not in md
     assert [(i.text, i.href) for i in t.links] == [
         ("Thread", "https://www.reddit.com/comments/abc123/"),
@@ -455,13 +457,18 @@ def test_live_thread_limits() -> None:
     # Every one of the 23 comments is shown or counted once, under the nearest shown
     # comment or at the top: cut by the limits, or not on the page at all.
     md = t.markdown
-    assert "  - _[1 more reply not loaded]_" in md
-    assert "  - _[4 more replies not loaded]_" in md
-    assert "  - _[7 more replies not loaded]_" in md
+    # max_depth=1 cuts every reply: the line says so and how to read them.
+    raise_depth = "deeper than max_depth, raise max_depth to read"
+    assert f"  - _[1 more reply not loaded: {raise_depth} it]_" in md
+    assert f"  - _[4 more replies not loaded: {raise_depth} them]_" in md
+    assert f"  - _[7 more replies not loaded: {raise_depth} them]_" in md
     assert "- _[6 more comments not loaded; raise comment_limit]_" in md
     assert md.endswith("- _[2 more comments not on the logged-out page]_")
     deep = asyncio.run(reddit.thread(get, "w06edn", comment_limit=3))
     assert "- _[14 more comments not loaded; raise comment_limit]_" in deep.markdown
+    # Reddit's own "more replies" buttons above max_depth carry no depth hint.
+    full = asyncio.run(reddit.thread(get, "w06edn")).markdown
+    assert "      - _[2 more replies not loaded]_" in full
     long = asyncio.run(reddit.thread(get, "w06edn", max_comment_chars=40))
     assert "dual screen set-up, [...]" in long.markdown
 
@@ -503,6 +510,21 @@ def test_empty_bodies_are_deleted_only_when_reddit_says_so() -> None:
     get = Script((r"reddit\.com/comments/", page(gone)))
     md = asyncio.run(reddit.thread(get, "w06edn")).markdown
     assert "- **u/[deleted]** [5] (2022-07-16) [deleted]" in md
+
+
+def test_a_live_deleted_comment_reads_as_deleted() -> None:
+    """A real logged-out page (2026-12-25, scrubbed, one branch kept): Reddit marks the
+    comment author="[deleted]" and sends no body or score for it."""
+    deleted = (Path(__file__).parent / "fixtures/reddit/thread-deleted-comment.html").read_text()
+    assert 'thingid="t1_c60npsu"' in deleted and 'author="[deleted]"' in deleted
+    final = "https://www.reddit.com/r/IAmA/comments/z1c9z/i_am_barack_obama/"
+    get = Script((r"reddit\.com/comments/z1c9z/", page(deleted, final=final)))
+    md = asyncio.run(reddit.thread(get, "z1c9z")).markdown
+    comments = [line for line in md.splitlines() if "- **u/" in line]
+    assert len(comments) == 3
+    assert comments[1].startswith("  - **u/user1** (OP) [2951] (2012-08-29) It's hard")
+    assert comments[2] == "    - **u/[deleted]** [?] (2012-08-29) [deleted]"
+    assert "      - _[33 more replies not loaded]_" in md
 
 
 @pytest.mark.parametrize(

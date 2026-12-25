@@ -45,7 +45,10 @@ def test_every_candidate_is_a_legal_plate(seeds: list[str]) -> None:
     for c in found:
         assert re.fullmatch(LEGAL[c.format], filled(c)), c
         assert "Q" not in c.plate
-        assert c.search_term and c.search_term in c.plate.replace(" ", "")
+        if c.reads_around_age:  # the whole word, read across the free age digits
+            assert c.search_term == c.plate.replace(" ", "").replace("?", "")
+        else:
+            assert c.search_term and c.search_term in c.plate.replace(" ", "")
 
 
 def test_age_rule_for_a_70_car() -> None:
@@ -133,3 +136,23 @@ def test_ni_codes_match_the_issued_list() -> None:
     assert "VI" in NI_CODES and "ID" not in NI_CODES
     assert "AVI #" in {c.plate for c in ideas(["AVI"]) if c.format == "ni"}
     assert not [c for c in ideas(["AID"]) if c.format == "ni"]
+
+
+def test_a_word_splits_around_the_current_age_digits() -> None:
+    """LE70 XUS reads LEXUS: the age digits sit inside the word (live run 2026-12-25)."""
+    by = {c.plate: c for c in ideas(["LEXUS"], registered="2020-09")}
+    split = by["LE?? XUS"]
+    assert split.format == "current" and split.reads_around_age and split.reads_across_gap
+    assert split.tier == "near" and split.age_fit and split.search_term == "LEXUS"
+    assert split.age_identifiers is not None
+    assert "70" in split.age_identifiers and "71" not in split.age_identifiers
+    assert "?LEX? US?" not in by
+    # An older car still gets the candidate, with only the identifiers it may carry.
+    old = {c.plate: c for c in ideas(["LEXUS"], registered="2003-04")}["LE?? XUS"]
+    assert old.age_identifiers == ("02", "03", "51", "52")
+    assert not any(c.reads_around_age for c in ideas(["LEX"]))
+
+
+def test_a_split_word_still_obeys_the_letters_dvla_issues() -> None:
+    # LEXI would need an I in the random letters, which DVLA never issues.
+    assert not any(c.reads_around_age for c in ideas(["LEXI"]))

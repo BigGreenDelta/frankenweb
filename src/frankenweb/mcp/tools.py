@@ -485,28 +485,43 @@ class Invocation:
         """Fill env with the merged table; True when a source failed (do not cache)."""
         term = args["term"]
         sources, warnings = self.plate_sources(args["sources"])
-        urls = [plate_routes.search_url(s, term) for s in sources]
+        asked = [(s, url) for s in sources for url in plate_routes.search_urls(s, term)]
         pages = await self.batch(
-            urls, chains.RequestOpts(fresh=fresh, approver=self.approver), 30, 4
+            [url for _, url in asked],
+            chains.RequestOpts(fresh=fresh, approver=self.approver),
+            30,
+            4,
         )
+        by_source: dict[str, list[Envelope]] = {s: [] for s in sources}
+        for (source, _), (page, _) in zip(asked, pages, strict=True):
+            by_source[source].append(page)
         found: list[tuple[str, plate_routes.Offer]] = []
         lines = []
         failed = False
-        for source, (page, _) in zip(sources, pages, strict=True):
-            failed |= page.status in ("blocked", "error")
+        for source, got in by_source.items():
+            failed |= any(page.status in ("blocked", "error") for page in got)
             name = plate_routes.label(source)
-            tables = [b for b in page.blocks if isinstance(b, Table)]
-            offers = [o for t in tables for o in plate_routes.offers(name, t)]
-            found.extend(offers)
+            offers: dict[str, tuple[str, plate_routes.Offer]] = {}
+            for page in got:
+                for table in (b for b in page.blocks if isinstance(b, Table)):
+                    for reg, offer in plate_routes.offers(name, table):
+                        offers.setdefault(plate_routes.compact(reg), (reg, offer))
+                warnings.extend(f"{name}: {w}" for w in page.warnings)
+            found.extend(offers.values())
+            status = ", ".join(dict.fromkeys(page.status for page in got))
             lines.append(
                 f"- {name}: {len(offers)} plates"
                 if offers
-                else f"- {name}: no plate table ({page.status})"
+                else f"- {name}: no plate table ({status})"
             )
-            warnings.extend(f"{name}: {w}" for w in page.warnings)
         table, dropped = plate_routes.merge(term, found)
         if dropped:
-            lines.append(f"- Left out {dropped} lookalike registrations without {term}")
+            lines.append(f"- Left out {dropped} lookalike registrations that do not read {term}")
+        if dropped and not table.rows:
+            lines.append(
+                f"- No listed plate reads {term} in full. plate_ideas shows which spellings fit "
+                "a plate; search a shorter part of the word."
+            )
         env.title = table.caption
         env.blocks = [table]
         env.warnings = warnings
@@ -519,7 +534,10 @@ class Invocation:
             "Totals include VAT and the GBP 80 DVLA assignment fee. A price with another "
             "basis is marked and ranks after every total. Auction lots show the total at "
             "the starting price or current bid, a lower bound, and rank after those. "
-            "Spread is the gap between the highest and lowest total."
+            "Spread is the gap between the highest and lowest total. Match says how the "
+            "plate reads as the term: exact, across the age digits (LE57 XUS for LEXUS) or "
+            "platespeak (T4 KUM1 for TAKUMI); rows come in that order, each group cheapest "
+            "first."
         )
         body = block_markdown(asdict(table)) if table.rows else "No plates found"
         env.markdown = "\n\n".join([f"# {table.caption}", note, "\n".join(lines), body])

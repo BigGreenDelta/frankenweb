@@ -4,7 +4,8 @@ Four dealers render their search results in the page itself, so one plain GET
 through the http engine is enough:
 
 - Plates4Less   /search/all/<term>/
-- National Numbers   /initials-number-plates/<term>
+- National Numbers   /search?search_key=<term> (its /initials-number-plates/<term>
+  pages exist only for some short terms and answer 404 for the rest)
 - Absolute Reg   /search?term=<term> (results sit in a JSON script in the page)
 - CarReg   /reg-search/<term>
 
@@ -27,6 +28,7 @@ from lxml.html import HtmlElement
 from ..envelope.render import block_markdown
 from ..envelope.types import Table
 from ..judge import looks_blocked
+from ..plates import SWAPS
 from .base import Need, RouteContext, RouteResult
 
 COLUMNS = [
@@ -335,7 +337,8 @@ class _PlateRoute:
             status = f" (HTTP {reply.http_status})" if reply.http_status else ""
             return RouteResult("blocked", engine, reason=f"{self.label} blocked the search{status}")
         if reply.status != "ok" or not reply.html:
-            return RouteResult("failed", engine, reason=f"{self.label} search unavailable")
+            status = f" (HTTP {reply.http_status})" if reply.http_status else ""
+            return RouteResult("failed", engine, reason=f"{self.label} search unavailable{status}")
         source = ctx.mask(reply.html) if ctx.mask else reply.html
         plates, warnings = await asyncio.to_thread(self.parse, source, reply.final_url or ctx.url)
         if not plates:
@@ -382,10 +385,15 @@ class NationalNumbersRoute(_PlateRoute):
     host = "www.nationalnumbers.co.uk"
 
     def search_url(self, term: str) -> str:
-        return f"https://{self.host}/initials-number-plates/{term.lower()}"
+        return f"https://{self.host}/search?search_key={term}"
 
     def term_of(self, url: str) -> str | None:
         parts = urlsplit(url)
+        if parts.path.rstrip("/") == "/search":
+            values = parse_qs(parts.query).get("search_key", [])
+            return (
+                _term(values[0]) if len(values) == 1 and len(parse_qs(parts.query)) == 1 else None
+            )
         m = re.fullmatch(r"/initials-number-plates/([^/]+)/?", parts.path)
         return _term(m[1]) if m and not parts.query else None
 
@@ -438,15 +446,22 @@ DEALERS: dict[str, _PlateRoute] = {
 
 # ---------------------------------------------------------------- merged search
 
-# The DVLA route (its own issue) joins plate_search once a site rule routes this URL.
-DVLA_SEARCH = (
-    "https://dvlaregistrations.dvla.gov.uk/search/results.html"
-    "?search={term}&action=index&searched=true&language=en"
+# The DVLA route joins plate_search once a site rule routes these URLs. The all-styles
+# page shows only a few plates per style (12 for LEX), so the first page of the current
+# and prefix lists joins it, in plate order (price order repeats plates across pages).
+_DVLA_ORIGIN = "https://dvlaregistrations.dvla.gov.uk"
+DVLA_SEARCHES = (
+    _DVLA_ORIGIN + "/search/results.html?search={term}&action=index&searched=true&language=en",
+    _DVLA_ORIGIN + "/search/current-number-plates.html"
+    "?searched=true&language=en&super={term}&sort=plate&sortdir=asc",
+    _DVLA_ORIGIN + "/search/prefix-number-plates.html"
+    "?searched=true&language=en&super={term}&sort=plate&sortdir=asc",
 )
 DVLA = "dvla"
 SOURCES = (DVLA, *DEALERS)
 MERGED_COLUMNS = [
     "Registration",
+    "Match",
     "Cheapest total incl. VAT + GBP 80",
     "Cheapest at",
     "Spread",
@@ -461,10 +476,68 @@ def search_term(value: str) -> str | None:
     return _term(value.strip().replace(" ", ""))
 
 
-def search_url(source: str, term: str) -> str:
+def search_urls(source: str, term: str) -> list[str]:
     if source == DVLA:
-        return DVLA_SEARCH.format(term=term)
-    return DEALERS[source].search_url(term)
+        return [url.format(term=term) for url in DVLA_SEARCHES]
+    return [DEALERS[source].search_url(term)]
+
+
+def search_url(source: str, term: str) -> str:
+    return search_urls(source, term)[0]
+
+
+# ---------------------------------------------------------------- reading a plate as a word
+
+# Digits that read as letters on a plate (platespeak), as in plate_ideas.
+_DIGIT_LETTERS: dict[str, tuple[str, ...]] = {}
+for _digits, _letter, _ in SWAPS:
+    _DIGIT_LETTERS[_digits] = (*_DIGIT_LETTERS.get(_digits, ()), _letter)
+_CURRENT_LAYOUT = re.compile(r"([A-Z]{2})\d{2}([A-Z]{3})")
+
+
+def _letter_readings(text: str) -> set[str]:
+    """text with each digit (or digit pair such as 13 = B) kept or read as a letter."""
+    found: set[str] = set()
+
+    def walk(i: int, out: str) -> None:
+        if len(found) > 4096:
+            return
+        if i == len(text):
+            found.add(out)
+            return
+        walk(i + 1, out + text[i])
+        for digits, letters in _DIGIT_LETTERS.items():
+            if text.startswith(digits, i):
+                for letter in letters:
+                    walk(i + len(digits), out + letter)
+
+    walk(0, "")
+    return found
+
+
+EXACT = "exact"
+ACROSS_AGE = "across the age digits"
+PLATESPEAK = "platespeak"
+MATCHES = (EXACT, ACROSS_AGE, PLATESPEAK)
+
+
+def reads_as(registration: str, term: str) -> str:
+    """How a registration reads as the term: exact (holds it), across the age digits
+    (LE57 XUS reads LEXUS once the age identifier is skipped), platespeak (T4 KUM1
+    reads TAKUMI), or "" when it does not read as the term at all."""
+    key, want = compact(registration), compact(term)
+    if not want:
+        return ""
+    if want in key:
+        return EXACT
+    wanted = _letter_readings(want)
+    if m := _CURRENT_LAYOUT.fullmatch(key):
+        skipped = m[1] + m[2]
+        if any(w in r for r in _letter_readings(skipped) for w in wanted):
+            return ACROSS_AGE
+    if any(w in r for r in _letter_readings(key) for w in wanted):
+        return PLATESPEAK
+    return ""
 
 
 def label(source: str) -> str:
@@ -569,14 +642,18 @@ def offers(source: str, table: Table) -> list[tuple[str, Offer]]:
 
 
 def merge(term: str, found: list[tuple[str, Offer]]) -> tuple[Table, int]:
-    """One row per registration that contains the term, cheapest first, and the number
-    of lookalike registrations left out (dealers add near matches such as L70 EXB)."""
-    want = compact(term)
+    """One row per registration that reads as the term (reads_as), exact reads first and
+    each group cheapest first, and
+    the number of lookalike registrations left out (dealers add near matches such as
+    L70 EXB)."""
     plates: dict[str, tuple[str, list[Offer]]] = {}
+    matches: dict[str, str] = {}
     dropped: set[str] = set()
     for registration, offer in found:
         key = compact(registration)
-        if want not in key:
+        if key not in matches:
+            matches[key] = reads_as(registration, term)
+        if not matches[key]:
             dropped.add(key)
             continue
         _, listed = plates.setdefault(key, (registration, []))
@@ -586,7 +663,7 @@ def merge(term: str, found: list[tuple[str, Offer]]) -> tuple[Table, int]:
     def order(o: Offer) -> tuple[int, Decimal]:
         return (o.tier(), o.amount() or Decimal(0))
 
-    rows: list[tuple[tuple[int, Decimal], list[str]]] = []
+    rows: list[tuple[tuple[int, int, Decimal], list[str]]] = []
     for registration, listed in plates.values():
         # Comparable totals first, then prices with an unknown basis, then auction
         # lower bounds, then plates on enquiry.
@@ -597,12 +674,15 @@ def merge(term: str, found: list[tuple[str, Offer]]) -> tuple[Table, int]:
         amount = best.cheapest() if best else ""
         style = next((o.style for o in listed if o.style), "") or style_of(registration)
         after = next((o.vehicles_after for o in listed if o.vehicles_after), "")
+        # Exact reads first, then reads across the age digits, then platespeak; each
+        # group cheapest first.
         rank = order(best) if best else (3, Decimal(0))
         rows.append(
             (
-                rank,
+                (MATCHES.index(matches[compact(registration)]), *rank),
                 [
                     registration,
+                    matches[compact(registration)],
                     amount,
                     best.source if best else "",
                     spread,

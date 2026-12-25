@@ -186,11 +186,16 @@ class Comment:
     is_submitter: bool = False
     replies: list[Comment] = field(default_factory=list)
     more: int = 0  # collapsed replies not loaded
+    deep: int = 0  # of those, replies below max_depth
 
 
-def parse_tree(nodes: list, pid: str, depth: int = 0) -> tuple[list[Comment], int]:
+def parse_tree(
+    nodes: list, pid: str, depth: int = 0, max_depth: int | None = None
+) -> tuple[list[Comment], int, int]:
+    """(comments, replies not loaded, of those the ones below max_depth). The archive
+    stops at max_depth with a "more" node in place of the deeper replies."""
     comments: list[Comment] = []
-    more = 0
+    more = deep = 0
     for node in nodes or []:
         if not isinstance(node, dict) or not isinstance(node.get("data"), dict):
             raise RedditError("Arctic Shift returned invalid comment data")
@@ -199,7 +204,10 @@ def parse_tree(nodes: list, pid: str, depth: int = 0) -> tuple[list[Comment], in
         if "link_id" in data and data["link_id"] not in (pid, f"t3_{pid}"):
             raise RedditError("comment belongs to another thread")
         if kind == "more":
-            more += int(data.get("count") or len(data.get("children") or []) or 0)
+            count = int(data.get("count") or len(data.get("children") or []) or 0)
+            more += count
+            if max_depth is not None and depth >= max_depth:
+                deep += count
             continue
         if kind != "t1" or not isinstance(data.get("body"), str):
             raise RedditError("Arctic Shift returned invalid comment data")
@@ -209,7 +217,7 @@ def parse_tree(nodes: list, pid: str, depth: int = 0) -> tuple[list[Comment], in
             if isinstance(replies_raw, dict)
             else []
         )
-        kids, kid_more = parse_tree(children, pid, depth + 1)
+        kids, kid_more, kid_deep = parse_tree(children, pid, depth + 1, max_depth)
         comments.append(
             Comment(
                 author=data.get("author") or "[deleted]",
@@ -221,6 +229,7 @@ def parse_tree(nodes: list, pid: str, depth: int = 0) -> tuple[list[Comment], in
                 is_submitter=bool(data.get("is_submitter")),
                 replies=kids,
                 more=kid_more,
+                deep=kid_deep,
             )
         )
 
@@ -229,7 +238,7 @@ def parse_tree(nodes: list, pid: str, depth: int = 0) -> tuple[list[Comment], in
         return (0 if c.distinguished == "moderator" else 1, -score)
 
     comments.sort(key=rank)
-    return comments, more
+    return comments, more, deep
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -249,9 +258,15 @@ def format_comments(comments: list[Comment], max_chars: int) -> list[str]:
         lines.append(f"{pad}- **u/{c.author}**{tag} [{c.score}]{stamp} {body}")
         lines.extend(format_comments(c.replies, max_chars))
         if c.more:
-            lines.append(
-                f"{pad}  - _[{c.more} more {_plural(c.more, 'reply', 'replies')} not loaded]_"
-            )
+            noun = _plural(c.more, "reply", "replies")
+            if c.deep >= c.more:
+                it = _plural(c.more, "it", "them")
+                why = f": deeper than max_depth, raise max_depth to read {it}"
+            elif c.deep:
+                why = f"; {c.deep} of them deeper than max_depth, raise max_depth to read them"
+            else:
+                why = ""
+            lines.append(f"{pad}  - _[{c.more} more {noun} not loaded{why}]_")
     return lines
 
 
@@ -363,15 +378,17 @@ def parse_thread_page(
         "selftext": _fragment(bodies.get(f"t3_{pid}")),
     }
     by_id: dict[str, Comment] = {}
-    # A cut comment's thing id to its nearest shown ancestor (None: top level).
-    cut_under: dict[str, Comment | None] = {}
+    # A cut comment's thing id to its nearest shown ancestor (None: top level), and
+    # whether it was cut for being deeper than max_depth.
+    cut_under: dict[str, tuple[Comment | None, bool]] = {}
     top: list[Comment] = []
     shown = hidden = top_cut = 0
 
-    def count_under(anc: Comment | None, n: int) -> None:
+    def count_under(anc: Comment | None, n: int, deep: bool) -> None:
         nonlocal top_cut
         if anc is not None:
             anc.more += n
+            anc.deep += n if deep else 0
         else:
             top_cut += n
 
@@ -383,13 +400,13 @@ def parse_thread_page(
         parent_id = c.get("parentid") or ""
         parent = by_id.get(parent_id)
         if parent is None and parent_id in cut_under:
-            cut_under[thing] = anc = cut_under[parent_id]
-            count_under(anc, 1)
+            cut_under[thing] = (anc, deep) = cut_under[parent_id]
+            count_under(anc, 1, deep)
             hidden += 1
             continue
         if depth >= max_depth or shown >= comment_limit:
-            cut_under[thing] = parent
-            count_under(parent, 1)
+            cut_under[thing] = (parent, depth >= max_depth)
+            count_under(parent, 1, depth >= max_depth)
             hidden += 1
             continue
         who = c.get("author") or "[deleted]"
@@ -412,15 +429,17 @@ def parse_thread_page(
         owner_id = (owner.get("thingid") or "") if owner is not None else ""
         if owner_id in by_id:
             anc: Comment | None = by_id[owner_id]
+            # Replies of a shown comment at the last shown depth are below max_depth.
+            deep = by_id[owner_id].depth + 1 >= max_depth
         elif owner_id in cut_under:
-            anc = cut_under[owner_id]
+            anc, deep = cut_under[owner_id]
         else:
             continue
         # The button shows twice: once live, once in its loading state.
         for n in form.xpath(".//faceplate-number")[:1]:
             count = _score(n.get("number"))
             if isinstance(count, int):
-                count_under(anc, count)
+                count_under(anc, count, deep)
                 hidden += count
     total = post["num_comments"] if isinstance(post["num_comments"], int) else 0
     return post, top, top_cut, max(0, total - shown - hidden)
@@ -495,7 +514,7 @@ async def archive_thread(
         for field in ("title", "selftext")
     )
 
-    comments, top_more = parse_tree(tree, pid)
+    comments, top_more, _ = parse_tree(tree, pid, max_depth=max(1, max_depth))
     t = render_thread(
         post,
         comments,

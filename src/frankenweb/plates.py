@@ -17,6 +17,11 @@ Formats and the letters DVLA issues in each position:
 - ni       ABZ 1234  Northern Ireland: the last two letters are an NI code
   (always holding I or Z). No age identifier.
 
+A current plate can also hold a word split around its age digits: LE70 XUS reads
+LEXUS, with the word's first one or two letters before the digits and the rest
+after them. Those candidates show the free digits as "??" and list the age
+identifiers that fit (reads_around_age).
+
 Age rule: a vehicle may carry an identifier whose period started on or
 before its first registration. Dateless and NI plates fit any vehicle.
 Q plates are never assignable and are never generated.
@@ -197,6 +202,7 @@ class Candidate:
     penalty: int
     swaps: tuple[str, ...]
     reads_across_gap: bool
+    reads_around_age: bool
     age_fit: bool
     age_identifiers: tuple[str, ...] | None
     search_term: str
@@ -210,6 +216,7 @@ class Candidate:
             penalty=self.penalty,
             swaps=list(self.swaps),
             reads_across_gap=self.reads_across_gap,
+            reads_around_age=self.reads_around_age,
             age_fit=self.age_fit,
             age_identifiers=None if self.age_identifiers is None else list(self.age_identifiers),
             search_term=self.search_term,
@@ -248,7 +255,10 @@ def _place(
     seed: str,
     registered: date,
     today: date,
+    around_age: bool = False,
 ) -> Candidate | None:
+    """around_age: the pieces are one word split around the current age digits, which
+    stay free without blurring it."""
     runs = [r for g in shape.groups for r in g]
     slots = [s for r in runs for s in r.slots]
     gap = sum(len(r.slots) for r in shape.groups[0])
@@ -262,7 +272,7 @@ def _place(
             if chars[start + k] is not None or c not in slots[start + k]:
                 return None
             chars[start + k] = c
-        crosses |= start < gap < end
+        crosses |= start < gap < end or around_age
     if shape.format == "ni" and "".join(c or "" for c in chars[gap - 2 : gap]) not in NI_CODES:
         return None
     halves: list[str] = []
@@ -284,7 +294,7 @@ def _place(
                 continue
             free_here += free
             text += "".join(c or "?" for c in part)
-        if free_here and any(c not in "?#" for c in text):
+        if free_here and any(c not in "?#" for c in text) and not around_age:
             penalty += free_here  # free characters beside the word blur it
         halves.append(text)
     age = _age(shape, chars, registered, today)
@@ -303,9 +313,10 @@ def _place(
         penalty=penalty,
         swaps=swaps,
         reads_across_gap=crosses,
+        reads_around_age=around_age,
         age_fit=age[0],
         age_identifiers=age[1],
-        search_term=_search_term(chars),
+        search_term="".join(sp.text for sp, _ in pieces) if around_age else _search_term(chars),
     )
 
 
@@ -357,6 +368,12 @@ def plate_ideas(
                     cand = _place(shape, placement, seed, registered, today)
                     if cand and _better(cand, best.get(cand.plate)):
                         best[cand.plate] = cand
+                if shape.format != "current" or len(combo) != 1:
+                    continue
+                for placement in _around_age(combo[0]):
+                    cand = _place(shape, placement, seed, registered, today, around_age=True)
+                    if cand and _better(cand, best.get(cand.plate)):
+                        best[cand.plate] = cand
     ranked = sorted(best.values(), key=_rank)
     return ranked[: max(1, limit)]
 
@@ -367,6 +384,21 @@ def _starts(combo: tuple[Spelling, ...], size: int) -> list[list[tuple[Spelling,
         return [[(combo[0], s)] for s in range(size - len(combo[0].text) + 1)]
     first, word = combo
     return [[(first, 0), (word, s)] for s in range(len(first.text), size - len(word.text) + 1)]
+
+
+def _around_age(spelling: Spelling) -> list[list[tuple[Spelling, int]]]:
+    """A word of 4 or 5 characters split around a current plate's age digits (slots 2
+    and 3): one or two characters before them, the rest (up to three) after."""
+    text = spelling.text
+    if not 4 <= len(text) <= 5:
+        return []
+    found = []
+    for k in (1, 2):
+        if len(text) - k <= 3:
+            head = Spelling(text[:k], spelling.swaps, spelling.cost, spelling.squint)
+            tail = Spelling(text[k:], (), 0, False)
+            found.append([(head, 2 - k), (tail, 4)])
+    return found
 
 
 def _rank(c: Candidate) -> tuple[bool, int, int, int, int, str]:

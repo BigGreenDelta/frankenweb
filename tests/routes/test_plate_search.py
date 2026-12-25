@@ -126,6 +126,7 @@ def test_plate_search_merges_dealers_cheapest_first(web: tuple[TestClient, bool]
     # Every row holds the term; near matches such as L70 EXB are left out.
     assert all("LEX" in r.replace(" ", "") for r in rows)
     assert "L70 EXB" not in rows
+    assert {r["Match"] for r in rows.values()} == {plates.EXACT}
     c30 = rows["C30 LEX"]
     assert c30["Cheapest total incl. VAT + GBP 80"] == "£776.00"
     assert c30["Cheapest at"] == "Plates4Less" and c30["Spread"] == "£23.00"
@@ -133,7 +134,7 @@ def test_plate_search_merges_dealers_cheapest_first(web: tuple[TestClient, bool]
     assert "National Numbers £799.00" in c30["Offers"]
     # Comparable totals first, cheapest first; then CarReg's basis-unknown prices, also
     # cheapest first; plates on enquiry last.
-    cells = [r[1] for r in table["rows"]]
+    cells = [r[2] for r in table["rows"]]
     tiers = [0 if c and "(" not in c else 1 if c else 2 for c in cells]
     assert tiers == sorted(tiers) and 1 in tiers and 0 in tiers
     for tier in (0, 1):
@@ -152,6 +153,9 @@ def test_plate_search_merges_dealers_cheapest_first(web: tuple[TestClient, bool]
         )
         assert au70["Spread"] == "£1,239.80" and "Plates4Less £2,238.80" in au70["Offers"]
         assert rows["ZZ70 LEX"]["Offers"] == "DVLA £399.00"
+        # The all-styles page, then the first page of the current and prefix lists; the
+        # same plate on two of them counts once.
+        assert "- DVLA: 2 plates" in md
     else:
         assert "- DVLA:" not in md
         assert rows["AU70 LEX"]["Cheapest at"] == "Plates4Less"
@@ -256,3 +260,57 @@ def test_a_failed_source_makes_the_answer_partial_and_uncached(paths: Paths) -> 
             assert "- CarReg: no plate table" in env["markdown"]
             assert "- Plates4Less: 57 plates" in env["markdown"]
         router.cache.close()
+
+
+def test_plate_search_asks_three_dvla_pages() -> None:
+    urls = plates.search_urls(plates.DVLA, "LEX")
+    assert [u.split("?")[0].rsplit("/", 1)[1] for u in urls] == [
+        "results.html",
+        "current-number-plates.html",
+        "prefix-number-plates.html",
+    ]
+    assert all("searched=true" in u for u in urls)
+    assert all("sort=plate" in u for u in urls[1:])
+    assert plates.search_urls("carreg", "LEX") == ["https://www.carreg.co.uk/reg-search/lex"]
+
+
+@pytest.mark.parametrize(
+    ("registration", "term", "match"),
+    [
+        ("C30 LEX", "LEX", plates.EXACT),
+        ("LE57 XUS", "LEXUS", plates.ACROSS_AGE),
+        ("LE73 XUS", "L3XUS", plates.ACROSS_AGE),
+        ("T4 KUM1", "TAKUMI", plates.PLATESPEAK),
+        ("L3 XUS", "LEXUS", plates.PLATESPEAK),
+        ("8IG 80B", "BIGBOB", plates.PLATESPEAK),
+        ("L70 EXB", "LEX", ""),
+        ("BL53 XUS", "LEXUS", ""),
+        ("L300 XUS", "LEXUS", ""),
+        ("L1 XUS", "LEXUS", ""),
+    ],
+)
+def test_a_plate_reads_as_the_term_exactly_across_the_age_or_in_platespeak(
+    registration: str, term: str, match: str
+) -> None:
+    assert plates.reads_as(registration, term) == match
+
+
+def test_merge_keeps_split_and_platespeak_reads() -> None:
+    offer = plates.Offer("National Numbers", plates.Decimal(1089), None, "", "", "", "")
+    found = [(reg, offer) for reg in ("LE57 XUS", "L3 XUS", "BL53 XUS", "LEXUS 1")]
+    table, dropped = plates.merge("LEXUS", found)
+    assert {r[0]: r[1] for r in table.rows} == {
+        "LE57 XUS": plates.ACROSS_AGE,
+        "L3 XUS": plates.PLATESPEAK,
+        "LEXUS 1": plates.EXACT,
+    }
+    assert dropped == 1
+
+
+def test_exact_reads_come_first_then_the_age_split_then_platespeak() -> None:
+    def offer(total: int) -> plates.Offer:
+        return plates.Offer("Plates4Less", plates.Decimal(total), None, "", "", "", "")
+
+    found = [("AS13 XUS", offer(272)), ("LE57 XUS", offer(1049)), ("LEXUS 1", offer(5000))]
+    table, _ = plates.merge("LEXUS", found)
+    assert [r[0] for r in table.rows] == ["LEXUS 1", "LE57 XUS", "AS13 XUS"]
