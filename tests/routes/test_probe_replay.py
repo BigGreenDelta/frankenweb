@@ -86,7 +86,7 @@ def test_unobserved_browser_cannot_pass(paths: Paths, monkeypatch: pytest.Monkey
     core.slots[browser.id] = chains.Slot(browser, "free")
     core.tokens.set(b"synthetic")
     core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
-    monkeypatch.setattr(core.tokens, "read", lambda _: jar("fake-login"))
+    monkeypatch.setattr(core.tokens, "read", lambda _, **__: jar("fake-login"))
     # This browser ignores the input jar but supplies plausible post-load state.
     result = asyncio.run(probe(core, CASES[key], stats.Call("crawl"), []))
     assert result["failed"] == ["profile"]
@@ -107,7 +107,7 @@ def test_operation_evidence(paths: Paths, monkeypatch: pytest.MonkeyPatch, fault
         state["cookies"][0]["expires"] = 1
     if fault == "path":
         state["cookies"][0]["path"] = "/other"
-    monkeypatch.setattr(core.tokens, "read", lambda _: json.dumps(state).encode())
+    monkeypatch.setattr(core.tokens, "read", lambda _, **__: json.dumps(state).encode())
 
     async def load(context: Context, cookies: list[dict]) -> None:
         context.jar = [dict(c) for c in cookies]
@@ -159,7 +159,7 @@ def test_unexpected_profile_entry_stops_before_navigation(
     if case["session"] != "none":
         core.tokens.set(b"synthetic")
         core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
-        monkeypatch.setattr(core.tokens, "read", lambda _: jar("fake-login"))
+        monkeypatch.setattr(core.tokens, "read", lambda _, **__: jar("fake-login"))
         extra["name"] = "unexpected"
 
     async def load(context: Context, cookies: list[dict]) -> None:
@@ -198,7 +198,7 @@ def test_guest_context_isolated(paths: Paths, monkeypatch: pytest.MonkeyPatch) -
     core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
     reads = 0
 
-    def read(ref: str) -> bytes:
+    def read(ref: str, *, fresh: bool = False) -> bytes:
         nonlocal reads
         reads += 1
         return jar("fake-login")
@@ -223,7 +223,7 @@ def test_private_operation(paths: Paths, monkeypatch: pytest.MonkeyPatch, mode: 
     if mode != "missing":
         core.tokens.set(b"synthetic")
         core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
-        monkeypatch.setattr(core.tokens, "read", lambda _: jar("fake-login"))
+        monkeypatch.setattr(core.tokens, "read", lambda _, **__: jar("fake-login"))
     if mode == "lost":
 
         async def lose(context: Context, url: str | None = None) -> list[dict]:
@@ -574,7 +574,7 @@ def test_all_cases_through_both_producers(
             core.slots[ocr.id] = chains.Slot(ocr, "free")
         core.tokens.set(b"synthetic")
 
-        def read(ref: str) -> bytes:
+        def read(ref: str, *, fresh: bool = False) -> bytes:
             reads.append(key)
             return jar("fake-login")
 

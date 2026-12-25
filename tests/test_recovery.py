@@ -210,7 +210,7 @@ def test_t4_guest_and_signed_prices_stay_isolated(paths: Paths) -> None:
         def loaded(self) -> bool:
             return True
 
-        def read(self, ref: str) -> bytes:
+        def read(self, ref: str, *, fresh: bool = False) -> bytes:
             assert ref == "op://fixture/shop/state"
             return (
                 b'{"cookies":[{"name":"fixture-session","value":"synthetic-marker",'

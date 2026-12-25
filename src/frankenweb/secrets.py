@@ -38,9 +38,20 @@ calls move to a process that keeps CAP_SETUID for that one job (the launcher):
 until then the core runs as root and loads only in-process engines.
 
 Pipe frames: 4-byte big-endian length, then the token. Length 0 clears it.
+
+1Password Connect (optional): the loader may send a Connect token as a second
+line after the service token. It takes the same path (launcher, pipe) as one
+frame of "service\nconnect"; opreap gets one token per call on its stdin. With
+FW_OP_CONNECT_HOST (an https URL) set as well, reads (`op read`, `op item get
+--format json`) go to Connect and spend none of the service account's daily
+requests. A Connect call has a short time limit; when it fails, the same call
+runs once through the service account. Everything else (whoami, item list)
+uses the service account only, and opreap gives op the variables of exactly one
+sign-in method per call.
 """
 
 import json
+import logging
 import os
 import pwd
 import re
@@ -50,12 +61,19 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 TOKEN_ENV = "OP_SERVICE_ACCOUNT_TOKEN"  # noqa: S105 - the variable name, not a secret
 OP_TIMEOUT_S = 30
 MAX_TOKEN = 16384
+CONNECT_HOST_ENV = "FW_OP_CONNECT_HOST"  # https URL of a 1Password Connect server
+CONNECT_VARS = ("OP_CONNECT_HOST", "OP_CONNECT_TOKEN")  # what op reads; opreap sets them
+CONNECT_TIMEOUT_S = 10  # a server can answer its heartbeat and stall on an item
+CONNECT_RETRY_S = 60  # after a failed Connect call: service account only until then
+LOG = logging.getLogger(__name__)
 
 
 class SessionLocked(RuntimeError):
@@ -103,6 +121,53 @@ def redact(text: str, token: str, piece: int = 8) -> str:
         if window in text:
             text = text.replace(window, "<token>")
     return text
+
+
+def connect_host(environ: dict[str, str] | os._Environ) -> str | None:
+    """The 1Password Connect URL from the settings, or None when Connect is off.
+
+    The Connect token goes only to an https host taken from these settings:
+    anything else (plain http, a user name, a path) turns Connect off."""
+    host = environ.get(CONNECT_HOST_ENV, "").strip()
+    if not host:
+        return None
+    try:
+        url = urlsplit(host)
+        port = url.port
+    except ValueError:
+        url, port = None, None
+    if (
+        url is None
+        or url.scheme != "https"
+        or not url.hostname
+        or url.username is not None
+        or url.password is not None
+        or url.path not in ("", "/")
+        or url.query
+        or url.fragment
+    ):
+        LOG.warning("1Password Connect off: %s must be an https URL with no path", CONNECT_HOST_ENV)
+        return None
+    return f"https://{url.hostname}" + (f":{port}" if port else "")
+
+
+def clean_tokens(raw: bytes) -> bytes:
+    """What `fw secrets load` got: the service token, then optionally a Connect
+    token on a second line. Both cleaned; joined by one newline."""
+    lines = raw.strip().split(b"\n")
+    if len(lines) > 2:
+        raise ValueError("expected the service token, then at most a Connect token")
+    return b"\n".join(clean_token(line) for line in lines)
+
+
+def connect_call(args: list[str]) -> bool:
+    """The op commands Connect serves: read, and item get with JSON output."""
+    if args[:1] == ["read"]:
+        return True
+    return args[:2] == ["item", "get"] and (
+        "--format=json" in args
+        or any(a == "--format" and b == "json" for a, b in zip(args, args[1:], strict=False))
+    )
 
 
 def clean_token(raw: bytes) -> bytes:
@@ -320,10 +385,14 @@ def wipe(buf: bytearray | None) -> None:
 class TokenHolder:
     """The core child's copy of the token, fed from the launcher's pipe."""
 
-    def __init__(self) -> None:
+    def __init__(self, environ: dict[str, str] | None = None) -> None:
         self._token: bytearray | None = None
         self._lock = threading.Lock()
         self._on_change: list[Callable[[], None]] = []
+        self.connect_host = connect_host(os.environ if environ is None else environ)
+        self._connect: bytearray | None = None  # sent along with the service token
+        self._connect_off_until = 0.0  # after a failure: service account only until then
+        self.clock = time.monotonic
 
     def on_change(self, callback: Callable[[], None]) -> Callable[[], None]:
         """Invalidate data read with the previous token, including on replacement."""
@@ -337,11 +406,25 @@ class TokenHolder:
         return unsubscribe
 
     def set(self, token: bytes | bytearray | None) -> None:
-        new = bytearray(token) if token else None
+        new = new_connect = None
+        if token:
+            # "service" or "service\nconnect" (see clean_tokens). A bad Connect line
+            # costs Connect only, never the service token.
+            service, _, connect = bytes(token).partition(b"\n")
+            new = bytearray(service)
+            if connect:
+                try:
+                    new_connect = bytearray(clean_token(connect))
+                except ValueError:
+                    LOG.warning("1Password Connect off: the token sent with ours is not a token")
+            del service, connect
         with self._lock:
             old, self._token = self._token, new
+            old_connect, self._connect = self._connect, new_connect
+            self._connect_off_until = 0.0
             callbacks = tuple(self._on_change)
         wipe(old)
+        wipe(old_connect)
         for callback in callbacks:
             callback()
 
@@ -349,6 +432,14 @@ class TokenHolder:
     def loaded(self) -> bool:
         with self._lock:
             return self._token is not None
+
+    @property
+    def connect(self) -> str:
+        """Connect state for status pages: off, missing (no token sent) or ready."""
+        with self._lock:
+            if self.connect_host is None:
+                return "off"
+            return "ready" if self._connect is not None else "missing"
 
     def follow(self, fd: int) -> threading.Thread:
         def loop() -> None:
@@ -386,25 +477,60 @@ class TokenHolder:
         env["OP_CACHE"] = "false"
         return env
 
-    def run_op(self, args: list[str]) -> bytes:
+    def run_op(self, args: list[str], *, fresh: bool = False) -> bytes:
+        """One op call. Reads go through Connect when it is set up, unless `fresh`
+        asks for the service account (a value saved moments ago, which Connect may
+        not have synced yet); a failed Connect call runs once more through the
+        service account, never more."""
         env = self.op_env()  # locked comes first: no token, no op call
         if not shutil.which("op"):
             raise OpError("the 1Password CLI (op) is not installed here")
-        payload = self._frame()
+        if not fresh and connect_call(args):
+            payload = self._connect_frame()
+            if payload is not None:
+                try:
+                    return self._call(
+                        args,
+                        payload,
+                        {**env, CONNECT_HOST_ENV: str(self.connect_host)},
+                        CONNECT_TIMEOUT_S,
+                    )
+                except OpError as exc:
+                    with self._lock:
+                        self._connect_off_until = self.clock() + CONNECT_RETRY_S
+                    LOG.warning("1Password Connect: %s; using the service account", exc)
+        return self._call(args, self._frame(), env, OP_TIMEOUT_S)
+
+    def _connect_frame(self) -> bytearray | None:
+        """A frame with the Connect token, or None: Connect off, no token, or resting."""
+        with self._lock:
+            if self.connect_host is None or self._connect is None:
+                return None
+            if self.clock() < self._connect_off_until:
+                return None
+            return bytearray(frame(bytes(self._connect)))
+
+    def _call(
+        self, args: list[str], payload: bytearray, env: dict[str, str], timeout: int
+    ) -> bytes:
         # opreap kills the daemon op leaves behind, which holds the token. It runs in
         # its own session, so a signal to our process group cannot cut it short; it
         # reaps on SIGTERM and when we die (PDEATHSIG). The token goes over its stdin.
-        proc = subprocess.Popen(
-            [*opreap_python(), "-m", "frankenweb.opreap", str(os.getpid()), str(OP_TIMEOUT_S)]
-            + ["op", "--cache=false", *args],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=env,
-            start_new_session=True,
-        )
         try:
-            out, err = proc.communicate(bytes(payload), timeout=OP_TIMEOUT_S + 10)
+            proc = subprocess.Popen(
+                [*opreap_python(), "-m", "frankenweb.opreap", str(os.getpid()), str(timeout)]
+                + ["op", "--cache=false", *args],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+                start_new_session=True,
+            )
+        except BaseException:
+            wipe(payload)
+            raise
+        try:
+            out, err = proc.communicate(bytes(payload), timeout=timeout + 10)
         except subprocess.TimeoutExpired:
             proc.terminate()  # SIGTERM: opreap reaps before it exits; SIGKILL would not
             try:
@@ -428,8 +554,9 @@ class TokenHolder:
         data = json.loads(self.run_op(["whoami", "--format", "json"]))
         return {k: data.get(k) for k in ("url", "user_type", "account_uuid") if k in data}
 
-    def read(self, ref: str) -> bytes:
-        """op read <ref> into memory. The reference is not a secret; the answer is."""
+    def read(self, ref: str, *, fresh: bool = False) -> bytes:
+        """op read <ref> into memory. The reference is not a secret; the answer is.
+        `fresh` skips Connect (see run_op)."""
         if not ref.startswith("op://"):
             raise OpError("only op:// references")
-        return self.run_op(["read", "--no-newline", ref])
+        return self.run_op(["read", "--no-newline", ref], fresh=fresh)

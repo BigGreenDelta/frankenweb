@@ -742,3 +742,237 @@ def test_browser_node_drops_like_engine_drop_argv():
     assert "exec /usr/bin/env -i " in node
     assert 'PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:?}"' in node
     assert "FETCH_VPN_PROXY" not in node and "SITE_SESSIONS" not in node
+
+
+# --- 1Password Connect ------------------------------------------------------
+
+FAKE_CONNECT_OP = """#!{python}
+import json, os, sys, time
+env = os.environ
+with open({log!r}, "a") as f:
+    f.write(json.dumps({{
+        "args": sys.argv[1:],
+        "service": env.get("OP_SERVICE_ACCOUNT_TOKEN"),
+        "host": env.get("OP_CONNECT_HOST"),
+        "connect": env.get("OP_CONNECT_TOKEN"),
+    }}) + "\\n")
+if env.get("OP_CONNECT_HOST"):
+    if os.path.exists({stall!r}):
+        time.sleep(30)
+    sys.stdout.write("via-connect")
+else:
+    sys.stdout.write("via-service")
+"""
+
+
+def _connect_op(tmp_path, monkeypatch) -> Path:
+    log = tmp_path / "calls.log"
+    fake = tmp_path / "op"
+    fake.write_text(
+        FAKE_CONNECT_OP.format(python=sys.executable, log=str(log), stall=str(tmp_path / "stall"))
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    return log
+
+
+def _calls(log: Path) -> list[dict]:
+    import json
+
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def _holder(
+    host: str = "https://connect.example", tokens: bytes = b"ops_service\nconnect_canary"
+) -> secrets.TokenHolder:
+    h = secrets.TokenHolder({secrets.CONNECT_HOST_ENV: host})
+    h.set(tokens)
+    return h
+
+
+def test_reads_go_through_connect(tmp_path, monkeypatch):
+    log = _connect_op(tmp_path, monkeypatch)
+    h = _holder()
+    assert h.connect == "ready"
+    assert h.read("op://web-sessions/item/field") == b"via-connect"
+    assert h.run_op(["item", "get", "x", "--vault", "v", "--format", "json"]) == b"via-connect"
+    assert h.run_op(["item", "get", "x", "--format=json"]) == b"via-connect"
+    calls = _calls(log)
+    assert len(calls) == 3
+    for call in calls:
+        assert call["host"] == "https://connect.example"
+        assert call["connect"] == "connect_canary"
+        assert call["service"] is None  # op prefers Connect anyway: never both
+
+
+def test_other_op_calls_never_use_connect(tmp_path, monkeypatch):
+    log = _connect_op(tmp_path, monkeypatch)
+    h = _holder()
+    h.run_op(["whoami", "--format", "json"])
+    h.run_op(["item", "list", "--vault", "v", "--format", "json"])
+    h.run_op(["item", "edit", "x", "--vault", "v"])
+    h.run_op(["item", "create", "--vault", "v"])
+    h.run_op(["item", "get", "x", "--vault", "v"])  # not JSON: Connect does not serve it
+    calls = _calls(log)
+    assert len(calls) == 5
+    assert all(c["service"] == "ops_service" for c in calls)
+    assert all(c["host"] is None and c["connect"] is None for c in calls)
+
+
+def test_opreap_gives_op_one_sign_in_method():
+    from frankenweb import opreap
+
+    env = {"OP_CONNECT_HOST": "https://x", "OP_CONNECT_TOKEN": "leak", "PATH": "/bin"}
+    out, _ = opreap.child_setup(None, dict(env), bytearray(b"ops_x"))
+    assert out == {"PATH": "/bin", secrets.TOKEN_ENV: "ops_x"}
+    env = {secrets.CONNECT_HOST_ENV: "https://x", secrets.TOKEN_ENV: "leak", "PATH": "/bin"}
+    out, _ = opreap.child_setup(None, dict(env), bytearray(b"c_x"))
+    assert out == {"PATH": "/bin", "OP_CONNECT_HOST": "https://x", "OP_CONNECT_TOKEN": "c_x"}
+    with pytest.raises(ValueError, match="https"):
+        opreap.child_setup(None, {secrets.CONNECT_HOST_ENV: "http://x"}, bytearray(b"c_x"))
+
+
+def test_desktop_session_saves_never_use_connect(monkeypatch):
+    """Writes run on the desktop with its own sign-in: Connect is read-only and may lag."""
+    import subprocess
+
+    from frankenweb import capture
+
+    seen: list[dict] = []
+
+    def run(argv, **kw):
+        seen.append(kw["env"])
+        return subprocess.CompletedProcess(argv, 0, b"{}", b"")
+
+    monkeypatch.setattr(capture.subprocess, "run", run)
+    for name in (*secrets.CONNECT_VARS, secrets.TOKEN_ENV):
+        monkeypatch.setenv(name, "leak")
+    capture.op("item", "edit", "x", "--vault", "v", data={})
+    assert not any(name in seen[0] for name in (*secrets.CONNECT_VARS, secrets.TOKEN_ENV))
+
+
+def test_a_stalled_connect_times_out_and_falls_back_once(tmp_path, monkeypatch):
+    log = _connect_op(tmp_path, monkeypatch)
+    (tmp_path / "stall").touch()
+    monkeypatch.setattr(secrets, "CONNECT_TIMEOUT_S", 1)
+    h = _holder()
+    now = [0.0]
+    h.clock = lambda: now[0]
+    assert h.read("op://web-sessions/item/field") == b"via-service"
+    assert [bool(c["host"]) for c in _calls(log)] == [True, False]  # Connect, then fallback
+    # Right after a failure, reads skip Connect: no stall per read, no retry storm.
+    assert h.read("op://web-sessions/item/field") == b"via-service"
+    assert [bool(c["host"]) for c in _calls(log)[2:]] == [False]
+    # Later it tries Connect again.
+    (tmp_path / "stall").unlink()
+    now[0] = secrets.CONNECT_RETRY_S + 1
+    assert h.read("op://web-sessions/item/field") == b"via-connect"
+    assert [bool(c["host"]) for c in _calls(log)[3:]] == [True]
+
+
+def test_a_failed_connect_call_falls_back_once(tmp_path, monkeypatch):
+    log = _connect_op(tmp_path, monkeypatch)
+    fake = tmp_path / "op"
+    fake.write_text(fake.read_text().replace('sys.stdout.write("via-connect")', "sys.exit(1)"))
+    h = _holder()
+    assert h.read("op://web-sessions/item/field") == b"via-service"
+    assert [bool(c["host"]) for c in _calls(log)] == [True, False]
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "http://connect.example",
+        "connect.example",
+        "https://user@connect.example",
+        "https://connect.example/path",
+        "https://connect.example/?x=1",
+        "https://",
+        "https://connect.example:99999",
+        "ftp://connect.example",
+    ],
+)
+def test_connect_only_over_https(host, tmp_path, monkeypatch):
+    log = _connect_op(tmp_path, monkeypatch)
+    h = _holder(host)
+    assert h.connect_host is None and h.connect == "off"
+    assert h.read("op://web-sessions/item/field") == b"via-service"
+    (call,) = _calls(log)
+    assert call["host"] is None and call["connect"] is None
+
+
+def test_connect_host_settings():
+    env = {secrets.CONNECT_HOST_ENV: " https://c.example:8443/ "}
+    assert secrets.connect_host(env) == "https://c.example:8443"
+    assert secrets.connect_host({}) is None
+
+
+def test_no_connect_token_means_service_reads(tmp_path, monkeypatch):
+    log = _connect_op(tmp_path, monkeypatch)
+    h = _holder(tokens=b"ops_service")
+    assert h.connect == "missing"
+    assert h.read("op://web-sessions/item/field") == b"via-service"
+    h = _holder(tokens=b"ops_service\nnot a token")  # a bad line costs Connect only
+    assert h.loaded and h.connect == "missing"
+    assert h.read("op://web-sessions/item/field") == b"via-service"
+    assert not any(c["host"] for c in _calls(log))
+
+
+def test_fresh_reads_skip_connect(tmp_path, monkeypatch):
+    log = _connect_op(tmp_path, monkeypatch)
+    h = _holder()
+    assert h.read("op://web-sessions/item/field", fresh=True) == b"via-service"
+    (call,) = _calls(log)
+    assert call["host"] is None
+
+
+def test_lock_drops_the_connect_token(tmp_path, monkeypatch):
+    log = _connect_op(tmp_path, monkeypatch)
+    h = _holder()
+    h.set(None)
+    assert h.connect == "missing"
+    with pytest.raises(secrets.SessionLocked):
+        h.read("op://web-sessions/item/field")
+    h.set(b"ops_other")
+    assert h.read("op://web-sessions/item/field") == b"via-service"
+    assert _calls(log)[0]["service"] == "ops_other"
+
+
+@pytest.mark.parametrize(
+    ("raw", "want"),
+    [
+        (b"ops_a\n", b"ops_a"),
+        (b"ops_a\r\nconn_b\r\n", b"ops_a\nconn_b"),
+        (b"\xef\xbb\xbfops_a\nconn_b", b"ops_a\nconn_b"),
+    ],
+)
+def test_clean_tokens(raw, want):
+    assert secrets.clean_tokens(raw) == want
+
+
+@pytest.mark.parametrize("raw", [b"ops_a\nconn b", b"ops_a\nb\nc", b"ops_a\n\nconn_b"])
+def test_clean_tokens_rejects(raw):
+    with pytest.raises(ValueError):
+        secrets.clean_tokens(raw)
+
+
+@pytest.mark.parametrize(
+    ("reply", "code"),
+    [
+        ({"sessions": "locked", "connect": "missing"}, 3),
+        ({"sessions": "unlocked", "connect": "missing"}, 4),
+        ({"sessions": "unlocked", "connect": "loaded"}, 0),
+        ({"sessions": "unlocked", "connect": "off"}, 0),
+        ({"sessions": "unlocked"}, 0),  # an older launcher
+    ],
+)
+def test_quiet_status_tells_the_loader_a_connect_token_is_missing(monkeypatch, reply, code):
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from frankenweb import cli
+
+    monkeypatch.setattr(cli.control, "call", lambda *_a, **_k: reply)
+    args = SimpleNamespace(check=False, quiet=True)
+    paths = cast(Any, SimpleNamespace(control_sock=None))
+    assert cli.cmd_secrets_status(paths, args) == code

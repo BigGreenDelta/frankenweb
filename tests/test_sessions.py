@@ -38,13 +38,15 @@ class Reader:
         self.answer = answer
         self._loaded = loaded
         self.reads: list[str] = []
+        self.fresh: list[bool] = []
 
     @property
     def loaded(self) -> bool:
         return self._loaded
 
-    def read(self, ref: str) -> bytes:
+    def read(self, ref: str, *, fresh: bool = False) -> bytes:
         self.reads.append(ref)
+        self.fresh.append(fresh)
         if isinstance(self.answer, Exception):
             raise self.answer
         return self.answer
@@ -77,7 +79,7 @@ def test_auto_discovers_only_at_startup_and_on_refresh(monkeypatch):
     calls: list[list[str]] = []
     saved = {name: spec for name, spec in SITES.items() if name != "amazon"}
 
-    def stub_op(args: list[str]) -> bytes:
+    def stub_op(args: list[str], **_: object) -> bytes:
         calls.append(args)
         if args[:2] == ["item", "list"]:
             return json.dumps(
@@ -165,7 +167,7 @@ def test_failed_startup_discovery_retries_with_backoff(monkeypatch, recover_at_s
     delays = []
     list_args = ["item", "list", "--vault", "web-sessions", "--format", "json"]
 
-    def stub_op(args):
+    def stub_op(args, **_):
         calls.append(args)
         if len(calls) < (3 if recover_at_startup else 5):
             raise OSError("op unavailable")
@@ -202,7 +204,7 @@ def test_explicit_site_sessions_do_not_discover(monkeypatch):
     ref = "op://example-vault/aliexpress/state"
     calls = []
 
-    def stub_op(args):
+    def stub_op(args, **_):
         calls.append(args)
         return json.dumps(state()).encode()
 
@@ -234,13 +236,13 @@ def test_token_change_drops_cookies_and_rejects_an_inflight_read(monkeypatch):
     watch = Redactor()
     sessions = OpSessionStore(refs, holder, watch=watch)
     payload = json.dumps(state()).encode()
-    monkeypatch.setattr(holder, "read", lambda ref: payload)
+    monkeypatch.setattr(holder, "read", lambda ref, **_: payload)
     assert asyncio.run(sessions.get("aliexpress"))
     assert watch.scrub(CANARY) == "<secret>"
     holder.set(None)
     assert not sessions._kept and watch.scrub(CANARY) == CANARY
 
-    def replace_token(ref: str) -> bytes:
+    def replace_token(ref: str, **_: object) -> bytes:
         holder.set(None)
         holder.set(b"replacement")
         return payload
@@ -314,7 +316,7 @@ def test_failed_read_waits_between_attempts_until_refresh_or_token_change(monkey
     now = 0.0
     calls = []
 
-    def read(ref: str) -> bytes:
+    def read(ref: str, *, fresh: bool = False) -> bytes:
         calls.append((ref, now))
         if isinstance(answer, OpError):
             raise answer
@@ -484,3 +486,23 @@ def test_sweep_keeps_the_session_and_redaction_across_days():
         s.sweep()
         assert asyncio.run(s.get("aliexpress")) is original
     assert len(r.reads) == 1 and CANARY in w.held["aliexpress"]
+
+
+def test_refresh_reads_each_site_once_past_connect_then_keeps_it():
+    """A refresh follows a login just saved: Connect may lag, so the first read goes to
+    the service account, and the value read is kept in memory instead of re-read."""
+    reader = Reader(json.dumps(state()).encode())
+    s = store(reader)
+
+    async def logged_in() -> bool:
+        got = await s.get("aliexpress")
+        return got is not None and got.state == "logged_in"
+
+    async def exercise():
+        assert await logged_in()
+        assert (await s.refresh())["status"] == "refreshed"
+        assert await logged_in()
+        assert await logged_in()
+
+    asyncio.run(exercise())
+    assert reader.fresh == [False, True]

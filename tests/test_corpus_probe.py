@@ -428,7 +428,7 @@ def test_probe_preserves_live_session(
     refs = refs_from({}, "aliexpress=op://synthetic")
     store = core.sessions = OpSessionStore(refs, core.tokens, watch=watch)
     values = iter([jar("live-marker"), b"invalid" if fail else jar("probe-marker")])
-    monkeypatch.setattr(core.tokens, "read", lambda _: next(values))
+    monkeypatch.setattr(core.tokens, "read", lambda _, **__: next(values))
     live = asyncio.run(store.get("aliexpress"))
     assert live and store.current(live)
 
@@ -464,7 +464,7 @@ def test_probe_cancels_on_token_change(
     core = reader(paths, FakeFetcher("http"))
     core.tokens.set(b"synthetic")
     core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
-    monkeypatch.setattr(core.tokens, "read", lambda _: jar("probe-marker"))
+    monkeypatch.setattr(core.tokens, "read", lambda _, **__: jar("probe-marker"))
 
     async def run() -> None:
         started = asyncio.Event()
