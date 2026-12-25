@@ -340,5 +340,5 @@ def test_a_failed_dvla_page_is_named_beside_the_plates(paths: Paths) -> None:
         env = json.loads(call(client, term="LEX", format="json")["content"][0]["text"])
     assert env["status"] == "partial"
     # The route fails, the chain falls back to the fetcher, which also fails (599).
-    assert "- DVLA: 2 plates; current page failed: HTTP 599\n" in env["markdown"]
+    assert "- DVLA: 2 plates; current plates page failed: HTTP 599\n" in env["markdown"]
     assert "- Plates4Less: 57 plates\n" in env["markdown"]

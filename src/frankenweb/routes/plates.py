@@ -450,14 +450,23 @@ DEALERS: dict[str, _PlateRoute] = {
 # page shows only a few plates per style (12 for LEX), so the first page of the current
 # and prefix lists joins it, in plate order (price order repeats plates across pages).
 _DVLA_ORIGIN = "https://dvlaregistrations.dvla.gov.uk"
+# Each page as (the name a failure is reported against, its search URL).
 DVLA_SEARCHES = (
-    _DVLA_ORIGIN + "/search/results.html?search={term}&action=index&searched=true&language=en",
-    _DVLA_ORIGIN + "/search/current-number-plates.html"
-    "?searched=true&language=en&super={term}&sort=plate&sortdir=asc",
-    _DVLA_ORIGIN + "/search/prefix-number-plates.html"
-    "?searched=true&language=en&super={term}&sort=plate&sortdir=asc",
+    (
+        "all styles page",
+        _DVLA_ORIGIN + "/search/results.html?search={term}&action=index&searched=true&language=en",
+    ),
+    (
+        "current plates page",
+        _DVLA_ORIGIN + "/search/current-number-plates.html"
+        "?searched=true&language=en&super={term}&sort=plate&sortdir=asc",
+    ),
+    (
+        "prefix plates page",
+        _DVLA_ORIGIN + "/search/prefix-number-plates.html"
+        "?searched=true&language=en&super={term}&sort=plate&sortdir=asc",
+    ),
 )
-DVLA_PAGES = ("all styles page", "current page", "prefix page")
 DVLA = "dvla"
 SOURCES = (DVLA, *DEALERS)
 MERGED_COLUMNS = [
@@ -479,13 +488,13 @@ def search_term(value: str) -> str | None:
 
 def search_urls(source: str, term: str) -> list[str]:
     if source == DVLA:
-        return [url.format(term=term) for url in DVLA_SEARCHES]
+        return [url.format(term=term) for _, url in DVLA_SEARCHES]
     return [DEALERS[source].search_url(term)]
 
 
 def page_name(source: str, index: int) -> str:
     """The search page a failure is reported against: DVLA asks three."""
-    return DVLA_PAGES[index] if source == DVLA else "search page"
+    return DVLA_SEARCHES[index][0] if source == DVLA else "search page"
 
 
 def search_url(source: str, term: str) -> str:
