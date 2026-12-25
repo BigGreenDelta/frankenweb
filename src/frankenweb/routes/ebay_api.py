@@ -430,9 +430,14 @@ def _json(reply: EngineReply, clean: Callable[[str], str]) -> JsonObject:
 
 def _keys(tokens: TokenHolder) -> tuple[str, str]:
     try:
+        # By ID: op cannot look up a title with parentheses through Connect.
+        found = tokens.item_id(_KEY_VAULT, _KEY_ITEM)
+        if found is None:
+            return "", ""
+        vault_id, item_id = found
         item = _object(
             json.loads(
-                tokens.run_op(["item", "get", _KEY_ITEM, "--vault", _KEY_VAULT, "--format", "json"])
+                tokens.run_op(["item", "get", item_id, "--vault", vault_id, "--format", "json"])
             )
         )
         fields = {

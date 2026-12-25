@@ -1817,6 +1817,14 @@ class Runner:
         """A site whose chain is empty: the route did not answer, so nothing does."""
         warnings = list(done.warnings) if done else []
         why = done.reason if done and done.reason else "the route did not run"
+        last = attempts[-1] if attempts else None
+        if done is None and last and last.step == f"route:{name}" and last.outcome == "error":
+            # The route started and raised: say so, not "did not run".
+            why = (
+                f"the route ran out of time after {last.wall_s:.0f} s"
+                if last.reason == "TimeoutError"
+                else f"the route failed ({last.reason})"
+            )
         warnings.append(f"{name}: {why}; this site is read by its route only")
         blocked = done is not None and (done.status == "blocked" or done.block)
         return ChainResult(

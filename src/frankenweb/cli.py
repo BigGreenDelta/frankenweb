@@ -10,7 +10,7 @@ fw engines gc [--keep N]        drop old generations
 fw engines health --browser ID  launch one browser headless (child process), render a page
 fw secrets load                 token on stdin to the launcher (memory only); a
                                 Connect token may follow on a second line
-fw secrets status               locked or unlocked, op whoami, sessions
+fw secrets status               locked or unlocked, Connect vaults, sessions
 fw fetch <url>                  one page through the core
 fw stats [--days N] [--recent N]
 """
@@ -189,17 +189,17 @@ def cmd_secrets_status(paths: Paths, args) -> int:
     if args.check:
         try:
             _c, who = control.core_request(paths.core_sock, "GET", "/v0/secrets")
-            out["op"] = who
+            out["connect_check"] = who
             _c, ses = control.core_request(paths.core_sock, "GET", "/v0/sessions")
             out["site_sessions"] = ses.get("sessions")
         except control.Unreachable as exc:
-            out["op"] = str(exc)
+            out["connect_check"] = str(exc)
     if not args.quiet:
         _print(out)
     if out["sessions"] != "unlocked":
         return 3
-    # Unlocked, but FW_OP_CONNECT_HOST is set and no Connect token came with ours.
-    return 4 if out["connect"] == "missing" else 0
+    # Unlocked, but FW_OP_CONNECT_HOST is not set: nothing can be read.
+    return 4 if out["connect"] == "off" else 0
 
 
 def cmd_secrets_lock(paths: Paths, args) -> int:
@@ -321,7 +321,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--search", action="store_true", help="also require fresh SearXNG results")
     p.set_defaults(fn=probe.command)
     p = sec.add_parser("status")
-    p.add_argument("--check", action="store_true", help="also op whoami and the site sessions")
+    p.add_argument("--check", action="store_true", help="also check Connect and the site sessions")
     p.add_argument(
         "--quiet",
         action="store_true",

@@ -36,6 +36,7 @@ from ..judge import Thresholds
 from ..sessions import Session as Session
 from ..sessions import SessionError as SessionError
 from ..sessions import SessionStore as SessionStore
+from ..sessions import SessionUnreadable as SessionUnreadable
 
 if TYPE_CHECKING:
     from ..chains import Pacer, RequestOpts

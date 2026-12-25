@@ -236,6 +236,8 @@ class AliExpressSearchRoute:
 
     async def run(self, ctx: RouteContext) -> RouteResult:
         cookies, state, why = await ae.load_session(ctx)
+        if state == ae.SESSION_FAILED:
+            return ae.session_failed(ctx, why)
         after: Cookies = []
 
         async def keep_cookies(page: Any) -> None:

@@ -261,7 +261,7 @@ class Launcher:
         if connect_host(os.environ) is None:
             return "off"
         with self._lock:
-            return "loaded" if self._token and b"\n" in self._token else "missing"
+            return "loaded" if self._token else "missing"
 
     # --- control socket -----------------------------------------------------
     def handle(self, conn: socket.socket) -> None:
