@@ -276,6 +276,7 @@ def test_reddit_posts_do_not_cache_without_the_live_session(
     from frankenweb.sessions import SessionError
 
     reddit_session(router)
+    assert router.sessions is not None
     real_get = router.sessions.get
     broken = {"on": True}
 
