@@ -172,8 +172,12 @@ class Invocation:
             result["sessions"] = store.status() if store else []
             return [json.dumps(result)]
         if name == "plate_ideas":
-            found = plates.plate_ideas(
-                args["seeds"], args["first_registered"], args["initials"], args["limit"]
+            found = await asyncio.to_thread(
+                plates.plate_ideas,
+                args["seeds"],
+                args["first_registered"],
+                args["initials"],
+                args["limit"],
             )
             return [json.dumps({"candidates": [c.to_json() for c in found]})]
         if name.endswith("_log"):

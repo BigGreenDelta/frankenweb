@@ -331,11 +331,12 @@ class DvlaPlatesRoute:
                     f"Showing {start + 1}-{last} of {page.matches:,} matches "
                     f"(DVLA lists the first {listed:,}, {_PAGE_SIZE} per page)."
                 )
-            if page.next_url and _sort(ctx.url) == "price":
+            if _sort(ctx.url) == "price" and (page.next_url or start):
                 lines.append(
-                    "Paging note: DVLA orders plates with the same price differently on each "
-                    "request, so price-sorted pages can repeat or skip plates. Use sort=plate "
-                    "to page through every match."
+                    "Paging note: with sort=price, DVLA does not keep plates of the same "
+                    "price in a fixed order from page to page, so a page can repeat plates "
+                    "already shown on another and leave others out. Repeats are not removed "
+                    "across pages. Use sort=plate to page through every match."
                 )
             lines.append(
                 "Buy now prices include VAT and the £80 assignment fee. Auction prices are "
@@ -539,7 +540,8 @@ class DvlaAuctionRoute:
         reply = await ctx.get(event_url, page=True)
         if reply.status == "blocked" or reply.cloudflare_challenge or looks_blocked("", reply.html):
             return RouteResult("blocked", engine, reason="DVLA auction access blocked")
-        if reply.status != "ok":
+        final_host = urlsplit(reply.final_url).netloc.lower()
+        if reply.status != "ok" or final_host not in {_AUCTION, f"www.{_AUCTION}"}:
             return RouteResult("failed", engine, reason="DVLA auction page unavailable")
         source = ctx.mask(reply.html) if ctx.mask else reply.html
         event = _event(source)

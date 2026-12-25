@@ -93,6 +93,16 @@ def _body(reply: EngineReply) -> str:
     return reply.html or reply.markdown
 
 
+def _outcome(reply: EngineReply) -> str:
+    """What came back, for an error: the HTTP code, or the fetch status when there
+    was no HTTP answer. Never the engine's error text, which may hold a URL."""
+    if reply.http_status is None:
+        return f"no HTTP response, fetch {reply.status}"
+    if reply.status != "ok" and 200 <= reply.http_status < 300:
+        return f"HTTP {reply.http_status}, fetch {reply.status}"
+    return f"HTTP {reply.http_status}"
+
+
 async def _get_json(get: Get, base: str, path: str, params: dict, sleep: Sleep) -> Any:
     """GET an Arctic Shift endpoint. Query timeouts (HTTP 422, "Timeout") are retried:
     the archive's database is slow on a cold query and fine on the next."""
@@ -115,7 +125,7 @@ async def _get_json(get: Get, base: str, path: str, params: dict, sleep: Sleep) 
             await sleep(RETRY_DELAYS[attempt])
             continue
         if code != 200 or reply.status != "ok":
-            raise RedditError(f"Arctic Shift archive unavailable (HTTP {code})")
+            raise RedditError(f"Arctic Shift archive unavailable ({_outcome(reply)})")
         if reply.final_url and reply.final_url != url:
             raise RedditError("unexpected archive destination")
         if error:
@@ -222,19 +232,26 @@ def parse_tree(nodes: list, pid: str, depth: int = 0) -> tuple[list[Comment], in
     return comments, more
 
 
+def _plural(n: int, one: str, many: str) -> str:
+    return one if n == 1 else many
+
+
 def format_comments(comments: list[Comment], max_chars: int) -> list[str]:
     lines: list[str] = []
     for c in comments:
         pad = "  " * c.depth
         tag = " (OP)" if c.is_submitter else (" (mod)" if c.distinguished == "moderator" else "")
-        body = c.body if len(c.body) <= max_chars else c.body[:max_chars].rstrip() + " [...]"
+        body = c.body or "(no text)"
+        body = body if len(body) <= max_chars else body[:max_chars].rstrip() + " [...]"
         body = body.replace("\n", f"\n{pad}  ")
         when = _when(c.created)[:10] if c.created not in (None, "") else ""
         stamp = f" ({when})" if when[:4].isdigit() else ""
         lines.append(f"{pad}- **u/{c.author}**{tag} [{c.score}]{stamp} {body}")
         lines.extend(format_comments(c.replies, max_chars))
         if c.more:
-            lines.append(f"{pad}  - _[{c.more} more replies not loaded]_")
+            lines.append(
+                f"{pad}  - _[{c.more} more {_plural(c.more, 'reply', 'replies')} not loaded]_"
+            )
     return lines
 
 
@@ -313,9 +330,11 @@ def _fragment(el: Any) -> str:
 
 def parse_thread_page(
     page: str, pid: str, *, comment_limit: int, max_depth: int
-) -> tuple[dict, list[Comment], int]:
-    """(post fields, top-level comments, comments on Reddit not on the page) from a
-    logged-out thread page. Raises RedditError when the page holds no such post."""
+) -> tuple[dict, list[Comment], int, int]:
+    """(post fields, top-level comments, top-level comments cut by the limits, comments
+    on Reddit not on the page) from a logged-out thread page. A comment cut by the
+    limits counts, with its replies, under its nearest shown ancestor. Raises
+    RedditError when the page holds no such post."""
     try:
         root = lxml_html.fromstring(page)
     except ParserError, ValueError:
@@ -344,24 +363,42 @@ def parse_thread_page(
         "selftext": _fragment(bodies.get(f"t3_{pid}")),
     }
     by_id: dict[str, Comment] = {}
+    # A cut comment's thing id to its nearest shown ancestor (None: top level).
+    cut_under: dict[str, Comment | None] = {}
     top: list[Comment] = []
-    shown = hidden = 0
+    shown = hidden = top_cut = 0
+
+    def count_under(anc: Comment | None, n: int) -> None:
+        nonlocal top_cut
+        if anc is not None:
+            anc.more += n
+        else:
+            top_cut += n
+
     for c in root.xpath("//shreddit-comment"):
         thing = c.get("thingid") or ""
         if not _THING_RE.match(thing) or (c.get("postid") or f"t3_{pid}") != f"t3_{pid}":
             continue
         depth = int(c.get("depth") or 0) if (c.get("depth") or "0").isdigit() else 0
-        parent = by_id.get(c.get("parentid") or "")
-        if depth >= max_depth or shown >= comment_limit:
+        parent_id = c.get("parentid") or ""
+        parent = by_id.get(parent_id)
+        if parent is None and parent_id in cut_under:
+            cut_under[thing] = anc = cut_under[parent_id]
+            count_under(anc, 1)
             hidden += 1
-            if parent is not None:
-                parent.more += 1
+            continue
+        if depth >= max_depth or shown >= comment_limit:
+            cut_under[thing] = parent
+            count_under(parent, 1)
+            hidden += 1
             continue
         who = c.get("author") or "[deleted]"
+        # Reddit drops the author of a deleted or removed comment; an empty body
+        # with an author (an image, say) is just empty.
         comment = Comment(
             author=who,
             score=_score(c.get("score")),
-            body=_fragment(bodies.get(thing)) or "[deleted]",
+            body=_fragment(bodies.get(thing)) or ("[deleted]" if who == "[deleted]" else ""),
             created=_iso_ts(c.get("created")),
             depth=depth,
             is_submitter=who == author and who != "[deleted]",
@@ -372,15 +409,21 @@ def parse_thread_page(
     # "N more replies" buttons sit in an element slotted into the parent comment.
     for form in root.xpath('//*[@slot="children"]'):
         owner = next(form.iterancestors("shreddit-comment"), None)
-        parent = by_id.get(owner.get("thingid") or "") if owner is not None else None
+        owner_id = (owner.get("thingid") or "") if owner is not None else ""
+        if owner_id in by_id:
+            anc: Comment | None = by_id[owner_id]
+        elif owner_id in cut_under:
+            anc = cut_under[owner_id]
+        else:
+            continue
         # The button shows twice: once live, once in its loading state.
         for n in form.xpath(".//faceplate-number")[:1]:
             count = _score(n.get("number"))
-            if parent is not None and isinstance(count, int):
-                parent.more += count
+            if isinstance(count, int):
+                count_under(anc, count)
                 hidden += count
     total = post["num_comments"] if isinstance(post["num_comments"], int) else 0
-    return post, top, max(0, total - shown - hidden)
+    return post, top, top_cut, max(0, total - shown - hidden)
 
 
 async def live_thread(
@@ -394,13 +437,13 @@ async def live_thread(
     """A post and the comments on its logged-out Reddit page."""
     reply = await get(f"https://www.reddit.com/comments/{pid}/")
     if reply.http_status != 200 or reply.status != "ok":
-        raise RedditError(f"Reddit thread page HTTP {reply.http_status}")
+        raise RedditError(f"Reddit thread page {_outcome(reply)}")
     final = urlparse(reply.final_url) if reply.final_url else None
     if final and (
         not _PAGE_HOST.match(final.hostname or "") or _ID_RE.search(final.path or "") is None
     ):
         raise RedditError("unexpected thread page destination")
-    post, comments, missing = await asyncio.to_thread(
+    post, comments, cut, missing = await asyncio.to_thread(
         parse_thread_page,
         _body(reply),
         pid,
@@ -408,9 +451,11 @@ async def live_thread(
         max_depth=max(1, max_depth),
     )
     heading = "## Comments (Reddit's best order, source: live thread page)"
-    return render_thread(
-        post, comments, missing, max_comment_chars, heading, more_note="not on the logged-out page"
-    )
+    t = render_thread(post, comments, cut, max_comment_chars, heading)
+    if missing:
+        t.markdown += f"\n- _[{missing} more {_plural(missing, 'comment', 'comments')} "
+        t.markdown += "not on the logged-out page]_"
+    return t
 
 
 async def archive_thread(
@@ -508,7 +553,8 @@ def render_thread(
     out += ["", heading, ""]
     out += format_comments(comments, max_comment_chars) or ["_No comments._"]
     if top_more:
-        out.append(f"- _[{top_more} more comments not loaded; {more_note}]_")
+        noun = _plural(top_more, "comment", "comments")
+        out.append(f"- _[{top_more} more {noun} not loaded; {more_note}]_")
     return Thread(title, "\n".join(out), links, [])
 
 

@@ -35,8 +35,8 @@ YEAR_LETTERS = "ABCDEFGHJKLMNPRSTVWXY"
 DIGITS = "0123456789"
 NONZERO = "123456789"
 NI_CODES = frozenset(
-    "AZ BZ CZ DZ EZ FZ GZ HZ IA IB ID IG IJ IL IW JI JZ KZ LZ MZ NZ OI OZ PZ RZ "
-    "SZ TZ UI UZ VZ WZ XI XZ YZ".split()
+    "AZ BZ CZ DZ EZ FZ GZ HZ IA IB IG IJ IL IW JI JZ KZ LZ MZ NZ OI OZ PZ RZ "
+    "SZ TZ UI UZ VI VZ WZ XI XZ YZ".split()
 )
 FORMATS = ("current", "prefix", "suffix", "dateless", "ni")
 
