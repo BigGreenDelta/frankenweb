@@ -204,6 +204,10 @@ def _term(url: str) -> str:
     return ""
 
 
+def _sort(url: str) -> str:
+    return (parse_qs(urlsplit(url).query).get("sort") or [""])[0]
+
+
 @dataclass
 class _SearchPage:
     rows: list[list[str]]
@@ -280,14 +284,19 @@ def _search_rows(source: str) -> _SearchPage:
 def _style_links(term: str) -> list[LinkItem]:
     def page(path: str) -> str:
         query = {"searched": "true", "language": "en", "super": term}
-        query |= {"sort": "price", "sortdir": "asc"}
+        # Price order is not stable among equal prices, so pages repeat plates.
+        query |= {"sort": "plate", "sortdir": "asc"}
         return f"{_DVLA_ORIGIN}{path}?{urlencode(query)}"
 
     auction = urlencode({"search": term, "searched": "true"})
     return [
-        LinkItem("More current style plates (AB12 CDE)", page("/search/current-number-plates.html")),
+        LinkItem(
+            "More current style plates (AB12 CDE)", page("/search/current-number-plates.html")
+        ),
         LinkItem("More prefix style plates (A123 BCD)", page("/search/prefix-number-plates.html")),
-        LinkItem("More plates in DVLA auctions", f"{_DVLA_ORIGIN}/search/auction-plates.html?{auction}"),
+        LinkItem(
+            "More plates in DVLA auctions", f"{_DVLA_ORIGIN}/search/auction-plates.html?{auction}"
+        ),
     ]
 
 
@@ -322,6 +331,12 @@ class DvlaPlatesRoute:
                     f"Showing {start + 1}-{last} of {page.matches:,} matches "
                     f"(DVLA lists the first {listed:,}, {_PAGE_SIZE} per page)."
                 )
+            if page.next_url and _sort(ctx.url) == "price":
+                lines.append(
+                    "Paging note: DVLA orders plates with the same price differently on each "
+                    "request, so price-sorted pages can repeat or skip plates. Use sort=plate "
+                    "to page through every match."
+                )
             lines.append(
                 "Buy now prices include VAT and the £80 assignment fee. Auction prices are "
                 "hammer prices; the total adds 20% VAT, a 3% buyer's premium + VAT and £80. "
@@ -353,9 +368,7 @@ class DvlaPlatesRoute:
             links += _style_links(term)
         if links:
             blocks.append(Links(links))
-        markdown = "\n\n".join(
-            [*lines, *(block_markdown(asdict(block)) for block in blocks)]
-        )
+        markdown = "\n\n".join([*lines, *(block_markdown(asdict(block)) for block in blocks)])
         return RouteResult(
             "ok", engine, title=title, markdown=markdown, blocks=blocks, final_url=reply.final_url
         )
@@ -395,9 +408,11 @@ def _event(source: str) -> _Event:
     if titles:
         heading = titles[0]
         title = " ".join((heading.text or "").split())
-        status = _text(heading.find_class("eventDetails__status")[0]) if heading.find_class(
-            "eventDetails__status"
-        ) else ""
+        status = (
+            _text(heading.find_class("eventDetails__status")[0])
+            if heading.find_class("eventDetails__status")
+            else ""
+        )
     else:
         status = ""
     match = _EVENT_ID.search(source)
@@ -461,6 +476,12 @@ def _decimal(value: Any) -> Decimal | None:
     return number if number.is_finite() else None
 
 
+def _end_time(value: Any) -> str:
+    # 2027-01-12T11:00:00.0000000, UK time: shown as 2027-01-12 11:00:00 UK time.
+    text = str(value or "").split(".")[0].replace("T", " ")
+    return f"{text} UK time" if text else ""
+
+
 def _lot_rows(payload: Any, premium: Decimal) -> tuple[list[list[str]], int | None]:
     if not isinstance(payload, dict):
         return [], None
@@ -470,7 +491,7 @@ def _lot_rows(payload: Any, premium: Decimal) -> tuple[list[list[str]], int | No
     for lot in data if isinstance(data, list) else []:
         if not isinstance(lot, dict) or lot.get("Withdrawn"):
             continue
-        reg = " ".join(str(lot.get("Title") or "").split()).upper()
+        reg = " ".join(str(lot.get("Registration") or lot.get("Title") or "").split()).upper()
         if not reg:
             continue
         start = _decimal(lot.get("OriginalPrice"))
@@ -494,7 +515,7 @@ def _lot_rows(payload: Any, premium: Decimal) -> tuple[list[list[str]], int | No
                 _pounds(start) if start else "",
                 _pounds(bid) if bid else "No bids",
                 total_text,
-                str(lot.get("EndDTTM") or ""),
+                _end_time(lot.get("EndDTTM")),
                 str(lot.get("Status") or ""),
                 fits_text(age),
                 link,
@@ -579,9 +600,7 @@ class DvlaAuctionRoute:
             if total is None or page * _LOTS_PER_PAGE < total:
                 next_url = f"{event_url}?{urlencode({'page': page + 1})}"
                 blocks.append(Links([LinkItem("Next page", next_url)]))
-        markdown = "\n\n".join(
-            [*lines, *(block_markdown(asdict(block)) for block in blocks)]
-        )
+        markdown = "\n\n".join([*lines, *(block_markdown(asdict(block)) for block in blocks)])
         return RouteResult(
             "partial" if warnings else "ok",
             engine,
