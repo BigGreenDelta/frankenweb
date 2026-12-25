@@ -256,6 +256,48 @@ match = "group1auto.co.uk/used-cars*"
 route = "group1-used-cars"
 browser = "patchright-stealth"
 
+# UK number plate dealers: search pages read with one plain GET (plate_search merges them).
+
+[[site]]
+match = "www.plates4less.co.uk/search/all/*"
+route = "plates4less-search"
+
+[[site]]
+match = "plates4less.co.uk/search/all/*"
+route = "plates4less-search"
+
+[[site]]
+match = "www.nationalnumbers.co.uk/initials-number-plates/*"
+route = "national-numbers-search"
+
+[[site]]
+match = "nationalnumbers.co.uk/initials-number-plates/*"
+route = "national-numbers-search"
+
+[[site]]
+match = "absolutereg.co.uk/search"
+route = "absolute-reg-search"
+
+[[site]]
+match = "www.absolutereg.co.uk/search"
+route = "absolute-reg-search"
+
+[[site]]
+match = "absolutereg.co.uk/number-plate-search"
+route = "absolute-reg-search"
+
+[[site]]
+match = "www.absolutereg.co.uk/number-plate-search"
+route = "absolute-reg-search"
+
+[[site]]
+match = "www.carreg.co.uk/reg-search/*"
+route = "carreg-search"
+
+[[site]]
+match = "carreg.co.uk/reg-search/*"
+route = "carreg-search"
+
 [[site]]
 match = "drive.co.uk/"
 query = "from=hj"

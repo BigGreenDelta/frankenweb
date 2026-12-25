@@ -5,7 +5,7 @@ description: Read pages, search and follow references with the web tools.
 
 Start with search for discovery or crawl for known URLs. Use crawl_site with
 a small max_pages to explore one site. For Reddit prefer reddit_posts for
-listings and reddit_thread for comments.
+listings and reddit_thread for comments. For UK number plates use plate_search.
 
 Choose format markdown for reading or json for code. Request both only when
 you need both views. The JSON contract lives at frankenweb://schema/envelope.

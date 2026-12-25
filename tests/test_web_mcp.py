@@ -219,7 +219,7 @@ def parameter(key: str, default: Any) -> dict:
 def test_catalog(web: TestClient) -> None:
     expected = json.loads(Path(__file__).with_name("mcp_baseline.json").read_text())
     tools = rpc(web, "tools/list")[-1]["result"]["tools"]
-    assert {t["name"] for t in tools} == {*expected, "read_payload"}
+    assert {t["name"] for t in tools} == {*expected, "read_payload", "plate_search"}
     for tool in tools:
         assert "outputSchema" not in tool
         schema = tool["inputSchema"]
@@ -229,6 +229,12 @@ def test_catalog(web: TestClient) -> None:
             assert set(schema["required"]) == {"result", "id", "format"}
             assert schema["type"] == "object" and schema["additionalProperties"] is False
             assert "default" not in props["format"] and SCHEMA_URI in tool["description"]
+            continue
+        if tool["name"] == "plate_search":
+            reading = {"format", "fresh", "cursor", "max_chars", "fields", "sections"}
+            assert set(props) == reading | {"max_response_bytes", "term", "sources"}
+            assert set(schema["required"]) == {"term", "format"}
+            assert schema["additionalProperties"] is False and SCHEMA_URI in tool["description"]
             continue
         old = expected[tool["name"]]
         if tool["name"] in TOOLS:
@@ -315,7 +321,7 @@ def test_handshake(web: TestClient) -> None:
         == 202
     )
     request.update(id=2, method="tools/list", params={})
-    assert len(events(web.post("/mcp", headers=session, json=request))[-1]["result"]["tools"]) == 10
+    assert len(events(web.post("/mcp", headers=session, json=request))[-1]["result"]["tools"]) == 11
     assert web.post("/mcp", headers={"mcp-session-id": "other"}, json=request).status_code == 404
     request.update(
         id=3,

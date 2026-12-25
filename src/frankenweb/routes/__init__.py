@@ -26,6 +26,7 @@ from .ebay import EbayRoute
 from .group1 import Group1Route
 from .hetzner import HetznerPricingRoute
 from .makerworld import MakerWorldRoute
+from .plates import AbsoluteRegRoute, CarRegRoute, NationalNumbersRoute, Plates4LessRoute
 from .printables import PrintablesRoute
 from .reddit import RedditRoute
 from .thingiverse import ThingiverseRoute
@@ -45,6 +46,10 @@ ROUTES: dict[str, type[Route]] = {
     CexSearchRoute.name: CexSearchRoute,
     HetznerPricingRoute.name: HetznerPricingRoute,
     MakerWorldRoute.name: MakerWorldRoute,
+    Plates4LessRoute.name: Plates4LessRoute,
+    NationalNumbersRoute.name: NationalNumbersRoute,
+    AbsoluteRegRoute.name: AbsoluteRegRoute,
+    CarRegRoute.name: CarRegRoute,
     PrintablesRoute.name: PrintablesRoute,
     ThingiverseRoute.name: ThingiverseRoute,
     RedditRoute.name: RedditRoute,
