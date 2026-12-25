@@ -34,6 +34,16 @@
   "firecrawl_local_log": {
     "days": 7
   },
+  "plate_ideas": {
+    "first_registered": {
+      "required": true
+    },
+    "initials": null,
+    "limit": 50,
+    "seeds": {
+      "required": true
+    }
+  },
   "reddit_posts": {
     "author": null,
     "limit": 25,

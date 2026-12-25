@@ -206,7 +206,7 @@ def parameter(key: str, default: Any) -> dict:
     """Reconstruct the public parameter types from the offline signatures."""
     strings = {"type": "array", "items": {"type": "string"}}
     if isinstance(default, dict):
-        return strings if key == "urls" else {"type": "string"}
+        return strings if key in ("urls", "seeds") else {"type": "string"}
     if default is None:
         kind = strings if key in ("providers", "engines", "categories") else {"type": "string"}
         return {"anyOf": [kind, {"type": "null"}], "default": None}
@@ -315,7 +315,7 @@ def test_handshake(web: TestClient) -> None:
         == 202
     )
     request.update(id=2, method="tools/list", params={})
-    assert len(events(web.post("/mcp", headers=session, json=request))[-1]["result"]["tools"]) == 9
+    assert len(events(web.post("/mcp", headers=session, json=request))[-1]["result"]["tools"]) == 10
     assert web.post("/mcp", headers={"mcp-session-id": "other"}, json=request).status_code == 404
     request.update(
         id=3,
@@ -1060,3 +1060,20 @@ def test_site_timeout_reports_reason(
     monkeypatch.setattr(router, "fetch_envelope", slow)
     result = call(web, "crawl_site", url=URL, timeout=1, format="json")
     assert result["isError"] and "Site crawl timed out" in result["content"][0]["text"]
+
+
+def test_plate_ideas_tool(web: TestClient, router: Core) -> None:
+    result = call(web, "plate_ideas", seeds=["LEX", "MAX"], first_registered="2020-10", limit=5)
+    found = json.loads(result["content"][0]["text"])["candidates"]
+    assert not result.get("isError") and len(found) == 5
+    assert {"plate", "format", "tier", "age_fit", "age_identifiers", "search_term"} <= set(found[0])
+    assert all(c["age_fit"] for c in found)
+    assert not router.fetchers[0].calls
+    for bad in (
+        dict(seeds=["LEX"], first_registered="soon"),
+        dict(seeds=["TOOLONGX"], first_registered="2020-10"),
+        dict(seeds=[], first_registered="2020-10"),
+        dict(seeds=["LEX"], first_registered="2020-10", initials="ABCD"),
+        dict(seeds=["LEX"]),
+    ):
+        assert call(web, "plate_ideas", **bad)["isError"]

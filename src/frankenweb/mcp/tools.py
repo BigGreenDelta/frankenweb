@@ -12,7 +12,7 @@ from contextlib import closing
 from dataclasses import dataclass, field, replace
 from urllib.parse import urlsplit
 
-from .. import cache, chains, logs, payloads, stats
+from .. import cache, chains, logs, payloads, plates, stats
 from ..core import Core, payload_selection, request_opts
 from ..engines.base import Fetcher, Searcher, SearchQuery
 from ..envelope import budget, cursor, normalise
@@ -169,6 +169,11 @@ class Invocation:
                 result["refresh"] = {"status": "disabled"}
             result["sessions"] = store.status() if store else []
             return [json.dumps(result)]
+        if name == "plate_ideas":
+            found = plates.plate_ideas(
+                args["seeds"], args["first_registered"], args["initials"], args["limit"]
+            )
+            return [json.dumps({"candidates": [c.to_json() for c in found]})]
         if name.endswith("_log"):
             return [json.dumps(await asyncio.to_thread(history, self.core, name, args["days"]))]
         opts = parse_options(args)

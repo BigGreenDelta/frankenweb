@@ -108,7 +108,7 @@ def test_settings_discovery(paths: Paths, monkeypatch: pytest.MonkeyPatch, url: 
         )
         advertised_tools["crawl"]["description"] = plain_tools["crawl"]["description"]
         assert advertised_tools == plain_tools
-        assert len(plain_tools) == 9
+        assert len(plain_tools) == 10
         assert all("outputSchema" not in tool for tool in plain_tools.values())
 
 
