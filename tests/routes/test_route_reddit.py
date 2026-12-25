@@ -439,7 +439,7 @@ def test_live_thread_from_the_logged_out_page() -> None:
     assert "[u/user12](https://www.reddit.com/user/user12/)" in md
     # 15 on the page, 2 + 4 behind "more replies", 2 not on the page at all: 23.
     assert md.count("more replies not loaded") == 2
-    assert md.endswith("- _[2 more comments not loaded; not on the logged-out page]_")
+    assert md.endswith("- _[2 more comments not on the logged-out page]_")
     assert t.warnings == []
     assert [(i.text, i.href) for i in t.links] == [
         ("Thread", LIVE),
@@ -452,6 +452,16 @@ def test_live_thread_limits() -> None:
     t = asyncio.run(reddit.thread(get, "w06edn", comment_limit=3, max_depth=1))
     comments = [line for line in t.markdown.splitlines() if "- **u/" in line]
     assert len(comments) == 3 and all(line.startswith("- **u/") for line in comments)
+    # Every one of the 23 comments is shown or counted once, under the nearest shown
+    # comment or at the top: cut by the limits, or not on the page at all.
+    md = t.markdown
+    assert "  - _[1 more reply not loaded]_" in md
+    assert "  - _[4 more replies not loaded]_" in md
+    assert "  - _[7 more replies not loaded]_" in md
+    assert "- _[6 more comments not loaded; raise comment_limit]_" in md
+    assert md.endswith("- _[2 more comments not on the logged-out page]_")
+    deep = asyncio.run(reddit.thread(get, "w06edn", comment_limit=3))
+    assert "- _[14 more comments not loaded; raise comment_limit]_" in deep.markdown
     long = asyncio.run(reddit.thread(get, "w06edn", max_comment_chars=40))
     assert "dual screen set-up, [...]" in long.markdown
 
@@ -480,6 +490,36 @@ def test_live_failures_fall_back_to_the_archive(reply: EngineReply, reason: str)
         asyncio.run(reddit.thread(get=down, ref="w06edn", base=ARCTIC, sleep=Sleeps()))
     assert reason in str(err.value)
     assert str(err.value).endswith("; Arctic Shift archive unavailable (HTTP 301)")
+
+
+def test_empty_bodies_are_deleted_only_when_reddit_says_so() -> None:
+    body = 'id="t1_igex6cl-post-rtjson-content"'
+    assert body in PAGE
+    blank = PAGE.replace(body, 'id="t1_unused-post-rtjson-content"')
+    get = Script((r"reddit\.com/comments/", page(blank)))
+    md = asyncio.run(reddit.thread(get, "w06edn")).markdown
+    assert "- **u/user2** [5] (2022-07-16) (no text)" in md
+    gone = blank.replace('author="user2" thingid="t1_igex6cl"', 'thingid="t1_igex6cl"')
+    get = Script((r"reddit\.com/comments/", page(gone)))
+    md = asyncio.run(reddit.thread(get, "w06edn")).markdown
+    assert "- **u/[deleted]** [5] (2022-07-16) [deleted]" in md
+
+
+@pytest.mark.parametrize(
+    ("reply", "reason"),
+    [
+        (EngineReply("failed", None, "", error="connect"), "no HTTP response, fetch failed"),
+        (EngineReply("blocked", 200, CANONICAL), "HTTP 200, fetch blocked"),
+    ],
+)
+def test_failures_without_a_code_say_what_happened(reply: EngineReply, reason: str) -> None:
+    get = Script((r"^https://www\.reddit\.com/", reply), (r"/api/", reply))
+    with pytest.raises(reddit.RedditError) as err:
+        asyncio.run(reddit.thread(get=get, ref="w06edn", base=ARCTIC, sleep=Sleeps()))
+    assert str(err.value) == (
+        f"Reddit thread page {reason}; Arctic Shift archive unavailable ({reason})"
+    )
+    assert "None" not in str(err.value)
 
 
 def test_crawl_route_reads_the_live_thread() -> None:
