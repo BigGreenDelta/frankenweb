@@ -4,7 +4,8 @@ Four dealers render their search results in the page itself, so one plain GET
 through the http engine is enough:
 
 - Plates4Less   /search/all/<term>/
-- National Numbers   /initials-number-plates/<term>
+- National Numbers   /search?search_key=<term> (its /initials-number-plates/<term>
+  pages exist only for some short terms and answer 404 for the rest)
 - Absolute Reg   /search?term=<term> (results sit in a JSON script in the page)
 - CarReg   /reg-search/<term>
 
@@ -335,7 +336,8 @@ class _PlateRoute:
             status = f" (HTTP {reply.http_status})" if reply.http_status else ""
             return RouteResult("blocked", engine, reason=f"{self.label} blocked the search{status}")
         if reply.status != "ok" or not reply.html:
-            return RouteResult("failed", engine, reason=f"{self.label} search unavailable")
+            status = f" (HTTP {reply.http_status})" if reply.http_status else ""
+            return RouteResult("failed", engine, reason=f"{self.label} search unavailable{status}")
         source = ctx.mask(reply.html) if ctx.mask else reply.html
         plates, warnings = await asyncio.to_thread(self.parse, source, reply.final_url or ctx.url)
         if not plates:
@@ -382,10 +384,15 @@ class NationalNumbersRoute(_PlateRoute):
     host = "www.nationalnumbers.co.uk"
 
     def search_url(self, term: str) -> str:
-        return f"https://{self.host}/initials-number-plates/{term.lower()}"
+        return f"https://{self.host}/search?search_key={term}"
 
     def term_of(self, url: str) -> str | None:
         parts = urlsplit(url)
+        if parts.path.rstrip("/") == "/search":
+            values = parse_qs(parts.query).get("search_key", [])
+            return (
+                _term(values[0]) if len(values) == 1 and len(parse_qs(parts.query)) == 1 else None
+            )
         m = re.fullmatch(r"/initials-number-plates/([^/]+)/?", parts.path)
         return _term(m[1]) if m and not parts.query else None
 

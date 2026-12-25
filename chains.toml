@@ -275,6 +275,14 @@ match = "nationalnumbers.co.uk/initials-number-plates/*"
 route = "national-numbers-search"
 
 [[site]]
+match = "www.nationalnumbers.co.uk/search"
+route = "national-numbers-search"
+
+[[site]]
+match = "nationalnumbers.co.uk/search"
+route = "national-numbers-search"
+
+[[site]]
 match = "absolutereg.co.uk/search"
 route = "absolute-reg-search"
 
