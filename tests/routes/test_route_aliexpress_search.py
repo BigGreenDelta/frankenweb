@@ -14,7 +14,7 @@ from frankenweb.envelope.types import Links, Table
 from frankenweb.paths import resolve
 from frankenweb.routes import aliexpress as ae
 from frankenweb.routes.aliexpress_search import AliExpressSearchRoute, _products
-from frankenweb.routes.base import Session
+from frankenweb.routes.base import Session, SessionUnreadable
 
 URL = "https://www.aliexpress.com/w/wholesale-v100-32g-sxm2.html?SortType=total_tranpro_desc&page=2"
 FIXTURE = HERE / "aliexpress" / "search-guest.html"
@@ -235,3 +235,15 @@ def test_search_caption_names_the_deal_column(state) -> None:
     assert "sale price" in line and "only in the Deal column" in line
     assert "regular prices only" not in line and "leaves them out" not in line
     assert "regular prices only" in ae.session_line(state, "test")
+
+
+def test_search_fails_fast_when_the_session_is_unreadable() -> None:
+    browser = FakeBrowser("patchright-stealth", reply=EngineReply("ok", 200, URL, html=""))
+    store = Store(
+        {"aliexpress": SessionUnreadable("session aliexpress: the 1Password Connect read failed")}
+    )
+    ctx = context(URL, browser=browser, browser_id=browser.id, session="aliexpress", sessions=store)
+    result = asyncio.run(AliExpressSearchRoute().run(ctx))
+    assert browser.calls == []
+    assert result.status == "final" and result.no_cache
+    assert "Connect read failed" in result.reason

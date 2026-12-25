@@ -178,7 +178,7 @@ def reddit_session(router: Core, expires: int = 4_000_000_000) -> None:
     marker = "synthetic-reddit-marker"
 
     class Reader(TokenHolder):
-        def read(self, ref: str, *, fresh: bool = False) -> bytes:
+        def read(self, ref: str) -> bytes:
             cookie = dict(name="reddit_session", domain=".reddit.com", value=marker)
             return json.dumps({"cookies": [{**cookie, "expires": expires}]}).encode()
 
@@ -707,7 +707,7 @@ def test_private_status_and_scope(web: TestClient, router: Core) -> None:
     marker = "synthetic-value-12345"
 
     class Reader(TokenHolder):
-        def read(self, ref: str, *, fresh: bool = False) -> bytes:
+        def read(self, ref: str) -> bytes:
             return json.dumps(
                 {"cookies": [{"name": "id", "domain": "shop.test", "value": marker}]}
             ).encode()
@@ -774,6 +774,12 @@ def test_site_sessions_reports_discovered_items(
             b'{"title":"eBay session","id":"ebayitem","vault":{"id":"vaultid"}}]'
         )
 
+    monkeypatch.setattr(reader, "run_op", stub_op)
+    monkeypatch.setattr(
+        reader,
+        "list_items",
+        lambda vault: json.loads(stub_op(["item", "list", "--vault", vault, "--format", "json"])),
+    )
     monkeypatch.setattr(reader, "run_op", stub_op)
     now = [0.0]
     router.sessions = OpSessionStore({}, reader, clock=lambda: now[0], discover=True)

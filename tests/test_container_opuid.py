@@ -1,6 +1,6 @@
 """The op uid gate, against the built image (marker `container`).
 
-During an op call the service account token sits in op's environment. The core
+During an op call the Connect token sits in op's environment. The core
 runs as root with the container's default capabilities (no CAP_SYS_PTRACE) and
 the browsers run as fw with none, so neither may read /proc/<op>/environ. opreap
 runs op as fwop. This stack mirrors compose: no added capabilities.
@@ -134,7 +134,7 @@ def test_the_core_has_no_ptrace_capability(stack):
 
 
 def test_core_browser_and_worker_uids_cannot_read_ops_environment_during_a_call(stack):
-    canary = f"ops_CANARY{secrets.token_hex(16)}"
+    canary = f"cn_CANARY{secrets.token_hex(16)}"
     res = _probe(stack, canary, hold=20)
     assert res["self_uid"] == 0  # the core's uid
     assert not int(res["self_capeff"], 16) & (1 << 19)  # and its capabilities
@@ -215,25 +215,33 @@ def test_without_the_uid_switch_the_probe_reads_the_token(stack):
     """Control 2: started by fw (who cannot switch uids), opreap runs the stand-in
     under the caller's own uid, as before the gate, and the same probe reads the
     token. This is the mutant the gate kills."""
-    canary = f"ops_CANARY{secrets.token_hex(16)}"
+    canary = f"cn_CANARY{secrets.token_hex(16)}"
     res = _probe(stack, canary, hold=0, user="fw")
     assert res["uids"] == [FW_UID] * 4
     assert res["read"] == "ok" and res["read_canary"] is True, res
 
 
 def test_the_real_op_runs_as_fwop_and_reaches_its_token_check(stack):
-    """op as fwop starts, finds its config and temporary dirs and rejects the canary
-    token: a setup problem (dirs, permissions) shows as a different error."""
-    canary = f"ops_CANARY{secrets.token_hex(16)}"
-    stack.exec("fw", "secrets", "load", stdin=canary.encode())
-    out = json.loads(stack.exec("fw", "secrets", "status", "--check", check=False).stdout)
-    op = json.dumps(out.get("op"))
+    """op as fwop starts, finds its config and temporary dirs and tries Connect with
+    the canary token: a setup problem (dirs, permissions) shows as a different error."""
+    canary = f"cn_CANARY{secrets.token_hex(16)}"
+    read = (
+        "import sys\n"
+        "from frankenweb.secrets import OpError, TokenHolder\n"
+        "h = TokenHolder()\n"
+        "h.set(sys.argv[1].encode())\n"
+        "try:\n"
+        "    h.read('op://vault/item/field')\n"
+        "    print('read ok')\n"
+        "except OpError as exc:\n"
+        "    print(exc)\n"
+    )
+    op = stack.exec("/opt/fw/bin/python", "-I", "-c", read, canary).stdout.decode()
     print("op with a canary token said:", op)
-    assert "op whoami failed" in op
+    assert op.startswith("op read failed"), op
     for bad in ("permission denied", "operation not permitted", "not owned", "safely access"):
         assert bad not in op.lower(), op
     assert canary not in op
-    stack.exec("fw", "secrets", "lock")
     # Whatever op made in its home belongs to fwop.
     others = stack.exec("find", "/home/fwop", "-not", "-user", "fwop").stdout
     assert others == b"", others

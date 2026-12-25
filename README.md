@@ -49,25 +49,33 @@ header through a trusted TLS proxy. Set `FW_MCP_ALLOWED_HOSTS` to any extra
 MCP Host values as a comma-separated list of exact names with ports where
 needed. Forwarded IP headers grant no access.
 
-Logged-in sessions use a separate 1Password service account token.
-Pipe it into the launcher after a restart.
+Logged-in sessions are read from a 1Password Connect server, never through a
+service account. Set `FW_OP_CONNECT_HOST` on the `web` service to the server's
+`https://` URL (anything else turns Connect off) and pipe the Connect token into
+the launcher after a restart:
 
 ```
 <your secret source> | podman exec -i frankenweb_web_1 fw secrets load
 podman exec frankenweb_web_1 fw secrets status --check
 ```
 
-Optional: reads through a 1Password Connect server, so page fetches and restarts
-do not spend the service account's daily requests. Set `FW_OP_CONNECT_HOST` on
-the `web` service to the server's `https://` URL (anything else turns Connect
-off), and send the Connect token as a second line after the service token:
-`printf '%s\n%s\n' "$service" "$connect" | ... fw secrets load`. `op read` and
-`op item get --format json` then go to Connect with a 10-second limit; a failed
-Connect call runs once through the service account, and Connect rests for a
-minute. Everything else (item list, whoami) uses the service account. After
-`site_sessions` refresh, each site is read once past Connect, since Connect may
-not have synced a login saved moments ago. `fw secrets status` shows `connect`
-(`off`, `missing`, `loaded`); `--quiet` exits 4 when it is `missing`.
+`op read` and `op item get --format json` run op in Connect mode; the session
+inventory and `status --check` use the Connect REST API (`/v1/vaults`, then the
+vault's items). Every call has a 10-second limit, and a failed call fails at once
+with the reason: there is no other account to fall back to. A route that needs a
+session it cannot read (AliExpress) stops with that reason instead of loading the
+page logged out. Connect can lag a login saved moments ago by a few seconds.
+`fw secrets status` shows `connect` (`off`, `missing`, `loaded`); `--quiet` exits
+3 when locked and 4 when Connect is `off`.
+
+The older two-line form (service token, then Connect token) still loads: the
+first line is dropped. A service account token alone is refused.
+
+Rolling back to a generation from before 1Password Connect (before #151) does not
+work with a Connect-only loader: the old core takes the Connect token for a
+service account token, every read fails, and status still says `unlocked`. Roll
+forward again instead. If the old generation must run, load it with the old
+loader that sends the service account token, as long as that token still exists.
 
 ## The web MCP server
 

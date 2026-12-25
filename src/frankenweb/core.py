@@ -55,7 +55,7 @@ from .pacing import Pacer
 from .paths import Paths, resolve
 from .routes.ebay import LOGIN_HINT
 from .secrets import OpError, SessionLocked, TokenHolder
-from .sessions import OpSessionStore, Session, SessionError, describe, refs_from
+from .sessions import OpSessionStore, Session, SessionError, SessionUnknown, describe, refs_from
 from .stats import Call, Recorder, domain_of
 
 LOG = logging.getLogger("frankenweb.core")
@@ -417,7 +417,13 @@ class Core:
         cookies = None
         if wanted:
             automatic = self.sessions is not None and self.sessions.auto_site(wanted)
-            if self.sessions is None or not self.sessions.configured(wanted):
+            unknown = self.sessions.unlisted(wanted) if automatic and self.sessions else ""
+            if unknown:
+                # A saved login may exist but cannot be found: say so, and let routes
+                # that must not answer logged out stop at once.
+                read_error = SessionUnknown(unknown)
+                notes.append(unknown)
+            elif self.sessions is None or not self.sessions.configured(wanted):
                 if wanted == "ebay" and not automatic:
                     notes.append(f"eBay session is missing. {LOGIN_HINT}.")
                 elif not automatic and not (
@@ -978,28 +984,16 @@ def make_app(
         async def secrets(_req: Request) -> JSONResponse:
             try:
                 who = await asyncio.to_thread(core.tokens.whoami)
-                return JSONResponse({"sessions": "unlocked", "op_whoami": who})
+                return JSONResponse({"sessions": "unlocked", "connect_check": who})
             except SessionLocked as exc:
                 return JSONResponse({"sessions": "locked", "error": str(exc)})
             except OpError as exc:
-                # Keep the admin probe useful without forwarding arbitrary stderr.
-                detail = str(exc).lower()
-                reason = "account check failed"
-                if detail.startswith("op whoami failed:"):
-                    reason = "op whoami failed"
-                    if any(
-                        s in detail
-                        for s in (
-                            "permission denied",
-                            "operation not permitted",
-                            "not owned",
-                            "safely access",
-                        )
-                    ):
-                        reason = "account check failed: permission denied"
-                elif detail == "op whoami timed out":
-                    reason = detail
-                return JSONResponse({"sessions": "unlocked", "error": reason})
+                # Only our own Connect messages (status code, time limit); anything
+                # else could carry a diagnostic and stays out.
+                detail = str(exc)
+                if not detail.startswith(("Connect ", "1Password Connect is off")):
+                    detail = "Connect check failed"
+                return JSONResponse({"sessions": "unlocked", "error": detail})
 
         async def sessions(_req: Request) -> JSONResponse:
             out = []

@@ -38,18 +38,21 @@ class Reader:
         self.answer = answer
         self._loaded = loaded
         self.reads: list[str] = []
-        self.fresh: list[bool] = []
 
     @property
     def loaded(self) -> bool:
         return self._loaded
 
-    def read(self, ref: str, *, fresh: bool = False) -> bytes:
+    def read(self, ref: str) -> bytes:
         self.reads.append(ref)
-        self.fresh.append(fresh)
         if isinstance(self.answer, Exception):
             raise self.answer
         return self.answer
+
+
+def _list(stub_op, vault: str) -> list:
+    """TokenHolder.list_items (the Connect REST API) as the op-shaped stub sees it."""
+    return json.loads(stub_op(["item", "list", "--vault", vault, "--format", "json"]))
 
 
 def store(reader: Reader, clock=time.monotonic) -> OpSessionStore:
@@ -99,6 +102,7 @@ def test_auto_discovers_only_at_startup_and_on_refresh(monkeypatch):
         ).encode()
 
     monkeypatch.setattr(holder, "run_op", stub_op)
+    monkeypatch.setattr(holder, "list_items", lambda vault: _list(stub_op, vault))
     sessions = OpSessionStore({}, holder, clock=lambda: now, discover=True)
 
     async def exercise():
@@ -177,6 +181,7 @@ def test_failed_startup_discovery_retries_with_backoff(monkeypatch, recover_at_s
         delays.append(delay)
 
     monkeypatch.setattr(holder, "run_op", stub_op)
+    monkeypatch.setattr(holder, "list_items", lambda vault: _list(stub_op, vault))
     monkeypatch.setattr(asyncio, "sleep", stub_sleep)
     sessions = OpSessionStore({}, holder, discover=True)
 
@@ -209,6 +214,7 @@ def test_explicit_site_sessions_do_not_discover(monkeypatch):
         return json.dumps(state()).encode()
 
     monkeypatch.setattr(holder, "run_op", stub_op)
+    monkeypatch.setattr(holder, "list_items", lambda vault: _list(stub_op, vault))
     sessions = OpSessionStore(refs_from({}, f"aliexpress={ref}"), holder)
     assert asyncio.run(sessions.get("aliexpress"))
     assert asyncio.run(sessions.get("amazon")) is None
@@ -316,7 +322,7 @@ def test_failed_read_waits_between_attempts_until_refresh_or_token_change(monkey
     now = 0.0
     calls = []
 
-    def read(ref: str, *, fresh: bool = False) -> bytes:
+    def read(ref: str) -> bytes:
         calls.append((ref, now))
         if isinstance(answer, OpError):
             raise answer
@@ -488,9 +494,9 @@ def test_sweep_keeps_the_session_and_redaction_across_days():
     assert len(r.reads) == 1 and CANARY in w.held["aliexpress"]
 
 
-def test_refresh_reads_each_site_once_past_connect_then_keeps_it():
-    """A refresh follows a login just saved: Connect may lag, so the first read goes to
-    the service account, and the value read is kept in memory instead of re-read."""
+def test_refresh_reads_each_site_once_then_keeps_it():
+    """A refresh follows a login just saved: each site is read once more, then the
+    value read is kept in memory instead of re-read."""
     reader = Reader(json.dumps(state()).encode())
     s = store(reader)
 
@@ -505,4 +511,78 @@ def test_refresh_reads_each_site_once_past_connect_then_keeps_it():
         assert await logged_in()
 
     asyncio.run(exercise())
-    assert reader.fresh == [False, True]
+    assert len(reader.reads) == 2
+
+
+def test_inventory_comes_from_the_connect_rest_api(monkeypatch):
+    """The whole discovery path with a real TokenHolder: vaults, then items, over
+    Connect's REST API; no op item list, no service account."""
+    import httpx
+
+    holder = TokenHolder({"FW_OP_CONNECT_HOST": "https://connect.example"})
+    holder.set(b"connect-token")
+    requests: list[str] = []
+
+    def connect(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        assert request.headers["authorization"] == "Bearer connect-token"
+        if request.url.path == "/v1/vaults":
+            return httpx.Response(200, json=[{"id": "vaultid", "name": "web-sessions"}])
+        assert request.url.path == "/v1/vaults/vaultid/items"
+        return httpx.Response(
+            200, json=[{"id": "aeitem", "title": "AliExpress session", "vault": {"id": "vaultid"}}]
+        )
+
+    holder.connect_transport = httpx.MockTransport(connect)
+    ops: list[list[str]] = []
+
+    def run_op(args: list[str]) -> bytes:
+        ops.append(args)
+        return json.dumps(state()).encode()
+
+    monkeypatch.setattr(holder, "run_op", run_op)
+    sessions = OpSessionStore({}, holder, discover=True)
+    assert sessions.unlisted("aliexpress") == (
+        "AliExpress session unknown: the session list has not been read yet"
+    )
+
+    async def exercise():
+        assert await sessions.refresh() == {"status": "refreshed"}
+        return await sessions.get("aliexpress")
+
+    got = asyncio.run(exercise())
+    assert got is not None and got.state == "logged_in"
+    assert requests == ["/v1/vaults", "/v1/vaults/vaultid/items"]
+    assert ops == [["read", "--no-newline", "op://vaultid/aeitem/storage_state"]]
+    assert sessions.unlisted("aliexpress") == "" and sessions.unlisted("amazon") == ""
+    assert {"site": "amazon", "status": "not saved"} in sessions.status()
+
+
+def test_connect_down_leaves_the_inventory_unknown_with_the_reason():
+    import httpx
+
+    holder = TokenHolder({"FW_OP_CONNECT_HOST": "https://connect.example"})
+    holder.set(b"connect-token")
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    holder.connect_transport = httpx.MockTransport(down)
+    sessions = OpSessionStore({}, holder, discover=True)
+    assert asyncio.run(sessions.refresh()) == {"status": "unavailable"}
+    assert sessions.unlisted("aliexpress") == (
+        "AliExpress session unknown: Connect request failed (ConnectError)"
+    )
+    assert {"site": "aliexpress", "status": "unknown"} in sessions.status()
+
+
+def test_a_failed_read_names_connect_and_a_time_limit():
+    for answer, why in (
+        (OpError("op read timed out"), "the 1Password Connect read timed out"),
+        (OpError("op read failed: [ERROR] secret diagnostic"), "the 1Password Connect read failed"),
+    ):
+        s = store(Reader(answer))
+        with pytest.raises(SessionError) as err:
+            asyncio.run(s.get("aliexpress"))
+        assert str(err.value) == f"session aliexpress: {why}"
+        assert "diagnostic" not in str(err.value)

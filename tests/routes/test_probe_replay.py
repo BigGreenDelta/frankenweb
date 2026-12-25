@@ -198,7 +198,7 @@ def test_guest_context_isolated(paths: Paths, monkeypatch: pytest.MonkeyPatch) -
     core.sessions = OpSessionStore(refs_from({}, "aliexpress=op://synthetic"), core.tokens)
     reads = 0
 
-    def read(ref: str, *, fresh: bool = False) -> bytes:
+    def read(ref: str) -> bytes:
         nonlocal reads
         reads += 1
         return jar("fake-login")
@@ -574,7 +574,7 @@ def test_all_cases_through_both_producers(
             core.slots[ocr.id] = chains.Slot(ocr, "free")
         core.tokens.set(b"synthetic")
 
-        def read(ref: str, *, fresh: bool = False) -> bytes:
+        def read(ref: str) -> bytes:
             reads.append(key)
             return jar("fake-login")
 

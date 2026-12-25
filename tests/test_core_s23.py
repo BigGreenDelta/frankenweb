@@ -60,7 +60,7 @@ class Reader(TokenHolder):
     def loaded(self, value: bool) -> None:
         self._fake_loaded = value
 
-    def read(self, ref: str, *, fresh: bool = False) -> bytes:
+    def read(self, ref: str) -> bytes:
         self.reads += 1
         return json.dumps(STATE).encode()
 
@@ -118,7 +118,7 @@ def test_ebay_session_cache(paths, url: str, fixture: str, price: str) -> None:
     browser = fakes.FakeBrowser("patchright-stealth", reply=ok(url, body.replace(price, "$55.50")))
 
     class EbayReader(Reader):
-        def read(self, ref: str, *, fresh: bool = False) -> bytes:
+        def read(self, ref: str) -> bytes:
             self.reads += 1
             cookies = [
                 dict(name="example", value=CANARY, domain=f".{domain}")
@@ -358,7 +358,7 @@ def test_an_unknown_session_is_a_warning_not_an_error(paths):
 
 def test_an_unreadable_session_is_a_warning_and_logged_out(paths):
     class Broken(Reader):
-        def read(self, ref: str, *, fresh: bool = False) -> bytes:
+        def read(self, ref: str) -> bytes:
             return b"{not json " + CANARY.encode()
 
     http = fakes.FakeFetcher("http", reply=ok())
@@ -1097,7 +1097,9 @@ def test_op_details_are_private_on_read_failure(paths, monkeypatch: pytest.Monke
         paths, fakes.FakeFetcher("http", reply=ok()), reader=reader, site_session="aliexpress"
     )
     client = TestClient(core.make_app(c, admin=True))
-    assert post(client, url=ITEM)["warnings"] == ["session aliexpress: read failed"]
+    assert post(client, url=ITEM)["warnings"] == [
+        "session aliexpress: the 1Password Connect read failed"
+    ]
     assert CANARY not in client.get("/v0/sessions").text
     rec.close()
 
@@ -1466,13 +1468,8 @@ def test_cursor_does_not_refetch_bad_or_ineligible_entries(paths, damage: str) -
 @pytest.mark.parametrize(
     ("diagnostic", "expected"),
     [
-        ("op whoami failed: invalid account", "op whoami failed"),
-        ("op whoami failed: Permission denied", "account check failed: permission denied"),
-        (
-            "op whoami failed: cannot safely access config",
-            "account check failed: permission denied",
-        ),
-        ("setup failed", "account check failed"),
+        ("op whoami failed: invalid account", "Connect check failed"),
+        ("setup failed", "Connect check failed"),
     ],
 )
 def test_admin_probe_classifies_failure_without_echoing_stderr(
@@ -1706,3 +1703,22 @@ def test_cookie_record_boundaries_and_nested_fields() -> None:
     assert mask(controls) == controls
     longer = logs.CookieMask([{"name": "sid", "value": "123456"}])
     assert longer(r'{"value":"\u003123456","name":"sid"}') == '{"value":"<secret>","name":"sid"}'
+
+
+def test_an_unknown_inventory_is_a_warning_not_a_silent_logged_out_fetch(paths) -> None:
+    """Discovery is on but the session list could not be read through Connect: the
+    request says so instead of fetching as if no session were saved."""
+    import httpx
+
+    http = fakes.FakeFetcher("http", reply=ok())
+    reader = TokenHolder({"FW_OP_CONNECT_HOST": "https://connect.example"})
+    reader.set(b"connect-token")
+    reader.connect_transport = httpx.MockTransport(lambda r: httpx.Response(503))
+    c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
+    c.sessions = OpSessionStore({}, reader, discover=True)
+    assert asyncio.run(c.sessions.refresh()) == {"status": "unavailable"}
+    env, _res = asyncio.run(c.fetch(ITEM, 5))
+    rec.close()
+    assert env["warnings"] == ["AliExpress session unknown: Connect answered HTTP 503 for vaults"]
+    status = {i["site"]: i["status"] for i in c.sessions.status()}
+    assert status["aliexpress"] == "unknown"

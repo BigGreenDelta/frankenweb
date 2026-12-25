@@ -1,6 +1,6 @@
 """Keep the token out of core dumps and away from same-uid memory reads.
 
-Every process that holds the service account token calls `no_dumps()` early:
+Every process that holds the 1Password Connect token calls `no_dumps()` early:
 RLIMIT_CORE 0 (inherited by children such as op) and PR_SET_DUMPABLE 0, which
 also stops other same-uid processes from reading /proc/<pid>/mem or environ.
 The dumpable flag resets on exec, so each process sets it for itself.
