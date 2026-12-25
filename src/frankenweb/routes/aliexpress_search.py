@@ -262,7 +262,7 @@ class AliExpressSearchRoute:
         marker = (
             "- **Prices:** your own, logged in with your AliExpress session."
             if logged_in
-            else ae.session_line(state, why)
+            else ae.session_line(state, why, search=True)
         )
         caption = f"AliExpress search results ({len(rows)})"
         table = Table(

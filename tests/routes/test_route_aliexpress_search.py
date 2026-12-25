@@ -12,6 +12,7 @@ from frankenweb.engines.base import Captured, EngineReply
 from frankenweb.engines.fakes import FakeBrowser
 from frankenweb.envelope.types import Links, Table
 from frankenweb.paths import resolve
+from frankenweb.routes import aliexpress as ae
 from frankenweb.routes.aliexpress_search import AliExpressSearchRoute, _products
 from frankenweb.routes.base import Session
 
@@ -177,6 +178,9 @@ def test_session_labels_prices_and_welcome_prices_stay_out_even_with_login(
     assert table.rows[1][3] == "£342.79"
     assert ("your own, logged in" in table.caption) == session_survives
     assert ("expired" in table.caption) != session_survives
+    if not session_survives:
+        assert "only in the Deal column" in table.caption
+        assert "leaves them out" not in table.caption
     assert result.cache_variant == ("session" if session_survives else "")
     assert result.no_cache != session_survives
 
@@ -221,3 +225,13 @@ def run(reply: EngineReply, store: Store | None = None, remaining: list | None =
     )
     assert browser.calls == [URL]
     return result
+
+
+@pytest.mark.parametrize(
+    "state", [ae.PriceState.GUEST, ae.PriceState.UNKNOWN, ae.NO_SESSION, ae.EXPIRED]
+)
+def test_search_caption_names_the_deal_column(state) -> None:
+    line = ae.session_line(state, "test", search=True)
+    assert "sale price" in line and "only in the Deal column" in line
+    assert "regular prices only" not in line and "leaves them out" not in line
+    assert "regular prices only" in ae.session_line(state, "test")

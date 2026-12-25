@@ -386,8 +386,9 @@ def shown_price(p: dict, logged_in: bool) -> tuple[float | None, float | None]:
     return (sale if sale is not None else price), None
 
 
-def session_line(state: str | None, why: str = "") -> str:
-    """The sheet's first line: whose prices these are."""
+def session_line(state: str | None, why: str = "", *, search: bool = False) -> str:
+    """The sheet's first line: whose prices these are. `search` words it for the
+    search sheet, which keeps welcome deals in their own Deal column."""
     if state == LOGGED_IN:
         return (
             "- **Prices:** your own, logged in with your AliExpress session. "
@@ -395,13 +396,17 @@ def session_line(state: str | None, why: str = "") -> str:
             "from the quantity shown."
         )
     regular = (
-        "regular prices only: AliExpress shows logged-out visitors new-shopper "
+        "Price is the sale price any shopper pays; welcome or new-shopper deals "
+        "appear only in the Deal column"
+        if search
+        else "regular prices only: AliExpress shows logged-out visitors new-shopper "
         "(welcome deal) sale prices, and this sheet leaves them out"
     )
     reason = f" ({why})" if why else ""
     relogin = " Log in again with site-login on a desktop." if why else ""
     if state == PriceState.UNKNOWN:
-        return f"- **Prices:** attribution unknown{reason}, regular prices only.{relogin}"
+        only = regular if search else "regular prices only"
+        return f"- **Prices:** attribution unknown{reason}, {only}.{relogin}"
     if state == PriceState.GUEST:
         return f"- **Prices:** guest prices{reason}, {regular}.{relogin}"
     if state == EXPIRED:
