@@ -47,6 +47,10 @@ NO_SESSION_REASON = "Thingiverse token missing: no 1Password session is loaded"
 CHANGED_REASON = "Thingiverse token changed during the request, try again"
 REJECTED_REASON = "Thingiverse token rejected (HTTP 401): replace it in 1Password"
 API_CHALLENGE = "Cloudflare challenge blocked access to the Thingiverse API"
+CDN_CHALLENGE = "Cloudflare challenge blocked the Thingiverse CDN download"
+# One retry after this pause when Cloudflare challenges a request. The
+# challenge is never solved: an intermittent one is often gone a moment later.
+CHALLENGE_RETRY_S = 3.0
 _HOST = re.compile(r"^(www\.)?thingiverse\.com$", re.IGNORECASE)
 _THING_PATH = re.compile(r"^/thing:(\d+)(/[a-z]*)?/?$", re.IGNORECASE)
 _PUBLIC_FILE = re.compile(r"/download:([0-9]+)/?", re.IGNORECASE)
@@ -69,6 +73,15 @@ def thing_id(url: str) -> str | None:
 def _retry_in(seconds: float) -> int:
     """Whole seconds until the next token read, at least 1."""
     return max(1, math.ceil(seconds))
+
+
+async def _get(ctx: RouteContext, url: str, **opts: Any) -> EngineReply:
+    """One request through the route's HTTP engine, retried once after a challenge."""
+    reply = await ctx.get(url, **opts)
+    if reply.cloudflare_challenge:
+        await asyncio.sleep(CHALLENGE_RETRY_S)
+        reply = await ctx.get(url, **opts)
+    return reply
 
 
 def _md(html: str | None) -> str:
@@ -555,7 +568,8 @@ class ThingiverseRoute:
             for path in paths:
                 if problem := changed():
                     return problem
-                reply: EngineReply = await ctx.get(
+                reply = await _get(
+                    ctx,
                     API + path,
                     raw=True,
                     follow_redirects=False,
@@ -574,7 +588,10 @@ class ThingiverseRoute:
                     return RouteResult(
                         "final",
                         engine,
-                        reason=f"{API_CHALLENGE} (HTTP {status}); the token was not checked",
+                        reason=(
+                            f"{API_CHALLENGE} (HTTP {status}) after a retry; "
+                            "the token was not checked"
+                        ),
                         block=True,
                         no_cache=True,
                     )
@@ -694,12 +711,11 @@ class ThingiverseRoute:
                 "final", engine, reason="Unexpected Thingiverse download destination", no_cache=True
             )
         try:
-            reply = await ctx.get(
-                redirect,
-                raw=True,
-                follow_redirects=False,
-                max_bytes=MAX_DOWNLOAD_BYTES,
-                user_agent=_APP_USER_AGENT,
+            # The CDN is a public Cloudflare site. It challenges the plain client
+            # that the API needs, so the file goes through the engine's ordinary
+            # browser-like request, with no token and no app user agent.
+            reply = await _get(
+                ctx, redirect, raw=True, follow_redirects=False, max_bytes=MAX_DOWNLOAD_BYTES
             )
         except ResponseTooLarge:
             return RouteResult(
@@ -717,8 +733,26 @@ class ThingiverseRoute:
                 discovered=Discovery((attachment,)),
                 no_cache=True,
             )
+        if reply.cloudflare_challenge:
+            return RouteResult(
+                "final",
+                engine,
+                reason=f"{CDN_CHALLENGE} (HTTP {reply.http_status}) after a retry",
+                block=True,
+                no_cache=True,
+            )
+        why = (
+            "the reply did not match the file metadata"
+            if reply.http_status == 200
+            else f"HTTP {reply.http_status}"
+            if reply.http_status
+            else reply.error or "no reply"
+        )
         return RouteResult(
-            "final", engine, reason="Thingiverse CDN did not return the file", no_cache=True
+            "final",
+            engine,
+            reason=f"Thingiverse CDN did not return the file ({why})",
+            no_cache=True,
         )
 
     def target(self, url: str) -> str | None:

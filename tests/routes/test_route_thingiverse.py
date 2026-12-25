@@ -33,6 +33,12 @@ from frankenweb.routes import load
 from frankenweb.routes import thingiverse as tv
 from frankenweb.secrets import OpError, TokenHolder
 
+
+@pytest.fixture(autouse=True)
+def _no_challenge_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tv, "CHALLENGE_RETRY_S", 0.0)
+
+
 THING = {
     "id": 42,
     "name": "Test Holder",
@@ -374,10 +380,11 @@ def test_official_api_stops_at_recorded_challenge(monkeypatch: pytest.MonkeyPatc
 
     assert result.status == "final" and result.block and result.no_cache
     assert result.reason == (
-        "Cloudflare challenge blocked access to the Thingiverse API (HTTP 403); "
+        "Cloudflare challenge blocked access to the Thingiverse API (HTTP 403) after a retry; "
         "the token was not checked"
     )
-    assert fetcher.calls == [record["url"]]
+    # One retry after the challenge, then an honest stop.
+    assert fetcher.calls == [record["url"]] * 2
     assert not br.calls
 
 
@@ -429,7 +436,7 @@ def test_api_challenge_window_keeps_the_token_and_recovers(
     fetcher = FakeFetcher("http", reply=reply)
     route = tv.ThingiverseRoute(holder, clock=lambda: 0.0)
     expected = (
-        "Cloudflare challenge blocked access to the Thingiverse API (HTTP 403); "
+        "Cloudflare challenge blocked access to the Thingiverse API (HTTP 403) after a retry; "
         "the token was not checked"
     )
 
@@ -439,8 +446,9 @@ def test_api_challenge_window_keeps_the_token_and_recovers(
             result = await route.run(context(url, fetcher=fetcher, fetcher_id=fetcher.id))
             assert result.status == "final" and result.block and result.no_cache
             assert result.reason == expected
-        # One API request per call, and the token was read once.
-        assert fetcher.calls == ["https://api.thingiverse.com/files/11105949", detail, detail]
+        # Two API requests per call (one retry), and the token was read once.
+        file = "https://api.thingiverse.com/files/11105949"
+        assert fetcher.calls == [file, file, detail, detail, detail, detail]
         assert reads == ["op://web-sessions/Thingiverse API/credential"]
 
         challenged = False
@@ -449,6 +457,43 @@ def test_api_challenge_window_keeps_the_token_and_recovers(
         assert len(reads) == 1
 
     asyncio.run(exercise())
+
+
+def test_api_challenge_retry_recovers_once_cloudflare_lets_it_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 132: an intermittent challenge on the first request gets one retry."""
+    holder = TokenHolder()
+    holder.set(b"fake-1password-token")
+    monkeypatch.setattr(holder, "read", lambda _: b"fake-app-token")
+    pauses: list[float] = []
+
+    async def pause(seconds: float) -> None:
+        pauses.append(seconds)
+
+    monkeypatch.setattr(tv, "CHALLENGE_RETRY_S", 3.0)
+    monkeypatch.setattr(tv.asyncio, "sleep", pause)
+    detail = "https://api.thingiverse.com/things/5141773"
+    seen: list[str] = []
+
+    def reply(url: str) -> EngineReply:
+        seen.append(url)
+        if len(seen) == 1:
+            return _challenge_reply()
+        body: object = (
+            {"id": 5141773, "name": "Example lock", "like_count": 3}
+            if url == detail
+            else [{"id": 1, "name": "lock.stl", "size": 10}]
+        )
+        return EngineReply("ok", 200, url, "application/json", raw=json.dumps(body).encode())
+
+    fetcher = FakeFetcher("http", reply=reply)
+    route = tv.ThingiverseRoute(holder, clock=lambda: 0.0)
+    result = asyncio.run(route.run(context(URL5141773, fetcher=fetcher, fetcher_id=fetcher.id)))
+
+    assert result.status == "ok" and result.title == "Example lock"
+    assert fetcher.calls == [detail, detail, f"{detail}/files"]
+    assert pauses == [3.0]
 
 
 def test_token_reasons_are_distinct(monkeypatch: pytest.MonkeyPatch) -> None:
