@@ -370,13 +370,15 @@ class Invocation:
                 elif name == "plate_search":
                     no_cache = await self.plates(env, options, fresh=args["fresh"])
                 else:
-                    await self.reddit(env, options)
+                    no_cache = await self.reddit(env, options)
             budget.check_size(env.markdown)
         except InputError:
             raise
         except reddit.RedditError as exc:
             # Codes and source names only (RedditError never carries a URL).
             env = Envelope(url, url, fetched_at=env.fetched_at, warnings=[f"Reddit failed: {exc}"])
+            # With a saved session the failure may name a login that /web:login fixes.
+            no_cache = "reddit-session" in keyed
         except Exception:
             env = Envelope(
                 url, url, fetched_at=env.fetched_at, warnings=["Provider unavailable or failed"]
@@ -438,7 +440,8 @@ class Invocation:
         env.status = "error"
         env.warnings.append("No free search provider loaded")
 
-    async def reddit(self, env: Envelope, args: Object) -> None:
+    async def reddit(self, env: Envelope, args: Object) -> bool:
+        """Fill env; True when the signed-in listing failed or was skipped (do not cache)."""
         runner = self.core.runner()
         for eid in runner.chains.steps["http"].engines:
             engine = runner._free(eid)
@@ -470,6 +473,7 @@ class Invocation:
         env.title, env.markdown, env.warnings = result.title, result.markdown, result.warnings
         env.blocks = [Links(result.links)]
         attempt.outcome = "ok"
+        return isinstance(result, reddit.Listing) and result.stale
 
     async def reddit_session(self, ctx: RouteContext) -> Object:
         """posts() arguments for the saved Reddit session: a Get that sends it when it
@@ -493,6 +497,8 @@ class Invocation:
                 reply = await ctx.get(url, raw=True, cookies=cookies, follow_redirects=False)
             except SessionError:
                 raise reddit.RedditError("session changed during the request") from None
+            except budget.LimitExceeded:
+                raise reddit.RedditError("Reddit listing too large") from None
             if reply.http_status == 200 and reply.status == "ok":
                 store.accept(session)
             return reply

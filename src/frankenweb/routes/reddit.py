@@ -663,10 +663,11 @@ def live_url(
 
 
 def _refused(reply: EngineReply, body: bytes) -> RedditError:
-    """Why a signed-in listing request failed. A 401, a 403 network-security page
-    (what a logged-out client gets) or a bounce to the login page means Reddit no
-    longer takes the session; a 403 that names a reason (private, quarantined) is
-    about the subreddit."""
+    """Why a signed-in listing request failed. A 401 or a bounce to the login page
+    means Reddit no longer takes the session. A 403 network-security page (or an
+    empty 403) is an IP, user-agent or fingerprint block, not a dead login, so the
+    session stays. A 403 that names a reason (private, quarantined) is about the
+    subreddit."""
     code = reply.http_status
     if code in (301, 302, 303, 307, 308):
         if "/login" in reply.redirect_to or "/account/" in reply.redirect_to:
@@ -685,7 +686,7 @@ def _refused(reply: EngineReply, body: bytes) -> RedditError:
         if reply.cloudflare_challenge:
             return RedditError("Reddit bot check (HTTP 403)")
         if _BLOCKED in body.lower() or not body.strip():
-            return LoginRejected("Reddit refused the saved session (HTTP 403)")
+            return RedditError("Reddit blocked the signed-in request (HTTP 403 network security)")
     if code == 401:
         return LoginRejected("Reddit refused the saved session (HTTP 401)")
     return RedditError(f"Reddit listing {_outcome(reply)}")
@@ -771,6 +772,8 @@ class Listing:
     markdown: str
     links: list[LinkItem] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # The live listing failed or was skipped: a later call may answer live.
+    stale: bool = False
 
 
 async def posts(
@@ -803,10 +806,12 @@ async def posts(
         raise ValueError("give a subreddit or an author")
     base = base or arctic_base()
 
-    def done(title: str, items: list[dict], note: str, warnings: list[str]) -> Listing:
+    def done(
+        title: str, items: list[dict], note: str, warnings: list[str], stale: bool = False
+    ) -> Listing:
         md = format_listing(f"# {title}", items, note, max_text_chars)
         links = [LinkItem(str(i["title"]), str(i["url"])) for i in items if i.get("url")]
-        return Listing(title, md, links, warnings)
+        return Listing(title, md, links, warnings, stale)
 
     scope = f"r/{subreddit}" if subreddit else f"u/{author}"
     live = ""
@@ -839,9 +844,9 @@ async def posts(
     note = "_Source: Arctic Shift archive, newest first. Scores settle ~36 h after posting._"
     if query or author or not subreddit:
         title = f'{scope}: "{query}"' if query else f"{scope}: newest posts"
-        return done(title, items, note, pre)
+        return done(title, items, note, pre, bool(pre))
     warnings = [] if sort == "new" else [f"Reddit has no live {sort} ranking; newest first"]
-    return done(f"{scope}: newest posts", items, note, pre + warnings)
+    return done(f"{scope}: newest posts", items, note, pre + warnings, bool(pre))
 
 
 # ---------------------------------------------------------------- the crawl route

@@ -574,7 +574,7 @@ def test_signed_in_listing_comes_from_reddit_in_the_asked_order():
     archive = Script()  # no archive request
     lst = run_posts(live, archive, sort="top", time="month", limit=3)
     assert live.urls == ["https://www.reddit.com/r/test/top.json?limit=3&raw_json=1&t=month"]
-    assert lst.title == "r/test: top posts" and lst.warnings == []
+    assert lst.title == "r/test: top posts" and lst.warnings == [] and not lst.stale
     assert "_Source: Reddit, signed in, top order, month._" in lst.markdown
     assert "**Which spool holder do you use?** (id `zz1abc`)" in lst.markdown
     assert "score 412 · 57 comments" in lst.markdown
@@ -623,7 +623,6 @@ def redirect(to: str) -> EngineReply:
 @pytest.mark.parametrize(
     "reply",
     [
-        answer(403, BLOCKED, "text/html"),
         answer(401, b"{}"),
         redirect("https://www.reddit.com/login/?dest=x"),
         answer(200, b"<html>sign in</html>", "text/html"),
@@ -637,10 +636,11 @@ def test_a_refused_session_is_expired_and_the_archive_answers(reply):
     assert lst.warnings[0] == reddit.LOGIN_EXPIRED
     assert "read from the archive" in lst.warnings[1]
     assert "Hello" in lst.markdown
+    assert lst.stale
 
 
 def test_a_refused_session_with_the_archive_down_says_expired():
-    live = Script((r"^https://www\.reddit\.com/", answer(403, BLOCKED, "text/html")))
+    live = Script((r"^https://www\.reddit\.com/", answer(401, b"{}")))
     archive = Script((r"/api/posts/search\?", ARCHIVE_DOWN))
     with pytest.raises(reddit.RedditError) as err:
         run_posts(live, archive, on_rejected=lambda: None)
@@ -652,6 +652,8 @@ def test_a_refused_session_with_the_archive_down_says_expired():
 @pytest.mark.parametrize(
     ("reply", "why"),
     [
+        (answer(403, BLOCKED, "text/html"), "blocked the signed-in request (HTTP 403 network"),
+        (answer(403, b"", "text/html"), "blocked the signed-in request (HTTP 403 network"),
         (answer(403, {"reason": "private", "message": "Forbidden"}), "refused the listing"),
         (answer(429, b""), "rate limit"),
         (redirect("https://www.reddit.com/subreddits/search?q=test"), "redirected"),
@@ -668,11 +670,13 @@ def test_other_live_failures_keep_the_session(reply, why):
     assert len(lst.warnings) == 1 and why in lst.warnings[0]
     assert lst.warnings[0].startswith(reddit.LIVE_LISTING_FAILED)
     assert "Hello" in lst.markdown
+    assert lst.stale
 
 
 def test_an_expired_session_is_named_without_a_request():
     lst = run_posts(None, sort="new", expired=True)
     assert lst.warnings == [reddit.LOGIN_EXPIRED]
+    assert lst.stale
     archive = Script((r"/api/posts/search\?", ARCHIVE_DOWN))
     with pytest.raises(reddit.RedditError, match="login expired: run /web:login reddit"):
         run_posts(None, archive, expired=True)

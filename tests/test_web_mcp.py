@@ -187,7 +187,7 @@ def reddit_session(router: Core, expires: int = 4_000_000_000) -> None:
     router.sessions = OpSessionStore(refs_from({}, "reddit=op://test/reddit/state"), reader)
 
 
-@pytest.mark.parametrize("answer", ["listing", "blocked"])
+@pytest.mark.parametrize("answer", ["listing", "blocked", "too_large"])
 def test_reddit_posts_send_the_saved_session(web: TestClient, router: Core, answer: str) -> None:
     reddit_session(router)
     fallback = router.fetchers[0].reply
@@ -197,6 +197,8 @@ def test_reddit_posts_send_the_saved_session(web: TestClient, router: Core, answ
             return fallback(url)
         if answer == "blocked":
             return EngineReply("blocked", 403, url, "text/html", raw=REDDIT_BLOCKED.encode())
+        if answer == "too_large":
+            return EngineReply("too_large", 200, url, "application/json")
         return EngineReply("ok", 200, url, "application/json", raw=REDDIT_LISTING.encode())
 
     router.fetchers[0].reply = reply
@@ -215,10 +217,50 @@ def test_reddit_posts_send_the_saved_session(web: TestClient, router: Core, answ
         assert env["title"] == "r/test: top posts"
         assert "Which spool holder do you use?" in env["markdown"]
         assert len(fetcher.calls) == 1
-    else:
-        assert env["warnings"][0] == "Reddit login expired: run /web:login reddit to sign in again"
-        assert "read from the archive" in env["warnings"][1]
-        assert len(fetcher.calls) == 2
+        return
+    why = {
+        "blocked": "Reddit blocked the signed-in request (HTTP 403 network security)",
+        "too_large": "Reddit listing too large",
+    }[answer]
+    assert env["status"] == "ok"
+    assert env["warnings"][0] == f"signed-in Reddit listing failed ({why}); read from the archive"
+    assert len(fetcher.calls) == 2
+    status = {
+        i["site"]: i["status"]
+        for i in json.loads(call(web, "site_sessions")["content"][0]["text"])["sessions"]
+    }
+    assert status["reddit"] != "expired"  # a block is not a dead login
+
+
+def test_reddit_posts_do_not_cache_a_failed_live_listing(web: TestClient, router: Core) -> None:
+    """A later call (after /web:login, or once the block lifts) must try Reddit again."""
+    reddit_session(router)
+    fallback = router.fetchers[0].reply
+    live = {"ok": False}
+
+    def reply(url: str) -> EngineReply:
+        if not url.startswith("https://www.reddit.com/"):
+            return fallback(url)
+        if live["ok"]:
+            raw = REDDIT_LISTING.replace('"subreddit": "test"', '"subreddit": "testing"')
+            return EngineReply("ok", 200, url, "application/json", raw=raw.encode())
+        return EngineReply("blocked", 403, url, "text/html", raw=REDDIT_BLOCKED.encode())
+
+    router.fetchers[0].reply = reply
+    first = json.loads(
+        call(web, "reddit_posts", format="json", subreddit="testing")["content"][0]["text"]
+    )
+    assert "read from the archive" in first["warnings"][0]
+    live["ok"] = True
+    second = json.loads(
+        call(web, "reddit_posts", format="json", subreddit="testing")["content"][0]["text"]
+    )
+    assert second["from_cache"] is False and second["warnings"] == []
+    assert second["title"] == "r/testing: hot posts"
+    third = json.loads(
+        call(web, "reddit_posts", format="json", subreddit="testing")["content"][0]["text"]
+    )
+    assert third["from_cache"] is True  # a live answer is cached as before
 
 
 def test_reddit_posts_name_an_expired_session(web: TestClient, router: Core) -> None:
