@@ -444,6 +444,7 @@ class Invocation:
 
     async def reddit(self, env: Envelope, args: Object, *, session_keyed: bool) -> bool:
         """Fill env; True when the signed-in listing failed or was skipped (do not cache).
+
         session_keyed: lookup() keyed the cache entry on the saved Reddit session."""
         runner = self.core.runner()
         for eid in runner.chains.steps["http"].engines:
