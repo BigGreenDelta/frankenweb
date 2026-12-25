@@ -3,13 +3,13 @@ from datetime import date
 
 import pytest
 
-from frankenweb.plates import Candidate, current_start, plate_ideas, spellings
+from frankenweb.plates import NI_CODES, Candidate, current_start, plate_ideas, spellings
 
 TODAY = date(2026, 12, 25)
 GB = "A-HJ-PR-Y"  # no I, Q or Z
 YEAR = "A-HJ-NPR-TV-Y"  # no I, O, Q, U or Z
 NI = "|".join(
-    "AZ BZ CZ DZ EZ FZ GZ HZ IA IB ID IG IJ IL IW JI JZ KZ LZ MZ NZ OI OZ PZ RZ SZ TZ UI UZ VZ WZ "
+    "AZ BZ CZ DZ EZ FZ GZ HZ IA IB IG IJ IL IW JI JZ KZ LZ MZ NZ OI OZ PZ RZ SZ TZ UI UZ VI VZ WZ "
     "XI XZ YZ".split()
 )
 LEGAL = {
@@ -125,3 +125,11 @@ def test_limit_and_bad_input() -> None:
         plate_ideas([" "], "2020-10")
     with pytest.raises(ValueError):
         plate_ideas(["MAX"], "2020-10", initials="ABCD")
+
+
+def test_ni_codes_match_the_issued_list() -> None:
+    # VI was allocated to Derry in 2023; ID was never a Northern Ireland code.
+    assert NI_CODES == frozenset(NI.split("|"))
+    assert "VI" in NI_CODES and "ID" not in NI_CODES
+    assert "AVI #" in {c.plate for c in ideas(["AVI"]) if c.format == "ni"}
+    assert not [c for c in ideas(["AID"]) if c.format == "ni"]
