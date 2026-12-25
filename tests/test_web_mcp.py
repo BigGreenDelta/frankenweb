@@ -263,6 +263,47 @@ def test_reddit_posts_do_not_cache_a_failed_live_listing(web: TestClient, router
     assert third["from_cache"] is True  # a live answer is cached as before
 
 
+@pytest.mark.parametrize("load", ["none", "error"])
+def test_reddit_posts_do_not_cache_without_the_live_session(
+    web: TestClient, router: Core, monkeypatch: pytest.MonkeyPatch, load: str
+) -> None:
+    """A saved session that could not be loaded: the archive answer is not cached under
+    the session key, so a fresh /web:login is used on the next call."""
+    from frankenweb.sessions import SessionError
+
+    reddit_session(router)
+    real_get = router.sessions.get
+    broken = {"on": True}
+
+    async def get(name: str) -> Any:
+        if broken["on"]:
+            if load == "error":
+                raise SessionError("session unreadable")
+            return None
+        return await real_get(name)
+
+    monkeypatch.setattr(router.sessions, "get", get)
+    fallback = router.fetchers[0].reply
+
+    def reply(url: str) -> EngineReply:
+        if not url.startswith("https://www.reddit.com/"):
+            return fallback(url)
+        raw = REDDIT_LISTING.replace('"subreddit": "test"', '"subreddit": "testing"')
+        return EngineReply("ok", 200, url, "application/json", raw=raw.encode())
+
+    router.fetchers[0].reply = reply
+    first = json.loads(
+        call(web, "reddit_posts", format="json", subreddit="testing")["content"][0]["text"]
+    )
+    assert first["status"] == "ok" and first["title"] == "r/testing: newest posts"
+    assert not any(c.startswith("https://www.reddit.com/") for c in router.fetchers[0].calls)
+    broken["on"] = False  # /web:login ran
+    second = json.loads(
+        call(web, "reddit_posts", format="json", subreddit="testing")["content"][0]["text"]
+    )
+    assert second["from_cache"] is False and second["title"] == "r/testing: hot posts"
+
+
 def test_reddit_posts_name_an_expired_session(web: TestClient, router: Core) -> None:
     reddit_session(router, expires=1)
     result = call(web, "reddit_posts", format="json", subreddit="testing", fresh=True)
