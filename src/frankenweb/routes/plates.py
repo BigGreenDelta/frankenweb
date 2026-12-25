@@ -480,16 +480,34 @@ class Offer:
     style: str
     vehicles_after: str
     link: str
+    # An auction lot: the total at the starting price or current bid, a lower bound on
+    # what the hammer price costs, so it never ranks against fixed totals.
+    auction: bool = False
+
+    def tier(self) -> int:
+        """0 comparable total, 1 price with an unknown basis, 2 auction, 3 no price."""
+        if self.auction:
+            return 2 if self.amount() is not None else 3
+        if self.total is not None:
+            return 0
+        return 1 if self.price is not None else 3
 
     def amount(self) -> Decimal | None:
         return self.total if self.total is not None else self.price
 
+    def cheapest(self) -> str:
+        amount = self.amount()
+        match self.tier():
+            case 0:
+                return money(amount)
+            case 1:
+                return f"{money(amount)} ({self.basis or NOT_STATED})"
+            case 2:
+                return f"auction, from {money(amount)}"
+        return "auction, not yet priced" if self.auction else ""
+
     def text(self) -> str:
-        if self.total is not None:
-            return f"{self.source} {money(self.total)}"
-        if self.price is not None:
-            return f"{self.source} {money(self.price)} ({self.basis or NOT_STATED})"
-        return f"{self.source} price on enquiry"
+        return f"{self.source} {self.cheapest() or 'price on enquiry'}"
 
 
 def _column(columns: list[str], *words: str, avoid: str = "") -> int | None:
@@ -515,6 +533,7 @@ def offers(source: str, table: Table) -> list[tuple[str, Offer]]:
     style = _column(cols, "style")
     after = _column(cols, "after")
     link = _column(cols, "link")
+    sale = _column(cols, "sale")
     if reg is None or (total is None and price is None):
         return []
 
@@ -526,6 +545,11 @@ def offers(source: str, table: Table) -> list[tuple[str, Offer]]:
         registration = " ".join(cell(row, reg).upper().split())
         if not compact(registration):
             continue
+        total_text = cell(row, total)
+        # "£327.20 at the starting price": trailing words mean the total is not final.
+        auction = "auction" in cell(row, sale).lower() or bool(
+            _MONEY.sub("", total_text, count=1).strip(" .") and parse_money(total_text)
+        )
         found.append(
             (
                 registration,
@@ -537,6 +561,7 @@ def offers(source: str, table: Table) -> list[tuple[str, Offer]]:
                     cell(row, style),
                     cell(row, after),
                     cell(row, link),
+                    auction,
                 ),
             )
         )
@@ -558,27 +583,21 @@ def merge(term: str, found: list[tuple[str, Offer]]) -> tuple[Table, int]:
         if all(o.source != offer.source for o in listed):
             listed.append(offer)
 
-    def cheapest(listed: list[Offer]) -> Offer | None:
-        totals = [o for o in listed if o.total is not None]
-        priced = totals or [o for o in listed if o.price is not None]
-        return min(priced, key=lambda o: o.amount() or 0) if priced else None
+    def order(o: Offer) -> tuple[int, Decimal]:
+        return (o.tier(), o.amount() or Decimal(0))
 
     rows: list[tuple[tuple[int, Decimal], list[str]]] = []
     for registration, listed in plates.values():
-        best = cheapest(listed)
-        listed.sort(key=lambda o: (o.amount() is None, o.amount() or 0))
-        totals = [o.total for o in listed if o.total is not None]
+        # Comparable totals first, then prices with an unknown basis, then auction
+        # lower bounds, then plates on enquiry.
+        listed.sort(key=order)
+        best = listed[0] if listed[0].tier() < 3 or listed[0].auction else None
+        totals = [o.total for o in listed if o.tier() == 0 and o.total is not None]
         spread = money(max(totals) - min(totals)) if len(totals) > 1 else ""
-        if best is None:
-            amount = ""
-        elif best.total is not None:
-            amount = money(best.total)
-        else:
-            amount = f"{money(best.price)} ({best.basis or NOT_STATED})"
+        amount = best.cheapest() if best else ""
         style = next((o.style for o in listed if o.style), "") or style_of(registration)
         after = next((o.vehicles_after for o in listed if o.vehicles_after), "")
-        # Plates with no stated basis sort by their listed price, marked as such.
-        rank = (1, Decimal(0)) if best is None else (0, best.amount() or Decimal(0))
+        rank = order(best) if best else (3, Decimal(0))
         rows.append(
             (
                 rank,

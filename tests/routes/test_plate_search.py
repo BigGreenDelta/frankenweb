@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from starlette.testclient import TestClient
 
-from frankenweb import chains, routes
+from frankenweb import cache, chains, routes
 from frankenweb.core import Core, make_app
 from frankenweb.engines.base import EngineReply
 from frankenweb.engines.fakes import FakeFetcher
@@ -29,6 +29,10 @@ _PAGES = {
 }
 HEAD = {"accept": "application/json, text/event-stream", "authorization": "Bearer synthetic"}
 VERSION = "2026-07-28"
+
+
+def pounds(cell: str) -> float:
+    return float(cell.split()[0].lstrip("£").replace(",", ""))
 
 
 def dealer_reply(url: str) -> EngineReply:
@@ -56,13 +60,13 @@ class FakeDvlaRoute:
         return RouteResult("ok", ctx.fetcher_id, "DVLA plates", "DVLA plates", [table])
 
 
-def make_router(paths: Paths, *, dvla: bool) -> Core:
+def make_router(paths: Paths, *, dvla: bool, reply: Any = dealer_reply) -> Core:
     sites = chains.load(resolve(), use_local=False, env={}).sites
     loaded = routes.load()
     if dvla:
         sites = (chains.Site("dvlaregistrations.dvla.gov.uk/search/*", route="dvla-plates"), *sites)
         loaded["dvla-plates"] = FakeDvlaRoute()
-    read = FakeFetcher("http", reply=dealer_reply)
+    read = FakeFetcher("http", reply=reply)
     return Core(
         paths,
         "test",
@@ -124,10 +128,16 @@ def test_plate_search_merges_dealers_cheapest_first(web: tuple[TestClient, bool]
     assert c30["Cheapest at"] == "Plates4Less" and c30["Spread"] == "£23.00"
     assert "CarReg £553.00 (basis not stated)" in c30["Offers"]
     assert "National Numbers £799.00" in c30["Offers"]
-    totals = [r[1] for r in table["rows"]]
-    amounts = [float(t.split()[0].lstrip("£").replace(",", "")) for t in totals if t]
-    assert amounts == sorted(amounts)
-    assert totals[len(amounts) :] == [""] * (len(totals) - len(amounts))  # unpriced last
+    # Comparable totals first, cheapest first; then CarReg's basis-unknown prices, also
+    # cheapest first; plates on enquiry last.
+    cells = [r[1] for r in table["rows"]]
+    tiers = [0 if c and "(" not in c else 1 if c else 2 for c in cells]
+    assert tiers == sorted(tiers) and 1 in tiers and 0 in tiers
+    for tier in (0, 1):
+        amounts = [pounds(c) for c, t in zip(cells, tiers, strict=True) if t == tier]
+        assert amounts == sorted(amounts)
+    # In the Offers cell comparable totals come before the marked basis-unknown price.
+    assert c30["Offers"].index("National Numbers") < c30["Offers"].index("CarReg")
     md = env["markdown"]
     assert "Totals include VAT and the GBP 80 DVLA assignment fee" in md
     assert "- Plates4Less: 57 plates" in md and "- CarReg: 28 plates" in md
@@ -161,3 +171,85 @@ def test_plate_search_limits_sources_and_says_when_dvla_is_missing(
 def test_plate_search_rejects_bad_input(web: tuple[TestClient, bool], args: dict) -> None:
     result = call(web[0], format="json", **args)
     assert result["isError"]
+
+
+# Rows in the shape of the DVLA search route's table (Sale and Total to pay columns).
+DVLA_COLUMNS = [
+    "Registration",
+    "Style",
+    "Sale",
+    "Price (basis)",
+    "Total to pay",
+    "Fits vehicles first registered on or after",
+    "Notes",
+    "Link",
+]
+DVLA_ROWS = [
+    ["AU70 LEX", "current", "Buy now", "£999.00 (incl. VAT and £80 fee)", "£999.00", "", "", ""],
+    [
+        "LEX 1",
+        "dateless",
+        "Auction",
+        "£250.00 starting price (hammer price)",
+        "£327.20 at the starting price",
+        "",
+        "",
+        "",
+    ],
+    ["LEX 2", "dateless", "Auction (not yet scheduled)", "", "", "", "", ""],
+    ["C30 LEX", "suffix", "Auction", "", "£100.00", "", "", ""],
+]
+
+
+def test_auction_lots_stay_out_of_the_comparable_totals() -> None:
+    found = plates.offers("DVLA", Table("DVLA", DVLA_COLUMNS, DVLA_ROWS))
+    found += [
+        ("C30 LEX", plates.Offer("CarReg", None, plates.Decimal(553), "", "", "", "")),
+        ("C30 LEX", plates.Offer("Plates4Less", plates.Decimal(776), None, "", "", "", "")),
+        ("LEX 1", plates.Offer("CarReg", None, plates.Decimal(900), "", "", "", "")),
+    ]
+    table, _ = plates.merge("LEX", found)
+    rows = {r[0]: dict(zip(table.columns, r, strict=True)) for r in table.rows}
+    assert [r[0] for r in table.rows] == ["C30 LEX", "AU70 LEX", "LEX 1", "LEX 2"]
+    c30 = rows["C30 LEX"]
+    # The auction's £100 stays out of the cheapest total, the spread and the rank.
+    assert (c30["Cheapest total incl. VAT + GBP 80"], c30["Cheapest at"]) == (
+        "£776.00",
+        "Plates4Less",
+    )
+    assert c30["Spread"] == ""
+    assert c30["Offers"] == (
+        "Plates4Less £776.00; CarReg £553.00 (basis not stated); DVLA auction, from £100.00"
+    )
+    lex1 = rows["LEX 1"]
+    assert lex1["Cheapest total incl. VAT + GBP 80"] == "£900.00 (basis not stated)"
+    assert lex1["Offers"] == "CarReg £900.00 (basis not stated); DVLA auction, from £327.20"
+    lex2 = rows["LEX 2"]
+    assert (lex2["Cheapest total incl. VAT + GBP 80"], lex2["Cheapest at"]) == (
+        "auction, not yet priced",
+        "DVLA",
+    )
+
+
+def test_trailing_text_in_a_total_marks_a_lower_bound() -> None:
+    table = Table("t", ["Registration", "Total"], [["LEX 9", "£410.00 at the current bid"]])
+    ((_, offer),) = plates.offers("DVLA", table)
+    assert offer.auction and offer.text() == "DVLA auction, from £410.00"
+
+
+def test_a_failed_source_makes_the_answer_partial_and_uncached(paths: Paths) -> None:
+    def reply(url: str) -> EngineReply:
+        return EngineReply("failed", 599, url) if "carreg" in url else dealer_reply(url)
+
+    router = make_router(paths, dvla=False, reply=reply)
+    assert router.chains is not None
+    router.cache = cache.Cache(paths.cache, router.chains)
+    app = make_app(router, False, bearer=AccessKey(verifier(b"synthetic")))
+    with TestClient(app, base_url="http://localhost", headers=HEAD) as client:
+        for _ in range(2):
+            env = json.loads(call(client, term="LEX", format="json")["content"][0]["text"])
+            assert env["status"] == "partial"
+            assert not env.get("cached_at") and not env.get("from_cache")
+            assert "- CarReg: no plate table" in env["markdown"]
+            assert "- Plates4Less: 57 plates" in env["markdown"]
+        router.cache.close()

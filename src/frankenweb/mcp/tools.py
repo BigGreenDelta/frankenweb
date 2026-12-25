@@ -352,12 +352,13 @@ class Invocation:
             url, url, status="ok", content_type="text/markdown", fetched_at=cache.iso(time.time())
         )
         started = time.monotonic()
+        no_cache = False
         try:
             async with asyncio.timeout(120):
                 if search:
                     await self.search(env, options)
                 elif name == "plate_search":
-                    await self.plates(env, options, fresh=args["fresh"])
+                    no_cache = await self.plates(env, options, fresh=args["fresh"])
                 else:
                     await self.reddit(env, options)
             budget.check_size(env.markdown)
@@ -373,7 +374,7 @@ class Invocation:
         env.chars = env.chars_total = len(env.markdown)
         env.cost.wall_s = round(time.monotonic() - started, 3)
         env.tiers_tried = [a.label() for a in self.attempts]
-        if store:
+        if store and not no_cache:
             saved = await asyncio.to_thread(store.put, key, to_json(env))
             if saved:
                 env.cached_at, env.expires_at = saved.cached_at, saved.expires_at
@@ -475,7 +476,8 @@ class Invocation:
             chosen.append(source)
         return chosen, warnings
 
-    async def plates(self, env: Envelope, args: Object, *, fresh: bool) -> None:
+    async def plates(self, env: Envelope, args: Object, *, fresh: bool) -> bool:
+        """Fill env with the merged table; True when a source failed (do not cache)."""
         term = args["term"]
         sources, warnings = self.plate_sources(args["sources"])
         urls = [plates.search_url(s, term) for s in sources]
@@ -484,7 +486,9 @@ class Invocation:
         )
         found: list[tuple[str, plates.Offer]] = []
         lines = []
+        failed = False
         for source, (page, _) in zip(sources, pages, strict=True):
+            failed |= page.status in ("blocked", "error")
             name = plates.label(source)
             tables = [b for b in page.blocks if isinstance(b, Table)]
             offers = [o for t in tables for o in plates.offers(name, t)]
@@ -504,9 +508,14 @@ class Invocation:
         env.engine = EngineRef("plate-search", "", self.core.generation, "plate_search")
         if not found:
             env.status = "partial" if pages else "error"
+        elif failed:
+            env.status = "partial"
         note = (
             "Totals include VAT and the GBP 80 DVLA assignment fee. A price with another "
-            "basis is marked. Spread is the gap between the highest and lowest total."
+            "basis is marked and ranks after every total. Auction lots show the total at "
+            "the starting price or current bid, a lower bound, and rank after those. "
+            "Spread is the gap between the highest and lowest total."
         )
         body = block_markdown(asdict(table)) if table.rows else "No plates found"
         env.markdown = "\n\n".join([f"# {table.caption}", note, "\n".join(lines), body])
+        return failed
