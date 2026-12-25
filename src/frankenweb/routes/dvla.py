@@ -371,6 +371,7 @@ class DvlaPlatesRoute:
         title = f"DVLA personalised registrations: {term or 'search'} ({_SEARCH_PATHS[path]})"
         blocks: list[Block] = []
         lines: list[str] = []
+        warnings: list[str] = []
         if page.rows:
             offset = (parse_qs(urlsplit(ctx.url).query).get("start") or ["0"])[0]
             start = int(offset) if offset.isdigit() else 0
@@ -381,6 +382,11 @@ class DvlaPlatesRoute:
                     f"Showing {start + 1}-{last} of {page.matches:,} matches "
                     f"(DVLA lists the first {listed:,}, {_PAGE_SIZE} per page)."
                 )
+                if last < listed:
+                    warnings.append(
+                        f"DVLA showed {start + 1}-{last} of {page.matches:,} "
+                        f"{_SEARCH_PATHS[path]} matches (this page only)"
+                    )
             if _sort(ctx.url) == "price" and (page.next_url or start):
                 lines.append(
                     "Paging note: with sort=price, DVLA does not keep plates of the same "
@@ -421,7 +427,13 @@ class DvlaPlatesRoute:
             blocks.append(Links(links))
         markdown = "\n\n".join([*lines, *(block_markdown(asdict(block)) for block in blocks)])
         return RouteResult(
-            "ok", engine, title=title, markdown=markdown, blocks=blocks, final_url=reply.final_url
+            "ok",
+            engine,
+            title=title,
+            markdown=markdown,
+            blocks=blocks,
+            warnings=warnings,
+            final_url=reply.final_url,
         )
 
 
