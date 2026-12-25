@@ -914,7 +914,7 @@ async def load_session(ctx: RouteContext) -> tuple[Cookies | None, str, str]:
         return None, EXPIRED, session.why
     cookies = request_cookies(ctx.url, _site_cookies(store.cookies_for(session, ctx.url) or []))
     if not _login_marker(cookies):
-        return None, EXPIRED, "no login cookie for this item"
+        return None, EXPIRED, "no login cookie for this page"
     return cookies, LOGGED_IN, ""
 
 
