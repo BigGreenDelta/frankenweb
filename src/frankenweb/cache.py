@@ -103,7 +103,7 @@ def make_key(
 ) -> str:
     """Opaque: nothing in it can be read back, and nothing secret goes into it."""
     parts = {
-        "reading_revision": 20,
+        "reading_revision": 21,
         "url": normalize_url(url),
         "session": session,
         "variant": cache_variant,
