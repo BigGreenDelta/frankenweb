@@ -225,6 +225,10 @@ def test_reddit_posts_send_the_saved_session(web: TestClient, router: Core, answ
     assert env["status"] == "ok"
     assert env["warnings"][0] == f"signed-in Reddit listing failed ({why}); read from the archive"
     assert len(fetcher.calls) == 2
+    # Two rejections in a row mark a login dead: a block twice must not.
+    call(web, "reddit_posts", format="json", subreddit=sub, sort="top", fresh=True)
+    assert fetcher.calls[2].startswith("https://www.reddit.com/")
+    assert fetcher.opts[2].cookies  # the session was still sent the second time
     status = {
         i["site"]: i["status"]
         for i in json.loads(call(web, "site_sessions")["content"][0]["text"])["sessions"]
@@ -261,6 +265,87 @@ def test_reddit_posts_do_not_cache_a_failed_live_listing(web: TestClient, router
         call(web, "reddit_posts", format="json", subreddit="testing")["content"][0]["text"]
     )
     assert third["from_cache"] is True  # a live answer is cached as before
+
+
+@pytest.mark.parametrize("load", ["none", "error"])
+def test_reddit_posts_do_not_cache_without_the_live_session(
+    web: TestClient, router: Core, monkeypatch: pytest.MonkeyPatch, load: str
+) -> None:
+    """A saved session that could not be loaded: the archive answer is not cached under
+    the session key, so a fresh /web:login is used on the next call."""
+    from frankenweb.sessions import SessionError
+
+    reddit_session(router)
+    assert router.sessions is not None
+    real_get = router.sessions.get
+    broken = {"on": True}
+
+    async def get(name: str) -> Any:
+        if broken["on"]:
+            if load == "error":
+                raise SessionError("session unreadable")
+            return None
+        return await real_get(name)
+
+    monkeypatch.setattr(router.sessions, "get", get)
+    fallback = router.fetchers[0].reply
+
+    def reply(url: str) -> EngineReply:
+        if not url.startswith("https://www.reddit.com/"):
+            return fallback(url)
+        raw = REDDIT_LISTING.replace('"subreddit": "test"', '"subreddit": "testing"')
+        return EngineReply("ok", 200, url, "application/json", raw=raw.encode())
+
+    router.fetchers[0].reply = reply
+    first = json.loads(
+        call(web, "reddit_posts", format="json", subreddit="testing")["content"][0]["text"]
+    )
+    assert first["status"] == "ok" and first["title"] == "r/testing: newest posts"
+    assert not any(c.startswith("https://www.reddit.com/") for c in router.fetchers[0].calls)
+    broken["on"] = False  # /web:login ran
+    second = json.loads(
+        call(web, "reddit_posts", format="json", subreddit="testing")["content"][0]["text"]
+    )
+    assert second["from_cache"] is False and second["title"] == "r/testing: hot posts"
+
+
+def test_reddit_posts_do_not_cache_a_failure_with_a_session(
+    web: TestClient, router: Core, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Archive down and the live listing blocked while a session is saved: lookup() skips
+    the cache write (the no_cache path), so the next call tries again (the warning may
+    name /web:login). The cache also refuses error envelopes; the spy pins lookup()."""
+    reddit_session(router)
+    assert router.cache is not None
+    puts: list[str] = []
+    real_put = router.cache.put
+
+    def put(key: str, envelope: dict[str, Any], **kw: Any) -> Any:
+        puts.append(envelope.get("status", ""))
+        return real_put(key, envelope, **kw)
+
+    monkeypatch.setattr(router.cache, "put", put)
+    up = {"ok": False}
+    fallback = router.fetchers[0].reply
+
+    def reply(url: str) -> EngineReply:
+        if url.startswith("https://www.reddit.com/"):
+            return EngineReply("blocked", 403, url, "text/html", raw=REDDIT_BLOCKED.encode())
+        if up["ok"]:
+            return fallback(url)
+        return EngineReply("failed", 301, url, "text/html", html="")
+
+    router.fetchers[0].reply = reply
+    first = json.loads(
+        call(web, "reddit_posts", format="json", subreddit="testing")["content"][0]["text"]
+    )
+    assert first["status"] == "error" and first["warnings"][0].startswith("Reddit failed: ")
+    assert puts == []  # lookup() did not even try to cache the failure
+    up["ok"] = True
+    second = json.loads(
+        call(web, "reddit_posts", format="json", subreddit="testing")["content"][0]["text"]
+    )
+    assert second["from_cache"] is False and second["status"] == "ok"
 
 
 def test_reddit_posts_name_an_expired_session(web: TestClient, router: Core) -> None:
