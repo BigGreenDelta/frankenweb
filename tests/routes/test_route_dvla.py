@@ -12,6 +12,7 @@ from frankenweb import chains, core, routes
 from frankenweb.engines.base import EngineReply
 from frankenweb.engines.fakes import FakeFetcher
 from frankenweb.paths import resolve
+from frankenweb.routes import dvla
 from frankenweb.routes.dvla import (
     DvlaAuctionRoute,
     DvlaPlatesRoute,
@@ -149,7 +150,8 @@ def test_super_search_reads_every_style_with_price_basis() -> None:
     assert any("auction-plates.html?search=LEX" in href for href in hrefs)
 
 
-def test_style_page_reads_rows_matches_and_next_page() -> None:
+def test_style_page_reads_rows_matches_and_next_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dvla, "_today", lambda: date(2026, 12, 1))
     fetcher = FakeFetcher("scrapling-http", reply=_dvla_reply)
     envelope = _envelope(_fetch(_CURRENT, fetcher))
     assert envelope["status"] == "ok"
@@ -312,3 +314,50 @@ def test_auction_event_without_lots_is_partial() -> None:
     assert envelope["status"] == "partial"
     assert "DVLA auction lots did not load" in " ".join(envelope["warnings"])
     assert len(envelope["blocks"]) == 1
+
+
+def test_a_search_url_without_searched_gets_it() -> None:
+    """DVLA answers results.html?search=LEX alone with its empty form ("No results");
+    the route adds searched=true (live run 2026-12-25)."""
+    plates = DvlaPlatesRoute()
+    bare = f"{_DVLA}/search/results.html?search=LEX"
+    assert plates.target(bare) == bare + "&searched=true"
+    assert plates.target(_SUPER) == _SUPER
+
+
+def test_auction_page_reads_lots_and_unscheduled_plates() -> None:
+    """The auction list puts each plate in a div box, unscheduled ones in a span."""
+    url = f"{_DVLA}/search/auction-plates.html?search=LEX&searched=true"
+    fetcher = FakeFetcher(
+        "scrapling-http",
+        reply=lambda u: EngineReply("ok", 200, u, html=_page("auction-plates-lex")),
+    )
+    envelope = _envelope(_fetch(url, fetcher))
+    assert envelope["status"] == "ok"
+    table = envelope["blocks"][0]
+    rows = {row[0]: row for row in table["rows"]}
+    assert len(rows) == 71
+    assert rows["LE73 XUS"][2:5] == [
+        "Auction",
+        "£250 starting price (hammer price only: add 20% VAT, the buyer's premium + VAT "
+        "and the £80 fee)",
+        "£389 at the starting price",
+    ]
+    assert rows["H111 LEX"][4] == "£327.20 at the starting price"
+    assert rows["LA53 XXY"][2:5] == ["Auction (not yet scheduled)", "", ""]
+
+
+@pytest.mark.parametrize(
+    ("today", "kept"),
+    [
+        (date(2026, 12, 1), True),
+        (date(2026, 12, 12), True),
+        (date(2026, 12, 25), False),
+        (date(2027, 6, 30), True),
+    ],
+)
+def test_a_buy_until_note_goes_once_its_date_has_passed(today: date, kept: bool) -> None:
+    page = dvla._search_rows(_page("current-lex-page1"), today)
+    note = "This registration is only available to buy until 12th December."
+    assert (page.rows[0][6] == note) is kept
+    assert page.rows[0][6] in (note, "")

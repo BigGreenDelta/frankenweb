@@ -191,7 +191,9 @@ def _search_target(url: str) -> str | None:
         and parts.path in _SEARCH_PATHS
         and any(value.strip() for key in _TERM_KEYS for value in query.get(key, []))
     ):
-        return urlunsplit(("https", _DVLA, parts.path, parts.query, ""))
+        # Without searched=true DVLA answers with its empty search form ("No results").
+        extra = "" if "searched" in query else ("&" if parts.query else "") + "searched=true"
+        return urlunsplit(("https", _DVLA, parts.path, parts.query + extra, ""))
     return None
 
 
@@ -224,17 +226,63 @@ def _plate_text(link: Any) -> str:
     return " ".join(" ".join(parts).split()).upper()
 
 
-def _search_rows(source: str) -> _SearchPage:
+def _has_class(name: str) -> str:
+    return f'contains(concat(" ", normalize-space(@class), " "), " {name} ")'
+
+
+_UNTIL = re.compile(
+    r"\buntil (\d{1,2})(?:st|nd|rd|th)? (January|February|March|April|May|June|July|"
+    r"August|September|October|November|December)\b",
+    re.I,
+)
+_MONTHS = [
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+]
+
+
+def _stale(note: str, today: date) -> bool:
+    """A note such as "only available to buy until 12th December" whose date has passed.
+    DVLA leaves it on every row after the date (seen on 25 December), and it names no
+    year: a date up to half a year back counts as past, a later one as next year's."""
+    match = _UNTIL.search(note)
+    if not match:
+        return False
+    try:
+        until = date(today.year, _MONTHS.index(match[2].lower()) + 1, int(match[1]))
+    except ValueError:
+        return False
+    return 0 < (today - until).days <= 183
+
+
+def _today() -> date:
+    return date.today()
+
+
+def _search_rows(source: str, today: date | None = None) -> _SearchPage:
+    today = today or _today()
     if not source.strip():
         return _SearchPage([], None, "", False, False)
     tree = html.fromstring(source)
     rows: list[list[str]] = []
     seen: set[str] = set()
-    for item in tree.xpath('//li[starts-with(@id, "results_row_")]'):
-        links = item.xpath('.//a[contains(concat(" ", normalize-space(@class), " "), " plate ")]')
-        if not links:
+    # Each result is a "resultsstrip" box (an li on the search lists, a div on the
+    # auction page) holding the plate (a link, or a span for unscheduled lots).
+    for link in tree.xpath(f"//*[{_has_class('resultsstripplate')}]"):
+        boxes = link.xpath(f"ancestor::*[{_has_class('resultsstrip')}][1]")
+        if not boxes:
             continue
-        link = links[0]
+        item = boxes[0]
         plate = _plate_text(link) or (link.get("data-plate") or "").upper()
         if not plate or plate in seen:
             continue
@@ -249,9 +297,11 @@ def _search_rows(source: str) -> _SearchPage:
         elif not href.startswith("http"):
             href = ""
         notes = " ".join(
-            _text(node) for node in item.xpath('.//span[contains(@class, "tooltip_clock message")]')
+            note
+            for node in item.xpath('.//span[contains(@class, "tooltip_clock message")]')
+            if (note := _text(node)) and not _stale(note, today)
         )
-        if "not-included-yet" in price_class:
+        if "not-included-yet" in price_class or "not yet included" in _text(price_node).lower():
             sale, price, total = "Auction (not yet scheduled)", "", ""
         elif "reserveprice" in price_class or "/auction/" in href:
             sale = "Auction"
