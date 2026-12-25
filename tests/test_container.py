@@ -85,6 +85,12 @@ class Stack:
             self.tag,
             "-p",
             "127.0.0.1::9555",
+            # Connect is the only sign-in. Nothing answers at this host, so op fails
+            # once it tries; the configured session gives the core an op read to run.
+            "-e",
+            "FW_OP_CONNECT_HOST=https://connect.invalid",
+            "-e",
+            "SITE_SESSIONS=aliexpress=op://vault/item/storage_state",
             *self.vol_args(),
             IMAGE,
             *command,
@@ -202,10 +208,11 @@ def test_fetch_answers_and_records_a_stats_row(stack):
 
 def test_token_leaves_no_trace(stack):
     """A canary token goes through load, op calls and lock; nothing may keep it."""
-    canary = f"ops_CANARY{secrets.token_hex(16)}"
+    canary = f"cn_CANARY{secrets.token_hex(16)}"
     stack.exec("fw", "secrets", "load", stdin=canary.encode())
     assert json.loads(stack.exec("fw", "secrets", "status").stdout)["sessions"] == "unlocked"
-    # op runs with the canary (it fails to sign in; that is fine) and may fork its daemon
+    # op reads the session with the canary (Connect does not answer; that is fine) and
+    # may fork its daemon
     stack.exec("fw", "secrets", "status", "--check", check=False)
     procs = stack.exec(
         "sh", "-c", "for p in /proc/[0-9]*; do cat $p/environ $p/cmdline 2>/dev/null; done"

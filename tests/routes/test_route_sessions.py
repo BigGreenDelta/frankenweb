@@ -371,7 +371,7 @@ def test_rejected_login_expires_and_refresh_recovers(paths: Paths, monkeypatch) 
     http = LoginWall(GREETING)
     runner = uk.runner(http, FakeBrowser("patchright-stealth"))
     warning = "Amazon login expired: run /web:login amazon to sign in again"
-    monkeypatch.setattr(reader, "run_op", lambda _: b"[]")
+    monkeypatch.setattr(reader, "list_items", lambda _vault: [])
     with combined(paths, runner, reader) as (app, _, store, _):
         now = 0.0
         store.clock = lambda: now

@@ -13,6 +13,8 @@ from .store import (
     SessionRef,
     SessionState,
     SessionStore,
+    SessionUnknown,
+    SessionUnreadable,
     refs_from,
     site_spec,
 )
@@ -26,6 +28,8 @@ __all__ = [
     "SessionRef",
     "SessionState",
     "SessionStore",
+    "SessionUnknown",
+    "SessionUnreadable",
     "SiteSpec",
     "describe",
     "has_login_cookie",

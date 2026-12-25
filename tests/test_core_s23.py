@@ -768,7 +768,7 @@ def test_private_hits_require_the_current_readable_session(
     reader = TokenHolder()
     reader.set(b"first")
     payload = json.dumps(STATE).encode()
-    monkeypatch.setattr(reader, "read", lambda ref: payload)
+    monkeypatch.setattr(reader, "read", lambda ref, **_: payload)
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
     assert c.sessions is not None
@@ -781,10 +781,10 @@ def test_private_hits_require_the_current_readable_session(
         reader.set(None)
         assert post(client, url=ITEM)["warnings"] == ["session locked"]
         reader.set(b"next")
-        monkeypatch.setattr(reader, "read", lambda ref: b"invalid")
+        monkeypatch.setattr(reader, "read", lambda ref, **_: b"invalid")
         assert post(client, url=ITEM)["warnings"]
         assert len(http.calls) == 2  # only the public page is eligible
-        monkeypatch.setattr(reader, "read", lambda ref: payload)
+        monkeypatch.setattr(reader, "read", lambda ref, **_: payload)
         assert post(client, url=ITEM)["from_cache"]  # still in the failed-read cooldown
         now = 300.0
         assert not post(client, url=ITEM)["from_cache"]
@@ -794,10 +794,10 @@ def test_private_hits_require_the_current_readable_session(
         c.sessions.refs["aliexpress"] = replace(ref, ref="op://example/another/state")
         assert not post(client, url=ITEM)["from_cache"]
         reader.set(b"another token")
-        monkeypatch.setattr(reader, "read", lambda ref: b"invalid")
+        monkeypatch.setattr(reader, "read", lambda ref, **_: b"invalid")
         assert post(client, url=ITEM, fresh=True)["warnings"]
         assert http.opts[-1].cookies is None
-        monkeypatch.setattr(reader, "read", lambda ref: payload)
+        monkeypatch.setattr(reader, "read", lambda ref, **_: payload)
         now += 300.0
         assert not post(client, url=ITEM)["from_cache"]
         assert http.opts[6].cookies
@@ -846,7 +846,7 @@ def test_login_expiry_denies_a_private_cache_hit(paths, monkeypatch: pytest.Monk
     state = json.loads(json.dumps(STATE))
     state["cookies"][1]["expires"] = 101
     reader = Reader()
-    monkeypatch.setattr(reader, "read", lambda ref: json.dumps(state).encode())
+    monkeypatch.setattr(reader, "read", lambda ref, **_: json.dumps(state).encode())
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
     try:
@@ -1097,7 +1097,9 @@ def test_op_details_are_private_on_read_failure(paths, monkeypatch: pytest.Monke
         paths, fakes.FakeFetcher("http", reply=ok()), reader=reader, site_session="aliexpress"
     )
     client = TestClient(core.make_app(c, admin=True))
-    assert post(client, url=ITEM)["warnings"] == ["session aliexpress: read failed"]
+    assert post(client, url=ITEM)["warnings"] == [
+        "session aliexpress: the 1Password Connect read failed"
+    ]
     assert CANARY not in client.get("/v0/sessions").text
     rec.close()
 
@@ -1466,13 +1468,8 @@ def test_cursor_does_not_refetch_bad_or_ineligible_entries(paths, damage: str) -
 @pytest.mark.parametrize(
     ("diagnostic", "expected"),
     [
-        ("op whoami failed: invalid account", "op whoami failed"),
-        ("op whoami failed: Permission denied", "account check failed: permission denied"),
-        (
-            "op whoami failed: cannot safely access config",
-            "account check failed: permission denied",
-        ),
-        ("setup failed", "account check failed"),
+        ("op whoami failed: invalid account", "Connect check failed"),
+        ("setup failed", "Connect check failed"),
     ],
 )
 def test_admin_probe_classifies_failure_without_echoing_stderr(
@@ -1562,7 +1559,7 @@ def test_short_preferences_only_redact_identified_fields(
         ]
     }
     reader = Reader()
-    monkeypatch.setattr(reader, "read", lambda ref: json.dumps(state).encode())
+    monkeypatch.setattr(reader, "read", lambda ref, **_: json.dumps(state).encode())
     c, rec = make_core(paths, reader=reader, site_session="aliexpress")
     calls = []
 
@@ -1658,7 +1655,7 @@ def test_cookie_records_on_loopback(paths, monkeypatch: pytest.MonkeyPatch, mark
         ]
     }
     reader = Reader()
-    monkeypatch.setattr(reader, "read", lambda ref: json.dumps(state).encode())
+    monkeypatch.setattr(reader, "read", lambda ref, **_: json.dumps(state).encode())
     c, rec = make_core(paths, HttpEngine(EngineContext("http", "0")), reader=reader)
     c.sessions.refs.update(refs_from({"demo": ("op://example/demo/state", (host,))}))
     c.cache._conn.close()
@@ -1706,3 +1703,76 @@ def test_cookie_record_boundaries_and_nested_fields() -> None:
     assert mask(controls) == controls
     longer = logs.CookieMask([{"name": "sid", "value": "123456"}])
     assert longer(r'{"value":"\u003123456","name":"sid"}') == '{"value":"<secret>","name":"sid"}'
+
+
+def test_an_unknown_inventory_is_a_warning_not_a_silent_logged_out_fetch(paths) -> None:
+    """Discovery is on but the session list could not be read through Connect: the
+    request says so instead of fetching as if no session were saved."""
+    import httpx
+
+    http = fakes.FakeFetcher("http", reply=ok())
+    reader = TokenHolder({"FW_OP_CONNECT_HOST": "https://connect.example"})
+    reader.set(b"connect-token")
+    reader.connect_transport = httpx.MockTransport(lambda r: httpx.Response(503))
+    c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
+    c.sessions = OpSessionStore({}, reader, discover=True)
+    assert asyncio.run(c.sessions.refresh()) == {
+        "status": "unavailable",
+        "reason": "Connect answered HTTP 503 for vaults",
+    }
+    env, _res = asyncio.run(c.fetch(ITEM, 5))
+    rec.close()
+    assert env["warnings"] == [
+        "AliExpress session unknown: the session list could not be read"
+        " (Connect answered HTTP 503 for vaults); retrying"
+    ]
+    status = {i["site"]: i["status"] for i in c.sessions.status()}
+    assert status["aliexpress"] == "unknown"
+
+
+def test_a_request_rereads_the_inventory_once_connect_is_back(paths) -> None:
+    """No manual refresh: a request for an automatic site while the list is unknown
+    reads it again (at most once a minute) and then uses the saved login."""
+    import httpx
+
+    up = False
+    lists = 0
+
+    def connect(request: httpx.Request) -> httpx.Response:
+        nonlocal lists
+        if not up:
+            return httpx.Response(503)
+        if request.url.path == "/v1/vaults":
+            return httpx.Response(200, json=[{"id": "vaultid", "name": "web-sessions"}])
+        lists += 1
+        item = {"id": "itemid", "title": "AliExpress session", "vault": {"id": "vaultid"}}
+        return httpx.Response(200, json=[item])
+
+    http = fakes.FakeFetcher("http", reply=ok())
+    reader = TokenHolder({"FW_OP_CONNECT_HOST": "https://connect.example"})
+    reader.set(b"connect-token")
+    reader.connect_transport = httpx.MockTransport(connect)
+    reads: list[str] = []
+
+    def read(ref: str) -> bytes:
+        reads.append(ref)
+        cookie = {"name": "xman_t", "value": "v", "domain": ".aliexpress.com", "path": "/"}
+        login = {"name": "_hvn_login", "value": "13", "domain": ".aliexpress.com", "path": "/"}
+        return json.dumps({"cookies": [cookie, login]}).encode()
+
+    reader.read = read
+    now = 0.0
+    c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
+    c.sessions = OpSessionStore({}, reader, clock=lambda: now, discover=True)
+    assert asyncio.run(c.sessions.refresh())["status"] == "unavailable"
+    up = True
+    env, _res = asyncio.run(c.fetch(ITEM, 5))  # inside the cooldown: no read yet
+    assert lists == 0 and "session unknown" in env["warnings"][0]
+    now = 61.0
+    env, _res = asyncio.run(c.fetch(ITEM, 5, opts=chains.RequestOpts(fresh=True)))
+    rec.close()
+    assert lists == 1
+    assert reads == ["op://vaultid/itemid/storage_state"]
+    assert not any("session unknown" in w for w in env["warnings"])
+    status = {i["site"]: i["status"] for i in c.sessions.status()}
+    assert status["aliexpress"] == "loaded"

@@ -17,6 +17,7 @@ Without a token the store raises SessionError(locked=True): the core then adds t
 import asyncio
 import hmac
 import json
+import logging
 import math
 import secrets
 import threading
@@ -45,7 +46,11 @@ type SessionState = Literal["logged_in", "expired"]
 SESSION_VAULT = "web-sessions"
 DISCOVERY_COOLDOWN_S = 60
 READ_RETRY_S = 300
-STARTUP_RETRY_DELAYS_S = (30, 60, 120)
+# Waits between failed inventory reads after start; the last one repeats until a
+# read works, so the inventory comes back by itself when Connect does.
+STARTUP_RETRY_DELAYS_S = (30, 60, 120, 300)
+
+LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -60,12 +65,22 @@ class Session:
 
 
 class SessionError(RuntimeError):
-    """A configured session could not be read. locked: no service account token is
+    """A configured session could not be read. locked: no 1Password Connect token is
     loaded. The message names the reason only, never a cookie or a token."""
 
     def __init__(self, message: str, locked: bool = False) -> None:
         super().__init__(message)
         self.locked = locked
+
+
+class SessionUnreadable(SessionError):
+    """A saved session exists, or may exist, but 1Password did not give it. Routes
+    that must not answer logged out (AliExpress) fail fast on it."""
+
+
+class SessionUnknown(SessionUnreadable):
+    """Discovery is on but the session list could not be read: a saved login may
+    exist."""
 
 
 @runtime_checkable
@@ -179,6 +194,7 @@ class OpSessionStore:
         self._next_discovery = float("-inf")
         self._vault_id = ""
         self._listed = False
+        self._list_problem = ""  # why the last inventory failed; never a secret
         # Only the random scope reaches cache keys. The in-memory fingerprint
         # tracks the reference and live cookies that authorize that scope.
         self._key = secrets.token_bytes(32)
@@ -206,8 +222,30 @@ class OpSessionStore:
     def auto_site(self, name: str) -> bool:
         return self._discover and name in SITES and name not in self._explicit
 
+    def unlisted(self, name: str) -> str:
+        """Why a site's session is unknown: discovery is on, but the inventory has
+        not been read, so a saved login may exist. Empty when the session is known
+        (saved or not saved)."""
+        if not self.auto_site(name) or name in self.refs or self._listed:
+            return ""
+        return f"{SITES[name].title} session unknown: {self._unlisted_why()}"
+
+    def _unlisted_why(self) -> str:
+        if self._list_problem:
+            return f"the session list could not be read ({self._list_problem}); retrying"
+        if not self.reader.loaded:
+            return "no 1Password Connect token loaded yet"
+        return "the session list has not been read yet"
+
+    async def discover_now(self) -> None:
+        """One inventory read on demand while the list is unknown (a request wants
+        an automatic site). The refresh cooldown limits it to one read a minute."""
+        if self._discover and not self._listed and self.reader.loaded:
+            await self.refresh()
+
     async def discover_at_startup(self) -> None:
-        """Wait for the launcher token, then retry failed startup discovery with backoff."""
+        """Wait for the launcher token, then read the inventory, retrying with
+        backoff until a read works (the last delay repeats)."""
         reader = self.reader
         if not self._discover or not isinstance(reader, TokenHolder):
             return
@@ -219,17 +257,21 @@ class OpSessionStore:
 
         unsubscribe = reader.on_change(wake)
         try:
-            while not reader.loaded:
-                await ready.wait()
-                ready.clear()
+            failures = 0
+            while True:
+                while not reader.loaded:
+                    await ready.wait()
+                    ready.clear()
+                result = await self.refresh(startup=True)
+                if result["status"] == "refreshed":
+                    return
+                if result["status"] == "locked":
+                    continue  # the token went away: wait for the next one
+                delay = STARTUP_RETRY_DELAYS_S[min(failures, len(STARTUP_RETRY_DELAYS_S) - 1)]
+                failures += 1
+                await asyncio.sleep(delay)
         finally:
             unsubscribe()
-        result = await self.refresh(startup=True)
-        for delay in STARTUP_RETRY_DELAYS_S:
-            if result["status"] == "refreshed":
-                break
-            await asyncio.sleep(delay)
-            result = await self.refresh(startup=True)
 
     async def refresh(self, *, startup: bool = False) -> dict[str, str | int]:
         """Reload saved sites on request and discover their references in auto mode."""
@@ -257,27 +299,26 @@ class OpSessionStore:
                 vault = self._vault_id or SESSION_VAULT
             assert isinstance(reader, TokenHolder)
             try:
-                raw = await asyncio.to_thread(
-                    reader.run_op, ["item", "list", "--vault", vault, "--format", "json"]
+                items = await asyncio.to_thread(reader.list_items, vault)
+            except Exception as exc:  # noqa: BLE001 - any failure is a status, never a crash
+                return self._unavailable(
+                    str(exc) if isinstance(exc, OpError) else type(exc).__name__
                 )
-                items = json.loads(raw)
-            except OpError, OSError, SessionLocked, ValueError:
-                return {"status": "unavailable"}
             if not isinstance(items, list):
-                return {"status": "unavailable"}
+                return self._unavailable("the item list is not a list")
             refs = dict(self._explicit)
             sites = {f"{spec.title} session": spec for spec in SITES.values()}
             for item in items:
                 if not isinstance(item, dict):
-                    return {"status": "unavailable"}
+                    return self._unavailable("the item list holds a malformed item")
                 title, item_id, location = item.get("title"), item.get("id"), item.get("vault")
                 if not isinstance(title, str) or title not in sites:
                     continue
                 if not isinstance(item_id, str) or not isinstance(location, dict):
-                    return {"status": "unavailable"}
+                    return self._unavailable("the item list holds a malformed item")
                 vault_id = location.get("id")
                 if not isinstance(vault_id, str) or not item_id.isalnum() or not vault_id.isalnum():
-                    return {"status": "unavailable"}
+                    return self._unavailable("the item list holds a malformed item")
                 spec = sites[title]
                 refs.setdefault(
                     spec.name,
@@ -291,9 +332,18 @@ class OpSessionStore:
                 self._forget_locked()
                 self.refs = refs
                 self._listed = True
+                self._list_problem = ""
                 if vault != SESSION_VAULT:
                     self._vault_id = vault
+            LOG.info("session inventory read: %d saved sites", len(refs.keys() - self._explicit))
             return {"status": "refreshed"}
+
+    def _unavailable(self, problem: str) -> dict[str, str | int]:
+        """Record and log why the inventory read failed: a status or an error type,
+        never a body or a token."""
+        self._list_problem = problem
+        LOG.warning("session inventory unavailable: %s", problem)
+        return {"status": "unavailable", "reason": problem}
 
     def _token_changed(self) -> None:
         with self._lock:
@@ -410,14 +460,14 @@ class OpSessionStore:
                 return None
             if not self.reader.loaded:
                 self.forget()
-                raise SessionError("session locked: no service account token loaded", locked=True)
+                raise SessionError("session locked: no 1Password Connect token loaded", locked=True)
             if (kept := self._kept_session(name)) is not None:
                 return kept
             with self._lock:
                 generation = self._generation
                 if (failed := self._failed.get(name)) and failed[0] == entry:
                     if self.clock() < failed[1]:
-                        raise SessionError(failed[2])
+                        raise SessionUnreadable(failed[2])
                     self._failed.pop(name)
             try:
                 session = await asyncio.to_thread(self._read, entry)
@@ -458,20 +508,24 @@ class OpSessionStore:
             raw = self.reader.read(entry.ref)
         except SessionLocked:
             raise SessionError(
-                "session locked: no service account token loaded", locked=True
+                "session locked: no 1Password Connect token loaded", locked=True
             ) from None
-        except OpError:
-            raise SessionError(f"session {entry.name}: read failed") from None
+        except OpError as exc:
+            # A time limit is worth naming; op's own diagnostic stays out.
+            why = "timed out" if str(exc).endswith("timed out") else "failed"
+            raise SessionUnreadable(
+                f"session {entry.name}: the 1Password Connect read {why}"
+            ) from None
         except Exception as exc:  # noqa: BLE001 - name the type only
-            raise SessionError(f"session {entry.name}: {type(exc).__name__}") from None
+            raise SessionUnreadable(f"session {entry.name}: {type(exc).__name__}") from None
         try:
             state = json.loads(raw)
         except ValueError:
-            raise SessionError(f"session {entry.name}: not a storage_state JSON") from None
+            raise SessionUnreadable(f"session {entry.name}: not a storage_state JSON") from None
         try:
             cookies = site_cookies(state, entry.spec)
         except StorageStateError as exc:
-            raise SessionError(f"session {entry.name}: {exc}") from None
+            raise SessionUnreadable(f"session {entry.name}: {exc}") from None
         return self._session(entry, live_cookies(cookies))
 
     def _session(self, entry: SessionRef, cookies: Cookies) -> Session:
@@ -541,8 +595,12 @@ class OpSessionStore:
                 item["status"] = "saved"
             out.append(item)
         if self._discover:
+            why = "" if self._listed else self._unlisted_why()
             for name in SITES.keys() - self.refs.keys():
-                out.append({"site": name, "status": "not saved" if self._listed else "unknown"})
+                if self._listed:
+                    out.append({"site": name, "status": "not saved"})
+                else:
+                    out.append({"site": name, "status": "unknown", "message": why})
         return sorted(out, key=lambda item: str(item["site"]))
 
 

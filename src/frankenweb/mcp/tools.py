@@ -450,8 +450,13 @@ class Invocation:
         else:
             raise reddit.RedditError("No free HTTP provider")
         ctx = RouteContext(env.url, 30, chains.RequestOpts(), fetcher=engine, pacer=self.core.pacer)
+        # A saved session that is not sent live (unreadable, not loaded, logged out):
+        # the archive answer is not cached, so a fresh /web:login is used at once.
+        skipped = False
         if self.call.tool == "reddit_posts":
             args |= await self.reddit_session(ctx)
+            sessions = self.core.sessions
+            skipped = bool(sessions and sessions.configured("reddit")) and "signed_in" not in args
         attempt = chains.Attempt("route:reddit-json", eid, "error")
         self.attempts.append(attempt)
         start = time.monotonic()
@@ -473,7 +478,7 @@ class Invocation:
         env.title, env.markdown, env.warnings = result.title, result.markdown, result.warnings
         env.blocks = [Links(result.links)]
         attempt.outcome = "ok"
-        return isinstance(result, reddit.Listing) and result.stale
+        return skipped or (isinstance(result, reddit.Listing) and result.stale)
 
     async def reddit_session(self, ctx: RouteContext) -> Object:
         """posts() arguments for the saved Reddit session: a Get that sends it when it

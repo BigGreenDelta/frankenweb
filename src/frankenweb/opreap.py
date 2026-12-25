@@ -1,7 +1,7 @@
 """Run one op command, then kill whatever it left behind.
 
 op forks a background `op daemon`, even with --cache=false. The daemon
-inherits op's environment, the service account token included, and outlives
+inherits op's environment, the Connect token included, and outlives
 both the call and a later lock. This wrapper makes itself a child subreaper,
 so orphaned descendants of op are re-parented to it instead of to init. When
 op exits, when the wrapper is signalled (SIGTERM, SIGINT, SIGHUP) and when its
@@ -9,6 +9,10 @@ parent dies (PDEATHSIG), it kills every process still under it and exits.
 
 The caller starts it in a new session, so a signal to the caller's process
 group does not reach it before it can reap.
+
+FW_OP_CONNECT_HOST in its environment (an https URL) is required: the frame
+holds a 1Password Connect token and op gets OP_CONNECT_HOST and OP_CONNECT_TOKEN.
+op never gets a service account token.
 
 The token arrives as one frame on stdin (see secrets.frame), read only after
 this process is non-dumpable, and goes only into the command's environment.
@@ -40,6 +44,8 @@ from pathlib import Path
 
 from . import hardening
 from .secrets import (
+    CONNECT_HOST_ENV,
+    CONNECT_VARS,
     DEFAULT_OP_USER,
     OP_USER_ENV,
     TOKEN_ENV,
@@ -93,7 +99,14 @@ def child_setup(
         env["TMPDIR"] = os.path.join(user.pw_dir, "tmp")  # not /tmp: no one can squat it
         env["USER"] = env["LOGNAME"] = user.pw_name
         switch = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []}
-    env[TOKEN_ENV] = token.decode()
+    # Connect only: no service account variable ever reaches op.
+    host = env.pop(CONNECT_HOST_ENV, "")
+    for name in (TOKEN_ENV, *CONNECT_VARS):
+        env.pop(name, None)
+    if not host.startswith("https://"):
+        raise ValueError("Connect host missing or not https")
+    env["OP_CONNECT_HOST"] = host
+    env["OP_CONNECT_TOKEN"] = token.decode()
     return env, switch
 
 
@@ -160,8 +173,13 @@ def main(argv: list[str]) -> int:
     code = 125
     try:
         if not stopped:
-            env, switch = child_setup(user, dict(os.environ), token)
-            wipe(token)
+            try:
+                env, switch = child_setup(user, dict(os.environ), token)
+            except ValueError as exc:
+                print(f"opreap: {exc}", file=sys.stderr)
+                return 125
+            finally:
+                wipe(token)
             try:
                 proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, **switch)
             except OSError as exc:  # no CAP_SETUID, or no op binary

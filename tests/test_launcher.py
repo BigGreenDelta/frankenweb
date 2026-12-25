@@ -4,6 +4,8 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 from frankenweb import control
 from frankenweb.launcher import Launcher
 
@@ -45,20 +47,20 @@ def test_token_reaches_child_over_pipe_only(paths, tmp_path):
         assert _wait(lambda: paths.control_sock.exists() and out.exists())
         assert (paths.control_sock.stat().st_mode & 0o777) == 0o600
         assert control.call(paths.control_sock, {"cmd": "status"})["sessions"] == "locked"
-        reply = control.call(paths.control_sock, {"cmd": "token"}, payload=b"ops_testtoken\r\n")
+        reply = control.call(paths.control_sock, {"cmd": "token"}, payload=b"cn_testtoken\r\n")
         assert reply == {"ok": True, "sessions": "unlocked"}
-        assert _wait(lambda: "frame 13 env-clean True" in out.read_text())
+        assert _wait(lambda: "frame 12 env-clean True" in out.read_text())
         assert control.call(paths.control_sock, {"cmd": "status"})["sessions"] == "unlocked"
         bad = control.call(paths.control_sock, {"cmd": "token"}, payload=b"not a token")
-        assert not bad["ok"] and "not a service account token" in bad["error"]
+        assert not bad["ok"] and "not a 1Password token" in bad["error"]
         control.call(paths.control_sock, {"cmd": "lock"})
         assert _wait(lambda: "frame 0 env-clean True" in out.read_text())
         assert "argv-clean True" in out.read_text()
-        assert "ops_testtoken" not in out.read_text()
+        assert "cn_testtoken" not in out.read_text()
         # a restarted child gets the token again on its new pipe
-        control.call(paths.control_sock, {"cmd": "token"}, payload=b"ops_again")
+        control.call(paths.control_sock, {"cmd": "token"}, payload=b"cn_again")
         control.call(paths.control_sock, {"cmd": "restart"})
-        assert _wait(lambda: out.read_text().count("frame 9 env-clean True") >= 2)
+        assert _wait(lambda: out.read_text().count("frame 8 env-clean True") >= 2)
     finally:
         stop.set()
         t.join(timeout=20)
@@ -115,9 +117,9 @@ def test_lock_wipes_the_token_buffer(paths):
     launcher = Launcher(paths, "127.0.0.1", 0)
     a, b = socket.socketpair()
     with a, b:
-        launcher._dispatch({"cmd": "token", "len": 9}, a, b"ops_abcde")
+        launcher._dispatch({"cmd": "token", "len": 9}, a, b"cnx_abcde")
         held = launcher._token
-        assert held == bytearray(b"ops_abcde")
+        assert held == bytearray(b"cnx_abcde")
         launcher._dispatch({"cmd": "lock"}, a, b"")
     assert held == bytearray(9) and launcher._token is None
 
@@ -200,7 +202,7 @@ def test_token_never_reaches_the_log(paths, caplog, capsys):
     launcher._wfd = w
     a, b = socket.socketpair()
     with a, b:
-        launcher._dispatch({"cmd": "token", "len": 16}, a, b"ops_logcanary123")
+        launcher._dispatch({"cmd": "token", "len": 16}, a, b"cnx_logcanary123")
         launcher._dispatch({"cmd": "status"}, a, b"")
         launcher._dispatch({"cmd": "lock"}, a, b"")
     os.close(r)
@@ -229,3 +231,29 @@ def test_run_dir_with_a_missing_grandparent_is_created(tmp_path):
     run = tmp_path / "a" / "b" / "run"
     secure_run_dir(run)
     assert run.is_dir() and (run.stat().st_mode & 0o777) == 0o700
+
+
+def test_the_launcher_keeps_the_connect_token_only(paths, monkeypatch):
+    import socket
+
+    monkeypatch.setenv("FW_OP_CONNECT_HOST", "https://connect.example")
+    launcher = Launcher(paths, "127.0.0.1", 0)
+    assert launcher.status()["connect"] == "missing"
+    a, b = socket.socketpair()
+    with a, b:
+        payload = b"ops_abcde\r\nconn_fghij\r\n"  # the older two-line form
+        launcher._dispatch({"cmd": "token", "len": len(payload)}, a, payload)
+        assert launcher._token == bytearray(b"conn_fghij")
+        status = launcher.status()
+        assert (status["sessions"], status["connect"]) == ("unlocked", "loaded")
+        launcher._dispatch({"cmd": "token", "len": 10}, a, b"conn_klmno")
+        assert launcher._token == bytearray(b"conn_klmno")
+        # A service account token alone is refused; the loaded token stays.
+        with pytest.raises(ValueError, match="service account token"):
+            launcher._dispatch({"cmd": "token", "len": 9}, a, b"ops_abcde")
+        assert launcher._token == bytearray(b"conn_klmno")
+    monkeypatch.delenv("FW_OP_CONNECT_HOST")
+    assert launcher.status()["connect"] == "off"
+    # The staging child reads through Connect too: the host passes, the token does not.
+    monkeypatch.setenv("FW_OP_CONNECT_HOST", "https://connect.example")
+    assert launcher._stage_env(paths)["FW_OP_CONNECT_HOST"] == "https://connect.example"

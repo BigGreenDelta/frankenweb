@@ -38,13 +38,25 @@ calls move to a process that keeps CAP_SETUID for that one job (the launcher):
 until then the core runs as root and loads only in-process engines.
 
 Pipe frames: 4-byte big-endian length, then the token. Length 0 clears it.
+
+1Password Connect is the only way in (no service account): FW_OP_CONNECT_HOST
+names the server (an https URL) and the token is a Connect token. Reads (`op
+read`, `op item get --format json`) run op with OP_CONNECT_HOST and
+OP_CONNECT_TOKEN; the session inventory (an item list, which op's Connect mode
+lacks) and the status check use the Connect REST API directly. Every call has a
+short time limit and fails at once when Connect does not answer: there is no
+other account to fall back to.
+
+The loader used to send the service token, then the Connect token on a second
+line. That form is still accepted during the rollout: the first line is dropped.
 """
 
-import json
+import logging
 import os
 import pwd
 import re
 import shutil
+import ssl
 import string
 import struct
 import subprocess
@@ -52,14 +64,20 @@ import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
-TOKEN_ENV = "OP_SERVICE_ACCOUNT_TOKEN"  # noqa: S105 - the variable name, not a secret
-OP_TIMEOUT_S = 30
+TOKEN_ENV = "OP_SERVICE_ACCOUNT_TOKEN"  # noqa: S105 - never set; opreap strips it
 MAX_TOKEN = 16384
+CONNECT_HOST_ENV = "FW_OP_CONNECT_HOST"  # https URL of a 1Password Connect server
+CONNECT_VARS = ("OP_CONNECT_HOST", "OP_CONNECT_TOKEN")  # what op reads; opreap sets them
+CONNECT_TIMEOUT_S = 10  # a server can answer its heartbeat and stall on an item
+SERVICE_TOKEN_PREFIX = b"ops_"  # 1Password service account tokens start with this
+LOG = logging.getLogger(__name__)
 
 
 class SessionLocked(RuntimeError):
-    """No token loaded: logged-in routes fall back to logged-out fetches."""
+    """No Connect token loaded: logged-in routes fall back to logged-out fetches."""
 
 
 class OpError(RuntimeError):
@@ -105,10 +123,64 @@ def redact(text: str, token: str, piece: int = 8) -> str:
     return text
 
 
+def connect_host(environ: dict[str, str] | os._Environ) -> str | None:
+    """The 1Password Connect URL from the settings, or None when Connect is off.
+
+    The Connect token goes only to an https host taken from these settings:
+    anything else (plain http, a user name, a path) turns Connect off."""
+    host = environ.get(CONNECT_HOST_ENV, "").strip()
+    if not host:
+        return None
+    try:
+        url = urlsplit(host)
+        port = url.port
+    except ValueError:
+        url, port = None, None
+    if (
+        url is None
+        or url.scheme != "https"
+        or not url.hostname
+        or url.username is not None
+        or url.password is not None
+        or url.path not in ("", "/")
+        or url.query
+        or url.fragment
+    ):
+        LOG.warning("1Password Connect off: %s must be an https URL with no path", CONNECT_HOST_ENV)
+        return None
+    return f"https://{url.hostname}" + (f":{port}" if port else "")
+
+
+def clean_tokens(raw: bytes) -> bytes:
+    """What `fw secrets load` got: the Connect token, cleaned. The older two-line
+    form (service token, then Connect token) gives its second line; a service
+    account token alone is refused, since nothing here can use it."""
+    lines = raw.strip().split(b"\n")
+    if len(lines) > 2:
+        raise ValueError("expected the 1Password Connect token")
+    token = clean_token(lines[-1])
+    if token.startswith(SERVICE_TOKEN_PREFIX):
+        raise ValueError(
+            "that is a service account token: frankenweb reads through 1Password Connect"
+            " only, send the Connect token"
+        )
+    return token
+
+
+def connect_call(args: list[str]) -> bool:
+    """The op commands Connect serves: read, and item get with JSON output."""
+    if args[:1] == ["read"]:
+        return True
+    return args[:2] == ["item", "get"] and (
+        "--format=json" in args
+        or any(a == "--format" and b == "json" for a, b in zip(args, args[1:], strict=False))
+    )
+
+
 def clean_token(raw: bytes) -> bytes:
     token = raw.strip().strip(b"\xef\xbb\xbf").strip()
     if not token or len(token) > MAX_TOKEN or any(c < 0x21 or c > 0x7E for c in token):
-        raise ValueError("that is not a service account token (empty, too long or not ASCII)")
+        raise ValueError("that is not a 1Password token (empty, too long or not ASCII)")
     return token
 
 
@@ -318,12 +390,14 @@ def wipe(buf: bytearray | None) -> None:
 
 
 class TokenHolder:
-    """The core child's copy of the token, fed from the launcher's pipe."""
+    """The core child's copy of the Connect token, fed from the launcher's pipe."""
 
-    def __init__(self) -> None:
+    def __init__(self, environ: dict[str, str] | None = None) -> None:
         self._token: bytearray | None = None
         self._lock = threading.Lock()
         self._on_change: list[Callable[[], None]] = []
+        self.connect_host = connect_host(os.environ if environ is None else environ)
+        self.connect_transport: Any = None  # tests: an httpx mock transport
 
     def on_change(self, callback: Callable[[], None]) -> Callable[[], None]:
         """Invalidate data read with the previous token, including on replacement."""
@@ -337,7 +411,11 @@ class TokenHolder:
         return unsubscribe
 
     def set(self, token: bytes | bytearray | None) -> None:
-        new = bytearray(token) if token else None
+        new = None
+        if token:
+            # The launcher sends the cleaned Connect token; a two-line frame from an
+            # older launcher carries it on its second line.
+            new = bytearray(bytes(token).rpartition(b"\n")[2])
         with self._lock:
             old, self._token = self._token, new
             callbacks = tuple(self._on_change)
@@ -349,6 +427,15 @@ class TokenHolder:
     def loaded(self) -> bool:
         with self._lock:
             return self._token is not None
+
+    @property
+    def connect(self) -> str:
+        """Connect state for status pages: off (no FW_OP_CONNECT_HOST), missing (no
+        token loaded) or ready."""
+        with self._lock:
+            if self.connect_host is None:
+                return "off"
+            return "ready" if self._token is not None else "missing"
 
     def follow(self, fd: int) -> threading.Thread:
         def loop() -> None:
@@ -365,18 +452,22 @@ class TokenHolder:
         t.start()
         return t
 
-    def _frame(self) -> bytearray:
+    def _copy(self) -> bytearray:
+        """A copy of the token for one call. SessionLocked without a token, OpError
+        when Connect is not set up."""
         with self._lock:
             token = self._token
             if token is None:
-                raise SessionLocked("session locked: no service account token loaded")
-            return bytearray(frame(bytes(token)))
+                raise SessionLocked("session locked: no 1Password Connect token loaded")
+            if self.connect_host is None:
+                raise OpError(f"1Password Connect is off: set {CONNECT_HOST_ENV}")
+            return bytearray(token)
 
     def op_env(self, allow: tuple[str, ...] = ("PATH", "HOME", "TMPDIR", "LANG")) -> dict[str, str]:
-        """Environment for opreap and op: an allowlist, never the token (opreap
-        reads that from its stdin and adds it to op's environment only)."""
+        """Environment for opreap and op: an allowlist and the Connect host, never
+        the token (opreap reads that from its stdin and gives it to op only)."""
         if not self.loaded:
-            raise SessionLocked("session locked: no service account token loaded")
+            raise SessionLocked("session locked: no 1Password Connect token loaded")
         env = {k: os.environ[k] for k in allow if k in os.environ}
         if OP_USER_ENV in os.environ:
             env[OP_USER_ENV] = os.environ[OP_USER_ENV]
@@ -384,27 +475,47 @@ class TokenHolder:
         # No cache: with caching on, op starts a background daemon that inherits this
         # environment, token included, and outlives the call and the lock.
         env["OP_CACHE"] = "false"
+        if self.connect_host is not None:
+            env[CONNECT_HOST_ENV] = self.connect_host
         return env
 
     def run_op(self, args: list[str]) -> bytes:
+        """One op call through Connect: `op read` or `op item get --format json`
+        only (op's Connect mode has nothing else). It fails at once when Connect
+        does not answer within its time limit."""
+        if not connect_call(args):
+            raise OpError(f"op {args[0] if args else ''} is not available through Connect")
         env = self.op_env()  # locked comes first: no token, no op call
-        if not shutil.which("op"):
-            raise OpError("the 1Password CLI (op) is not installed here")
-        payload = self._frame()
+        token = self._copy()
+        try:
+            if not shutil.which("op"):
+                raise OpError("the 1Password CLI (op) is not installed here")
+            payload = bytearray(frame(bytes(token)))
+        finally:
+            wipe(token)
+        return self._call(args, payload, env, CONNECT_TIMEOUT_S)
+
+    def _call(
+        self, args: list[str], payload: bytearray, env: dict[str, str], timeout: int
+    ) -> bytes:
         # opreap kills the daemon op leaves behind, which holds the token. It runs in
         # its own session, so a signal to our process group cannot cut it short; it
         # reaps on SIGTERM and when we die (PDEATHSIG). The token goes over its stdin.
-        proc = subprocess.Popen(
-            [*opreap_python(), "-m", "frankenweb.opreap", str(os.getpid()), str(OP_TIMEOUT_S)]
-            + ["op", "--cache=false", *args],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=env,
-            start_new_session=True,
-        )
         try:
-            out, err = proc.communicate(bytes(payload), timeout=OP_TIMEOUT_S + 10)
+            proc = subprocess.Popen(
+                [*opreap_python(), "-m", "frankenweb.opreap", str(os.getpid()), str(timeout)]
+                + ["op", "--cache=false", *args],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+                start_new_session=True,
+            )
+        except BaseException:
+            wipe(payload)
+            raise
+        try:
+            out, err = proc.communicate(bytes(payload), timeout=timeout + 10)
         except subprocess.TimeoutExpired:
             proc.terminate()  # SIGTERM: opreap reaps before it exits; SIGKILL would not
             try:
@@ -423,13 +534,105 @@ class TokenHolder:
             raise OpError(f"op {args[0]} failed: {redact(first, token)[:200]}")
         return out
 
+    def list_items(self, vault: str) -> list[dict]:
+        """The items of one vault (name or ID): id, title and vault ID, no secrets.
+        Through the Connect REST API (op's Connect mode has no item list):
+        GET /v1/vaults, then /v1/vaults/<id>/items (a vault name gives HTTP 400)."""
+        vaults, items = self._connect_get(
+            lambda vaults: _vault_items_path(vaults, vault), "/v1/vaults"
+        )
+        del vaults
+        out = []
+        for item in items:
+            if not isinstance(item, dict):
+                raise OpError("Connect sent an item that is not an object")
+            where = item.get("vault")
+            out.append(
+                {
+                    "id": item.get("id"),
+                    "title": item.get("title"),
+                    "vault": {"id": where.get("id") if isinstance(where, dict) else None},
+                }
+            )
+        return out
+
+    def item_id(self, vault: str, title: str) -> tuple[str, str] | None:
+        """(vault ID, item ID) of the item with this title, or None. Titles with
+        brackets or parentheses fail in op lookups through Connect: read by ID."""
+        for item in self.list_items(vault):
+            if item.get("title") != title:
+                continue
+            item_id, vault_id = item.get("id"), item["vault"].get("id")
+            if isinstance(item_id, str) and isinstance(vault_id, str):
+                if item_id.isalnum() and vault_id.isalnum():
+                    return vault_id, item_id
+        return None
+
     def whoami(self) -> dict:
-        """Non-secret: which account and user type the token signs in as."""
-        data = json.loads(self.run_op(["whoami", "--format", "json"]))
-        return {k: data.get(k) for k in ("url", "user_type", "account_uuid") if k in data}
+        """Non-secret: the Connect server and the vaults the token can see."""
+        (vaults,) = self._connect_get(None, "/v1/vaults")
+        names = sorted(str(v.get("name")) for v in vaults if isinstance(v, dict))
+        return {"connect": self.connect_host, "vaults": names}
+
+    def _connect_get(self, then: Callable[[list], str] | None, path: str) -> tuple[list, ...]:
+        """GET path, and with `then` one more GET of the path it builds from the
+        first answer. The token goes in a header only, through no proxy from the
+        environment and no redirect (it never goes to another host); every request
+        has the Connect time limit. Errors name the status only, never a body."""
+        import httpx  # the core's own dependency; imported here to keep startup light
+
+        token = self._copy()
+        try:
+            with httpx.Client(
+                base_url=str(self.connect_host),
+                headers={"Authorization": "Bearer " + token.decode("ascii")},
+                timeout=CONNECT_TIMEOUT_S,
+                trust_env=False,
+                follow_redirects=False,
+                verify=ssl.create_default_context(),
+                transport=self.connect_transport,
+            ) as client:
+                first = _connect_json(client, path)
+                if then is None:
+                    return (first,)
+                return first, _connect_json(client, then(first))
+        except httpx.TimeoutException:
+            raise OpError("Connect timed out") from None
+        except httpx.HTTPError as exc:
+            raise OpError(f"Connect request failed ({type(exc).__name__})") from None
+        finally:
+            wipe(token)
 
     def read(self, ref: str) -> bytes:
         """op read <ref> into memory. The reference is not a secret; the answer is."""
         if not ref.startswith("op://"):
             raise OpError("only op:// references")
         return self.run_op(["read", "--no-newline", ref])
+
+
+def _vault_items_path(vaults: list, vault: str) -> str:
+    found = [
+        v.get("id") for v in vaults if isinstance(v, dict) and vault in (v.get("id"), v.get("name"))
+    ]
+    if len(found) != 1 or not isinstance(found[0], str) or not found[0].isalnum():
+        raise OpError(f"Connect has no vault {vault!r}")
+    return f"/v1/vaults/{found[0]}/items"
+
+
+CONNECT_MAX_BYTES = 4 << 20  # an item list of a few hundred items is far below this
+
+
+def _connect_json(client: Any, path: str) -> list:
+    """One Connect GET that must answer a JSON list. Errors name the status only."""
+    reply = client.get(path)
+    if reply.status_code != 200:
+        raise OpError(f"Connect answered HTTP {reply.status_code} for {path.split('/')[2]}")
+    if len(reply.content) > CONNECT_MAX_BYTES:
+        raise OpError("Connect answer too large")
+    try:
+        data = reply.json()
+    except ValueError:
+        raise OpError("Connect answer is not JSON") from None
+    if not isinstance(data, list):
+        raise OpError("Connect answer is not a list")
+    return data

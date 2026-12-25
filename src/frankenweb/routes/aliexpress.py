@@ -53,7 +53,7 @@ from ..envelope.types import (
 )
 from . import ocr as ocr_mod
 from ._html import image_sources, to_markdown
-from .base import Need, RouteContext, RouteResult, SessionError
+from .base import Need, RouteContext, RouteResult, SessionError, SessionUnreadable
 
 NAME = "aliexpress-item"
 _HOST = re.compile(r"^([a-z]{2,3}\.|www\.|m\.)?aliexpress\.(com|us)$", re.IGNORECASE)
@@ -81,6 +81,8 @@ LOGGED_IN = "logged_in"
 NO_SESSION = "none"
 EXPIRED = "expired"
 SESSION_ERROR = "error"
+# A saved session may exist but 1Password did not give it: no logged-out answer.
+SESSION_FAILED = "failed"
 
 
 class PriceState(StrEnum):
@@ -1096,10 +1098,14 @@ def _with_region(cookies: Cookies) -> Cookies:
 async def load_session(ctx: RouteContext) -> tuple[Cookies | None, str, str]:
     """Select live AliExpress cookies scoped to this page, or label the guest load."""
     store, name = ctx.sessions, ctx.session
+    if isinstance(ctx.resolved, SessionUnreadable):  # the session list could not be read
+        return None, SESSION_FAILED, str(ctx.resolved)
     if store is None or not name or not store.configured(name):
         return None, NO_SESSION, ""
     try:
         session = await ctx.load_session()
+    except SessionUnreadable as exc:
+        return None, SESSION_FAILED, str(exc)
     except SessionError as exc:
         return None, SESSION_ERROR, str(exc)
     if session is None:
@@ -1110,6 +1116,17 @@ async def load_session(ctx: RouteContext) -> tuple[Cookies | None, str, str]:
     if not _login_marker(cookies):
         return None, EXPIRED, "no login cookie for this page"
     return cookies, LOGGED_IN, ""
+
+
+def session_failed(ctx: RouteContext, why: str) -> RouteResult:
+    """Stop at once: a logged-out load would show new-shopper prices as if they were
+    the owner's, and could run to the deadline for nothing."""
+    return RouteResult(
+        "final",
+        ctx.browser_id,
+        reason=f"the AliExpress session could not be read ({why}), so the page was not loaded",
+        no_cache=True,
+    )
 
 
 class DescriptionBlocked(Exception):
@@ -1232,6 +1249,8 @@ class AliExpressRoute:
         deadline = time.monotonic() + ctx.timeout_s
         pid = item_id(ctx.url) or ""
         cookies, state, why = await load_session(ctx)
+        if state == SESSION_FAILED:
+            return session_failed(ctx, why)
         try:
             load = await self._load(ctx, cookies)
         except Exception as exc:  # noqa: BLE001 - the type only: never a cookie

@@ -20,7 +20,8 @@ from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.envelope.types import Images, ProductFacts, Table, Variants
 from frankenweb.routes import aliexpress as ae
 from frankenweb.routes import ocr
-from frankenweb.routes.base import Session
+from frankenweb.routes.base import Session, SessionError, SessionUnreadable
+from frankenweb.sessions import SessionUnknown
 
 FIX = HERE / "aliexpress"
 A, B, WELCOME = "1005003561184819", "1005013417484054", "1005012556272268"
@@ -868,3 +869,42 @@ def test_alias_with_nonempty_login_id_can_show_session_prices() -> None:
     browser = Browser(page(pdp_capture(A)), after=jar)
     res = run(browser, store=store, session="shop")
     assert "your own" in res.markdown and res.cache_variant == "session" and not res.no_cache
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        SessionUnreadable("session aliexpress: the 1Password Connect read timed out"),
+        SessionUnknown("AliExpress session unknown: Connect timed out"),
+    ],
+)
+def test_an_unreadable_session_fails_fast_without_a_page_load(error) -> None:
+    """A saved login may exist but 1Password did not give it: no logged-out sheet
+    (new-shopper prices), no browser load that could run to the deadline."""
+    br = Browser(page(pdp_capture(A)))
+    # SessionUnknown: the core resolves it, the store has no entry for the site.
+    unknown = isinstance(error, SessionUnknown)
+    ctx = context(
+        url(A),
+        browser=br,
+        browser_id=br.id,
+        fetcher=Desc(A),
+        fetcher_id="http",
+        sessions=Store() if unknown else Store({"aliexpress": error}),
+        session="aliexpress",
+        resolved=error if unknown else None,
+    )
+    started = time.monotonic()
+    res = asyncio.run(ae.AliExpressRoute().run(ctx))
+    assert time.monotonic() - started < 1
+    assert br.calls == []
+    assert res.status == "final" and res.no_cache
+    assert res.reason.startswith("the AliExpress session could not be read (")
+    assert str(error) in res.reason
+
+
+def test_a_locked_store_still_loads_logged_out() -> None:
+    """Locked (no token at all) keeps plan 3.2: a labelled logged-out sheet."""
+    br = Browser(page(pdp_capture(A)))
+    res = run(br, store=Store({"aliexpress": SessionError("session locked", locked=True)}))
+    assert br.calls and "could not be read (session locked)" in res.markdown

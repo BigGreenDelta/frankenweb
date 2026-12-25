@@ -49,13 +49,43 @@ header through a trusted TLS proxy. Set `FW_MCP_ALLOWED_HOSTS` to any extra
 MCP Host values as a comma-separated list of exact names with ports where
 needed. Forwarded IP headers grant no access.
 
-Logged-in sessions use a separate 1Password service account token.
-Pipe it into the launcher after a restart.
+Logged-in sessions are read from a 1Password Connect server, never through a
+service account. Set `FW_OP_CONNECT_HOST` on the `web` service to the server's
+`https://` URL (anything else turns Connect off) and pipe the Connect token into
+the launcher after a restart:
 
 ```
 <your secret source> | podman exec -i frankenweb_web_1 fw secrets load
 podman exec frankenweb_web_1 fw secrets status --check
 ```
+
+`op read` and `op item get --format json` run op in Connect mode; the session
+inventory and `status --check` use the Connect REST API (`/v1/vaults`, then the
+vault's items). Every call has a 10-second limit, and a failed call fails at once
+with the reason: there is no other account to fall back to. A route that needs a
+session it cannot read (AliExpress) stops with that reason instead of loading the
+page logged out. Connect can lag a login saved moments ago by a few seconds.
+`fw secrets status` shows `connect` (`off`, `missing`, `loaded`); `--quiet` exits
+3 when locked and 4 when Connect is `off`.
+
+The older two-line form (service token, then Connect token) still loads: the
+first line is dropped. A service account token alone is refused.
+
+The session inventory is read as soon as the token loads. A failed read is
+logged as `session inventory unavailable: <reason>` (an HTTP status or an error
+type, never a body) and retried after 30, 60 and 120 seconds, then every 5
+minutes until it works. A request for a site whose session is still unknown also
+reads it again, at most once a minute, so no manual `site_sessions refresh=true`
+is needed after Connect comes back. A good read logs
+`session inventory read: <n> saved sites`.
+
+Rolling back to #151 or older breaks logged-in reads, both as an image rollback
+and as `fw engines use` (which swaps only the core, so the launcher that drops
+the first token line stays). A #151 core takes the Connect token for a service
+account token, every read fails, and status still says `unlocked`. Roll forward
+again instead. If the old generation must run, roll back the image too and load
+it with the old two-line loader, as long as the service account token still
+exists.
 
 ## The web MCP server
 

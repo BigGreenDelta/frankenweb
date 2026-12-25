@@ -37,10 +37,16 @@ REPLAY = json.loads((HERE / "ebay-browse-live.json").read_text())
 class Keys(TokenHolder):
     def __init__(self) -> None:
         super().__init__()
-        self.set(b"fake-service-account")
+        self.set(b"fake-connect-token")
         self.reads: list[list[str]] = []
 
+    def list_items(self, vault: str) -> list[dict]:
+        assert vault == "web-sessions"
+        return [{"id": "keyitem", "title": "eBay API (frankenweb)", "vault": {"id": "vault1"}}]
+
     def run_op(self, args: list[str]) -> bytes:
+        # By ID: op cannot look up a title with parentheses through Connect.
+        assert args == ["item", "get", "keyitem", "--vault", "vault1", "--format", "json"]
         self.reads.append(args)
         return json.dumps(
             {
@@ -99,9 +105,7 @@ def test_item_and_search_replay_without_browser() -> None:
 
     asyncio.run(read())
     assert sorted(http.calls) == sorted([OAUTH_ENDPOINT, DETAIL, SUMMARY])
-    assert keys.reads == [
-        ["item", "get", "eBay API (frankenweb)", "--vault", "web-sessions", "--format", "json"]
-    ]
+    assert keys.reads == [["item", "get", "keyitem", "--vault", "vault1", "--format", "json"]]
     grant = http.opts[0]
     assert grant.post_form == {
         "grant_type": "client_credentials",
