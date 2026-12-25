@@ -433,7 +433,8 @@ kind = "reddit-thread"
 url = "https://www.reddit.com/comments/lvvp44/"
 tool = "reddit_thread"
 args = { comment_limit = 200, max_depth = 6 }
-note = "r/selfhosted, 2021-03-02, 68 comments: settled scores, a stable tree."
+note = """r/selfhosted, 2021-03-02, 68 comments: settled scores, a stable tree. The archive \
+path: the live thread page answers 403 here (a stand-in exchange added 2026-12-25)."""
 [case.expect]
 status = ["ok"]
 min_chars = 2000
@@ -444,6 +445,7 @@ cost = "free"
 source = "plain-http"
 replay = "route-data"
 requests = [
+  "https://www.reddit.com/comments/lvvp44/",
   "https://arctic-shift.photon-reddit.com/api/posts/ids?ids=lvvp44",
   "https://arctic-shift.photon-reddit.com/api/comments/tree?link_id=t3_lvvp44&limit=200&start_depth=6&start_breadth=200",
 ]

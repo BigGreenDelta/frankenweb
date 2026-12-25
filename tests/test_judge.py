@@ -35,6 +35,25 @@ def test_challenge_markers_on_short_pages(text):
     assert v.kind == "challenge" and v.outcome == "blocked"
 
 
+def test_logged_out_reddit_thread_is_a_login_wall() -> None:
+    """A logged-out Reddit thread streams its comments after </html>; the main-content
+    step keeps only the sign-up banner, which must not pass as the page."""
+    from frankenweb import chains
+    from frankenweb.engines.base import EngineContext
+    from frankenweb.engines.html_to_markdown import Converter
+    from frankenweb.engines.trafilatura import MainContent
+
+    fixture = Path(__file__).parent / "routes/fixtures/reddit/thread-logged-out.html"
+    html = fixture.read_text()
+    url = "https://www.reddit.com/r/AndroidAuto/comments/w06edn/"
+    reply = EngineReply("ok", 200, url, "text/html", html=html)
+    main = MainContent(EngineContext("trafilatura", "x"))
+    _, md, _ = chains.convert(reply, main, Converter(EngineContext("html-to-markdown", "x")))
+    assert md.startswith("Join the most real place on the internet")
+    v = judge.judge(reply, md, html, "http", T)
+    assert (v.kind, v.outcome, v.reason) == ("challenge", "blocked", "Reddit login wall")
+
+
 def test_challenge_marker_in_a_long_article_is_not_a_challenge():
     md = ARTICLE * 5 + "\n\nCloudflare shows Just a moment... pages to bots."
     html = f"<body>{md}</body>"

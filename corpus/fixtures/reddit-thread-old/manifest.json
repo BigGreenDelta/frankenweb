@@ -5,6 +5,18 @@
  "recorder": "corpus/record.py",
  "exchanges": [
   {
+   "url": "https://www.reddit.com/comments/lvvp44/",
+   "status": 403,
+   "final_url": "https://www.reddit.com/comments/lvvp44/",
+   "headers": {
+    "content-type": "text/html; charset=utf-8"
+   },
+   "body": "02.html",
+   "stored": "identity",
+   "bytes": 34,
+   "sha256": "23f2350209b8c5f8e0186855e424609f41900a1f230ff740656441e9823d1203"
+  },
+  {
    "url": "https://arctic-shift.photon-reddit.com/api/posts/ids?ids=lvvp44",
    "status": 200,
    "final_url": "https://arctic-shift.photon-reddit.com/api/posts/ids?ids=lvvp44",
