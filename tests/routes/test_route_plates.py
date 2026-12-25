@@ -147,7 +147,7 @@ def test_national_numbers_searches_long_terms_on_its_search_page() -> None:
 
 
 def test_a_missing_search_page_names_the_http_status() -> None:
-    result, _ = run("national-numbers", EngineReply("error", 404, CASES["national-numbers"][1]))
+    result, _ = run("national-numbers", EngineReply("failed", 404, CASES["national-numbers"][1]))
     assert result.status == "failed"
     assert result.reason == "National Numbers search unavailable (HTTP 404)"
 
