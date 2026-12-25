@@ -287,6 +287,13 @@ def test_plate_search_asks_three_dvla_pages() -> None:
         ("BL53 XUS", "LEXUS", ""),
         ("L300 XUS", "LEXUS", ""),
         ("L1 XUS", "LEXUS", ""),
+        # Across the age digits the term starts at a word edge and covers at least
+        # half the plate letters, so short terms in the middle do not count.
+        ("AE12 XYZ", "EX", ""),
+        ("AA12 BCD", "AB", ""),
+        ("AL12 EXY", "LEX", ""),
+        ("AL12 EXY", "ALEX", plates.ACROSS_AGE),
+        ("LE12 XYZ", "LEX", plates.ACROSS_AGE),
     ],
 )
 def test_a_plate_reads_as_the_term_exactly_across_the_age_or_in_platespeak(
