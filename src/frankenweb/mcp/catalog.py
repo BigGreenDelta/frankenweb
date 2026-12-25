@@ -5,6 +5,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from mcp_types import Tool
 
+from .. import plates
 from ..envelope.render import FIELD_CHOICES, PAGE_MAX, InputError, parse_options
 from ..envelope.schema import SCHEMA_URI
 from ..routes.reddit import SORTS, TIMES
@@ -202,6 +203,24 @@ register(
     dict(days=number(7, "Choose 1 to 90 days.")),
 )
 register(
+    "plate_ideas",
+    "Suggest UK number plates that spell seed words, with platespeak (5=S, 0=O, 13=B "
+    "and similar), in each format's legal spacing. Drops letters DVLA never issues. "
+    "age_fit says whether a car first registered on first_registered may carry it. "
+    'In plate, "?" is one free character and "#" any number. Run search_term on DVLA '
+    "and dealer plate searches. No web requests.",
+    dict(
+        seeds=dict(**LIST, description="1 to 10 words of 1 to 7 letters or digits."),
+        first_registered=dict(
+            **TEXT, description="Vehicle first registration, YYYY-MM or YYYY-MM-DD."
+        ),
+        initials=dict(**OPTIONAL, description="Optional 1 to 3 initials to lead the plate."),
+        limit=number(50, "Candidates are limited to 1 to 200."),
+    ),
+    "seeds",
+    "first_registered",
+)
+register(
     "firecrawl_local_log",
     "Summarise recent local document attempts by outcome.",
     dict(days=number(7, "Choose 1 to 90 days.")),
@@ -257,6 +276,11 @@ def apply_limits(name: str, args: Object) -> None:
             if names != {"searxng"}:
                 raise InputError("Only SearXNG is available")
             args["providers"] = ["searxng"]
+    elif name == "plate_ideas":
+        if not 1 <= len(args["seeds"]) <= 10:
+            raise InputError("Expected 1 to 10 seeds")
+        plates.check(args["seeds"], args["first_registered"], args["initials"])
+        args["limit"] = min(200, max(1, args["limit"]))
     elif name.endswith("_log") and not 1 <= args["days"] <= 90:
         raise InputError("Expected 1 to 90 days")
 
