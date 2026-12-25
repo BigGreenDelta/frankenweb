@@ -137,6 +137,32 @@ def call(web: TestClient, name: str, **args: Any) -> dict:
     return rpc(web, "tools/call", name=name, arguments=args)[-1]["result"]
 
 
+def test_reddit_failures_name_their_reason(web: TestClient, router: Core) -> None:
+    """Archive offline (a 301 to itself) and the live page blocked: the warning says so."""
+
+    def down(url: str) -> EngineReply:
+        if url.startswith("https://www.reddit.com/"):
+            return EngineReply("blocked", 403, url, "text/html", html="")
+        return EngineReply("failed", 301, url, "text/html", html="")
+
+    router.fetchers[0].reply = down
+    posts = json.loads(
+        call(web, "reddit_posts", format="json", subreddit="testing", fresh=True)["content"][0][
+            "text"
+        ]
+    )
+    assert posts["status"] == "error" and posts["warnings"] == [
+        "Reddit failed: Arctic Shift archive unavailable (HTTP 301); "
+        "Reddit listings and search need a Reddit session while the archive is down"
+    ]
+    thread = json.loads(
+        call(web, "reddit_thread", format="json", post="abcd1", fresh=True)["content"][0]["text"]
+    )
+    assert thread["status"] == "error" and thread["warnings"] == [
+        "Reddit failed: Reddit thread page HTTP 403; Arctic Shift archive unavailable (HTTP 301)"
+    ]
+
+
 def test_reddit_dispatch(web: TestClient, router: Core) -> None:
     posts = call(
         web,
@@ -158,7 +184,10 @@ def test_reddit_dispatch(web: TestClient, router: Core) -> None:
     for result in (posts, thread):
         assert not result.get("isError")
         assert json.loads(result["content"][0]["text"])["status"] == "ok"
-    listing, post, comments = [parse_qs(urlsplit(url).query) for url in router.fetchers[0].calls]
+    calls = router.fetchers[0].calls
+    # This fake answers the live thread page with Markdown, no post: the archive answers.
+    assert calls[1] == "https://www.reddit.com/comments/abcd1/"
+    listing, post, comments = [parse_qs(urlsplit(url).query) for url in calls[:1] + calls[2:]]
     assert (
         listing.items()
         >= {

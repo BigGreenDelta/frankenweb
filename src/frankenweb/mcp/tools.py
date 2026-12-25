@@ -352,6 +352,9 @@ class Invocation:
             budget.check_size(env.markdown)
         except InputError:
             raise
+        except reddit.RedditError as exc:
+            # Codes and source names only (RedditError never carries a URL).
+            env = Envelope(url, url, fetched_at=env.fetched_at, warnings=[f"Reddit failed: {exc}"])
         except Exception:
             env = Envelope(
                 url, url, fetched_at=env.fetched_at, warnings=["Provider unavailable or failed"]

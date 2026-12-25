@@ -407,7 +407,11 @@ def test_fragment_parsing_is_linear_on_hostile_200kb(hostile: str) -> None:
     after_images = time.thread_time()
     aliexpress.description_markdown(hostile, {"https://x": ["a"]}, {})
     after_description = time.thread_time()
-    reddit.html_to_text(hostile.replace("<", "[[link]]("))
+    thread_page = (
+        '<shreddit-post id="t3_abc123" post-title="t"></shreddit-post>'
+        f'<div id="t3_abc123-post-rtjson-content">{hostile}</div>'
+    )
+    reddit.parse_thread_page(thread_page, "abc123", comment_limit=200, max_depth=6)
     cpu_end = time.thread_time()
     elapsed = time.perf_counter() - wall_start
     cpu = cpu_end - cpu_start
@@ -417,7 +421,7 @@ def test_fragment_parsing_is_linear_on_hostile_200kb(hostile: str) -> None:
         f"to_markdown CPU={after_markdown - cpu_start:.3f}s "
         f"description_images CPU={after_images - after_markdown:.3f}s "
         f"description_markdown CPU={after_description - after_images:.3f}s "
-        f"html_to_text CPU={cpu_end - after_description:.3f}s"
+        f"parse_thread_page CPU={cpu_end - after_description:.3f}s"
     )
 
 

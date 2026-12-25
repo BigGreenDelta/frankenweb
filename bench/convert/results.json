@@ -1,7 +1,7 @@
 {
  "python": "3.14.10",
  "repeat": 5,
- "scorer_sha256": "73befdeeed4f850069745602e99bdcf8ba1f698c4ede775adc039cac5cc021e0",
+ "scorer_sha256": "a418e92d7a2213ae95d844b980a5344e7ec0facb768a0b5151273421ad3808f6",
  "pipelines": {
   "trafilatura": {
    "summary": {

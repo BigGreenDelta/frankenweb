@@ -477,14 +477,23 @@ class LocalDocs(FirecrawlLocal):
 
 
 def listing(url: str) -> EngineReply:
-    entries = "".join(
-        f"<entry><id>t3_abc{n}</id><title>Build log {n}</title>"
-        f"<author><name>/u/reader{n}</name></author><published>2026-01-01T10:00:00Z</published>"
-        f'<link href="https://www.reddit.com/r/selfhosted/comments/abc{n}/build/"/></entry>'
+    """Arctic Shift's newest posts: the listing source since Reddit shut off RSS."""
+    assert "/api/posts/search?" in url and "subreddit=selfhosted" in url, url
+    posts = [
+        {
+            "id": f"abc{n}",
+            "title": f"Build log {n}",
+            "author": f"reader{n}",
+            "subreddit": "selfhosted",
+            "created_utc": 1767261600,
+            "score": n,
+            "num_comments": 1,
+            "selftext": "",
+        }
         for n in range(25)
-    )
-    feed = f'<feed xmlns="http://www.w3.org/2005/Atom">{entries}</feed>'
-    return EngineReply("ok", 200, url, "application/atom+xml", raw=feed.encode())
+    ]
+    body = json.dumps({"data": posts}).encode()
+    return EngineReply("ok", 200, url, "application/json", raw=body)
 
 
 class OcrDesc(Desc):
