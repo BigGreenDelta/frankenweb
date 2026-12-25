@@ -21,6 +21,7 @@ from .base import (
 )
 from .cex import CexApiRoute, CexSearchRoute
 from .drive import DriveHonestJohnRoute
+from .dvla import DvlaAuctionRoute, DvlaPlatesRoute
 from .ebay import EbayRoute
 from .group1 import Group1Route
 from .hetzner import HetznerPricingRoute
@@ -34,6 +35,8 @@ ROUTES: dict[str, type[Route]] = {
     AmazonSearchRoute.name: AmazonSearchRoute,
     AutotraderRoute.name: AutotraderRoute,
     DriveHonestJohnRoute.name: DriveHonestJohnRoute,
+    DvlaPlatesRoute.name: DvlaPlatesRoute,
+    DvlaAuctionRoute.name: DvlaAuctionRoute,
     AliExpressRoute.name: AliExpressRoute,
     AliExpressSearchRoute.name: AliExpressSearchRoute,
     EbayRoute.name: EbayRoute,

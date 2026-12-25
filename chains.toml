@@ -400,3 +400,17 @@ route = "reddit-json"
 [[site]]
 match = "*.reddit.com/*"
 route = "reddit-json"
+
+# DVLA personalised registrations: search result rows (the main-content step drops
+# them) and the DVLA timed auction catalogue with its fee basis.
+[[site]]
+match = "dvlaregistrations.dvla.gov.uk/search/*"
+route = "dvla-plates"
+
+[[site]]
+match = "dvlaauction.co.uk/Event/Details/*"
+route = "dvla-auction"
+
+[[site]]
+match = "www.dvlaauction.co.uk/Event/Details/*"
+route = "dvla-auction"
