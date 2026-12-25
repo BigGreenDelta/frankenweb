@@ -173,7 +173,7 @@ def test_style_page_reads_rows_matches_and_next_page() -> None:
     assert page2[0][0] == "BB61 LEX"
     # Seen live: 11 of the 20 plates on page 2 were already on page 1 (all at £250).
     assert len({row[0] for row in page2} & {row[0] for row in table["rows"]}) == 11
-    assert "price-sorted pages can repeat or skip plates" in _envelope(response)["markdown"]
+    assert "a page can repeat plates already shown" in _envelope(response)["markdown"]
 
 
 def test_no_results_page_is_ok_and_missing_rows_fall_back() -> None:
@@ -290,6 +290,18 @@ def test_auction_lots_use_current_bid_and_skip_withdrawn() -> None:
         ]
     ]
     assert "Lots 51-51 of 52, page 2." in _envelope(response)["markdown"]
+
+
+def test_auction_event_redirected_off_the_auction_site_fails() -> None:
+    def reply(url: str) -> EngineReply:
+        return EngineReply(
+            "ok", 200, "https://example.com/Event/Details", html=_page("auction-event")
+        )
+
+    fetcher = FakeFetcher("scrapling-http", reply=reply)
+    response = _fetch(_EVENT, fetcher)
+    assert "route:dvla-auction" not in json.dumps(_envelope(response)["engine"] or {})
+    assert len(fetcher.calls) >= 1 and not any("GetLotsAjax" in c for c in fetcher.calls)
 
 
 def test_auction_event_without_lots_is_partial() -> None:
