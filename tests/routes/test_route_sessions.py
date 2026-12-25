@@ -35,7 +35,7 @@ class Reader(TokenHolder):
     def loaded(self) -> bool:
         return self.available
 
-    def read(self, ref: str) -> bytes:
+    def read(self, ref: str, *, fresh: bool = False) -> bytes:
         self.reads += 1
         if self.fail:
             raise SessionLocked
@@ -371,7 +371,7 @@ def test_rejected_login_expires_and_refresh_recovers(paths: Paths, monkeypatch) 
     http = LoginWall(GREETING)
     runner = uk.runner(http, FakeBrowser("patchright-stealth"))
     warning = "Amazon login expired: run /web:login amazon to sign in again"
-    monkeypatch.setattr(reader, "run_op", lambda _: b"[]")
+    monkeypatch.setattr(reader, "run_op", lambda _, **__: b"[]")
     with combined(paths, runner, reader) as (app, _, store, _):
         now = 0.0
         store.clock = lambda: now

@@ -229,3 +229,25 @@ def test_run_dir_with_a_missing_grandparent_is_created(tmp_path):
     run = tmp_path / "a" / "b" / "run"
     secure_run_dir(run)
     assert run.is_dir() and (run.stat().st_mode & 0o777) == 0o700
+
+
+def test_a_connect_token_rides_along_with_the_service_token(paths, monkeypatch):
+    import socket
+
+    monkeypatch.setenv("FW_OP_CONNECT_HOST", "https://connect.example")
+    launcher = Launcher(paths, "127.0.0.1", 0)
+    assert launcher.status()["connect"] == "missing"
+    a, b = socket.socketpair()
+    with a, b:
+        payload = b"ops_abcde\r\nconn_fghij\r\n"
+        launcher._dispatch({"cmd": "token", "len": len(payload)}, a, payload)
+        assert launcher._token == bytearray(b"ops_abcde\nconn_fghij")
+        status = launcher.status()
+        assert (status["sessions"], status["connect"]) == ("unlocked", "loaded")
+        launcher._dispatch({"cmd": "token", "len": 9}, a, b"ops_abcde")
+        assert launcher.status()["connect"] == "missing"
+    monkeypatch.delenv("FW_OP_CONNECT_HOST")
+    assert launcher.status()["connect"] == "off"
+    # The staging child reads through Connect too: the host passes, the token does not.
+    monkeypatch.setenv("FW_OP_CONNECT_HOST", "https://connect.example")
+    assert launcher._stage_env(paths)["FW_OP_CONNECT_HOST"] == "https://connect.example"

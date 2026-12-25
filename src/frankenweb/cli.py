@@ -8,7 +8,8 @@ fw engines use <genid|previous> flip the live generation
 fw engines status               engines, versions, rules, health, generations
 fw engines gc [--keep N]        drop old generations
 fw engines health --browser ID  launch one browser headless (child process), render a page
-fw secrets load                 token on stdin to the launcher (memory only)
+fw secrets load                 token on stdin to the launcher (memory only); a
+                                Connect token may follow on a second line
 fw secrets status               locked or unlocked, op whoami, sessions
 fw fetch <url>                  one page through the core
 fw stats [--days N] [--recent N]
@@ -180,7 +181,11 @@ def cmd_secrets_load(paths: Paths, args) -> int:
 
 def cmd_secrets_status(paths: Paths, args) -> int:
     reply = control.call(paths.control_sock, {"cmd": "status"})
-    out = {"sessions": reply.get("sessions"), "generation": reply.get("generation")}
+    out = {
+        "sessions": reply.get("sessions"),
+        "connect": reply.get("connect"),
+        "generation": reply.get("generation"),
+    }
     if args.check:
         try:
             _c, who = control.core_request(paths.core_sock, "GET", "/v0/secrets")
@@ -189,10 +194,12 @@ def cmd_secrets_status(paths: Paths, args) -> int:
             out["site_sessions"] = ses.get("sessions")
         except control.Unreachable as exc:
             out["op"] = str(exc)
-    if args.quiet:
-        return 0 if out["sessions"] == "unlocked" else 3
-    _print(out)
-    return 0 if out["sessions"] == "unlocked" else 3
+    if not args.quiet:
+        _print(out)
+    if out["sessions"] != "unlocked":
+        return 3
+    # Unlocked, but FW_OP_CONNECT_HOST is set and no Connect token came with ours.
+    return 4 if out["connect"] == "missing" else 0
 
 
 def cmd_secrets_lock(paths: Paths, args) -> int:
@@ -315,7 +322,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=probe.command)
     p = sec.add_parser("status")
     p.add_argument("--check", action="store_true", help="also op whoami and the site sessions")
-    p.add_argument("--quiet", action="store_true", help="exit 0 unlocked, 3 locked")
+    p.add_argument(
+        "--quiet",
+        action="store_true",
+        help="exit 0 unlocked, 3 locked, 4 unlocked without the Connect token",
+    )
     p.set_defaults(fn=cmd_secrets_status)
     sec.add_parser("lock").set_defaults(fn=cmd_secrets_lock)
 

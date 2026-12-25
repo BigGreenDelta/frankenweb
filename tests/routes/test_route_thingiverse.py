@@ -355,7 +355,7 @@ def test_official_api_stops_at_recorded_challenge(monkeypatch: pytest.MonkeyPatc
     record = json.loads((HERE / "thingiverse-api-challenge.json").read_text())
     holder = TokenHolder()
     holder.set(b"fake-1password-token")
-    monkeypatch.setattr(holder, "read", lambda _: b"fake-app-token")
+    monkeypatch.setattr(holder, "read", lambda _, **__: b"fake-app-token")
     fetcher = FakeFetcher(
         "http",
         reply=EngineReply(
@@ -465,7 +465,7 @@ def test_api_challenge_retry_recovers_once_cloudflare_lets_it_through(
     """Issue 132: an intermittent challenge on the first request gets one retry."""
     holder = TokenHolder()
     holder.set(b"fake-1password-token")
-    monkeypatch.setattr(holder, "read", lambda _: b"fake-app-token")
+    monkeypatch.setattr(holder, "read", lambda _, **__: b"fake-app-token")
     pauses: list[float] = []
 
     async def pause(seconds: float) -> None:
@@ -507,7 +507,7 @@ def test_token_reasons_are_distinct(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not fetcher.calls
 
     holder.set(b"fake-1password-token")
-    monkeypatch.setattr(holder, "read", lambda _: b"")
+    monkeypatch.setattr(holder, "read", lambda _, **__: b"")
     failed = asyncio.run(route.run(ctx))
     assert failed.reason == "Thingiverse token read failed, retry in 300 s"
     assert not failed.block and not fetcher.calls

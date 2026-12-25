@@ -116,7 +116,7 @@ class OpReader(Protocol):
     @property
     def loaded(self) -> bool: ...
 
-    def read(self, ref: str) -> bytes: ...
+    def read(self, ref: str, *, fresh: bool = False) -> bytes: ...
 
 
 @dataclass(frozen=True)
@@ -179,6 +179,9 @@ class OpSessionStore:
         self._next_discovery = float("-inf")
         self._vault_id = ""
         self._listed = False
+        # Sites to read once past 1Password Connect: a refresh follows a login just
+        # saved, and Connect may still serve the item from before the save.
+        self._fresh: set[str] = set()
         # Only the random scope reaches cache keys. The in-memory fingerprint
         # tracks the reference and live cookies that authorize that scope.
         self._key = secrets.token_bytes(32)
@@ -252,6 +255,7 @@ class OpSessionStore:
                     self._next_discovery = now + DISCOVERY_COOLDOWN_S
                 if not self._discover:
                     self._forget_locked()
+                    self._fresh = set(self.refs)
                     return {"status": "refreshed"}
                 generation = self._generation
                 vault = self._vault_id or SESSION_VAULT
@@ -291,6 +295,8 @@ class OpSessionStore:
                 self._forget_locked()
                 self.refs = refs
                 self._listed = True
+                if not startup:
+                    self._fresh = set(refs)
                 if vault != SESSION_VAULT:
                     self._vault_id = vault
             return {"status": "refreshed"}
@@ -454,8 +460,10 @@ class OpSessionStore:
             return session
 
     def _read(self, entry: SessionRef) -> Session:
+        with self._lock:
+            fresh = entry.name in self._fresh
         try:
-            raw = self.reader.read(entry.ref)
+            raw = self.reader.read(entry.ref, fresh=True) if fresh else self.reader.read(entry.ref)
         except SessionLocked:
             raise SessionError(
                 "session locked: no service account token loaded", locked=True
@@ -464,6 +472,9 @@ class OpSessionStore:
             raise SessionError(f"session {entry.name}: read failed") from None
         except Exception as exc:  # noqa: BLE001 - name the type only
             raise SessionError(f"session {entry.name}: {type(exc).__name__}") from None
+        if fresh:
+            with self._lock:
+                self._fresh.discard(entry.name)  # kept in memory from here on
         try:
             state = json.loads(raw)
         except ValueError:

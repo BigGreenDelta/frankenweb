@@ -971,6 +971,7 @@ def make_app(
                     "main_content": core.main_content.id if core.main_content else None,
                     "health": core.health,
                     "sessions": "unlocked" if core.tokens.loaded else "locked",
+                    "connect": core.tokens.connect,
                 }
             )
 

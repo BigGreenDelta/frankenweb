@@ -25,7 +25,16 @@ from .corpus import proof
 from .corpus.runner import Runner
 from .mcp.access import FD, Handoff
 from .paths import Paths, resolve
-from .secrets import MAX_TOKEN, WORKER_USER, account, clean_token, frame, wipe
+from .secrets import (
+    CONNECT_HOST_ENV,
+    MAX_TOKEN,
+    WORKER_USER,
+    account,
+    clean_tokens,
+    connect_host,
+    frame,
+    wipe,
+)
 from .supervisor import DEFAULT_ENV_ALLOW, Managed, least_env
 
 LOG = logging.getLogger("frankenweb.launcher")
@@ -166,6 +175,7 @@ class Launcher:
     def _stage_env(self, paths: Paths) -> dict[str, str]:
         # No public server, MCP client credentials or live pipe descriptors.
         allowed = {
+            CONNECT_HOST_ENV,
             "FW_OP_USER",
             "FW_UNSAFE_SAME_UID_OP",
             "FW_STATS_RETENTION_DAYS",
@@ -243,7 +253,15 @@ class Launcher:
             "core": self.core.status(),
             "live_verify": self.live_verify,
             "sessions": "unlocked" if self._token else "locked",
+            "connect": self._connect_state(),
         }
+
+    def _connect_state(self) -> str:
+        """off (no FW_OP_CONNECT_HOST), missing (no Connect token loaded) or loaded."""
+        if connect_host(os.environ) is None:
+            return "off"
+        with self._lock:
+            return "loaded" if self._token and b"\n" in self._token else "missing"
 
     # --- control socket -----------------------------------------------------
     def handle(self, conn: socket.socket) -> None:
@@ -282,7 +300,7 @@ class Launcher:
                     break
                 data += chunk
             try:
-                token = bytearray(clean_token(bytes(data[:size])))
+                token = bytearray(clean_tokens(bytes(data[:size])))
             finally:
                 wipe(data)
             with self._lock:

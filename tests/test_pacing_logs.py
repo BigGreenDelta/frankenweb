@@ -187,7 +187,7 @@ def test_the_session_store_tells_the_redactor(loaded_then_cleared):
     class Reader:
         loaded = True
 
-        def read(self, ref):
+        def read(self, ref, *, fresh=False):
             return json.dumps(state).encode()
 
     red = Redactor()

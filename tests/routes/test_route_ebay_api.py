@@ -40,7 +40,7 @@ class Keys(TokenHolder):
         self.set(b"fake-service-account")
         self.reads: list[list[str]] = []
 
-    def run_op(self, args: list[str]) -> bytes:
+    def run_op(self, args: list[str], *, fresh: bool = False) -> bytes:
         self.reads.append(args)
         return json.dumps(
             {
@@ -366,7 +366,7 @@ def test_filtered_second_page_sends_browse_params_and_counts_from_offset() -> No
 
 def test_failed_key_read_is_retried_after_the_window() -> None:
     class FlakyKeys(Keys):
-        def run_op(self, args: list[str]) -> bytes:
+        def run_op(self, args: list[str], *, fresh: bool = False) -> bytes:
             if not self.reads:
                 self.reads.append(args)
                 raise OpError("op timed out")

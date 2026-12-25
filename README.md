@@ -57,6 +57,18 @@ Pipe it into the launcher after a restart.
 podman exec frankenweb_web_1 fw secrets status --check
 ```
 
+Optional: reads through a 1Password Connect server, so page fetches and restarts
+do not spend the service account's daily requests. Set `FW_OP_CONNECT_HOST` on
+the `web` service to the server's `https://` URL (anything else turns Connect
+off), and send the Connect token as a second line after the service token:
+`printf '%s\n%s\n' "$service" "$connect" | ... fw secrets load`. `op read` and
+`op item get --format json` then go to Connect with a 10-second limit; a failed
+Connect call runs once through the service account, and Connect rests for a
+minute. Everything else (item list, whoami) uses the service account. After
+`site_sessions` refresh, each site is read once past Connect, since Connect may
+not have synced a login saved moments ago. `fw secrets status` shows `connect`
+(`off`, `missing`, `loaded`); `--quiet` exits 4 when it is `missing`.
+
 ## The web MCP server
 
 Connect via Streamable HTTP on `/mcp`.

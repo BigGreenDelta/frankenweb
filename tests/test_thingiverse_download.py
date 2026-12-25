@@ -48,7 +48,7 @@ def reader(paths: Paths, monkeypatch: pytest.MonkeyPatch):
     engine = HttpEngine(EngineContext("scrapling-http", "test"))
     router, recorder = _core(paths, engine)
     router.tokens.set(b"fake-vault")
-    monkeypatch.setattr(router.tokens, "read", lambda ref: TOKEN.encode())
+    monkeypatch.setattr(router.tokens, "read", lambda ref, **_: TOKEN.encode())
     router.chains = chains.load(replace(paths, defaults=REPO_ROOT), env={})
     router.routes = routes.load(router.tokens)
     with TestClient(authenticated(router)) as web:

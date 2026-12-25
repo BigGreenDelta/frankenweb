@@ -60,7 +60,7 @@ class Reader(TokenHolder):
     def loaded(self, value: bool) -> None:
         self._fake_loaded = value
 
-    def read(self, ref: str) -> bytes:
+    def read(self, ref: str, *, fresh: bool = False) -> bytes:
         self.reads += 1
         return json.dumps(STATE).encode()
 
@@ -118,7 +118,7 @@ def test_ebay_session_cache(paths, url: str, fixture: str, price: str) -> None:
     browser = fakes.FakeBrowser("patchright-stealth", reply=ok(url, body.replace(price, "$55.50")))
 
     class EbayReader(Reader):
-        def read(self, ref: str) -> bytes:
+        def read(self, ref: str, *, fresh: bool = False) -> bytes:
             self.reads += 1
             cookies = [
                 dict(name="example", value=CANARY, domain=f".{domain}")
@@ -358,7 +358,7 @@ def test_an_unknown_session_is_a_warning_not_an_error(paths):
 
 def test_an_unreadable_session_is_a_warning_and_logged_out(paths):
     class Broken(Reader):
-        def read(self, ref: str) -> bytes:
+        def read(self, ref: str, *, fresh: bool = False) -> bytes:
             return b"{not json " + CANARY.encode()
 
     http = fakes.FakeFetcher("http", reply=ok())
@@ -768,7 +768,7 @@ def test_private_hits_require_the_current_readable_session(
     reader = TokenHolder()
     reader.set(b"first")
     payload = json.dumps(STATE).encode()
-    monkeypatch.setattr(reader, "read", lambda ref: payload)
+    monkeypatch.setattr(reader, "read", lambda ref, **_: payload)
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
     assert c.sessions is not None
@@ -781,10 +781,10 @@ def test_private_hits_require_the_current_readable_session(
         reader.set(None)
         assert post(client, url=ITEM)["warnings"] == ["session locked"]
         reader.set(b"next")
-        monkeypatch.setattr(reader, "read", lambda ref: b"invalid")
+        monkeypatch.setattr(reader, "read", lambda ref, **_: b"invalid")
         assert post(client, url=ITEM)["warnings"]
         assert len(http.calls) == 2  # only the public page is eligible
-        monkeypatch.setattr(reader, "read", lambda ref: payload)
+        monkeypatch.setattr(reader, "read", lambda ref, **_: payload)
         assert post(client, url=ITEM)["from_cache"]  # still in the failed-read cooldown
         now = 300.0
         assert not post(client, url=ITEM)["from_cache"]
@@ -794,10 +794,10 @@ def test_private_hits_require_the_current_readable_session(
         c.sessions.refs["aliexpress"] = replace(ref, ref="op://example/another/state")
         assert not post(client, url=ITEM)["from_cache"]
         reader.set(b"another token")
-        monkeypatch.setattr(reader, "read", lambda ref: b"invalid")
+        monkeypatch.setattr(reader, "read", lambda ref, **_: b"invalid")
         assert post(client, url=ITEM, fresh=True)["warnings"]
         assert http.opts[-1].cookies is None
-        monkeypatch.setattr(reader, "read", lambda ref: payload)
+        monkeypatch.setattr(reader, "read", lambda ref, **_: payload)
         now += 300.0
         assert not post(client, url=ITEM)["from_cache"]
         assert http.opts[6].cookies
@@ -846,7 +846,7 @@ def test_login_expiry_denies_a_private_cache_hit(paths, monkeypatch: pytest.Monk
     state = json.loads(json.dumps(STATE))
     state["cookies"][1]["expires"] = 101
     reader = Reader()
-    monkeypatch.setattr(reader, "read", lambda ref: json.dumps(state).encode())
+    monkeypatch.setattr(reader, "read", lambda ref, **_: json.dumps(state).encode())
     http = fakes.FakeFetcher("http", reply=ok())
     c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
     try:
@@ -1562,7 +1562,7 @@ def test_short_preferences_only_redact_identified_fields(
         ]
     }
     reader = Reader()
-    monkeypatch.setattr(reader, "read", lambda ref: json.dumps(state).encode())
+    monkeypatch.setattr(reader, "read", lambda ref, **_: json.dumps(state).encode())
     c, rec = make_core(paths, reader=reader, site_session="aliexpress")
     calls = []
 
@@ -1658,7 +1658,7 @@ def test_cookie_records_on_loopback(paths, monkeypatch: pytest.MonkeyPatch, mark
         ]
     }
     reader = Reader()
-    monkeypatch.setattr(reader, "read", lambda ref: json.dumps(state).encode())
+    monkeypatch.setattr(reader, "read", lambda ref, **_: json.dumps(state).encode())
     c, rec = make_core(paths, HttpEngine(EngineContext("http", "0")), reader=reader)
     c.sessions.refs.update(refs_from({"demo": ("op://example/demo/state", (host,))}))
     c.cache._conn.close()
