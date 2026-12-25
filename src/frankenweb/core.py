@@ -988,8 +988,12 @@ def make_app(
             except SessionLocked as exc:
                 return JSONResponse({"sessions": "locked", "error": str(exc)})
             except OpError as exc:
-                # Our own message (status code, time limit): never a Connect body.
-                return JSONResponse({"sessions": "unlocked", "error": str(exc)})
+                # Only our own Connect messages (status code, time limit); anything
+                # else could carry a diagnostic and stays out.
+                detail = str(exc)
+                if not detail.startswith(("Connect ", "1Password Connect is off")):
+                    detail = "Connect check failed"
+                return JSONResponse({"sessions": "unlocked", "error": detail})
 
         async def sessions(_req: Request) -> JSONResponse:
             out = []

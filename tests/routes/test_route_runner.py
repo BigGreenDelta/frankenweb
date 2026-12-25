@@ -327,3 +327,20 @@ def test_route_size_limit_never_escalates(case: str, monkeypatch: pytest.MonkeyP
     assert len(http.calls) + len(browser.calls) == 1 and not paid.calls
     guard.allow.assert_not_awaited()
     guard.spent.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("raised", "why"),
+    [
+        (TimeoutError(), "the route ran out of time after"),
+        (RuntimeError("boom"), "the route failed (RuntimeError)"),
+    ],
+)
+def test_a_route_only_site_says_why_the_route_gave_nothing(raised, why) -> None:
+    """Not "the route did not run" when it ran and timed out or raised."""
+    route = Scripted(raised)
+    r, http, *_ = runner(route, doc({"chain": []}))
+    res = go(r)
+    assert res.status == "error" and not http.calls
+    assert any(w.startswith(f"scripted: {why}") for w in res.warnings), res.warnings
+    assert all("did not run" not in w for w in res.warnings)
