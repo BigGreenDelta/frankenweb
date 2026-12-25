@@ -417,6 +417,8 @@ class Core:
         cookies = None
         if wanted:
             automatic = self.sessions is not None and self.sessions.auto_site(wanted)
+            if automatic and self.sessions and self.sessions.unlisted(wanted):
+                await self.sessions.discover_now()  # the list may be readable again
             unknown = self.sessions.unlisted(wanted) if automatic and self.sessions else ""
             if unknown:
                 # A saved login may exist but cannot be found: say so, and let routes

@@ -1716,9 +1716,63 @@ def test_an_unknown_inventory_is_a_warning_not_a_silent_logged_out_fetch(paths) 
     reader.connect_transport = httpx.MockTransport(lambda r: httpx.Response(503))
     c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
     c.sessions = OpSessionStore({}, reader, discover=True)
-    assert asyncio.run(c.sessions.refresh()) == {"status": "unavailable"}
+    assert asyncio.run(c.sessions.refresh()) == {
+        "status": "unavailable",
+        "reason": "Connect answered HTTP 503 for vaults",
+    }
     env, _res = asyncio.run(c.fetch(ITEM, 5))
     rec.close()
-    assert env["warnings"] == ["AliExpress session unknown: Connect answered HTTP 503 for vaults"]
+    assert env["warnings"] == [
+        "AliExpress session unknown: the session list could not be read"
+        " (Connect answered HTTP 503 for vaults); retrying"
+    ]
     status = {i["site"]: i["status"] for i in c.sessions.status()}
     assert status["aliexpress"] == "unknown"
+
+
+def test_a_request_rereads_the_inventory_once_connect_is_back(paths) -> None:
+    """No manual refresh: a request for an automatic site while the list is unknown
+    reads it again (at most once a minute) and then uses the saved login."""
+    import httpx
+
+    up = False
+    lists = 0
+
+    def connect(request: httpx.Request) -> httpx.Response:
+        nonlocal lists
+        if not up:
+            return httpx.Response(503)
+        if request.url.path == "/v1/vaults":
+            return httpx.Response(200, json=[{"id": "vaultid", "name": "web-sessions"}])
+        lists += 1
+        item = {"id": "itemid", "title": "AliExpress session", "vault": {"id": "vaultid"}}
+        return httpx.Response(200, json=[item])
+
+    http = fakes.FakeFetcher("http", reply=ok())
+    reader = TokenHolder({"FW_OP_CONNECT_HOST": "https://connect.example"})
+    reader.set(b"connect-token")
+    reader.connect_transport = httpx.MockTransport(connect)
+    reads: list[str] = []
+
+    def read(ref: str) -> bytes:
+        reads.append(ref)
+        cookie = {"name": "xman_t", "value": "v", "domain": ".aliexpress.com", "path": "/"}
+        login = {"name": "_hvn_login", "value": "13", "domain": ".aliexpress.com", "path": "/"}
+        return json.dumps({"cookies": [cookie, login]}).encode()
+
+    reader.read = read
+    now = 0.0
+    c, rec = make_core(paths, http, reader=reader, site_session="aliexpress")
+    c.sessions = OpSessionStore({}, reader, clock=lambda: now, discover=True)
+    assert asyncio.run(c.sessions.refresh())["status"] == "unavailable"
+    up = True
+    env, _res = asyncio.run(c.fetch(ITEM, 5))  # inside the cooldown: no read yet
+    assert lists == 0 and "session unknown" in env["warnings"][0]
+    now = 61.0
+    env, _res = asyncio.run(c.fetch(ITEM, 5, opts=chains.RequestOpts(fresh=True)))
+    rec.close()
+    assert lists == 1
+    assert reads == ["op://vaultid/itemid/storage_state"]
+    assert not any("session unknown" in w for w in env["warnings"])
+    status = {i["site"]: i["status"] for i in c.sessions.status()}
+    assert status["aliexpress"] == "loaded"

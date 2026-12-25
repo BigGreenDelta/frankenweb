@@ -109,7 +109,8 @@ def test_auto_discovers_only_at_startup_and_on_refresh(monkeypatch):
         nonlocal now
         assert await sessions.get("amazon") is None
         assert calls == []
-        assert {"site": "amazon", "status": "unknown"} in sessions.status()
+        amazon_status = next(i for i in sessions.status() if i["site"] == "amazon")
+        assert amazon_status["status"] == "unknown"
         startup = asyncio.create_task(sessions.discover_at_startup())
         await asyncio.sleep(0)
         assert not startup.done() and calls == []
@@ -173,7 +174,7 @@ def test_failed_startup_discovery_retries_with_backoff(monkeypatch, recover_at_s
 
     def stub_op(args, **_):
         calls.append(args)
-        if len(calls) < (3 if recover_at_startup else 5):
+        if len(calls) < (3 if recover_at_startup else 7):
             raise OSError("op unavailable")
         return b' [{"title":"Amazon session","id":"amazon","vault":{"id":"vaultid"}}]'
 
@@ -191,13 +192,10 @@ def test_failed_startup_discovery_retries_with_backoff(monkeypatch, recover_at_s
             assert delays == list(STARTUP_RETRY_DELAYS_S[:2])
             assert calls == [list_args] * 3
         else:
-            assert delays == list(STARTUP_RETRY_DELAYS_S)
-            assert calls == [list_args] * 4
-            assert await sessions.get("amazon") is None
-            assert {"site": "amazon", "status": "unknown"} in sessions.status()
-            assert calls == [list_args] * 4
-            assert await sessions.refresh() == {"status": "refreshed"}
-            assert calls == [list_args] * 5
+            # Connect stays down past the listed delays: the last delay repeats
+            # until a read works, with no manual refresh.
+            assert delays == [*STARTUP_RETRY_DELAYS_S, *STARTUP_RETRY_DELAYS_S[-1:] * 2]
+            assert calls == [list_args] * 7
         assert sessions.configured("amazon")
 
     asyncio.run(exercise())
@@ -569,11 +567,45 @@ def test_connect_down_leaves_the_inventory_unknown_with_the_reason():
 
     holder.connect_transport = httpx.MockTransport(down)
     sessions = OpSessionStore({}, holder, discover=True)
-    assert asyncio.run(sessions.refresh()) == {"status": "unavailable"}
-    assert sessions.unlisted("aliexpress") == (
-        "AliExpress session unknown: Connect request failed (ConnectError)"
-    )
-    assert {"site": "aliexpress", "status": "unknown"} in sessions.status()
+    assert asyncio.run(sessions.refresh()) == {
+        "status": "unavailable",
+        "reason": "Connect request failed (ConnectError)",
+    }
+    why = "the session list could not be read (Connect request failed (ConnectError)); retrying"
+    assert sessions.unlisted("aliexpress") == f"AliExpress session unknown: {why}"
+    assert {"site": "aliexpress", "status": "unknown", "message": why} in sessions.status()
+
+
+def test_any_inventory_failure_is_logged_and_reported_not_raised(monkeypatch, caplog):
+    """A missing module (httpx was dev only) or any other error is a status with its
+    type name, logged as a warning; it never escapes into the MCP call or kills the
+    startup task. Only the status or type is logged, never a body or the token."""
+    holder = TokenHolder({"FW_OP_CONNECT_HOST": "https://connect.example"})
+    holder.set(b"connect-token-secret")
+
+    def broken(vault: str) -> list:
+        raise ModuleNotFoundError("No module named 'httpx'")
+
+    monkeypatch.setattr(holder, "list_items", broken)
+    sessions = OpSessionStore({}, holder, discover=True)
+    with caplog.at_level("WARNING", logger="frankenweb.sessions.store"):
+        result = asyncio.run(sessions.refresh())
+    assert result == {"status": "unavailable", "reason": "ModuleNotFoundError"}
+    assert [r.getMessage() for r in caplog.records] == [
+        "session inventory unavailable: ModuleNotFoundError"
+    ]
+    assert "connect-token-secret" not in caplog.text
+    assert "ModuleNotFoundError" in sessions.unlisted("aliexpress")
+
+
+def test_status_says_when_no_token_is_loaded_yet():
+    sessions = OpSessionStore({}, TokenHolder(), discover=True)
+    item = next(i for i in sessions.status() if i["site"] == "aliexpress")
+    assert item == {
+        "site": "aliexpress",
+        "status": "unknown",
+        "message": "no 1Password Connect token loaded yet",
+    }
 
 
 def test_a_failed_read_names_connect_and_a_time_limit():
