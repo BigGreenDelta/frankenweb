@@ -294,6 +294,8 @@ def test_plate_search_asks_three_dvla_pages() -> None:
         ("AL12 EXY", "LEX", ""),
         ("AL12 EXY", "ALEX", plates.ACROSS_AGE),
         ("LE12 XYZ", "LEX", plates.ACROSS_AGE),
+        # A digit term read in the last three letters alone stays platespeak.
+        ("AB12 CAR", "C4R", plates.PLATESPEAK),
     ],
 )
 def test_a_plate_reads_as_the_term_exactly_across_the_age_or_in_platespeak(

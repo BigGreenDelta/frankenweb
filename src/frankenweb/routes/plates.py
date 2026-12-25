@@ -538,11 +538,10 @@ MATCHES = (EXACT, ACROSS_AGE, PLATESPEAK)
 
 def _reads_from_edge(letters: str, word: str) -> bool:
     """A word read in a current plate's five letters once the age digits are skipped. It
-    starts at a word edge (the first letter, or the first letter after the age digits)
-    and covers at least half the letters, so AE12 XYZ does not read EX."""
-    return 2 * len(word) >= len(letters) and (
-        letters.startswith(word) or letters.startswith(word, 2)
-    )
+    starts at the first letter and covers at least half the letters, so AE12 XYZ does
+    not read EX. A word in the last three letters alone does not cross the age digits:
+    C4R on AB12 CAR reads as platespeak."""
+    return 2 * len(word) >= len(letters) and letters.startswith(word)
 
 
 def reads_as(registration: str, term: str) -> str:
