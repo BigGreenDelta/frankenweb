@@ -29,7 +29,8 @@ from ..envelope.tokens import LINK
 from ..envelope.types import EngineRef, Envelope, Images, LinkItem, Links, Table
 from ..envelope.urls import resolve
 from ..hosts import url_host
-from ..routes import amazon, plates, reddit
+from ..routes import amazon, reddit
+from ..routes import plates as plate_routes
 from ..routes.base import RouteContext
 from .catalog import Object
 
@@ -464,9 +465,9 @@ class Invocation:
         when a loaded route serves its search URL (until then it is skipped)."""
         runner = self.core.runner()
         chosen, warnings = [], []
-        for source in wanted or plates.SOURCES:
-            if source == plates.DVLA:
-                url = plates.search_url(source, "LEX")
+        for source in wanted or plate_routes.SOURCES:
+            if source == plate_routes.DVLA:
+                url = plate_routes.search_url(source, "LEX")
                 site = runner.chains.site_for(url)
                 route = runner.routes.get(site.route) if site and site.route else None
                 if route is None or route.target(url) is None:
@@ -480,18 +481,18 @@ class Invocation:
         """Fill env with the merged table; True when a source failed (do not cache)."""
         term = args["term"]
         sources, warnings = self.plate_sources(args["sources"])
-        urls = [plates.search_url(s, term) for s in sources]
+        urls = [plate_routes.search_url(s, term) for s in sources]
         pages = await self.batch(
             urls, chains.RequestOpts(fresh=fresh, approver=self.approver), 30, 4
         )
-        found: list[tuple[str, plates.Offer]] = []
+        found: list[tuple[str, plate_routes.Offer]] = []
         lines = []
         failed = False
         for source, (page, _) in zip(sources, pages, strict=True):
             failed |= page.status in ("blocked", "error")
-            name = plates.label(source)
+            name = plate_routes.label(source)
             tables = [b for b in page.blocks if isinstance(b, Table)]
-            offers = [o for t in tables for o in plates.offers(name, t)]
+            offers = [o for t in tables for o in plate_routes.offers(name, t)]
             found.extend(offers)
             lines.append(
                 f"- {name}: {len(offers)} plates"
@@ -499,7 +500,7 @@ class Invocation:
                 else f"- {name}: no plate table ({page.status})"
             )
             warnings.extend(f"{name}: {w}" for w in page.warnings)
-        table, dropped = plates.merge(term, found)
+        table, dropped = plate_routes.merge(term, found)
         if dropped:
             lines.append(f"- Left out {dropped} lookalike registrations without {term}")
         env.title = table.caption

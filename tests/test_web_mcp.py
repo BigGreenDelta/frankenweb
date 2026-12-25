@@ -321,7 +321,7 @@ def test_handshake(web: TestClient) -> None:
         == 202
     )
     request.update(id=2, method="tools/list", params={})
-    assert len(events(web.post("/mcp", headers=session, json=request))[-1]["result"]["tools"]) == 10
+    assert len(events(web.post("/mcp", headers=session, json=request))[-1]["result"]["tools"]) == 11
     assert web.post("/mcp", headers={"mcp-session-id": "other"}, json=request).status_code == 404
     request.update(
         id=3,

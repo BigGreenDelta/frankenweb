@@ -66,6 +66,9 @@ def make_router(paths: Paths, *, dvla: bool, reply: Any = dealer_reply) -> Core:
     if dvla:
         sites = (chains.Site("dvlaregistrations.dvla.gov.uk/search/*", route="dvla-plates"), *sites)
         loaded["dvla-plates"] = FakeDvlaRoute()
+    else:
+        sites = tuple(s for s in sites if s.route != "dvla-plates")
+        loaded.pop("dvla-plates", None)
     read = FakeFetcher("http", reply=reply)
     return Core(
         paths,
