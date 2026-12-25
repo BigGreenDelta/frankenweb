@@ -153,7 +153,8 @@ def test_reddit_failures_name_their_reason(web: TestClient, router: Core) -> Non
     )
     assert posts["status"] == "error" and posts["warnings"] == [
         "Reddit failed: Arctic Shift archive unavailable (HTTP 301); "
-        "Reddit listings and search need a Reddit session while the archive is down"
+        "Reddit listings and search need a Reddit session while the archive is down: "
+        "run /web:login reddit"
     ]
     thread = json.loads(
         call(web, "reddit_thread", format="json", post="abcd1", fresh=True)["content"][0]["text"]
@@ -161,6 +162,77 @@ def test_reddit_failures_name_their_reason(web: TestClient, router: Core) -> Non
     assert thread["status"] == "error" and thread["warnings"] == [
         "Reddit failed: Reddit thread page HTTP 403; Arctic Shift archive unavailable (HTTP 301)"
     ]
+
+
+REDDIT_LISTING = (
+    Path(__file__).parent / "routes/fixtures/reddit/listing-signed-in.json"
+).read_text()
+REDDIT_BLOCKED = (
+    Path(__file__).parent / "routes/fixtures/reddit/listing-blocked-403.html"
+).read_text()
+
+
+def reddit_session(router: Core, expires: int = 4_000_000_000) -> None:
+    from frankenweb.sessions import OpSessionStore, refs_from
+
+    marker = "synthetic-reddit-marker"
+
+    class Reader(TokenHolder):
+        def read(self, ref: str) -> bytes:
+            cookie = dict(name="reddit_session", domain=".reddit.com", value=marker)
+            return json.dumps({"cookies": [{**cookie, "expires": expires}]}).encode()
+
+    reader = Reader()
+    reader.set(b"fake")
+    router.sessions = OpSessionStore(refs_from({}, "reddit=op://test/reddit/state"), reader)
+
+
+@pytest.mark.parametrize("answer", ["listing", "blocked"])
+def test_reddit_posts_send_the_saved_session(web: TestClient, router: Core, answer: str) -> None:
+    reddit_session(router)
+    fallback = router.fetchers[0].reply
+
+    def reply(url: str) -> EngineReply:
+        if not url.startswith("https://www.reddit.com/"):
+            return fallback(url)
+        if answer == "blocked":
+            return EngineReply("blocked", 403, url, "text/html", raw=REDDIT_BLOCKED.encode())
+        return EngineReply("ok", 200, url, "application/json", raw=REDDIT_LISTING.encode())
+
+    router.fetchers[0].reply = reply
+    sub = "test" if answer == "listing" else "testing"  # the fake archive's subreddit
+    result = call(web, "reddit_posts", format="json", subreddit=sub, sort="top", fresh=True)
+    env = json.loads(result["content"][0]["text"])
+    fetcher = router.fetchers[0]
+    assert fetcher.calls[0] == f"https://www.reddit.com/r/{sub}/top.json?limit=25&raw_json=1&t=week"
+    sent = fetcher.opts[0]
+    assert sent.cookies and [c["name"] for c in sent.cookies] == ["reddit_session"]
+    assert not sent.follow_redirects
+    assert all(not o.cookies for o in fetcher.opts[1:])  # never to the archive
+    assert "synthetic-reddit-marker" not in json.dumps(env)
+    if answer == "listing":
+        assert env["status"] == "ok" and env["warnings"] == []
+        assert env["title"] == "r/test: top posts"
+        assert "Which spool holder do you use?" in env["markdown"]
+        assert len(fetcher.calls) == 1
+    else:
+        assert env["warnings"][0] == "Reddit login expired: run /web:login reddit to sign in again"
+        assert "read from the archive" in env["warnings"][1]
+        assert len(fetcher.calls) == 2
+
+
+def test_reddit_posts_name_an_expired_session(web: TestClient, router: Core) -> None:
+    reddit_session(router, expires=1)
+    result = call(web, "reddit_posts", format="json", subreddit="testing", fresh=True)
+    env = json.loads(result["content"][0]["text"])
+    assert env["warnings"][0] == "Reddit login expired: run /web:login reddit to sign in again"
+    assert all(not o.cookies for o in router.fetchers[0].opts)
+    assert not any(c.startswith("https://www.reddit.com/") for c in router.fetchers[0].calls)
+    status = {
+        i["site"]: i["status"]
+        for i in json.loads(call(web, "site_sessions")["content"][0]["text"])["sessions"]
+    }
+    assert status["reddit"] == "expired"
 
 
 def test_reddit_dispatch(web: TestClient, router: Core) -> None:
