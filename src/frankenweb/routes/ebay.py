@@ -12,7 +12,7 @@ from .. import judge
 from ..engines.base import BrowserOpts, request_cookies
 from ..secrets import TokenHolder
 from .base import Need, RouteContext, RouteResult, SessionError
-from .ebay_api import EbayApi, keyword, query
+from .ebay_api import EbayApi, marketplace, query, search_params
 
 LOGIN_HINT = "Log in with /web:login ebay"
 _HOSTS = {"ebay.com", "www.ebay.com", "ebay.co.uk", "www.ebay.co.uk"}
@@ -153,13 +153,14 @@ class EbayRoute:
 
     async def run(self, ctx: RouteContext) -> RouteResult:
         params = query(ctx.url)
-        item_id, keywords = _item_id(ctx.url), keyword(params)
-        if self._api is None or not (item_id or keywords):
+        item_id = _item_id(ctx.url)
+        search = None if item_id else search_params(params, marketplace(ctx.url))
+        if self._api is None or not (item_id or search):
             return await self._read_session(ctx)
         variation = params.get("var", [""])[0]
         if not re.fullmatch(r"[0-9]{1,20}", variation):
             variation = ""
-        result = await self._api.run(ctx, item_id, keywords, variation)
+        result = await self._api.run(ctx, item_id, search, variation)
         if result.status != "failed" or ctx.browser is None:
             return result
         fallback = await self._read_session(ctx)

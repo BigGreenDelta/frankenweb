@@ -15,8 +15,15 @@ from frankenweb.engines.html_to_markdown import Converter
 from frankenweb.engines.trafilatura import MainContent
 from frankenweb.envelope.types import Images, Table
 from frankenweb.paths import Paths
-from frankenweb.routes.ebay_api import BROWSE, OAUTH_ENDPOINT, EbayApi
-from frankenweb.secrets import TokenHolder
+from frankenweb.routes.ebay_api import (
+    BROWSE,
+    OAUTH_ENDPOINT,
+    EbayApi,
+    marketplace,
+    query,
+    search_params,
+)
+from frankenweb.secrets import OpError, TokenHolder
 
 ITEM = "https://www.ebay.co.uk/itm/287815071898"
 US_ITEM = "https://www.ebay.com/itm/Example-item/287815071898?var=12345"
@@ -123,11 +130,11 @@ def test_token_renewed_after_expiry_and_forgotten_on_reload() -> None:
         nonlocal now
         for instant in (0.0, 59.0, 60.0):
             now = instant
-            assert (await api.run(ctx, "287815071898", "", "")).status == "ok"
+            assert (await api.run(ctx, "287815071898", None, "")).status == "ok"
         assert http.calls.count(OAUTH_ENDPOINT) == 2
         assert len(keys.reads) == 1
         keys.set(b"replacement-service-account")
-        assert (await api.run(ctx, "287815071898", "", "")).status == "ok"
+        assert (await api.run(ctx, "287815071898", None, "")).status == "ok"
 
     asyncio.run(read())
     assert len(keys.reads) == 2
@@ -178,6 +185,15 @@ def test_group_with_and_without_selected_variation(url: str) -> None:
     assert result.status == "ok"
     assert "Colour = Blue (shown above) | GBP 5.00" in result.markdown
     assert "Colour = Red | GBP 6.00" in result.markdown
+    if url == ITEM:
+        # A bare ID selects no variation, so the headline must not read as the only price.
+        assert "- Price range: GBP 5.00 to GBP 6.00" in result.markdown
+        assert "- Price (first variation): GBP 5.00" in result.markdown
+        assert "first of 2 variations" in result.markdown
+        assert "## Item specifics (first variation)" in result.markdown
+    else:
+        assert "- Price: GBP 5.00" in result.markdown
+        assert "Price range" not in result.markdown and "first variation" not in result.markdown
     assert "USB-C dock." in result.markdown and "noise" not in result.markdown
     assert isinstance(images := result.blocks[-1], Images)
     assert len(images.items) == 3
@@ -248,3 +264,130 @@ def test_sold_search_stays_on_existing_read_path() -> None:
     result = asyncio.run(route.run(context(SEARCH + "&LH_Sold=1", fetcher=http)))
     assert result.status == "failed"
     assert http.calls == [] and keys.reads == []
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ("", {}),
+        ("&_from=R40&_trksid=p2334524.m570.l1313&rt=nc&_odkw=dock&_osacat=0", {}),
+        ("&_sacat=0", {}),
+        ("&_sacat=58058", {"category_ids": "58058"}),
+        ("&_sop=15", {"sort": "price"}),
+        ("&_sop=16", {"sort": "-price"}),
+        ("&_sop=10", {"sort": "newlyListed"}),
+        ("&_sop=1", {"sort": "endingSoonest"}),
+        ("&_sop=12", {}),
+        ("&LH_BIN=1", {"filter": "buyingOptions:{FIXED_PRICE}"}),
+        ("&LH_Auction=1", {"filter": "buyingOptions:{AUCTION}"}),
+        ("&LH_BIN=1&LH_Auction=1", {"filter": "buyingOptions:{AUCTION|FIXED_PRICE}"}),
+        ("&LH_ItemCondition=3000", {"filter": "conditionIds:{3000}"}),
+        ("&LH_ItemCondition=1000%7C1500", {"filter": "conditionIds:{1000|1500}"}),
+        ("&_udlo=10&_udhi=50.5", {"filter": "price:[10..50.5],priceCurrency:GBP"}),
+        ("&_udlo=10", {"filter": "price:[10],priceCurrency:GBP"}),
+        ("&_udhi=50", {"filter": "price:[..50],priceCurrency:GBP"}),
+        ("&_pgn=1", {}),
+        ("&_pgn=2", {"offset": "50"}),
+        ("&_ipg=120&_pgn=3", {"limit": "120", "offset": "240"}),
+        ("&_ipg=240", {"limit": "200"}),
+        ("&LH_PrefLoc=1", {"filter": "itemLocationCountry:GB"}),
+        ("&LH_PrefLoc=2", {}),
+        ("&LH_TitleDesc=0", {}),
+        (
+            "&LH_BIN=1&LH_ItemCondition=3000&_udhi=40&LH_PrefLoc=1",
+            {
+                "filter": "buyingOptions:{FIXED_PRICE},conditionIds:{3000},"
+                "price:[..40],priceCurrency:GBP,itemLocationCountry:GB"
+            },
+        ),
+    ],
+)
+def test_search_url_maps_to_browse_params(extra: str, expected: dict[str, str]) -> None:
+    params = search_params(query(SEARCH + extra), "EBAY_GB")
+    assert params == {"q": "usb c docking station", "limit": "50", **expected}
+
+
+def test_search_price_currency_and_country_follow_the_marketplace() -> None:
+    url = "https://www.ebay.com/sch/i.html?_nkw=dock&_udlo=5&LH_PrefLoc=1"
+    params = search_params(query(url), marketplace(url))
+    assert params is not None
+    assert params["filter"] == "price:[5],priceCurrency:USD,itemLocationCountry:US"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "&LH_Sold=1",
+        "&LH_Complete=1",
+        "&_ssn=someseller",
+        "&LH_FS=1",
+        "&_sop=2",
+        "&LH_ItemCondition=3",
+        "&LH_PrefLoc=3",
+        "&LH_TitleDesc=1",
+        "&LH_BIN=yes",
+        "&_udlo=cheap",
+        "&_pgn=0",
+        "&_pgn=500",
+        "&_sacat=abc",
+        "&_sop=15&_sop=16",
+    ],
+)
+def test_unmapped_search_stays_on_the_session_path(extra: str) -> None:
+    assert search_params(query(SEARCH + extra), "EBAY_GB") is None
+    keys = Keys()
+    http = FakeFetcher("http")
+    route = routes.load(keys)["ebay"]
+    result = asyncio.run(route.run(context(SEARCH + extra, fetcher=http, fetcher_id=http.id)))
+    assert result.status == "failed"
+    assert http.calls == [] and keys.reads == []
+
+
+def test_filtered_second_page_sends_browse_params_and_counts_from_offset() -> None:
+    url = SEARCH + "&_sop=15&LH_BIN=1&LH_ItemCondition=3000&_pgn=2&_trksid=p1"
+    expected = (
+        f"{BROWSE}/item_summary/search?q=usb+c+docking+station&limit=50&offset=50"
+        "&sort=price&filter=buyingOptions%3A%7BFIXED_PRICE%7D%2CconditionIds%3A%7B3000%7D"
+    )
+
+    def reply(link: str) -> EngineReply:
+        if link == expected:
+            return api_reply(link, REPLAY["search"])
+        return replay(link)
+
+    http = FakeFetcher("http", reply=reply)
+    route = routes.load(Keys())["ebay"]
+    result = asyncio.run(route.run(context(url, fetcher=http, fetcher_id=http.id)))
+    assert http.calls == [OAUTH_ENDPOINT, expected]
+    assert result.status == "partial"
+    assert "Showing results 51 to 53 of 12330." in result.markdown
+    assert "sort=price" in result.markdown and "conditionIds:{3000}" in result.markdown
+
+
+def test_failed_key_read_is_retried_after_the_window() -> None:
+    class FlakyKeys(Keys):
+        def run_op(self, args: list[str]) -> bytes:
+            if not self.reads:
+                self.reads.append(args)
+                raise OpError("op timed out")
+            return super().run_op(args)
+
+    keys = FlakyKeys()
+    http = FakeFetcher("http", reply=replay)
+    now = 0.0
+    api = EbayApi(keys, clock=lambda: now)
+    ctx = context(ITEM, fetcher=http, fetcher_id=http.id)
+
+    async def read() -> None:
+        nonlocal now
+        failed = await api.run(ctx, "287815071898", None, "")
+        assert failed.status == "failed"
+        assert "retry in 300 s" in failed.reason
+        now = 299.0
+        assert (await api.run(ctx, "287815071898", None, "")).status == "failed"
+        assert len(keys.reads) == 1
+        now = 300.0
+        assert (await api.run(ctx, "287815071898", None, "")).status == "ok"
+
+    asyncio.run(read())
+    assert len(keys.reads) == 2

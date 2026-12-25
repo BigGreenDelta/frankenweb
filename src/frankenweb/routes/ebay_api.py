@@ -24,12 +24,33 @@ _KEY_ITEM = "eBay API (frankenweb)"
 _KEY_VAULT = "web-sessions"
 _MARKETPLACES = {"ebay.co.uk": "EBAY_GB", "ebay.com": "EBAY_US"}
 _SEARCH_LIMIT = 50
+# A failed key read (op timeout, quota) is retried after this, like the Thingiverse token.
+_KEY_RETRY_S = 300
 
 type JsonObject = dict[str, Any]
 
 
 class ApiError(Exception):
     """A fixed message safe to show in a warning or attempt."""
+
+
+_CURRENCIES = {"EBAY_GB": "GBP", "EBAY_US": "USD"}
+_COUNTRIES = {"EBAY_GB": "GB", "EBAY_US": "US"}
+_MAX_PAGE_SIZE = 200
+# Browse rejects offset + limit above this.
+_MAX_RESULTS = 10_000
+# eBay _sop codes with a Browse sort equivalent. 12 is Best Match, the Browse default.
+_SORTS = {"15": "price", "16": "-price", "10": "newlyListed", "1": "endingSoonest", "12": ""}
+# eBay condition IDs, the same numbers Browse accepts in conditionIds.
+_CONDITIONS = frozenset(
+    {"1000", "1500", "1750", "2000", "2010", "2020", "2030", "2500", "2750", "3000"}
+    | {"4000", "5000", "6000", "7000"}
+)
+# Attribution and history parameters that do not change the results.
+_NOISE = frozenset(
+    {"_from", "_trksid", "_trkparms", "_fsrp", "rt", "_odkw", "_osacat", "hash", "mkevt"}
+    | {"mkcid", "mkrid", "campid", "customid", "toolid", "siteid"}
+)
 
 
 def query(url: str) -> dict[str, list[str]]:
@@ -39,11 +60,94 @@ def query(url: str) -> dict[str, list[str]]:
         return {}
 
 
-def keyword(params: dict[str, list[str]]) -> str:
-    if "1" in params.get("LH_Sold", ()) or "1" in params.get("LH_Complete", ()):
-        # Browse search only returns active listings.
+def marketplace(url: str) -> str:
+    return _MARKETPLACES.get((urlsplit(url).hostname or "").removeprefix("www."), "")
+
+
+def _price_filter(low: str, high: str, currency: str) -> str | None:
+    bounds = []
+    for bound in (low, high):
+        if bound and not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,2})?", bound):
+            return None
+        bounds.append(bound)
+    if not any(bounds):
         return ""
-    return params.get("_nkw", [""])[0].strip()
+    low, high = bounds
+    span = low if not high else f"{low}..{high}"
+    return f"price:[{span}],priceCurrency:{currency}"
+
+
+def search_params(params: dict[str, list[str]], site: str) -> dict[str, str] | None:
+    """Map an eBay search URL to Browse search parameters, or None when it cannot map cleanly.
+
+    None leaves the URL to the saved-session path, so a filter Browse cannot express is
+    never silently dropped.
+    """
+    if site not in _CURRENCIES or any(len(values) != 1 for values in params.values()):
+        return None
+    value = {key: values[0].strip() for key, values in params.items() if key not in _NOISE}
+    keywords = value.pop("_nkw", "")
+    if not keywords:
+        return None
+    result = {"q": keywords}
+    filters = []
+    page_size = _SEARCH_LIMIT
+    if (size := value.pop("_ipg", "")) and not size.isdigit():
+        return None
+    if size:
+        page_size = min(max(int(size), 1), _MAX_PAGE_SIZE)
+    result["limit"] = str(page_size)
+    if page := value.pop("_pgn", ""):
+        if not re.fullmatch(r"[1-9][0-9]{0,4}", page):
+            return None
+        offset = (int(page) - 1) * page_size
+        if offset + page_size > _MAX_RESULTS:
+            return None
+        if offset:
+            result["offset"] = str(offset)
+    if category := value.pop("_sacat", ""):
+        if not re.fullmatch(r"[0-9]{1,10}", category):
+            return None
+        if category != "0":
+            result["category_ids"] = category
+    if (sop := value.pop("_sop", "")) and sop not in _SORTS:
+        return None
+    if sort := _SORTS.get(sop, ""):
+        result["sort"] = sort
+    options = []
+    for key, option in (("LH_BIN", "FIXED_PRICE"), ("LH_Auction", "AUCTION")):
+        flag = value.pop(key, "0")
+        if flag not in ("0", "1"):
+            return None
+        if flag == "1":
+            options.append(option)
+    if options:
+        filters.append("buyingOptions:{" + "|".join(sorted(options)) + "}")
+    if conditions := value.pop("LH_ItemCondition", ""):
+        codes = conditions.split("|")
+        if not set(codes) <= _CONDITIONS:
+            return None
+        filters.append("conditionIds:{" + "|".join(dict.fromkeys(codes)) + "}")
+    price = _price_filter(value.pop("_udlo", ""), value.pop("_udhi", ""), _CURRENCIES[site])
+    if price is None:
+        return None
+    if price:
+        filters.append(price)
+    # 1 is the marketplace's home country and 2 is worldwide, the Browse default.
+    location = value.pop("LH_PrefLoc", "2")
+    if location not in ("1", "2"):
+        return None
+    if location == "1":
+        filters.append(f"itemLocationCountry:{_COUNTRIES[site]}")
+    # 0 searches titles only, the only search Browse runs.
+    if value.pop("LH_TitleDesc", "0") != "0":
+        return None
+    if value:
+        # Sold and completed searches land here too: Browse only returns active listings.
+        return None
+    if filters:
+        result["filter"] = ",".join(filters)
+    return result
 
 
 def _object(value: object) -> JsonObject:
@@ -190,8 +294,26 @@ def _variations(items: list[JsonObject], selected: JsonObject) -> Table:
     return Table("Variations", ["Variation", "Price", "Condition"], rows)
 
 
-def _listing(ctx: RouteContext, item: JsonObject, group: JsonObject) -> RouteResult:
+def _price_range(items: list[JsonObject]) -> str:
+    prices = [_object(item.get("price")) for item in items]
+    currencies = {_text(price.get("currency")) for price in prices}
+    try:
+        values = sorted(float(_text(price.get("value"))) for price in prices)
+    except ValueError:
+        return ""
+    if len(currencies) != 1 or not values:
+        return ""
+    currency = currencies.pop()
+    low, high = (f"{value:.2f}" for value in (values[0], values[-1]))
+    return f"{currency} {low}" if low == high else f"{currency} {low} to {currency} {high}"
+
+
+def _listing(
+    ctx: RouteContext, item: JsonObject, group: JsonObject, *, selected: bool = True
+) -> RouteResult:
     items = _objects(group.get("items"))
+    # No variation in the URL: the headline is one child of the group, so say which.
+    first = not selected and len(items) > 1
     title = _text(item.get("title"))
     if not title:
         raise ApiError("eBay Browse API returned an item without a title")
@@ -207,7 +329,8 @@ def _listing(ctx: RouteContext, item: JsonObject, group: JsonObject) -> RouteRes
     seller_line = " ".join(filter(None, (seller_name, f"({feedback})" if feedback else "")))
     location = _object(item.get("itemLocation"))
     details = (
-        ("Price", _amount(item)),
+        ("Price range", _price_range(items) if first else ""),
+        ("Price (first variation)" if first else "Price", _amount(item)),
         ("Condition", _text(item.get("condition"))),
         ("Seller", seller_line),
         (
@@ -224,11 +347,15 @@ def _listing(ctx: RouteContext, item: JsonObject, group: JsonObject) -> RouteRes
     lines = [f"# {_cell(title)}", ""]
     lines.extend(f"- {key}: {_cell(value)}" for key, value in details if value)
     lines.extend(f"- Shipping: {_cell(option)}" for option in _shipping(item))
+    if first:
+        lines.append(
+            f"- No variation selected: price, condition and specifics are for the first of "
+            f"{len(items)} variations"
+        )
     blocks: list[Block] = []
     if specifics := _specifics(item):
-        table = Table(
-            "Item specifics", ["Specific", "Value"], [[_cell(k), _cell(v)] for k, v in specifics]
-        )
+        caption = "Item specifics (first variation)" if first else "Item specifics"
+        table = Table(caption, ["Specific", "Value"], [[_cell(k), _cell(v)] for k, v in specifics])
         _table(lines, table)
         blocks.append(table)
     if items:
@@ -243,12 +370,13 @@ def _listing(ctx: RouteContext, item: JsonObject, group: JsonObject) -> RouteRes
     return RouteResult("ok", ctx.fetcher_id, title, "\n".join(lines), blocks, final_url=ctx.url)
 
 
-def _search(ctx: RouteContext, data: JsonObject, keywords: str) -> RouteResult:
+def _search(ctx: RouteContext, data: JsonObject, params: dict[str, str]) -> RouteResult:
     total = data.get("total")
     if type(total) is not int or total < 0:
         raise ApiError("eBay Browse API returned no search total")
+    offset = int(params.get("offset", "0"))
     rows = []
-    for item in _objects(data.get("itemSummaries"))[:_SEARCH_LIMIT]:
+    for item in _objects(data.get("itemSummaries"))[: int(params["limit"])]:
         if not (title := _text(item.get("title"))):
             continue
         link = _item_link(item.get("itemWebUrl"))
@@ -263,10 +391,20 @@ def _search(ctx: RouteContext, data: JsonObject, keywords: str) -> RouteResult:
         )
     if total and not rows:
         raise ApiError("eBay Browse API returned no readable search results")
-    title = f"eBay search results for {keywords}"
-    partial = bool(data.get("next")) or len(rows) < total
-    count = f"Showing {len(rows)} of {total} results" if partial else f"{total} results"
+    title = f"eBay search results for {params['q']}"
+    partial = bool(data.get("next")) or offset > 0 or len(rows) < total
+    if offset and rows:
+        count = f"Showing results {offset + 1} to {offset + len(rows)} of {total}"
+    elif partial:
+        count = f"Showing {len(rows)} of {total} results"
+    else:
+        count = f"{total} results"
     lines = [f"# {_cell(title)}", "", f"{count}."]
+    applied = [
+        f"{key}={params[key]}" for key in ("category_ids", "sort", "filter") if key in params
+    ]
+    if applied:
+        lines.extend(["", f"Browse search: {_cell('; '.join(applied))}"])
     blocks: list[Block] = []
     if rows:
         table = Table("Results", ["Title", "Price", "Condition", "Shipping", "Link"], rows)
@@ -318,7 +456,7 @@ def _keys(tokens: TokenHolder) -> tuple[str, str]:
 @dataclass
 class _Application:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    keys: asyncio.Task[tuple[str, str]] | None = field(default=None, repr=False)
+    keys: asyncio.Task[tuple[str, str, float]] | None = field(default=None, repr=False)
     token: str = field(default="", repr=False)
     expires: float = 0.0
 
@@ -333,6 +471,14 @@ class EbayApi:
     def _reset(self) -> None:
         self._app = _Application()
 
+    async def _load_keys(self) -> tuple[str, str, float]:
+        try:
+            app_id, cert_id = await asyncio.to_thread(_keys, self._tokens)
+        except Exception:  # noqa: BLE001 - treat any reader failure as an empty read
+            app_id, cert_id = "", ""
+        retry_at = float("inf") if app_id and cert_id else self._clock() + _KEY_RETRY_S
+        return app_id, cert_id, retry_at
+
     def _check_current(self, app: _Application) -> None:
         if app is not self._app:
             raise ApiError("eBay API credentials changed during the request")
@@ -342,12 +488,21 @@ class EbayApi:
             self._check_current(app)
             if app.token and self._clock() < app.expires:
                 return app.token
-            if app.keys is None:
-                app.keys = asyncio.create_task(asyncio.to_thread(_keys, self._tokens))
-            app_id, cert_id = await asyncio.shield(app.keys)
+            task = app.keys
+            if (
+                task is None
+                or task.cancelled()
+                or (task.done() and self._clock() >= task.result()[2])
+            ):
+                task = app.keys = asyncio.create_task(self._load_keys())
+            app_id, cert_id, retry_at = await asyncio.shield(task)
             self._check_current(app)
             if not app_id or not cert_id:
-                raise ApiError("eBay API credentials are missing or unreadable in 1Password")
+                left = max(1, round(retry_at - self._clock()))
+                raise ApiError(
+                    "eBay API credentials are missing or unreadable in 1Password, "
+                    f"retry in {left} s"
+                )
             basic = base64.b64encode(f"{app_id}:{cert_id}".encode("ascii")).decode("ascii")
             secrets = [
                 {"name": "Authorization", "value": value} for value in (app_id, cert_id, basic)
@@ -396,7 +551,6 @@ class EbayApi:
         self, ctx: RouteContext, app: _Application, token: str, path: str, params: dict[str, str]
     ) -> tuple[EngineReply, JsonObject]:
         self._check_current(app)
-        host = (urlsplit(ctx.url).hostname or "").removeprefix("www.")
         with REDACTOR.protect([{"name": "Authorization", "value": token}]) as clean:
             reply = await ctx.get(
                 f"{BROWSE}{path}?{urlencode(params)}",
@@ -405,7 +559,7 @@ class EbayApi:
                 user_agent="frankenweb",
                 headers={
                     "Authorization": f"Bearer {token}",
-                    "X-EBAY-C-MARKETPLACE-ID": _MARKETPLACES[host],
+                    "X-EBAY-C-MARKETPLACE-ID": marketplace(ctx.url),
                 },
             )
             data = _json(reply, clean)
@@ -450,10 +604,10 @@ class EbayApi:
                 item = items[0]
         else:
             self._check_reply(reply, item)
-        return _listing(ctx, item, group)
+        return _listing(ctx, item, group, selected=bool(variation))
 
     async def run(
-        self, ctx: RouteContext, item_id: str, keywords: str, variation: str
+        self, ctx: RouteContext, item_id: str, search: dict[str, str] | None, variation: str
     ) -> RouteResult:
         app = self._app
         try:
@@ -464,15 +618,11 @@ class EbayApi:
             token = await self._token(ctx, app)
             if item_id:
                 return await self._item(ctx, app, token, item_id, variation)
-            reply, data = await self._browse(
-                ctx,
-                app,
-                token,
-                "/item_summary/search",
-                {"q": keywords, "limit": str(_SEARCH_LIMIT)},
-            )
+            if not search:
+                raise ApiError("eBay search URL has no Browse equivalent")
+            reply, data = await self._browse(ctx, app, token, "/item_summary/search", search)
             self._check_reply(reply, data)
-            return _search(ctx, data, keywords)
+            return _search(ctx, data, search)
         except budget.LimitExceeded:
             reason = "eBay API response exceeded the size limit"
         except ApiError as exc:
