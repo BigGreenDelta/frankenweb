@@ -201,3 +201,13 @@ def test_style_comes_from_the_layout_when_the_dealer_omits_it() -> None:
         "Suffix",
         "",
     ]
+
+
+def test_each_dvla_page_name_matches_its_search_url() -> None:
+    urls = plates.search_urls(plates.DVLA, "LEX")
+    names = [plates.page_name(plates.DVLA, i) for i in range(len(urls))]
+    assert list(zip(names, (url.split("?")[0].rsplit("/", 1)[1] for url in urls), strict=True)) == [
+        ("all styles page", "results.html"),
+        ("current plates page", "current-number-plates.html"),
+        ("prefix plates page", "prefix-number-plates.html"),
+    ]
