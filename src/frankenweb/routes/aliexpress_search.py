@@ -100,6 +100,7 @@ def card_discounts(points: list) -> dict:
                 "coupon" in source.lower()
                 or ae._AMOUNT_OVER.search(text)
                 or (ae._PERCENT_OVER.search(text) and "shipping" not in text.lower())
+                or ae._PIECES.search(text)
             ):
                 offers.append(ae.offer(text, source))
     return {"offers": offers, "coins": coins}
@@ -112,7 +113,10 @@ def _after(price: tuple[float, str] | None, found: dict) -> str:
         return ""
     if after is None:
         return "none shown"
-    names = [o["text"] for o, _ in after["applied"]]
+    names = [
+        o["text"] + (f" ({ae.COLLECT})" if "coupon" in o["kind"] else "")
+        for o, _ in after["applied"]
+    ]
     if after["coins"]:
         names.append(after["coins"][0]["text"] + " (needs enough coins)")
     text = (

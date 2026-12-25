@@ -66,7 +66,8 @@ def test_signed_in_sheet_shows_the_price_after_coins_and_coupons() -> None:
     # 128.39 - 0.72 store coupon = 127.67; 5% coins = 6.38; 121.29.
     assert line == (
         "- **Price after coins and coupons:** £121.29 for one piece: £128.39 "
-        'minus £0.72 store coupon "£0.72 off over £0.72" (min spend £0.72) '
+        'minus £0.72 store coupon "£0.72 off over £0.72" (min spend £0.72, '
+        "collect the coupon on the page first) "
         'minus £6.38 in coins ("Extra 5% off with coins", needs enough coins)'
     )
     assert "| Your price (logged in) | After coins/coupons | Was |" in md
@@ -171,4 +172,31 @@ def test_search_card_coupon_text_is_read() -> None:
     ]
     found = search.card_discounts(points)
     assert [o["text"] for o in found["offers"]] == ["£1.00 off over £3.00"]
-    assert search._after((3.69, "GBP"), found) == "£2.69 after £1.00 off over £3.00"
+    assert search._after((3.69, "GBP"), found) == (
+        "£2.69 after £1.00 off over £3.00 (collect the coupon on the page first)"
+    )
+
+
+def test_search_card_with_only_a_bulk_deal_names_it_as_not_applied() -> None:
+    points = [{"source": "", "materials": [{"type": "TEXT", "value": "Buy 3 pieces get 4% off"}]}]
+    found = search.card_discounts(points)
+    assert search._after((3.69, "GBP"), found) == (
+        "£3.69, nothing applies to one piece; not applied: Buy 3 pieces get 4% off (needs 3 pieces)"
+    )
+
+
+def test_offers_without_a_base_price_say_there_is_nothing_to_apply_them_to() -> None:
+    item = {
+        "price": {},
+        "variants": [],
+        "discounts": {"offers": [ae.offer("£1.00 off over £3.00")]},
+    }
+    assert ae.discount_line(item, "GBP") == (
+        "- **Coins and coupons:** the page shows offers, but no price to apply them to."
+    )
+
+
+def test_zero_amount_coupon_does_not_fall_through_to_percent() -> None:
+    zero = {"text": "£0.00 off", "kind": "store coupon", "amount": 0.0}
+    after = ae.after_discounts(5.0, {"offers": [zero]})
+    assert after and after["price"] == 5.0 and after["applied"] == [(zero, 0.0)]

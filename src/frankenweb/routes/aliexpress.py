@@ -464,7 +464,7 @@ def after_discounts(price: float | None, found: dict | None) -> dict | None:
         if o.get("min_spend") is not None and price < o["min_spend"]:
             skipped.append((o, "minimum spend not reached by one piece"))
             continue
-        saving = o.get("amount") or round(price * o["percent"] / 100, 2)
+        saving = o["amount"] if "amount" in o else round(price * o["percent"] / 100, 2)
         if o["kind"] not in best or saving > best[o["kind"]][0]:
             if o["kind"] in best:
                 skipped.append((best[o["kind"]][1], f"another {o['kind']} saves more"))
@@ -489,15 +489,23 @@ def after_discounts(price: float | None, found: dict | None) -> dict | None:
     }
 
 
-def _offer_name(o: dict, currency: str) -> str:
-    spend = f" (min spend {money(o['min_spend'], currency)})" if o.get("min_spend") else ""
-    return f'{o["kind"]} "{o["text"]}"{spend}'
+COLLECT = "collect the coupon on the page first"
+
+
+def _offer_name(o: dict, currency: str, applied: bool = False) -> str:
+    notes = [f"min spend {money(o['min_spend'], currency)}"] if o.get("min_spend") else []
+    if applied and "coupon" in o["kind"]:
+        notes.append(COLLECT)
+    return f'{o["kind"]} "{o["text"]}"' + (f" ({', '.join(notes)})" if notes else "")
 
 
 def discount_text(base: float, after: dict, currency: str) -> str:
     """ "£123.95 for one piece: £131.19 minus £0.72 store coupon ... minus £6.52 coins"."""
     steps = [money(base, currency)]
-    steps += [f"minus {money(s, currency)} {_offer_name(o, currency)}" for o, s in after["applied"]]
+    steps += [
+        f"minus {money(s, currency)} {_offer_name(o, currency, applied=True)}"
+        for o, s in after["applied"]
+    ]
     if after["coins"]:
         coins, saving = after["coins"]
         steps.append(
@@ -834,8 +842,10 @@ def discount_line(item: dict, currency: str) -> str:
     """The signed-in price after the page's coins and coupons, or that it has none."""
     base = head_price(item, logged_in=True)
     after = after_discounts(base, item.get("discounts"))
-    if base is None or after is None:
+    if not has_discounts(item):
         return "- **Coins and coupons:** none shown on the page for this item."
+    if base is None or after is None:
+        return "- **Coins and coupons:** the page shows offers, but no price to apply them to."
     return f"- **Price after coins and coupons:** {discount_text(base, after, currency)}"
 
 
