@@ -143,14 +143,14 @@ def test_route_end_to_end_with_live_modules() -> None:
 def test_search_cards_show_coins_for_the_signed_in_price() -> None:
     cards = LIVE["search_cards"]
     first, second, guest = (
-        search._row(cards[0], True),
-        search._row(cards[1], True),
-        search._row(cards[0], False),
+        search._row(cards[0], logged_in=True),
+        search._row(cards[1], logged_in=True),
+        search._row(cards[0]),
     )
     assert first and second and guest
-    assert first[8] == "£3.62 after Extra 2% off with coins (needs enough coins)"
-    assert second[8] == "none shown"
-    assert len(guest) == 8
+    assert first[9] == "£3.62 after Extra 2% off with coins (needs enough coins)"
+    assert second[9] == "none shown"
+    assert len(guest) == 9
     store = Store({"aliexpress": Session("aliexpress", "logged_in", COOKIES)})
     result = run_search(EngineReply("ok", 200, URL, html=page_with(cards)), store, COOKIES)
     table = result.blocks[1]
