@@ -517,6 +517,11 @@ class Invocation:
         table, dropped = plate_routes.merge(term, found)
         if dropped:
             lines.append(f"- Left out {dropped} lookalike registrations that do not read {term}")
+        if dropped and not table.rows:
+            lines.append(
+                f"- No listed plate reads {term} in full. plate_ideas shows which spellings fit "
+                "a plate; search a shorter part of the word."
+            )
         env.title = table.caption
         env.blocks = [table]
         env.warnings = warnings
@@ -531,7 +536,8 @@ class Invocation:
             "the starting price or current bid, a lower bound, and rank after those. "
             "Spread is the gap between the highest and lowest total. Match says how the "
             "plate reads as the term: exact, across the age digits (LE57 XUS for LEXUS) or "
-            "platespeak (T4 KUM1 for TAKUMI)."
+            "platespeak (T4 KUM1 for TAKUMI); rows come in that order, each group cheapest "
+            "first."
         )
         body = block_markdown(asdict(table)) if table.rows else "No plates found"
         env.markdown = "\n\n".join([f"# {table.caption}", note, "\n".join(lines), body])

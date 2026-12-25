@@ -518,6 +518,7 @@ def _letter_readings(text: str) -> set[str]:
 EXACT = "exact"
 ACROSS_AGE = "across the age digits"
 PLATESPEAK = "platespeak"
+MATCHES = (EXACT, ACROSS_AGE, PLATESPEAK)
 
 
 def reads_as(registration: str, term: str) -> str:
@@ -641,7 +642,8 @@ def offers(source: str, table: Table) -> list[tuple[str, Offer]]:
 
 
 def merge(term: str, found: list[tuple[str, Offer]]) -> tuple[Table, int]:
-    """One row per registration that reads as the term (reads_as), cheapest first, and
+    """One row per registration that reads as the term (reads_as), exact reads first and
+    each group cheapest first, and
     the number of lookalike registrations left out (dealers add near matches such as
     L70 EXB)."""
     plates: dict[str, tuple[str, list[Offer]]] = {}
@@ -661,7 +663,7 @@ def merge(term: str, found: list[tuple[str, Offer]]) -> tuple[Table, int]:
     def order(o: Offer) -> tuple[int, Decimal]:
         return (o.tier(), o.amount() or Decimal(0))
 
-    rows: list[tuple[tuple[int, Decimal], list[str]]] = []
+    rows: list[tuple[tuple[int, int, Decimal], list[str]]] = []
     for registration, listed in plates.values():
         # Comparable totals first, then prices with an unknown basis, then auction
         # lower bounds, then plates on enquiry.
@@ -672,10 +674,12 @@ def merge(term: str, found: list[tuple[str, Offer]]) -> tuple[Table, int]:
         amount = best.cheapest() if best else ""
         style = next((o.style for o in listed if o.style), "") or style_of(registration)
         after = next((o.vehicles_after for o in listed if o.vehicles_after), "")
+        # Exact reads first, then reads across the age digits, then platespeak; each
+        # group cheapest first.
         rank = order(best) if best else (3, Decimal(0))
         rows.append(
             (
-                rank,
+                (MATCHES.index(matches[compact(registration)]), *rank),
                 [
                     registration,
                     matches[compact(registration)],

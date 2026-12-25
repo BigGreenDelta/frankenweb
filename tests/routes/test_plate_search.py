@@ -305,3 +305,12 @@ def test_merge_keeps_split_and_platespeak_reads() -> None:
         "LEXUS 1": plates.EXACT,
     }
     assert dropped == 1
+
+
+def test_exact_reads_come_first_then_the_age_split_then_platespeak() -> None:
+    def offer(total: int) -> plates.Offer:
+        return plates.Offer("Plates4Less", plates.Decimal(total), None, "", "", "", "")
+
+    found = [("AS13 XUS", offer(272)), ("LE57 XUS", offer(1049)), ("LEXUS 1", offer(5000))]
+    table, _ = plates.merge("LEXUS", found)
+    assert [r[0] for r in table.rows] == ["LEXUS 1", "LE57 XUS", "AS13 XUS"]
