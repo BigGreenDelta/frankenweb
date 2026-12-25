@@ -8,6 +8,7 @@ import pytest
 from frankenweb import chains, routes
 from frankenweb.engines.base import EngineReply
 from frankenweb.engines.fakes import FakeFetcher
+from frankenweb.envelope.types import Table
 from frankenweb.paths import resolve
 from frankenweb.routes import plates
 from frankenweb.routes.base import RouteContext
@@ -51,6 +52,7 @@ def run(dealer: str, reply: EngineReply | None = None) -> tuple[plates.RouteResu
 
 def rows(result: plates.RouteResult) -> dict[str, dict[str, str]]:
     (table,) = result.blocks
+    assert isinstance(table, Table)
     assert table.columns == plates.COLUMNS
     return {r[0]: dict(zip(table.columns, r, strict=True)) for r in table.rows}
 
