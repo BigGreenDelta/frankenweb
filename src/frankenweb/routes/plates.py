@@ -457,6 +457,7 @@ DVLA_SEARCHES = (
     _DVLA_ORIGIN + "/search/prefix-number-plates.html"
     "?searched=true&language=en&super={term}&sort=plate&sortdir=asc",
 )
+DVLA_PAGES = ("all styles page", "current page", "prefix page")
 DVLA = "dvla"
 SOURCES = (DVLA, *DEALERS)
 MERGED_COLUMNS = [
@@ -480,6 +481,11 @@ def search_urls(source: str, term: str) -> list[str]:
     if source == DVLA:
         return [url.format(term=term) for url in DVLA_SEARCHES]
     return [DEALERS[source].search_url(term)]
+
+
+def page_name(source: str, index: int) -> str:
+    """The search page a failure is reported against: DVLA asks three."""
+    return DVLA_PAGES[index] if source == DVLA else "search page"
 
 
 def search_url(source: str, term: str) -> str:

@@ -321,3 +321,24 @@ def test_exact_reads_come_first_then_the_age_split_then_platespeak() -> None:
     found = [("AS13 XUS", offer(272)), ("LE57 XUS", offer(1049)), ("LEXUS 1", offer(5000))]
     table, _ = plates.merge("LEXUS", found)
     assert [r[0] for r in table.rows] == ["LEXUS 1", "LE57 XUS", "AS13 XUS"]
+
+
+class HalfDvlaRoute(FakeDvlaRoute):
+    """The DVLA route with its current-plates page failing."""
+
+    async def run(self, ctx: RouteContext) -> RouteResult:
+        if "current-number-plates" in ctx.url:
+            return RouteResult("failed", ctx.fetcher_id, reason="HTTP 502")
+        return await super().run(ctx)
+
+
+def test_a_failed_dvla_page_is_named_beside_the_plates(paths: Paths) -> None:
+    router = make_router(paths, dvla=True)
+    router.routes["dvla-plates"] = HalfDvlaRoute()
+    app = make_app(router, False, bearer=AccessKey(verifier(b"synthetic")))
+    with TestClient(app, base_url="http://localhost", headers=HEAD) as client:
+        env = json.loads(call(client, term="LEX", format="json")["content"][0]["text"])
+    assert env["status"] == "partial"
+    # The route fails, the chain falls back to the fetcher, which also fails (599).
+    assert "- DVLA: 2 plates; current page failed: HTTP 599\n" in env["markdown"]
+    assert "- Plates4Less: 57 plates\n" in env["markdown"]

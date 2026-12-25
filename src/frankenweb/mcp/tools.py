@@ -509,11 +509,16 @@ class Invocation:
                 warnings.extend(f"{name}: {w}" for w in page.warnings)
             found.extend(offers.values())
             status = ", ".join(dict.fromkeys(page.status for page in got))
-            lines.append(
-                f"- {name}: {len(offers)} plates"
-                if offers
-                else f"- {name}: no plate table ({status})"
-            )
+            if not offers:
+                lines.append(f"- {name}: no plate table ({status})")
+                continue
+            # Plates from some pages and a failure on another: name the failed page.
+            lost = [
+                f"{plate_routes.page_name(source, i)} failed: {_failure(page)}"
+                for i, page in enumerate(got)
+                if page.status in ("blocked", "error")
+            ]
+            lines.append("; ".join([f"- {name}: {len(offers)} plates", *lost]))
         table, dropped = plate_routes.merge(term, found)
         if dropped:
             lines.append(f"- Left out {dropped} lookalike registrations that do not read {term}")
@@ -542,3 +547,11 @@ class Invocation:
         body = block_markdown(asdict(table)) if table.rows else "No plates found"
         env.markdown = "\n\n".join([f"# {table.caption}", note, "\n".join(lines), body])
         return failed
+
+
+def _failure(page: Envelope) -> str:
+    """The reason the last step gave ("HTTP 502"), else the page status."""
+    for step in reversed(page.tiers_tried):
+        if step.endswith(")") and "(" in step:
+            return step[step.rindex("(") + 1 : -1]
+    return page.status
