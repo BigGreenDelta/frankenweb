@@ -444,6 +444,7 @@ class Invocation:
 
     async def reddit(self, env: Envelope, args: Object, *, session_keyed: bool) -> bool:
         """Fill env; True when the signed-in listing failed or was skipped (do not cache).
+
         session_keyed: lookup() keyed the cache entry on the saved Reddit session."""
         runner = self.core.runner()
         for eid in runner.chains.steps["http"].engines:
@@ -598,8 +599,9 @@ class Invocation:
 
 
 def _failure(page: Envelope) -> str:
-    """The reason the first failing step gave ("HTTP 502" from the route, not the
-    fallback fetcher's later "HTTP 599"), else the page status."""
+    """The reason in brackets on the first step that has one, a skipped step included
+    ("HTTP 502" from the route, not the fallback fetcher's later "HTTP 599"), else
+    the page status."""
     for step in page.tiers_tried:
         if step.endswith(")") and "(" in step:
             return step[step.rindex("(") + 1 : -1]
