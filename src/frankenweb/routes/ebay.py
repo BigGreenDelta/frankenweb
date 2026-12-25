@@ -10,7 +10,9 @@ from lxml.html import HtmlElement, fromstring
 
 from .. import judge
 from ..engines.base import BrowserOpts, request_cookies
+from ..secrets import TokenHolder
 from .base import Need, RouteContext, RouteResult, SessionError
+from .ebay_api import EbayApi, marketplace, query, search_params
 
 LOGIN_HINT = "Log in with /web:login ebay"
 _HOSTS = {"ebay.com", "www.ebay.com", "ebay.co.uk", "www.ebay.co.uk"}
@@ -137,7 +139,10 @@ def read_page(html: str, url: str) -> tuple[str, str] | None:
 
 class EbayRoute:
     name = "ebay"
-    needs: frozenset[Need] = frozenset({"browser"})
+    needs: frozenset[Need] = frozenset()
+
+    def __init__(self, tokens: TokenHolder | None = None) -> None:
+        self._api = EbayApi(tokens) if tokens is not None else None
 
     def target(self, url: str) -> str | None:
         parts = urlsplit(url)
@@ -147,6 +152,25 @@ class EbayRoute:
         return None
 
     async def run(self, ctx: RouteContext) -> RouteResult:
+        params = query(ctx.url)
+        item_id = _item_id(ctx.url)
+        search = None if item_id else search_params(params, marketplace(ctx.url))
+        if self._api is None or not (item_id or search):
+            return await self._read_session(ctx)
+        variation = params.get("var", [""])[0]
+        if not re.fullmatch(r"[0-9]{1,20}", variation):
+            variation = ""
+        result = await self._api.run(ctx, item_id, search, variation)
+        if result.status != "failed" or ctx.browser is None:
+            return result
+        fallback = await self._read_session(ctx)
+        fallback.warnings[:0] = result.warnings
+        fallback.no_cache |= result.no_cache
+        return fallback
+
+    async def _read_session(self, ctx: RouteContext) -> RouteResult:
+        if ctx.browser is None:
+            return RouteResult("failed", reason="no free browser for eBay session")
         store = ctx.sessions
         if store is None or not store.configured(ctx.session):
             return RouteResult("failed", reason="no saved session")

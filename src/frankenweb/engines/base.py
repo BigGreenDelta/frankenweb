@@ -132,6 +132,7 @@ class FetchOpts:
     bearer_token: str = field(default="", repr=False)
     user_agent: str = ""
     headers: dict[str, str] = field(default_factory=dict, repr=False)
+    post_form: dict[str, str] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)

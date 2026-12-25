@@ -64,7 +64,7 @@ class HttpEngine:
             extra.setdefault("headers", {})["Authorization"] = f"Bearer {opts.bearer_token}"
         if opts.user_agent:
             extra.setdefault("headers", {})["User-Agent"] = opts.user_agent
-        plain = bool(opts.user_agent) or opts.post_json is not None
+        plain = bool(opts.user_agent) or opts.post_json is not None or opts.post_form is not None
         follow_redirects = opts.follow_redirects and not opts.bearer_token
         # Single-response raw downloads (seller text and OCR images) can
         # stop curl as soon as decoded chunks would exceed the byte budget.
@@ -106,7 +106,11 @@ class HttpEngine:
                 status = resp.status_code
             else:
                 request = AsyncFetcher.get
-                if opts.post_json is not None:
+                if opts.post_form is not None:
+                    request = AsyncFetcher.post
+                    extra["data"] = opts.post_form
+                    extra.setdefault("headers", {}).setdefault("User-Agent", "frankenweb")
+                elif opts.post_json is not None:
                     request = AsyncFetcher.post
                     extra["json"] = opts.post_json
                     extra.setdefault("headers", {}).setdefault("User-Agent", "frankenweb")

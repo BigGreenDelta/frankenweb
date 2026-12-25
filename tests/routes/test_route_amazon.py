@@ -453,7 +453,12 @@ def test_different_product_never_reaches_conversion_or_swatches(destination: str
     stealth = FakeBrowser("patchright-stealth")
     res = asyncio.run(runner(http, stealth).run(URL_1D))
     assert res.status == "error" and res.no_cache and not res.markdown and not res.blocks
-    assert http.calls == [URL_1D] and not stealth.calls
+    # The route fails, so the chain goes on with the next step (#127), not http again.
+    assert http.calls == [URL_1D] and stealth.calls == [URL_1D]
+    route = res.attempts[0]
+    assert (
+        route.step == "route:amazon-variants" and route.reason == "unexpected product destination"
+    )
 
 
 @pytest.mark.parametrize("renewed", [False, True])

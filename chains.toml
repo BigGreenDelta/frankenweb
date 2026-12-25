@@ -168,8 +168,7 @@ route = "makerworld-download"
 chain = []
 session = "makerworld"
 
-# eBay uses a local browser with the saved session, with the usual guest chain
-# available when no session can be loaded.
+# eBay tries the Browse API before the saved session and the guest chain.
 
 [[site]]
 match = "ebay.co.uk/sch/i.html"

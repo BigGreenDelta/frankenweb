@@ -52,6 +52,9 @@ _AMAZON_HOST = re.compile(r"(^|\.)amazon\.[a-z.]+$")
 _UK_HOST = re.compile(r"(^|\.)amazon\.co\.uk$")
 _PRODUCT_PATH = re.compile(r"/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})")
 _ASIN = re.compile(r"^[A-Z0-9]{10}$")
+# Amazon UK may send /dp/<ASIN> through /clp/<ASIN> and back to /dp/<ASIN>?... (#127).
+_LANDING_PATH = re.compile(r"^/clp/([A-Z0-9]{10})(?:/|$)")
+MAX_PRODUCT_HOPS = 3
 SESSION_BLOCKED = "Amazon rejected the signed-in request"
 _GREETING = re.compile(r'id="nav-link-accountList-nav-line-1"[^>]*>\s*([^<]*)<')
 
@@ -94,6 +97,20 @@ def _same_product(requested: str, final: str) -> bool:
         parts.scheme == "https"
         and parts.netloc.lower() in ("amazon.co.uk", "www.amazon.co.uk")
         and product_asin(final) == product_asin(requested)
+    )
+
+
+def _product_hop(requested: str, target: str) -> bool:
+    """A redirect a signed-in product fetch may follow: same host, same ASIN."""
+    if _same_product(requested, target):
+        return True
+    parts = urlparse(target)
+    found = _LANDING_PATH.search(parts.path or "")
+    return (
+        parts.scheme == "https"
+        and parts.netloc.lower() in ("amazon.co.uk", "www.amazon.co.uk")
+        and found is not None
+        and found.group(1) == product_asin(requested)
     )
 
 
@@ -812,12 +829,22 @@ class AmazonRoute:
         reply = await ctx.get(
             ctx.url, cookies=info.cookies, page=True, follow_redirects=not info.cookies
         )
-        if info.cookies and (barrier := session_barrier(ctx.url, reply)):
-            return session_blocked(ctx, ctx.fetcher_id, auth_rejected=barrier == "login required")
-        if info.cookies and reply.redirect_to:
-            return RouteResult(
-                "final", ctx.fetcher_id, reason="unexpected product destination", no_cache=True
-            )
+        hops = 0
+        while info.cookies:
+            if barrier := session_barrier(reply.final_url or ctx.url, reply):
+                return session_blocked(
+                    ctx, ctx.fetcher_id, auth_rejected=barrier == "login required"
+                )
+            if not reply.redirect_to:
+                break
+            target = urljoin(reply.final_url or ctx.url, reply.redirect_to)
+            if hops >= MAX_PRODUCT_HOPS or not _product_hop(ctx.url, target):
+                # Not the product: the normal chain reads the page instead.
+                return RouteResult(
+                    "failed", ctx.fetcher_id, reason="unexpected product destination", no_cache=True
+                )
+            hops += 1
+            reply = await ctx.get(target, cookies=info.cookies, page=True, follow_redirects=False)
         if reply.cut_document is not None:
             # The product URL is a document whose transfer ran out. Only this main
             # page fetch counts: a variant slot is another URL.
@@ -862,7 +889,11 @@ class AmazonRoute:
             return RouteResult("blocked", ctx.fetcher_id, reason="product blocked", tried=tried)
         if not _same_product(ctx.url, reply.final_url):
             return RouteResult(
-                "final", ctx.fetcher_id, reason="unexpected product destination", no_cache=True
+                "failed",
+                ctx.fetcher_id,
+                reason="unexpected product destination",
+                no_cache=True,
+                tried=frozenset() if info.cookies else tried,
             )
         sent_session = bool(info.cookies)
         if info.cookies and not _verified_login(

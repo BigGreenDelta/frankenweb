@@ -366,7 +366,157 @@ def item_data(result: dict, pid: str = "") -> dict:
         if guide.get("mediaUrl")
         else None,
         "desc_url": _https(desc.get("pcDescUrl")),
+        "discounts": discounts(result),
     }
+
+
+# ---------------------------------------------------------------- coins and coupons
+
+# COUPON_BLOCK_PC atmosphereCode: what kind of offer the coupon line is.
+_OFFER_KINDS = {
+    "shopCoupon_atm": "store coupon",
+    "fullPiece_atm": "multi-buy discount",
+}
+_MONEY = r"[£￡]\s*(\d[\d,]*(?:\.\d+)?)"
+_AMOUNT_OVER = re.compile(rf"{_MONEY}\s+off\s+(?:on\s+orders\s+)?over\s+{_MONEY}", re.I)
+_PERCENT_OVER = re.compile(rf"(\d+(?:\.\d+)?)%\s+off\s+(?:on\s+orders\s+)?over\s+{_MONEY}", re.I)
+_PIECES = re.compile(r"buy\s+(\d+)\s+pieces?\s+get\s+(\d+(?:\.\d+)?)%\s+off", re.I)
+_COINS = re.compile(r"(\d+(?:\.\d+)?)%\s+off\s+with\s+coins", re.I)
+
+
+def _plain(text: Any) -> str:
+    """Offer text without the page's inline HTML styling."""
+    return " ".join(re.sub(r"<[^>]*>", " ", str(text or "")).replace("￡", "£").split())
+
+
+def _money_value(text: str) -> float:
+    return float(text.replace(",", ""))
+
+
+def offer(text: str, code: str = "") -> dict:
+    """One coupon line as the page shows it, with its terms when they are readable.
+    amount: money off; percent: percent off; min_spend: in the page currency;
+    min_pieces: pieces to buy. A line with no readable terms is never applied."""
+    out: dict[str, Any] = {"text": text, "kind": _OFFER_KINDS.get(code, "")}
+    if found := _AMOUNT_OVER.search(text):
+        out["amount"] = _money_value(found[1])
+        out["min_spend"] = _money_value(found[2])
+    elif found := _PERCENT_OVER.search(text):
+        out["percent"] = float(found[1])
+        out["min_spend"] = _money_value(found[2])
+    elif found := _PIECES.search(text):
+        out["min_pieces"] = int(found[1])
+        out["percent"] = float(found[2])
+    if not out["kind"]:
+        lowered = code.lower()
+        out["kind"] = (
+            "coupon code"
+            if "code" in lowered
+            else "AliExpress coupon"
+            if "platform" in lowered
+            else "store coupon"
+            if "shop" in lowered or "store" in lowered
+            else "offer"
+        )
+    return out
+
+
+def discounts(result: dict) -> dict:
+    """Coins and coupons the signed-in page carries: COUPON_BLOCK_PC's coupon lines
+    and PRICE_EXTEND's "Extra N% off with coins". Only what the page states."""
+    block = _module(result, "COUPON_BLOCK_PC")
+    offers = []
+    if not block.get("hideCouponBlock"):
+        for view in block.get("upperCouponBlockViewList") or []:
+            if not isinstance(view, dict):
+                continue
+            text = _plain(view.get("text"))
+            if text:
+                offers.append(offer(text, str(view.get("atmosphereCode") or "")))
+    coins: dict[str, Any] | None = None
+    for view in _module(result, "PRICE_EXTEND").get("priceExtendViews") or []:
+        text = _plain(view.get("content")) if isinstance(view, dict) else ""
+        if found := _COINS.search(text):
+            coins = {"text": text, "percent": float(found[1])}
+            break
+    return {"offers": offers, "coins": coins}
+
+
+def after_discounts(price: float | None, found: dict | None) -> dict | None:
+    """The price of one piece after the coupons that apply to it and then coins.
+
+    One offer per kind (the biggest saving): a store coupon and an AliExpress coupon
+    can add up, two store coupons cannot. Offers that need more pieces or a spend
+    above this price are listed as not applied. None when the page shows nothing."""
+    found = found or {}
+    offers, coins = found.get("offers") or [], found.get("coins")
+    if price is None or not (offers or coins):
+        return None
+    best: dict[str, tuple[float, dict]] = {}
+    skipped = []
+    for o in offers:
+        if o.get("min_pieces") and o["min_pieces"] > 1:
+            skipped.append((o, f"needs {o['min_pieces']} pieces"))
+            continue
+        if "amount" not in o and "percent" not in o:
+            skipped.append((o, "terms not readable"))
+            continue
+        if o.get("min_spend") is not None and price < o["min_spend"]:
+            skipped.append((o, "minimum spend not reached by one piece"))
+            continue
+        saving = o["amount"] if "amount" in o else round(price * o["percent"] / 100, 2)
+        if o["kind"] not in best or saving > best[o["kind"]][0]:
+            if o["kind"] in best:
+                skipped.append((best[o["kind"]][1], f"another {o['kind']} saves more"))
+            best[o["kind"]] = (saving, o)
+        else:
+            skipped.append((o, f"another {o['kind']} saves more"))
+    applied = []
+    total = price
+    for saving, o in best.values():
+        saving = min(saving, total)
+        total = round(total - saving, 2)
+        applied.append((o, saving))
+    coin_saving = None
+    if coins:
+        coin_saving = round(total * coins["percent"] / 100, 2)
+        total = round(total - coin_saving, 2)
+    return {
+        "price": total,
+        "applied": applied,
+        "coins": (coins, coin_saving) if coins else None,
+        "skipped": skipped,
+    }
+
+
+COLLECT = "collect the coupon on the page first"
+
+
+def _offer_name(o: dict, currency: str, applied: bool = False) -> str:
+    notes = [f"min spend {money(o['min_spend'], currency)}"] if o.get("min_spend") else []
+    if applied and "coupon" in o["kind"]:
+        notes.append(COLLECT)
+    return f'{o["kind"]} "{o["text"]}"' + (f" ({', '.join(notes)})" if notes else "")
+
+
+def discount_text(base: float, after: dict, currency: str) -> str:
+    """ "£123.95 for one piece: £131.19 minus £0.72 store coupon ... minus £6.52 coins"."""
+    steps = [money(base, currency)]
+    steps += [
+        f"minus {money(s, currency)} {_offer_name(o, currency, applied=True)}"
+        for o, s in after["applied"]
+    ]
+    if after["coins"]:
+        coins, saving = after["coins"]
+        steps.append(
+            f'minus {money(saving, currency)} in coins ("{coins["text"]}", needs enough coins)'
+        )
+    text = f"{money(after['price'], currency)} for one piece: {' '.join(steps)}"
+    if after["skipped"]:
+        text += ". Not applied: " + "; ".join(
+            f"{_offer_name(o, currency)} ({why})" for o, why in after["skipped"]
+        )
+    return text
 
 
 # ---------------------------------------------------------------- prices by session
@@ -386,8 +536,9 @@ def shown_price(p: dict, logged_in: bool) -> tuple[float | None, float | None]:
     return (sale if sale is not None else price), None
 
 
-def session_line(state: str | None, why: str = "") -> str:
-    """The sheet's first line: whose prices these are."""
+def session_line(state: str | None, why: str = "", *, search: bool = False) -> str:
+    """The sheet's first line: whose prices these are. `search` words it for the
+    search sheet, which keeps welcome deals in their own Deal column."""
     if state == LOGGED_IN:
         return (
             "- **Prices:** your own, logged in with your AliExpress session. "
@@ -395,13 +546,17 @@ def session_line(state: str | None, why: str = "") -> str:
             "from the quantity shown."
         )
     regular = (
-        "regular prices only: AliExpress shows logged-out visitors new-shopper "
+        "Price is the sale price any shopper pays; welcome or new-shopper deals "
+        "appear only in the Deal column"
+        if search
+        else "regular prices only: AliExpress shows logged-out visitors new-shopper "
         "(welcome deal) sale prices, and this sheet leaves them out"
     )
     reason = f" ({why})" if why else ""
     relogin = " Log in again with site-login on a desktop." if why else ""
     if state == PriceState.UNKNOWN:
-        return f"- **Prices:** attribution unknown{reason}, regular prices only.{relogin}"
+        only = regular if search else "regular prices only"
+        return f"- **Prices:** attribution unknown{reason}, {only}.{relogin}"
     if state == PriceState.GUEST:
         return f"- **Prices:** guest prices{reason}, {regular}.{relogin}"
     if state == EXPIRED:
@@ -560,6 +715,8 @@ def item_markdown(
         price = f"{price}; {span}" if price else span
     if price:
         lines.append(f"- **Price:** {price} ({cur})" if cur else f"- **Price:** {price}")
+    if logged_in:
+        lines.append(discount_line(item, cur))
     rating = []
     if item.get("rating"):
         rating.append(f"{item['rating']:.1f}/5")
@@ -615,6 +772,9 @@ def item_markdown(
         names = [g["name"] for g in groups]
         has_bulk = logged_in and any(v.get("bulk") for v in variants)
         heads = [*names, "Your price (logged in)" if logged_in else "Price (regular)"]
+        has_after = logged_in and has_discounts(item)
+        if has_after:
+            heads.append("After coins/coupons")
         if logged_in:
             heads.append("Was")
         if has_bulk:
@@ -638,6 +798,9 @@ def item_markdown(
             cur_v = v.get("currency") or ""
             price_v, was_v = shown_price(v, logged_in)
             cells = [*[v["options"].get(n, "") for n in names], money(price_v, cur_v)]
+            if has_after:
+                after_v = after_discounts(price_v, item.get("discounts"))
+                cells.append(money(after_v["price"], cur_v) if after_v else "")
             if logged_in:
                 cells.append(money(was_v, cur_v))
             if has_bulk:
@@ -661,6 +824,31 @@ def item_markdown(
     return "\n".join(lines).strip() + "\n"
 
 
+def has_discounts(item: dict) -> bool:
+    found = item.get("discounts") or {}
+    return bool(found.get("offers") or found.get("coins"))
+
+
+def head_price(item: dict, logged_in: bool) -> float | None:
+    """The item's own price, else its lowest variant price."""
+    price, _ = shown_price(item.get("price") or {}, logged_in)
+    if price is None:
+        shown = [shown_price(v, logged_in)[0] for v in item.get("variants") or []]
+        price = min((s for s in shown if s is not None), default=None)
+    return price
+
+
+def discount_line(item: dict, currency: str) -> str:
+    """The signed-in price after the page's coins and coupons, or that it has none."""
+    base = head_price(item, logged_in=True)
+    after = after_discounts(base, item.get("discounts"))
+    if not has_discounts(item):
+        return "- **Coins and coupons:** none shown on the page for this item."
+    if base is None or after is None:
+        return "- **Coins and coupons:** the page shows offers, but no price to apply them to."
+    return f"- **Price after coins and coupons:** {discount_text(base, after, currency)}"
+
+
 def shipping_line(ship: dict) -> str:
     fee = "free" if ship.get("fee") == 0 else money(ship.get("fee"), ship.get("currency") or "")
     bits = [
@@ -671,6 +859,11 @@ def shipping_line(ship: dict) -> str:
     to = ship.get("to") or "UK"
     method = ship.get("method") or "standard"
     return f"- **Shipping to {to}:** {method}: {', '.join(bits) or 'price not shown'}{when}{origin}"
+
+
+def _discount_attributes(item: dict, currency: str) -> dict[str, str]:
+    label, _, text = discount_line(item, currency).removeprefix("- **").partition(":** ")
+    return {label: text}
 
 
 def item_blocks(item: dict, logged_in: bool, images: list[dict], texts: dict) -> list[Block]:
@@ -696,6 +889,7 @@ def item_blocks(item: dict, logged_in: bool, images: list[dict], texts: dict) ->
             availability=availability,
             seller=(item.get("store") or {}).get("name", ""),
             delivery=shipping_line(shipping[0]).split(":** ", 1)[-1] if shipping else "",
+            attributes=_discount_attributes(item, cur) if logged_in else None,
         )
     )
     groups = [g for g in item.get("option_groups") or [] if g.get("values")]
@@ -914,7 +1108,7 @@ async def load_session(ctx: RouteContext) -> tuple[Cookies | None, str, str]:
         return None, EXPIRED, session.why
     cookies = request_cookies(ctx.url, _site_cookies(store.cookies_for(session, ctx.url) or []))
     if not _login_marker(cookies):
-        return None, EXPIRED, "no login cookie for this item"
+        return None, EXPIRED, "no login cookie for this page"
     return cookies, LOGGED_IN, ""
 
 
