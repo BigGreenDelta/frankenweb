@@ -1,0 +1,1206 @@
+<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" lang="en">
+<head>
+	<meta http-equiv="X-UA-Compatible" content="IE=edge" />
+	<meta name="viewport" content="width=device-width, initial-scale=0.86, maximum-scale=3.0, minimum-scale=0.86" />
+	<title>Global quick registrations search. Searches both prefix and current style registrations</title>	<meta http-equiv="Content-Type" content="text/html; charset=utf-8" >
+<meta http-equiv="Content-Language" content="en-GB" >
+<meta http-equiv="description" content="DVLA Registrations Search" >
+<meta http-equiv="keywords" content="DVLA, Personalised Registrations, Plates, Prefix, Current, Auction" >
+	<link rel="stylesheet" type="text/css" href="/css/app.css?v=1.1" media="screen" />
+	<link rel="stylesheet" type="text/css" href="/js/jquery-loadmask/jquery.loadmask.css" media="screen" />
+	<link rel="alternate" type="application/rss+xml" href="" title="DVLA Personalised Registrations News" />
+	<link type="text/css" rel="stylesheet" href="/js/jquery-ui/development-bundle/themes/base/ui.all.css" />
+</head>
+<body>
+		<div class="cookie-banner" data-nosnippet role="region" aria-label="Cookies on DVLA Personalised Registrations">
+			<div class="cookie-banner__message grid-container">
+				<div class="grid-x grid-padding-y grid-padding-x row">
+					<div class="column cell medium-8 xlarge-6">
+						<h2 class="">Cookies on Personalised Registrations</h2>
+						<div class="cookie-banner__content">
+							<p class="">We use some essential cookies to make this service work.</p>
+							<p class="">We'd also like to set additional cookies so we can remember your settings, understand how people use the service and make improvements.</p>
+							<div class="button-group accept-reject-cookies">
+								<div id="accept-reject-cookies" hidden>
+									<button value="accept" type="button" name="cookies" class="button">
+										Accept additional cookies									</button>
+									<button value="reject" type="button" name="cookies" class="button">
+										Reject additional cookies									</button>
+								</div>
+								<a class="text-link" href="/cookies/">View cookies</a>
+							</div>
+						</div>
+						<div class="cookie-accepted__content" hidden>
+							<p class="">You’ve accepted additional cookies. You can <a class="text-link" href="/cookies/">change your cookie settings</a> at any time.</p>
+							<div class="button-group">
+								<button type="button" class="button" name="hide_cookies_message">
+									Hide cookies message								</button>
+							</div>
+						</div>
+						<div class="cookie-rejected__content" hidden>
+							<p class="">You’ve rejected additional cookies. You can <a class="text-link" href="/cookies/">change your cookie settings</a> at any time.</p>
+							<div class="button-group">
+								<button type="button" class="button" name="hide_cookies_message">
+									Hide cookies message								</button>
+							</div>
+						</div>
+					</div>
+				</div>
+			</div>
+		</div>
+	<div class="off-canvas-wrapper">
+		<header class="header--main grid-x row expanded ">
+			<a class="skip-to-content-link show-on-focus" href="#content-area">
+				Skip to content			</a>
+			<a href="/" class="logodvla small-8 large-2 cell">
+								<img src="/img/DVLA_logo2018.png" alt="Personalised Registrations from the Driver and Vehicle Licensing Agency" id="dvla-logo" />
+							</a>
+			<button id="toggle" type="button" class="hide-for-large" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="offcanvas-mobile-menu">
+				<span class="menu-icon" aria-hidden="true"></span>
+				<span class="close-icon" aria-hidden="true">&times;</span>
+			</button>
+			<nav id="offCanvasMenu-wrapper" aria-label="Navigation menu" class="right cell large-auto">
+				<div id="offcanvas-mobile-menu" class="offcanvas-mobile-menu-wrapper">
+					<ul class="menu main-menu">
+						<li>
+							<a class="home" href="/">
+								Home							</a>
+						</li>
+						<li class="has-sub-menu">
+							<a onclick="ga_wrap('send','event','auction menu','click','menu'); return true;" class="auctions" href="/auction/">
+								Auctions							</a>
+						</li>
+						<li>
+							<a class="keepmeinformed " href="/informed/">
+								Keep Me Informed							</a>
+						</li>
+						<li>
+							<a class="help last " href="/help/">
+								Help							</a>
+						</li>
+						<li class="li-shortlist-desktop">
+							<button class="button-shortlist-desktop" onclick="ga_wrap('send','event','view wishlist','click','wishlist'); return true;" href="#reveal-wishlist" data-open="wishlist-modal">
+								<span>Wishlist</span>
+								<span class="icon-shortlist wishlist-count">0</span>
+							</button>
+						</li>
+						<li>
+							<a href="https://secure.dvlaregistrations.dvla.gov.uk/account/home?locale=en&lang=en" onclick="ga_wrap('send', 'event', 'outboundlink', 'click', 'myaccount');" class="button-account">MY ACCOUNT							</a>
+						</li>
+					</ul>
+				</div>
+			</nav>
+		</header>
+		<div class="off-canvas position-left" id="offCanvas-refineSearch" data-off-canvas data-transition="overlap" role="dialog">
+			<button class="close-button hide-for-large" aria-label="Close menu" type="button" data-close>
+				<span aria-hidden="true">&times;</span>
+			</button>
+		</div>
+		<div class="off-canvas-content " data-off-canvas-content="">
+			<div class="row grid-x main-wrapper no-search">
+				<div class="frame-container">
+					<img
+						class="festival_season-left-img"
+						src="/images/festive_season/festive_season-1-left.png"
+						alt="Christmas season - image compilation"
+						width="403"
+						height="1039"
+						decoding="async" />
+					<img
+						class="festival_season-main-img single-img-class-1"
+						src="/images/festive_season/festive_season-1.jpg"
+						alt="A red telephone box and a tall, lit Christmas tree on a snow-covered street at night." fetchpriority="high"
+						loading="eager" decoding="async" />
+				</div>
+															<section id="refine-search" class="aside aside--refine-search columns small-12 medium-4 large-3 xxlarge-2 cell">
+							<div class="refine-search__toggle-link show-for-large">
+								<h2 class="h5"><span class="icon icon-filter"></span>Refine your search</h2>
+							</div>
+							<div class="refine-search__toggle-content">
+								<fieldset>
+									<legend style="width: 100%;">
+										<h3 class="h4">Choose registration style</h3>
+									</legend>
+									<button title="Help with style of registration" class="tooltip-link" data-open="plate-style-info-modal"><span class="show-for-sr">Help with style of registration</span><span aria-hidden=true>?</span></button>
+									<ul class="no-bullet searchtype row grid-x">
+										<li class="cell columns">
+											<input type="radio"  checked name="search_select-group" id="supersearch-select" onchange="showSuperSearchPanel();" />
+											<label for="supersearch-select" class="" title="">
+												All styles											</label>
+										</li>
+										<li class="cell columns">
+											<input type="radio"  name="search_select-group" id="currentsearch-select" onchange="showCurrentSearchPanel();" />
+											<label for="currentsearch-select" class="plate">
+												AB18 ABC
+											</label>
+										</li>
+										<li class="cell columns ">
+											<input type="radio"  name="search_select-group" id="prefixsearch-select" onclick="showPrefixSearchPanel();" />
+											<label for="prefixsearch-select" class="plate">
+												A1 ABC
+											</label>
+										</li>
+										<li class="cell columns">
+											<input type="radio" name="search_select-group"  id="datelesssearch-select" onchange="showDatelessFormatPanel();" />
+											<label for="datelesssearch-select" class="plate ">
+												ABC 123
+											</label>
+										</li>
+									</ul>
+								</fieldset>
+																<div class="niformat">
+									<p><a href="/nifixed/" class="">View a selection of Dateless registrations that can be purchased for a fixed price.</a></p>
+								</div>
+								<div class="currentsearch">
+									<form id="cdCurrentsearchfrm" class="currentsearchfrm grid-container full" method="get" action="/search/current-number-plates.html">
+										<fieldset class="">
+											<legend class="">Select a letter or number for any section of a registration to search by:</legend>
+											<div class="fieldset plate large row grid-x">
+												<select aria-label="prefix 1" title="prefix 1" name="prefix1" class="cdCurrentPrefix1 cell " style="flex:4;">
+														<option value="" selected = "selected">-</option>	<option value="A" >A</option>	<option value="B" >B</option>	<option value="C" >C</option>	<option value="D" >D</option>	<option value="E" >E</option>	<option value="F" >F</option>	<option value="G" >G</option>	<option value="H" >H</option>	<option value="J" >J</option>	<option value="K" >K</option>	<option value="L" >L</option>	<option value="M" >M</option>	<option value="N" >N</option>	<option value="O" >O</option>	<option value="P" >P</option>	<option value="R" >R</option>	<option value="S" >S</option>	<option value="T" >T</option>	<option value="U" >U</option>	<option value="V" >V</option>	<option value="W" >W</option>	<option value="X" >X</option>	<option value="Y" >Y</option></select><select title="prefix 2" aria-label="prefix 2" name="prefix2" class="cdCurrentPrefix2 cell " style="flex:4;">	<option value="" selected = "selected">-</option>	<option value="A" >A</option>	<option value="B" >B</option>	<option value="C" >C</option>	<option value="D" >D</option>	<option value="E" >E</option>	<option value="F" >F</option>	<option value="G" >G</option>	<option value="H" >H</option>	<option value="J" >J</option>	<option value="K" >K</option>	<option value="L" >L</option>	<option value="M" >M</option>	<option value="N" >N</option>	<option value="O" >O</option>	<option value="P" >P</option>	<option value="R" >R</option>	<option value="S" >S</option>	<option value="T" >T</option>	<option value="U" >U</option>	<option value="V" >V</option>	<option value="W" >W</option>	<option value="X" >X</option>	<option value="Y" >Y</option></select><select aria-label="numbers" title="numbers" name="numbers" class="cdCurrentNumbers cell " style="flex:6;"><option value="">--</option>
+<option value="27" >27</option>
+<option value="76" >76</option>
+<option value="26" >26</option>
+<option value="75" >75</option>
+<option value="25" >25</option>
+<option value="74" >74</option>
+<option value="24" >24</option>
+<option value="73" >73</option>
+<option value="23" >23</option>
+<option value="72" >72</option>
+<option value="22" >22</option>
+<option value="71" >71</option>
+<option value="21" >21</option>
+<option value="70" >70</option>
+<option value="20" >20</option>
+<option value="69" >69</option>
+<option value="19" >19</option>
+<option value="68" >68</option>
+<option value="18" >18</option>
+<option value="67" >67</option>
+<option value="17" >17</option>
+<option value="66" >66</option>
+<option value="16" >16</option>
+<option value="65" >65</option>
+<option value="15" >15</option>
+<option value="64" >64</option>
+<option value="14" >14</option>
+<option value="63" >63</option>
+<option value="13" >13</option>
+<option value="62" >62</option>
+<option value="12" >12</option>
+<option value="61" >61</option>
+<option value="11" >11</option>
+<option value="60" >60</option>
+<option value="10" >10</option>
+<option value="59" >59</option>
+<option value="09" >09</option>
+<option value="58" >58</option>
+<option value="08" >08</option>
+<option value="57" >57</option>
+<option value="07" >07</option>
+<option value="56" >56</option>
+<option value="06" >06</option>
+<option value="55" >55</option>
+<option value="05" >05</option>
+<option value="54" >54</option>
+<option value="04" >04</option>
+<option value="53" >53</option>
+<option value="03" >03</option>
+<option value="52" >52</option>
+<option value="02" >02</option>
+<option value="51" >51</option>
+<option value="--" disabled>--</option>
+<option value="77" disabled>77</option>
+<option value="28" disabled>28</option>
+<option value="78" disabled>78</option>
+<option value="29" disabled>29</option>
+<option value="79" disabled>79</option>
+<option value="30" disabled>30</option>
+<option value="80" disabled>80</option>
+<option value="31" disabled>31</option>
+<option value="81" disabled>81</option>
+<option value="32" disabled>32</option>
+<option value="82" disabled>82</option>
+<option value="33" disabled>33</option>
+<option value="83" disabled>83</option>
+<option value="34" disabled>34</option>
+<option value="84" disabled>84</option>
+<option value="35" disabled>35</option>
+<option value="85" disabled>85</option>
+<option value="36" disabled>36</option>
+<option value="86" disabled>86</option>
+<option value="37" disabled>37</option>
+<option value="87" disabled>87</option>
+<option value="38" disabled>38</option>
+<option value="88" disabled>88</option>
+<option value="39" disabled>39</option>
+<option value="89" disabled>89</option>
+<option value="40" disabled>40</option>
+<option value="90" disabled>90</option>
+<option value="41" disabled>41</option>
+<option value="91" disabled>91</option>
+<option value="42" disabled>42</option>
+<option value="92" disabled>92</option>
+<option value="43" disabled>43</option>
+<option value="93" disabled>93</option>
+<option value="44" disabled>44</option>
+<option value="94" disabled>94</option>
+<option value="45" disabled>45</option>
+<option value="95" disabled>95</option>
+<option value="46" disabled>46</option>
+<option value="96" disabled>96</option>
+<option value="47" disabled>47</option>
+<option value="97" disabled>97</option>
+<option value="48" disabled>48</option>
+<option value="98" disabled>98</option>
+<option value="49" disabled>49</option>
+<option value="99" disabled>99</option>
+</select><span class=" cell " style="flex:1;display:flex;font-size:1px;"></span><select aria-label="letter 1" title="letter 1" name="letter1" class="cdCurrentLetter1 cell " style="flex:4;">	<option value="" selected = "selected">-</option>
+	<option value="A" >A</option>
+	<option value="B" >B</option>
+	<option value="C" >C</option>
+	<option value="D" >D</option>
+	<option value="E" >E</option>
+	<option value="F" >F</option>
+	<option value="G" >G</option>
+	<option value="H" >H</option>
+	<option value="J" >J</option>
+	<option value="K" >K</option>
+	<option value="L" >L</option>
+	<option value="M" >M</option>
+	<option value="N" >N</option>
+	<option value="O" >O</option>
+	<option value="P" >P</option>
+	<option value="R" >R</option>
+	<option value="S" >S</option>
+	<option value="T" >T</option>
+	<option value="U" >U</option>
+	<option value="V" >V</option>
+	<option value="W" >W</option>
+	<option value="X" >X</option>
+	<option value="Y" >Y</option>
+	<option value="Z" >Z</option>
+</select><select title="letter 2" name="letter2" class="cdCurrentLetter2 cell " style="flex:4;">	<option value="" selected = "selected">-</option>
+	<option value="A" >A</option>
+	<option value="B" >B</option>
+	<option value="C" >C</option>
+	<option value="D" >D</option>
+	<option value="E" >E</option>
+	<option value="F" >F</option>
+	<option value="G" >G</option>
+	<option value="H" >H</option>
+	<option value="J" >J</option>
+	<option value="K" >K</option>
+	<option value="L" >L</option>
+	<option value="M" >M</option>
+	<option value="N" >N</option>
+	<option value="O" >O</option>
+	<option value="P" >P</option>
+	<option value="R" >R</option>
+	<option value="S" >S</option>
+	<option value="T" >T</option>
+	<option value="U" >U</option>
+	<option value="V" >V</option>
+	<option value="W" >W</option>
+	<option value="X" >X</option>
+	<option value="Y" >Y</option>
+	<option value="Z" >Z</option>
+</select><select title="letter 3" name="letter3" class="cdCurrentLetter3 cell " style="flex:4;">	<option value="" selected = "selected">-</option>
+	<option value="A" >A</option>
+	<option value="B" >B</option>
+	<option value="C" >C</option>
+	<option value="D" >D</option>
+	<option value="E" >E</option>
+	<option value="F" >F</option>
+	<option value="G" >G</option>
+	<option value="H" >H</option>
+	<option value="J" >J</option>
+	<option value="K" >K</option>
+	<option value="L" >L</option>
+	<option value="M" >M</option>
+	<option value="N" >N</option>
+	<option value="O" >O</option>
+	<option value="P" >P</option>
+	<option value="R" >R</option>
+	<option value="S" >S</option>
+	<option value="T" >T</option>
+	<option value="U" >U</option>
+	<option value="V" >V</option>
+	<option value="W" >W</option>
+	<option value="X" >X</option>
+	<option value="Y" >Y</option>
+	<option value="Z" >Z</option>
+</select>
+											</div>
+										</fieldset>
+										<input type="hidden" name="action" value="results" class="cdAction" />
+										<input type="hidden" name="pricefrom" value="0" class="cdPricefrom" />
+										<input type="hidden" name="priceto" value="" class="cdPriceto" />
+										<input type="hidden" name="currentmatches" value="" class="cdCurrentmatches" />
+										<input type="hidden" name="searched" value="true" class="cdSearched" />
+										<input type="hidden" name="openoption" value="yes" class="cdOpenOption" />
+										<input type="hidden" name="language" value="en" class="cdLanguage" />
+										<button type="submit" class="button primary expanded" title="Update results">Update results</button>
+										<input type="hidden" name="super" value="LEX" class="cdSuper" />
+										<input type="hidden" name="super_pricefrom" value="" class="cdSuperPriceFrom" />
+										<input type="hidden" name="super_priceto" value="" class="cdSuperPriceTo" />
+																			</form>
+								</div>
+								<div class="prefixsearch">
+									<form id="cdPrefixsearchfrm" class="prefixsearchfrm grid-container full" method="get" action="/search/prefix-number-plates.html">
+										<fieldset class="">
+											<legend class="">Select a letter or number for any section of a registration to search by:</legend>
+											<div class="fieldset plate large row grid-x">
+												<select title="prefix" aria-label="prefix" name="prefix" class="cdPrefixPrefix cell auto " style="flex:2;">
+														<option value="all" >-</option>	<option value="A" >A</option>	<option value="B" >B</option>	<option value="C" >C</option>	<option value="D" >D</option>	<option value="E" >E</option>	<option value="F" >F</option>	<option value="G" >G</option>	<option value="H" >H</option>	<option value="J" >J</option>	<option value="K" >K</option>	<option value="L" >L</option>	<option value="M" >M</option>	<option value="N" >N</option>	<option value="P" >P</option>	<option value="R" >R</option>	<option value="S" >S</option>	<option value="T" >T</option>	<option value="V" >V</option>	<option value="W" >W</option>	<option value="X" >X</option>	<option value="Y" >Y</option>												</select><select title="numbers" aria-label="numbers" name="numbers" class="cdPrefixNumbers cell auto " style="flex:3;">
+														<option value="" selected = "selected">-</option>
+	<option value="1-9" >1-9</option>
+	<option value="1" >1</option>
+	<option value="2" >2</option>
+	<option value="3" >3</option>
+	<option value="4" >4</option>
+	<option value="5" >5</option>
+	<option value="6" >6</option>
+	<option value="7" >7</option>
+	<option value="8" >8</option>
+	<option value="9" >9</option>
+	<option value="10" >10</option>
+	<option value="11" >11</option>
+	<option value="12" >12</option>
+	<option value="13" >13</option>
+	<option value="14" >14</option>
+	<option value="15" >15</option>
+	<option value="16" >16</option>
+	<option value="17" >17</option>
+	<option value="18" >18</option>
+	<option value="19" >19</option>
+	<option value="20" >20</option>
+	<option value="21" >21</option>
+	<option value="22" >22</option>
+	<option value="23" >23</option>
+	<option value="24" >24</option>
+	<option value="25" >25</option>
+	<option value="26" >26</option>
+	<option value="27" >27</option>
+	<option value="28" >28</option>
+	<option value="29" >29</option>
+	<option value="30" >30</option>
+	<option value="31" >31</option>
+	<option value="33" >33</option>
+	<option value="40" >40</option>
+	<option value="44" >44</option>
+	<option value="55" >55</option>
+	<option value="50" >50</option>
+	<option value="60" >60</option>
+	<option value="66" >66</option>
+	<option value="70" >70</option>
+	<option value="77" >77</option>
+	<option value="80" >80</option>
+	<option value="88" >88</option>
+	<option value="90" >90</option>
+	<option value="99" >99</option>
+	<option value="111" >111</option>
+	<option value="121" >121</option>
+	<option value="123" >123</option>
+	<option value="155" >155</option>
+	<option value="222" >222</option>
+	<option value="321" >321</option>
+	<option value="333" >333</option>
+	<option value="444" >444</option>
+	<option value="555" >555</option>
+	<option value="666" >666</option>
+	<option value="777" >777</option>
+	<option value="888" >888</option>
+	<option value="999" >999</option>
+	<option value="100" >100</option>
+	<option value="200" >200</option>
+	<option value="300" >300</option>
+	<option value="400" >400</option>
+	<option value="500" >500</option>
+	<option value="600" >600</option>
+	<option value="700" >700</option>
+	<option value="800" >800</option>
+	<option value="900" >900</option>
+												</select><span style="flex:1;"></span><select title="letter 1" aria-label="letter 1" name="letter1" class="cdPrefixLetter1 cell auto" style="flex:2;">
+														<option value="" selected = "selected">-</option>
+	<option value="A" >A</option>
+	<option value="B" >B</option>
+	<option value="C" >C</option>
+	<option value="D" >D</option>
+	<option value="E" >E</option>
+	<option value="F" >F</option>
+	<option value="G" >G</option>
+	<option value="H" >H</option>
+	<option value="J" >J</option>
+	<option value="K" >K</option>
+	<option value="L" >L</option>
+	<option value="M" >M</option>
+	<option value="N" >N</option>
+	<option value="O" >O</option>
+	<option value="P" >P</option>
+	<option value="R" >R</option>
+	<option value="S" >S</option>
+	<option value="T" >T</option>
+	<option value="U" >U</option>
+	<option value="V" >V</option>
+	<option value="W" >W</option>
+	<option value="X" >X</option>
+	<option value="Y" >Y</option>
+												</select><select aria-label="letter 2" title="letter 2" name="letter2" class="cdPrefixLetter2 cell auto" style="flex:2;">
+														<option value="" selected = "selected">-</option>
+	<option value="A" >A</option>
+	<option value="B" >B</option>
+	<option value="C" >C</option>
+	<option value="D" >D</option>
+	<option value="E" >E</option>
+	<option value="F" >F</option>
+	<option value="G" >G</option>
+	<option value="H" >H</option>
+	<option value="J" >J</option>
+	<option value="K" >K</option>
+	<option value="L" >L</option>
+	<option value="M" >M</option>
+	<option value="N" >N</option>
+	<option value="O" >O</option>
+	<option value="P" >P</option>
+	<option value="R" >R</option>
+	<option value="S" >S</option>
+	<option value="T" >T</option>
+	<option value="U" >U</option>
+	<option value="V" >V</option>
+	<option value="W" >W</option>
+	<option value="X" >X</option>
+	<option value="Y" >Y</option>
+												</select><select aria-label="letter 3" title="letter 3" name="letter3" class="cdPrefixLetter3 cell auto " style="flex:2;">
+														<option value="" selected = "selected">-</option>
+	<option value="A" >A</option>
+	<option value="B" >B</option>
+	<option value="C" >C</option>
+	<option value="D" >D</option>
+	<option value="E" >E</option>
+	<option value="F" >F</option>
+	<option value="G" >G</option>
+	<option value="H" >H</option>
+	<option value="J" >J</option>
+	<option value="K" >K</option>
+	<option value="L" >L</option>
+	<option value="M" >M</option>
+	<option value="N" >N</option>
+	<option value="O" >O</option>
+	<option value="P" >P</option>
+	<option value="R" >R</option>
+	<option value="S" >S</option>
+	<option value="T" >T</option>
+	<option value="U" >U</option>
+	<option value="V" >V</option>
+	<option value="W" >W</option>
+	<option value="X" >X</option>
+	<option value="Y" >Y</option>
+												</select>
+											</div>
+										</fieldset>
+										<input type="hidden" name="action" value="results" class="cdAction" />
+										<input type="hidden" name="pricefrom" value="0" class="cdPricefrom" />
+										<input type="hidden" name="priceto" value="" class="cdPriceto" />
+										<input type="hidden" name="prefixmatches" value="" class="cdPrefixmatches" />
+										<input type="hidden" name="searched" value="true" class="cdSearched" />
+										<input type="hidden" name="openoption" value="yes" class="cdOpenOption" />
+										<input type="hidden" name="language" value="en" class="cdLanguage" />
+										<button type="submit" class="button primary expanded" title="Update results">Update results</button>
+										<input type="hidden" name="super" value="LEX" class="cdSuper" />
+										<input type="hidden" name="super_pricefrom" value="" class="cdSuperPriceFrom" />
+										<input type="hidden" name="super_priceto" value="" class="cdSuperPriceTo" />
+									</form>
+								</div>
+								<div class="supersearch" >
+									<form method="get" action="/search/results.html" id="cdSupersearchfrm" class="supersearchfrm  grid-container full">
+										<label for="superinput-search" class="h4"><strong>Type your search text</strong></label>
+										<input id="superinput-search" title="search" class="superinput plate large " name="search" type="text" maxlength="30" size="30" value="LEX" />
+										<input type="hidden" name="action" value="results" class="cdAction" />
+										<input type="hidden" name="pricefrom" value="0" class="cdPricefrom" />
+										<input type="hidden" name="priceto" value="" class="cdPriceto" />
+										<input type="hidden" name="prefixmatches" value="" class="cdPrefixmatches" />
+										<input type="hidden" name="currentmatches" value="" class="cdCurrentmatches" />
+										<input type="hidden" name="limitprefix" value="" class="cdLimitprefix" />
+										<input type="hidden" name="limitcurrent" value="" class="cdLimitcurrent" />
+										<input type="hidden" name="limitauction" value="" class="cdLimitauction" />
+										<input type="hidden" name="searched" value="true" class="searched" />
+										<input type="hidden" name="openoption" value="yes" class="cdOpenOption" />
+										<input type="hidden" name="language" value="en" class="cdLanguage" />
+										<button type="submit" class="button primary expanded" title="Update results">Update results</button>
+										<input type="hidden" name="super" value="LEX" class="cdSuper" />
+										<input type="hidden" name="super_pricefrom" value="" class="cdSuperPriceFrom" />
+										<input type="hidden" name="super_priceto" value="" class="cdSuperPriceTo" />
+									</form>
+								</div>
+								<div class="datelesssearch" style="display:none">
+									<form method="get" action="/search/results-dateless-plates.html" id="cdDatelesssearchfrm" class="supersearchfrm  grid-container full">
+										<label for="datelessinput-search" class="show-for-sr">Type your Dateless Plate search text</label>
+										<input id="datelessinput-search" title="search" class="datelessinput plate large " name="search" type="text" maxlength="30" size="30" value="LEX" />
+										<input type="hidden" name="action" value="results" class="cdAction" />
+										<input type="hidden" name="pricefrom" value="0" class="cdPricefrom" />
+										<input type="hidden" name="priceto" value="" class="cdPriceto" />
+										<input type="hidden" name="nifixedmatches" value="" class="cdNifixedmatches" />
+										<input type="hidden" name="searched" value="true" class="searched" />
+										<input type="hidden" name="openoption" value="yes" class="cdOpenOption" />
+										<input type="hidden" name="language" value="en" class="cdLanguage" />
+										<button type="submit" class="button primary expanded" title="Update results">Update results</button>
+										<input type="hidden" name="super" value="LEX" class="cdSuper" />
+										<input type="hidden" name="super_pricefrom" value="" class="cdSuperPriceFrom" />
+										<input type="hidden" name="super_priceto" value="" class="cdSuperPriceTo" />
+																			</form>
+								</div>
+								<form id="post-search-filter">
+									<div class="row grid-x grid-padding-x filter-search">
+										<div class="small-12 cell">
+											<h3 class="h4">Filter results by price</h3>
+										</div>
+										<div class="small-12 cell">
+											<fieldset>
+												<legend class="h5" style="color:white">Price Range</legend>
+												<div class="grid-x grid-margin-x">
+													<div class="small-6 cell">
+														<label class="text-left">Price From:															<select title="price from" name="pricefrom" id="pricefrom">
+																      <option value="0" >&pound;0</option>
+      <option value="250" >&pound;250</option>
+      <option value="400" >&pound;400</option>
+      <option value="500" >&pound;500</option>
+      <option value="600" >&pound;600</option>
+      <option value="700" >&pound;700</option>
+      <option value="800" >&pound;800</option>
+      <option value="900" >&pound;900</option>
+      <option value="1000" >&pound;1000</option>
+      <option value="1100" >&pound;1100</option>
+      <option value="1200" >&pound;1200</option>
+      <option value="1300" >&pound;1300</option>
+      <option value="1400" >&pound;1400</option>
+      <option value="1500" >&pound;1500</option>
+      <option value="1600" >&pound;1600</option>
+      <option value="1700" >&pound;1700</option>
+      <option value="1800" >&pound;1800</option>
+      <option value="1900" >&pound;1900</option>
+      <option value="2000" >&pound;2000</option>
+      <option value="2100" >&pound;2100</option>
+      <option value="2200" >&pound;2200</option>
+      <option value="2300" >&pound;2300</option>
+      <option value="2400" >&pound;2400</option>
+      <option value="2500" >&pound;2500</option>
+      <option value="2600" >&pound;2600</option>
+      <option value="2700" >&pound;2700</option>
+      <option value="2800" >&pound;2800</option>
+      <option value="2900" >&pound;2900</option>
+      <option value="3000" >&pound;3000</option>
+      <option value="3100" >&pound;3100</option>
+      <option value="3200" >&pound;3200</option>
+      <option value="3300" >&pound;3300</option>
+      <option value="3400" >&pound;3400</option>
+      <option value="3500" >&pound;3500</option>
+      <option value="3600" >&pound;3600</option>
+      <option value="3700" >&pound;3700</option>
+      <option value="3800" >&pound;3800</option>
+      <option value="3900" >&pound;3900</option>
+      <option value="4000" >&pound;4000</option>
+      <option value="4100" >&pound;4100</option>
+      <option value="4200" >&pound;4200</option>
+      <option value="4300" >&pound;4300</option>
+      <option value="4400" >&pound;4400</option>
+      <option value="4500" >&pound;4500</option>
+      <option value="4600" >&pound;4600</option>
+      <option value="4700" >&pound;4700</option>
+      <option value="4800" >&pound;4800</option>
+      <option value="4900" >&pound;4900</option>
+      <option value="5000" >&pound;5000</option>
+															</select>
+														</label>
+													</div>
+													<div class="small-6 cell">
+														<label class="text-left">Price To:															<select title="price to" name="priceto" id="priceto">
+																      <option value="" selected = "selected">-</option>
+      <option value="250" >&pound;250</option>
+      <option value="400" >&pound;400</option>
+      <option value="500" >&pound;500</option>
+      <option value="600" >&pound;600</option>
+      <option value="700" >&pound;700</option>
+      <option value="800" >&pound;800</option>
+      <option value="900" >&pound;900</option>
+      <option value="1000" >&pound;1000</option>
+      <option value="1100" >&pound;1100</option>
+      <option value="1200" >&pound;1200</option>
+      <option value="1300" >&pound;1300</option>
+      <option value="1400" >&pound;1400</option>
+      <option value="1500" >&pound;1500</option>
+      <option value="1600" >&pound;1600</option>
+      <option value="1700" >&pound;1700</option>
+      <option value="1800" >&pound;1800</option>
+      <option value="1900" >&pound;1900</option>
+      <option value="2000" >&pound;2000</option>
+      <option value="2100" >&pound;2100</option>
+      <option value="2200" >&pound;2200</option>
+      <option value="2300" >&pound;2300</option>
+      <option value="2400" >&pound;2400</option>
+      <option value="2500" >&pound;2500</option>
+      <option value="2600" >&pound;2600</option>
+      <option value="2700" >&pound;2700</option>
+      <option value="2800" >&pound;2800</option>
+      <option value="2900" >&pound;2900</option>
+      <option value="3000" >&pound;3000</option>
+      <option value="3100" >&pound;3100</option>
+      <option value="3200" >&pound;3200</option>
+      <option value="3300" >&pound;3300</option>
+      <option value="3400" >&pound;3400</option>
+      <option value="3500" >&pound;3500</option>
+      <option value="3600" >&pound;3600</option>
+      <option value="3700" >&pound;3700</option>
+      <option value="3800" >&pound;3800</option>
+      <option value="3900" >&pound;3900</option>
+      <option value="4000" >&pound;4000</option>
+      <option value="4100" >&pound;4100</option>
+      <option value="4200" >&pound;4200</option>
+      <option value="4300" >&pound;4300</option>
+      <option value="4400" >&pound;4400</option>
+      <option value="4500" >&pound;4500</option>
+      <option value="4600" >&pound;4600</option>
+      <option value="4700" >&pound;4700</option>
+      <option value="4800" >&pound;4800</option>
+      <option value="4900" >&pound;4900</option>
+      <option value="5000" >&pound;5000</option>
+															</select>
+														</label>
+													</div>
+												</div>
+											</fieldset>
+											<button id="filterPriceBtn" type="submit" class="button primary expanded" title="Filter results">Filter results</button>
+										</div>
+									</div>
+								</form>
+																	<div class="still-looking " style="margin-top: 100px;margin-bottom:100px">
+										<h3 class="h4">Still looking?</h3>
+										<p>You could try a cherished number dealer</p>
+										<a href="/dealers/" class="button secondary">Contact a Dealer</a>
+										<p>If you cannot find what you are looking for please <a onclick="window.open(this.href,'_blank'); ga_wrap('send','event','contact dvla','click','still looking'); return false;" href="https://contact.dvla.gov.uk/vehicle/capture_transaction_type?locale=en&transaction_type_id=personalised_registration_numbers_including_questions_about_an_application_or_documents_you_have_received">contact us at DVLA</a></p>
+									</div>
+															</div>
+						</section>
+					<div class="main--content-wrapper search columns small-12 medium-10 medium-offset-1 large-offset-0 large-9 xxlarge-6 xxlarge-offset-2 cell">
+						<main id="content-area" class="main--content grid-x">
+							<form name="frmSpecificSearch" id="cdSpecificsearchfrm" method="get" action="">
+	<input title="prefix" type="hidden" name="prefix" value="" class="cdPrefixPrefix" />
+	<input title="prefix1" type="hidden" name="prefix1" value="" class="cdCurrentPrefix1" />
+	<input title="prefix2" type="hidden" name="prefix2" value="" class="cdCurrentPrefix2" />
+	<input title="numbers" type="hidden" name="numbers" value="" class="cdPrefixNumbers cdCurrentNumbers" />
+	<input title="letter1" type="hidden" name="letter1" value="" class="cdPrefixLetter1 cdCurrentLetter1" />
+	<input title="letter2" type="hidden" name="letter2" value="" class="cdPrefixLetter2 cdCurrentLetter2" />
+	<input title="letter3" type="hidden" name="letter3" value="" class="cdPrefixLetter3 cdCurrentLetter3" />
+	<input title="searched" type="hidden" name="searched" value="true" id="cdSearched" />
+	<input title="language" type="hidden" name="language" value="en" class="cdLanguage" />
+	<input title="super" type="hidden" name="super" value="LEX" class="cdSuper" />
+	<input title="super_pricefrom" type="hidden" name="super_pricefrom" value="" class="cdSuperPriceFrom" />
+	<input title="super_priceto" type="hidden" name="super_priceto" value="" class="cdSuperPriceTo" />
+	<input class="blanksubmit" type="hidden" type="submit" value="" />
+</form>
+<h1>Personalised Registrations <span>Search</span></h1>
+<div id="cdResults" aria-live="polite" aria-atomic="true">
+	<div class="row grid-margin-x grid-x">
+		<div class="resultsboxcontent column small-12 cell">
+							<ul class="no-bullet">
+																					<li id="results_row_AA26LEX" class="resultsstrip">
+								<a id="buy_AA26LEX" class="resultsstripplate plate" href="/buy.html?plate=AA26 LEX&price=999" title="Buy now">
+									AA26 LEX<span class="show-for-sr">: Buy now</span>
+								</a>
+						<p class="resultsstripprice">&pound;999</p>
+						<button class="hide-for-large float-right more-link" data-toggle="options_cpAA26LEX"><img class="ellipsis" src="/img/icon-ellipsis.svg" alt="" /><span class="show-for-sr">More options for Personalised Registration AA26 LEX</span></button>
+						<div class="dropdown-pane hide-for-large" id="options_cpAA26LEX" data-dropdown data-auto-focus="true" data-position="bottom" data-alignment="right" data-close-on-click="true">
+							<div class="options_cp">
+									<a class="button expanded " href="/buy.html?plate=AA26 LEX&price=999"><span class="show-for-sr">AA26 LEX: </span>Buy now									</a>
+								<a aria-label="AA26 LEX: Preview on a vehicle"  href="/preview/?registration=AA26 LEX" class="small preview-plate">
+									<span class="icon icon--preview" aria-hidden="true"></span>Preview								</a>
+								<a aria-label="AA26 LEX: Add to Wishlist" class="small shortlist-plate" href="javascript:void(0)"  onclick="addWishlist('AA26 LEX', '999', 'buyindex')" >
+									<span class="icon icon--shortlist" aria-hidden="true" ></span>Wishlist								</a>
+							</div>
+						</div>
+						<div class="options_cp_desktop_wrapper float-right show-for-large">
+							<div class="options_cp">
+									<a class="button" href="/buy.html?plate=AA26 LEX&price=999">Buy now									</a>
+								<a aria-label="AA26 LEX: Preview on a vehicle"  href="/preview/?registration=AA26 LEX" class="small preview-plate">
+									<span class="icon icon--preview" aria-hidden="true"></span>Preview								</a>
+								<a aria-label="AA26 LEX: Add to Wishlist" class="small shortlist-plate" href="javascript:void(0)"  onclick="addWishlist('AA26 LEX', '999', 'buyindex')">
+									<span class="icon icon--shortlist" aria-hidden="true"></span>Wishlist
+								</a>
+							</div>
+						</div>
+					</li>
+																				<li id="results_row_AA27LEX" class="resultsstrip">
+								<a id="buy_AA27LEX" class="resultsstripplate plate" href="/buy.html?plate=AA27 LEX&price=699" title="Buy now">
+									AA27 LEX<span class="show-for-sr">: Buy now</span>
+								</a>
+						<p class="resultsstripprice">&pound;699</p>
+						<button class="hide-for-large float-right more-link" data-toggle="options_cpAA27LEX"><img class="ellipsis" src="/img/icon-ellipsis.svg" alt="" /><span class="show-for-sr">More options for Personalised Registration AA27 LEX</span></button>
+						<div class="dropdown-pane hide-for-large" id="options_cpAA27LEX" data-dropdown data-auto-focus="true" data-position="bottom" data-alignment="right" data-close-on-click="true">
+							<div class="options_cp">
+									<a class="button expanded " href="/buy.html?plate=AA27 LEX&price=699"><span class="show-for-sr">AA27 LEX: </span>Buy now									</a>
+								<a aria-label="AA27 LEX: Preview on a vehicle"  href="/preview/?registration=AA27 LEX" class="small preview-plate">
+									<span class="icon icon--preview" aria-hidden="true"></span>Preview								</a>
+								<a aria-label="AA27 LEX: Add to Wishlist" class="small shortlist-plate" href="javascript:void(0)"  onclick="addWishlist('AA27 LEX', '699', 'buyindex')" >
+									<span class="icon icon--shortlist" aria-hidden="true" ></span>Wishlist								</a>
+							</div>
+						</div>
+						<div class="options_cp_desktop_wrapper float-right show-for-large">
+							<div class="options_cp">
+									<a class="button" href="/buy.html?plate=AA27 LEX&price=699">Buy now									</a>
+								<a aria-label="AA27 LEX: Preview on a vehicle"  href="/preview/?registration=AA27 LEX" class="small preview-plate">
+									<span class="icon icon--preview" aria-hidden="true"></span>Preview								</a>
+								<a aria-label="AA27 LEX: Add to Wishlist" class="small shortlist-plate" href="javascript:void(0)"  onclick="addWishlist('AA27 LEX', '699', 'buyindex')">
+									<span class="icon icon--shortlist" aria-hidden="true"></span>Wishlist
+								</a>
+							</div>
+						</div>
+					</li>
+																				<li id="results_row_AB23LEX" class="resultsstrip">
+								<a id="buy_AB23LEX" class="resultsstripplate plate" href="/buy.html?plate=AB23 LEX&price=399" title="Buy now">
+									AB23 LEX<span class="show-for-sr">: Buy now</span>
+								</a>
+						<p class="resultsstripprice">&pound;399</p>
+						<button class="hide-for-large float-right more-link" data-toggle="options_cpAB23LEX"><img class="ellipsis" src="/img/icon-ellipsis.svg" alt="" /><span class="show-for-sr">More options for Personalised Registration AB23 LEX</span></button>
+						<div class="dropdown-pane hide-for-large" id="options_cpAB23LEX" data-dropdown data-auto-focus="true" data-position="bottom" data-alignment="right" data-close-on-click="true">
+							<div class="options_cp">
+									<a class="button expanded " href="/buy.html?plate=AB23 LEX&price=399"><span class="show-for-sr">AB23 LEX: </span>Buy now									</a>
+								<a aria-label="AB23 LEX: Preview on a vehicle"  href="/preview/?registration=AB23 LEX" class="small preview-plate">
+									<span class="icon icon--preview" aria-hidden="true"></span>Preview								</a>
+								<a aria-label="AB23 LEX: Add to Wishlist" class="small shortlist-plate" href="javascript:void(0)"  onclick="addWishlist('AB23 LEX', '399', 'buyindex')" >
+									<span class="icon icon--shortlist" aria-hidden="true" ></span>Wishlist								</a>
+							</div>
+						</div>
+						<div class="options_cp_desktop_wrapper float-right show-for-large">
+							<div class="options_cp">
+									<a class="button" href="/buy.html?plate=AB23 LEX&price=399">Buy now									</a>
+								<a aria-label="AB23 LEX: Preview on a vehicle"  href="/preview/?registration=AB23 LEX" class="small preview-plate">
+									<span class="icon icon--preview" aria-hidden="true"></span>Preview								</a>
+								<a aria-label="AB23 LEX: Add to Wishlist" class="small shortlist-plate" href="javascript:void(0)"  onclick="addWishlist('AB23 LEX', '399', 'buyindex')">
+									<span class="icon icon--shortlist" aria-hidden="true"></span>Wishlist
+								</a>
+							</div>
+						</div>
+					</li>
+																				<li id="results_row_AB26LEX" class="resultsstrip">
+								<a id="buy_AB26LEX" class="resultsstripplate plate" href="/buy.html?plate=AB26 LEX&price=399" title="Buy now">
+									AB26 LEX<span class="show-for-sr">: Buy now</span>
+								</a>
+						<p class="resultsstripprice">&pound;399</p>
+						<button class="hide-for-large float-right more-link" data-toggle="options_cpAB26LEX"><img class="ellipsis" src="/img/icon-ellipsis.svg" alt="" /><span class="show-for-sr">More options for Personalised Registration AB26 LEX</span></button>
+						<div class="dropdown-pane hide-for-large" id="options_cpAB26LEX" data-dropdown data-auto-focus="true" data-position="bottom" data-alignment="right" data-close-on-click="true">
+							<div class="options_cp">
+									<a class="button expanded " href="/buy.html?plate=AB26 LEX&price=399"><span class="show-for-sr">AB26 LEX: </span>Buy now									</a>
+								<a aria-label="AB26 LEX: Preview on a vehicle"  href="/preview/?registration=AB26 LEX" class="small preview-plate">
+									<span class="icon icon--preview" aria-hidden="true"></span>Preview								</a>
+								<a aria-label="AB26 LEX: Add to Wishlist" class="small shortlist-plate" href="javascript:void(0)"  onclick="addWishlist('AB26 LEX', '399', 'buyindex')" >
+									<span class="icon icon--shortlist" aria-hidden="true" ></span>Wishlist								</a>
+							</div>
+						</div>
+						<div class="options_cp_desktop_wrapper float-right show-for-large">
+							<div class="options_cp">
+									<a class="button" href="/buy.html?plate=AB26 LEX&price=399">Buy now									</a>
+								<a aria-label="AB26 LEX: Preview on a vehicle"  href="/preview/?registration=AB26 LEX" class="small preview-plate">
+									<span class="icon icon--preview" aria-hidden="true"></span>Preview								</a>
+								<a aria-label="AB26 LEX: Add to Wishlist" class="small shortlist-plate" href="javascript:void(0)"  onclick="addWishlist('AB26 LEX', '399', 'buyindex')">
+									<span class="icon icon--shortlist" aria-hidden="true"></span>Wishlist
+								</a>
+							</div>
+						</div>
+					</li>
+								</ul>
+				<a href="javascript:void(0)" onclick="resetSpecificSearchForm('LEX'); submitSpecificSearchForm('current'); return false;" class="button secondary expanded" title="View more in this style (for example 'AA68 ABC')">
+					View more in this style<span class="show-for-sr"> (for example 'AA68 ABC')</span>
+				</a>
+					</div>
+	</div>
+	<div class="row grid-margin-x grid-x">
+		<div class="resultsboxcontent column small-12 cell">
+							<ul class="no-bullet">
+													<li id="results_row_B30LEX" class="resultsstrip limited">
+					<a id="buy_B30LEX" class="resultsstripplate auctionplate plate" href="/buy.html?plate=B30 LEX&price=899" title="Buy now">
+						B30 LEX<span class="show-for-sr">: Buy now</span>
+					</a>
+					<p class="resultsstripprice">&pound;899</p>
+					<button class="hide-for-large float-right more-link" data-toggle="options_cpB30LEX"><img class="ellipsis" src="/img/icon-ellipsis.svg" alt="" /><span class="show-for-sr">More options for Personalised Registration B30 LEX</span></button>
+					<div class="dropdown-pane hide-for-large" id="options_cpB30LEX" data-dropdown data-auto-focus="true" data-position="bottom" data-alignment="right" data-close-on-click="true">
+						<div class="options_cp">
+															<a class="button expanded " href="/buy.html?plate=B30 LEX&price=899"><span class="show-for-sr">B30 LEX: </span>Buy now</a>
+							<a aria-label="B30 LEX: Preview on a vehicle"  href="/preview/?registration=B30 LEX" class="small preview-plate">
+									<span class="icon icon--preview" aria-hidden="true"></span>Preview								</a>
+							<a aria-label="B30 LEX: Add to Wishlist" href="javascript:void(0)" class="small shortlist-plate"  onclick="addWishlist('B30 LEX', '899', 'buyindex')">
+								<span class="icon icon--shortlist" aria-hidden="true"></span>Add to Wishlist							</a>
+						</div>
+					</div>
+					<div class="options_cp_desktop_wrapper float-right show-for-large">
+						<div class="options_cp">
+															<a class="button  " href="/buy.html?plate=B30 LEX&price=899">
+									<span class="show-for-sr">B30 LEX: </span>Buy now								</a>
+								<a aria-label="B30 LEX: Preview on a vehicle"  href="/preview/?registration=B30 LEX" class="small preview-plate">
+									<span class="icon icon--preview" aria-hidden="true"></span>Preview								</a>
+								<a aria-label="B30 LEX: Add to Wishlist" href="javascript:void(0)" class="small shortlist-plate" onclick="addWishlist('B30 LEX', '899', 'buyindex')">
+									<span class="icon icon--shortlist" aria-hidden="true"></span>Wishlist								</a>
+						</div>
+					</div>
+				</li>
+									<li id="results_row_C30LEX" class="resultsstrip limited">
+					<a id="buy_C30LEX" class="resultsstripplate auctionplate plate" href="/buy.html?plate=C30 LEX&price=699" title="Buy now">
+						C30 LEX<span class="show-for-sr">: Buy now</span>
+					</a>
+					<p class="resultsstripprice">&pound;699</p>
+					<button class="hide-for-large float-right more-link" data-toggle="options_cpC30LEX"><img class="ellipsis" src="/img/icon-ellipsis.svg" alt="" /><span class="show-for-sr">More options for Personalised Registration C30 LEX</span></button>
+					<div class="dropdown-pane hide-for-large" id="options_cpC30LEX" data-dropdown data-auto-focus="true" data-position="bottom" data-alignment="right" data-close-on-click="true">
+						<div class="options_cp">
+															<a class="button expanded " href="/buy.html?plate=C30 LEX&price=699"><span class="show-for-sr">C30 LEX: </span>Buy now</a>
+							<a aria-label="C30 LEX: Preview on a vehicle"  href="/preview/?registration=C30 LEX" class="small preview-plate">
+									<span class="icon icon--preview" aria-hidden="true"></span>Preview								</a>
+							<a aria-label="C30 LEX: Add to Wishlist" href="javascript:void(0)" class="small shortlist-plate"  onclick="addWishlist('C30 LEX', '699', 'buyindex')">
+								<span class="icon icon--shortlist" aria-hidden="true"></span>Add to Wishlist							</a>
+						</div>
+					</div>
+					<div class="options_cp_desktop_wrapper float-right show-for-large">
+						<div class="options_cp">
+															<a class="button  " href="/buy.html?plate=C30 LEX&price=699">
+									<span class="show-for-sr">C30 LEX: </span>Buy now								</a>
+								<a aria-label="C30 LEX: Preview on a vehicle"  href="/preview/?registration=C30 LEX" class="small preview-plate">
+									<span class="icon icon--preview" aria-hidden="true"></span>Preview								</a>
+								<a aria-label="C30 LEX: Add to Wishlist" href="javascript:void(0)" class="small shortlist-plate" onclick="addWishlist('C30 LEX', '699', 'buyindex')">
+									<span class="icon icon--shortlist" aria-hidden="true"></span>Wishlist								</a>
+						</div>
+					</div>
+				</li>
+									<li id="results_row_C31LEX" class="resultsstrip limited">
+					<a id="buy_C31LEX" class="resultsstripplate auctionplate plate" href="/buy.html?plate=C31 LEX&price=699" title="Buy now">
+						C31 LEX<span class="show-for-sr">: Buy now</span>
+					</a>
+					<p class="resultsstripprice">&pound;699</p>
+					<button class="hide-for-large float-right more-link" data-toggle="options_cpC31LEX"><img class="ellipsis" src="/img/icon-ellipsis.svg" alt="" /><span class="show-for-sr">More options for Personalised Registration C31 LEX</span></button>
+					<div class="dropdown-pane hide-for-large" id="options_cpC31LEX" data-dropdown data-auto-focus="true" data-position="bottom" data-alignment="right" data-close-on-click="true">
+						<div class="options_cp">
+															<a class="button expanded " href="/buy.html?plate=C31 LEX&price=699"><span class="show-for-sr">C31 LEX: </span>Buy now</a>
+							<a aria-label="C31 LEX: Preview on a vehicle"  href="/preview/?registration=C31 LEX" class="small preview-plate">
+									<span class="icon icon--preview" aria-hidden="true"></span>Preview								</a>
+							<a aria-label="C31 LEX: Add to Wishlist" href="javascript:void(0)" class="small shortlist-plate"  onclick="addWishlist('C31 LEX', '699', 'buyindex')">
+								<span class="icon icon--shortlist" aria-hidden="true"></span>Add to Wishlist							</a>
+						</div>
+					</div>
+					<div class="options_cp_desktop_wrapper float-right show-for-large">
+						<div class="options_cp">
+															<a class="button  " href="/buy.html?plate=C31 LEX&price=699">
+									<span class="show-for-sr">C31 LEX: </span>Buy now								</a>
+								<a aria-label="C31 LEX: Preview on a vehicle"  href="/preview/?registration=C31 LEX" class="small preview-plate">
+									<span class="icon icon--preview" aria-hidden="true"></span>Preview								</a>
+								<a aria-label="C31 LEX: Add to Wishlist" href="javascript:void(0)" class="small shortlist-plate" onclick="addWishlist('C31 LEX', '699', 'buyindex')">
+									<span class="icon icon--shortlist" aria-hidden="true"></span>Wishlist								</a>
+						</div>
+					</div>
+				</li>
+									<li id="results_row_E30LEX" class="resultsstrip limited">
+					<a id="buy_E30LEX" class="resultsstripplate auctionplate plate" href="/buy.html?plate=E30 LEX&price=799" title="Buy now">
+						E30 LEX<span class="show-for-sr">: Buy now</span>
+					</a>
+					<p class="resultsstripprice">&pound;799</p>
+					<button class="hide-for-large float-right more-link" data-toggle="options_cpE30LEX"><img class="ellipsis" src="/img/icon-ellipsis.svg" alt="" /><span class="show-for-sr">More options for Personalised Registration E30 LEX</span></button>
+					<div class="dropdown-pane hide-for-large" id="options_cpE30LEX" data-dropdown data-auto-focus="true" data-position="bottom" data-alignment="right" data-close-on-click="true">
+						<div class="options_cp">
+															<a class="button expanded " href="/buy.html?plate=E30 LEX&price=799"><span class="show-for-sr">E30 LEX: </span>Buy now</a>
+							<a aria-label="E30 LEX: Preview on a vehicle"  href="/preview/?registration=E30 LEX" class="small preview-plate">
+									<span class="icon icon--preview" aria-hidden="true"></span>Preview								</a>
+							<a aria-label="E30 LEX: Add to Wishlist" href="javascript:void(0)" class="small shortlist-plate"  onclick="addWishlist('E30 LEX', '799', 'buyindex')">
+								<span class="icon icon--shortlist" aria-hidden="true"></span>Add to Wishlist							</a>
+						</div>
+					</div>
+					<div class="options_cp_desktop_wrapper float-right show-for-large">
+						<div class="options_cp">
+															<a class="button  " href="/buy.html?plate=E30 LEX&price=799">
+									<span class="show-for-sr">E30 LEX: </span>Buy now								</a>
+								<a aria-label="E30 LEX: Preview on a vehicle"  href="/preview/?registration=E30 LEX" class="small preview-plate">
+									<span class="icon icon--preview" aria-hidden="true"></span>Preview								</a>
+								<a aria-label="E30 LEX: Add to Wishlist" href="javascript:void(0)" class="small shortlist-plate" onclick="addWishlist('E30 LEX', '799', 'buyindex')">
+									<span class="icon icon--shortlist" aria-hidden="true"></span>Wishlist								</a>
+						</div>
+					</div>
+				</li>
+							</ul>
+				<a href="javascript:void(0)" onclick="resetSpecificSearchForm('LEX'); submitSpecificSearchForm('prefix'); return false;" class="button secondary expanded" title="View more in this style (for example 'A123 ABC')">
+					View more in this style<span class="show-for-sr"> (for example 'A123 ABC')</span>
+				</a>
+					</div>
+	</div>
+	<div class="row grid-margin-x grid-x">
+		<div class="resultsboxcontent column small-12 cell">
+											<h2 class="h3">
+							Upcoming Auction Results						</h2>
+						<ul class="no-bullet">
+															<li id="results_row_H111LEX" class="resultsstrip viewauction">
+													<a id="buy_H111LEX" class="resultsstripplate auctionplate plate" href="/auction/howtobuy/plate/H111 LEX" target="_blank" title="How to buy">
+								H111 LEX<span class="show-for-sr">: How to buy</span>
+							</a>
+							<p class="resultsstripprice reserveprice">
+								&pound;200 starting price							</p>
+							<button  class="hide-for-large float-right more-link" data-toggle="options_cpH111LEX"><img class="ellipsis" src="/img/icon-ellipsis.svg" alt="" /><span class="show-for-sr">More options for Personalised Registration H111 LEX</span></button>
+							<div class="dropdown-pane hide-for-large" id="options_cpH111LEX" data-dropdown data-auto-focus="true" data-position="bottom" data-alignment="right" data-close-on-click="true">
+								<div class="options_cp">
+																			<a  class="button  expanded" href="/auction/howtobuy/plate/H111 LEX" target="_blank" >
+											<span class="show-for-sr">H111 LEX: </span>How to buy										</a>
+																		<a aria-label="H111 LEX: Preview on a vehicle"  href="/preview/?registration=H111 LEX" class="small preview-plate">
+										<span class="icon icon--preview" aria-hidden="true"></span>Preview									</a>
+									<a role="link" aria-disabled="true" aria-label="H111 LEX: Add to Wishlist"  disabled class="disabled small shortlist-plate" >
+										<span class="icon icon--shortlist" aria-hidden="true"></span>Wishlist									</a>
+								</div>
+							</div>
+							<div class="options_cp_desktop_wrapper float-right show-for-large">
+								<div class="options_cp">
+																			<a  class="button  small" href="/auction/howtobuy/plate/H111 LEX" target="_blank" >
+											<span class="show-for-sr">H111 LEX: </span>How to buy										</a>
+									<a aria-label="H111 LEX: Preview on a vehicle"  href="/preview/?registration=H111 LEX" class="small preview-plate">
+										<span class="icon icon--preview" aria-hidden="true"></span>Preview									</a>
+									<a aria-label="H111 LEX: Add to Wishlist" aria-disabled="true" disabled class="disabled small shortlist-plate" >
+										<span class="icon icon--shortlist" aria-hidden="true"></span>Wishlist									</a>
+								</div>
+							</div>
+											</li>
+															<li id="results_row_LE73XUS" class="resultsstrip viewauction">
+													<a id="buy_LE73XUS" class="resultsstripplate auctionplate plate" href="/auction/howtobuy/plate/LE73 XUS" target="_blank" title="How to buy">
+								LE73 XUS<span class="show-for-sr">: How to buy</span>
+							</a>
+							<p class="resultsstripprice reserveprice">
+								&pound;250 starting price							</p>
+							<button  class="hide-for-large float-right more-link" data-toggle="options_cpLE73XUS"><img class="ellipsis" src="/img/icon-ellipsis.svg" alt="" /><span class="show-for-sr">More options for Personalised Registration LE73 XUS</span></button>
+							<div class="dropdown-pane hide-for-large" id="options_cpLE73XUS" data-dropdown data-auto-focus="true" data-position="bottom" data-alignment="right" data-close-on-click="true">
+								<div class="options_cp">
+																			<a  class="button  expanded" href="/auction/howtobuy/plate/LE73 XUS" target="_blank" >
+											<span class="show-for-sr">LE73 XUS: </span>How to buy										</a>
+																		<a aria-label="LE73 XUS: Preview on a vehicle"  href="/preview/?registration=LE73 XUS" class="small preview-plate">
+										<span class="icon icon--preview" aria-hidden="true"></span>Preview									</a>
+									<a role="link" aria-disabled="true" aria-label="LE73 XUS: Add to Wishlist"  disabled class="disabled small shortlist-plate" >
+										<span class="icon icon--shortlist" aria-hidden="true"></span>Wishlist									</a>
+								</div>
+							</div>
+							<div class="options_cp_desktop_wrapper float-right show-for-large">
+								<div class="options_cp">
+																			<a  class="button  small" href="/auction/howtobuy/plate/LE73 XUS" target="_blank" >
+											<span class="show-for-sr">LE73 XUS: </span>How to buy										</a>
+									<a aria-label="LE73 XUS: Preview on a vehicle"  href="/preview/?registration=LE73 XUS" class="small preview-plate">
+										<span class="icon icon--preview" aria-hidden="true"></span>Preview									</a>
+									<a aria-label="LE73 XUS: Add to Wishlist" aria-disabled="true" disabled class="disabled small shortlist-plate" >
+										<span class="icon icon--shortlist" aria-hidden="true"></span>Wishlist									</a>
+								</div>
+							</div>
+											</li>
+									</ul>
+											<h2 class="h3">
+							Auction Results						</h2>
+						<ul class="no-bullet">
+															<li id="results_row_LA53XXY" class="resultsstrip viewauction">
+													<a id="buy_LA53XXY" href="#" data-open="register-modal"  title="Register Interest" class="register-interest resultsstripplate auctionplate plate" data-plate="LA53 XXY" data-id="1">
+								LA53 XXY<span class="show-for-sr">: Register Interest</span>
+							</a>
+ 							<p class="resultsstripprice not-included-yet"><strong>Not yet included in an auction</strong></p>
+							<button  class="hide-for-large float-right more-link" data-toggle="options_cpLA53XXY"><img class="ellipsis" src="/img/icon-ellipsis.svg" alt="" /><span class="show-for-sr">More options for Personalised Registration LA53 XXY</span></button>
+							<div class="dropdown-pane hide-for-large" id="options_cpLA53XXY" data-dropdown data-auto-focus="true" data-position="bottom" data-alignment="right" data-close-on-click="true">
+								<div class="options_cp">
+									<a  href="#" data-open="register-modal"  class="register-interest button expanded" data-plate="LA53 XXY" data-id="1">
+										<span class="show-for-sr">LA53 XXY: </span>Register Interest									</a>
+									<a aria-label="LA53 XXY: Preview on a vehicle"  href="/preview/?registration=LA53 XXY" class="small preview-plate">
+										<span class="icon icon--preview" aria-hidden="true"></span>Preview									</a>
+									<a aria-label="LA53 XXY: Add to Wishlist" aria-disabled="true" disabled class="disabled small shortlist-plate" >
+										<span class="icon icon--shortlist" aria-hidden="true" ></span>Wishlist									</a>
+								</div>
+							</div>
+							<div class="options_cp_desktop_wrapper float-right show-for-large">
+								<div class="options_cp">
+									<a  href="#" data-open="register-modal"  title="Register Interest" class="register-interest button small" data-plate="LA53 XXY" data-id="1">
+										<span class="show-for-sr">LA53 XXY: </span>Register Interest									</a>
+									<a aria-label="LA53 XXY: Preview on a vehicle"  href="/preview/?registration=LA53 XXY" class="small preview-plate">
+										<span class="icon icon--preview" aria-hidden="true"></span>Preview									</a>
+									<a aria-label="LA53 XXY: Add to Wishlist" role="link"  aria-disabled="true" disabled class=" small shortlist-plate disabled">
+										<span class="icon icon--shortlist" aria-hidden="true"></span>Wishlist									</a>
+								</div>
+							</div>
+											</li>
+															<li id="results_row_LA53XYS" class="resultsstrip viewauction">
+													<a id="buy_LA53XYS" href="#" data-open="register-modal"  title="Register Interest" class="register-interest resultsstripplate auctionplate plate" data-plate="LA53 XYS" data-id="1">
+								LA53 XYS<span class="show-for-sr">: Register Interest</span>
+							</a>
+ 							<p class="resultsstripprice not-included-yet"><strong>Not yet included in an auction</strong></p>
+							<button  class="hide-for-large float-right more-link" data-toggle="options_cpLA53XYS"><img class="ellipsis" src="/img/icon-ellipsis.svg" alt="" /><span class="show-for-sr">More options for Personalised Registration LA53 XYS</span></button>
+							<div class="dropdown-pane hide-for-large" id="options_cpLA53XYS" data-dropdown data-auto-focus="true" data-position="bottom" data-alignment="right" data-close-on-click="true">
+								<div class="options_cp">
+									<a  href="#" data-open="register-modal"  class="register-interest button expanded" data-plate="LA53 XYS" data-id="1">
+										<span class="show-for-sr">LA53 XYS: </span>Register Interest									</a>
+									<a aria-label="LA53 XYS: Preview on a vehicle"  href="/preview/?registration=LA53 XYS" class="small preview-plate">
+										<span class="icon icon--preview" aria-hidden="true"></span>Preview									</a>
+									<a aria-label="LA53 XYS: Add to Wishlist" aria-disabled="true" disabled class="disabled small shortlist-plate" >
+										<span class="icon icon--shortlist" aria-hidden="true" ></span>Wishlist									</a>
+								</div>
+							</div>
+							<div class="options_cp_desktop_wrapper float-right show-for-large">
+								<div class="options_cp">
+									<a  href="#" data-open="register-modal"  title="Register Interest" class="register-interest button small" data-plate="LA53 XYS" data-id="1">
+										<span class="show-for-sr">LA53 XYS: </span>Register Interest									</a>
+									<a aria-label="LA53 XYS: Preview on a vehicle"  href="/preview/?registration=LA53 XYS" class="small preview-plate">
+										<span class="icon icon--preview" aria-hidden="true"></span>Preview									</a>
+									<a aria-label="LA53 XYS: Add to Wishlist" role="link"  aria-disabled="true" disabled class=" small shortlist-plate disabled">
+										<span class="icon icon--shortlist" aria-hidden="true"></span>Wishlist									</a>
+								</div>
+							</div>
+											</li>
+									</ul>
+				<a href="/search/auction-plates.html?search=LEX&searched=true" class="button secondary expanded" title="View more available through auction">
+					View more available through auction				</a>
+		</div>
+	</div>
+		<div class="row grid-margin-x grid-x">
+		<div class="resultsboxcontent column small-12 cell">
+			<div class="noresults callout secondary">
+				<p>No results found like this - <span class="plate white small"  data-open="plate-style-info-modal">ABC 123</span></p>
+			</div>
+					</div>
+	</div>
+</div>
+						</main>
+					</div>
+						<div class="help-chat-wrapper">
+							<div id="shortlist">
+								<button class="button button--shortlist shortlist reveal-toggle" onclick="ga_wrap('send','event','view wishlist','click','wishlist'); return true;" href="#reveal-wishlist" data-open="wishlist-modal">
+									<span class="icon-shortlist wishlist-count">0</span>
+									<p class="h6">Wishlist</p>
+								</button>
+								<div class="shortlist home">
+									<span class="icon-shortlist wishlist-count">0</span>
+									<p class="h5 show-for-large">Wishlist</p>
+								</div>
+								<div class="grid-x row ">
+									<div id="home-wishlist" class="columns small-12 cell">
+									</div>
+								</div>
+								<div id="wishlist-modal" class="reveal " data-reveal>
+									<div class="">
+										<h2 class="">Wishlist</h2>
+											<p class="noplates">You have not currently selected any registrations for your wishlist</p>
+										<div class="columns small-12 cell">
+											<div class="cdWishlist grid-x"></div>
+											<a id="wishlist-clear-all" class="button alert float-right" style="margin-top:15px" href="javascript:void(0)" onclick="clearAllWishlist()">
+												CLEAR ALL											</a>
+										</div>
+									</div>
+									<button class="button primary close-button" data-close aria-label="Close modal">
+										<span aria-hidden="true">&times;</span>
+									</button>
+								</div>
+							</div>
+							<button id="chat-dialog-toggle" class="button button--help" data-open="help-modal" data-id="1" aria-controls="help-modal" aria-haspopup="true">
+								<strong class="icon icon--help"></strong> <span class="show-for-large">Do you need help?</span><span class="hide-for-large">Help</span>
+							</button>
+															<button type="button" class="hide-for-large refine-search__toggle-link" data-toggle="offCanvas-refineSearch" aria-label="search options">
+									<p class="h5"><span class="icon icon-filter"></span>Refine your search</p>
+								</button>
+													</div>
+						<div class="push"></div>
+			</div>
+		</div>
+		<footer class="footer--main row grid-x">
+			<div class="columns small-12 large-8 cell">
+				<ul class="menu">
+					<li>
+						<div class='language cy'><a lang='cy' href ="/translation/change?lang=cy" title="Fersiwn Cymraeg" >Fersiwn Cymraeg</a></div>					</li>
+					<li>
+						<a class="" href="/about/">
+							About Us						</a>
+					</li>
+					<li>
+						<a href="https://www.gov.uk/" target="_blank">GOV.UK</a>
+					</li>
+					<li>
+						<a href="/terms/terms-and-conditions.html" title="Website Terms &amp; Conditions">
+							Website Terms &amp; Conditions						</a>
+					</li>
+					<li>
+						<a href="https://www.gov.uk/dvla/privacy-policy" title="Privacy Policy" target="_blank">
+							Privacy Policy						</a>
+					</li>
+					<li>
+						<a href="/accessibility-statement/" title="Accessibility Statement">
+							Accessibility Statement						</a>
+					</li>
+					<li>
+						<a href="/cookies/" title="Cookies">
+							Cookies						</a>
+					</li>
+					<li>
+						<a href="/copyright/" title="&copy; Crown Copyright">
+							&copy; Crown Copyright 2026						</a>
+					</li>
+				</ul>
+			</div>
+			<div class="columns small-12 large-4 cell text-right">
+				<div class="socialmedia-links">
+					<a onclick="ga_wrap('send','event','home twitter','click','menu'); return true;" target="_blank" href="https://twitter.com/DVLAPersReg" class="icon mediaicon">
+						<img src="/img/icon-twitter.svg" alt="Twitter" />
+					</a>
+					<a onclick="ga_wrap('send','event','home facebook','click','menu'); return true;" target="_blank" href="https://facebook.com/DVLAPersReg" class="icon mediaicon">
+						<img src="/img/icon-facebook.svg" alt="Facebook" />
+					</a>
+					<a onclick="ga_wrap('send','event','home instagram','click','menu'); return true;" target="_blank" href="https://instagram.com/DVLAPersReg" class="icon mediaicon">
+						<img src="/img/icon-instagram.svg" alt="Instagram" />
+					</a>
+				</div>
+				<a class="connectlink" href="https://www.connectinternetsolutions.com/" title="Website managed by Connect Internet Solutions">
+					Website managed by Connect Internet Solutions				</a>
+			</div>
+		</footer>
+		<div aria-modal="true" class="reveal text-center" id="plate-style-info-modal" data-reveal aria-labelledby="plate-style-info_title">
+			<button class="close-button" data-close aria-label="Close modal" type="button" title="Close modal">
+				<span aria-hidden="true">&times;</span>
+			</button>
+			<h2 id="plate-style-info_title">Registration Styles</h2>
+			<p><span style="color:#1A4F75;font-weight:bold;">'Current' style</span> are the registrations currently used for new registrations and are made up of the form; 2 letters, 2 numbers and then 3 letters.</p>
+			<p><span class="plate">AA68 ABC</span></p>
+			<hr>
+			<p><span style="color:#1A4F75;font-weight:bold;">'Prefix' style</span> are the registrations that were used prior to 2001 and consist of; 1 letter, 1-3 numbers and then 3 letters.</p>
+			<p><span class="plate">A123 ABC</span></p>
+			<hr>
+			<p><span style="color:#1A4F75;font-weight:bold;">'Suffix' style</span> are the registrations that were used prior to 1983 and consist of; 3 letters, 1-3 numbers and then 1 letter.</p>
+			<p><span class="plate">ABC 123A</span></p>
+			<hr>
+			<p><span style="color:#1A4F75;font-weight:bold;">'Dateless' style fixed price</span> are registrations that can be assigned to any age vehicle and consist of; 3 letters and 3 numbers.</p>
+			<p><span class="plate">AEZ 121</span></p>
+		</div>
+	</div>
+	<div
+		id="help-modal"
+		class="reveal medium iframe"
+		role="dialog"
+		aria-modal="true"
+		aria-labelledby="help-modal-title"
+		data-reveal
+		tabindex="-1">
+		<h2 id="help-modal-title">
+			Help		</h2>
+		<button
+			class="button primary close-button"
+			data-close
+			aria-label="Close modal">
+			<span aria-hidden="true">&times;</span>
+		</button>
+		<div id="faq" class="iframe-wrapper"></div>
+	</div>
+	<div aria-modal="true" id="register-modal" class="reveal medium iframe" aria-label="Register Interest" data-reveal>
+		<button class="button primary close-button" data-close aria-label="Close modal">
+			<span aria-hidden="true">&times;</span>
+		</button>
+		<div class="iframe-wrapper">
+			<iframe title="Register Interest" id="register-modal-content" src="about:blank" style="border:0;overflow-x:hidden;" width="100%" height="100%"></iframe>
+		</div>
+	</div>
+	<div aria-modal="true" id="unavailable-modal" class="reveal medium iframe" aria-label="Plate Currently Unavailable" style="" data-reveal>
+		<button class="button primary close-button" data-close aria-label="Close modal">
+			<span aria-hidden="true">&times;</span>
+		</button>
+		<div class="iframe-wrapper">
+			<iframe title="Plate Currently Unavailable" id="unavailable-modal-content" src="about:blank" style="border:0;overflow-x:hidden;" width="100%" height="100%"></iframe>
+		</div>
+	</div>
+	</body>
+</html>
