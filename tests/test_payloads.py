@@ -176,6 +176,7 @@ def test_t5_t6_on_mcp(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
                     "crawl",
                     "crawl_site",
                     "firecrawl_local_log",
+                    "plate_ideas",
                     "read_payload",
                     "reddit_posts",
                     "reddit_thread",

@@ -291,9 +291,10 @@ def _place(
     if age is None:
         return None
     swaps = tuple(s for sp, _ in pieces for s in sp.swaps)
-    penalty += sum(sp.cost for sp, _ in pieces) + int(crosses)
+    cost = sum(sp.cost for sp, _ in pieces)
+    penalty += cost + int(crosses)
     squint = any(sp.squint for sp, _ in pieces)
-    tier = "exact" if penalty == 0 else "near" if not squint and penalty <= 2 else "squint"
+    tier = "exact" if penalty == 0 else "near" if not squint and cost <= 2 else "squint"
     return Candidate(
         plate=" ".join(halves),
         format=shape.format,

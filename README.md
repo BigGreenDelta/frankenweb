@@ -77,8 +77,12 @@ a required `format` of `markdown`, `json` or both as a list. Remove
 `output_format`. Both views arrive as separate text blocks, Markdown first.
 The JSON schema is at `frankenweb://schema/envelope`. Multi-page batches use
 its Results definition. The other tools are `site_sessions`,
-`aliexpress_fetch_log` and `firecrawl_local_log`. The log tools return
-counts by status. Read the web and login skills via MCP resources.
+`aliexpress_fetch_log`, `firecrawl_local_log` and `plate_ideas`. The log tools return
+counts by status. `plate_ideas` makes no web requests: it turns seed words into
+legal UK number plate spellings (platespeak such as 5=S, 0=O, 13=B, in each
+format's fixed spacing), flags whether each fits a car first registered on a
+given date, and gives the search term to run on plate dealer and DVLA searches.
+Read the web and login skills via MCP resources.
 
 Use `fields`, `sections` and `max_chars` to limit a page. Pass its
 `next_cursor` as `cursor` to continue. Keep the content options and use
