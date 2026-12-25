@@ -1,13 +1,17 @@
 """Reddit without the official API: comment threads and subreddit listings.
 
-Reddit's own JSON endpoints answer 403 to logged-out clients and old.reddit asks
-for a login, so this reads:
+Reddit's own JSON endpoints answer 403 to logged-out clients, old.reddit asks for a
+login, logged-out search answers 403 and RSS was shut off on 2026-11-13. This reads:
 
+- The logged-out thread page (www.reddit.com/comments/<id>/). Its server render
+  carries the post and the first comments of the tree, streamed after </html> in
+  <template> chunks: <shreddit-post> and <shreddit-comment> attributes plus each
+  body in #<thing id>-post-rtjson-content.
 - Arctic Shift (https://arctic-shift.photon-reddit.com), a public archive that
-  captures posts and comments as they are written: comment trees, post lookup and
-  search. Scores and comment counts settle about 36 h after posting.
-- Reddit RSS (/r/<sub>/<sort>/.rss) for live hot/new/top listings, which the
-  archive cannot rank.
+  captures posts and comments as they are written: comment trees when the live page
+  fails, and every listing and search. Scores settle about 36 h after posting.
+
+Listings and search have no live source without a Reddit session.
 
 Every request goes through the http step's Fetcher. thread() and posts() serve the
 reddit_thread and reddit_posts tools; RedditRoute serves crawl on reddit.com URLs.
@@ -19,12 +23,14 @@ import asyncio
 import json
 import os
 import re
-import xml.etree.ElementTree as ET  # noqa: S405 - feeds from reddit.com, parsed without DTDs
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode, urlparse
+
+from lxml import html as lxml_html
+from lxml.etree import ParserError
 
 from ..engines.base import EngineReply
 from ..envelope.types import LinkItem, Links
@@ -33,7 +39,6 @@ from .base import Need, RouteContext, RouteResult
 
 NAME = "reddit-json"
 DEFAULT_ARCTIC = "https://arctic-shift.photon-reddit.com"
-_ATOM = "{http://www.w3.org/2005/Atom}"
 _ID_RE = re.compile(r"/comments/([a-z0-9]+)", re.IGNORECASE)
 _BARE_ID_RE = re.compile(r"^(?:t3_)?([a-z0-9]{4,12})$", re.IGNORECASE)
 _SUB_RE = re.compile(r"^/r/([A-Za-z0-9_]{2,21})(?:/(hot|new|top|rising|controversial))?/?$")
@@ -44,6 +49,10 @@ _POST_FIELDS = (
 SORTS = ("hot", "new", "top", "rising", "controversial")
 TIMES = ("hour", "day", "week", "month", "year", "all")
 RETRY_DELAYS = (2.0, 5.0)
+# Reddit shut off RSS and answers logged-out search with 403: listings and search
+# need a session once the archive is down.
+LIVE_FAILED = "live thread page failed"
+NEEDS_SESSION = "Reddit listings and search need a Reddit session while the archive is down"
 
 # url -> reply: one GET through the http step's fetcher.
 type Get = Callable[[str], Awaitable[EngineReply]]
@@ -78,18 +87,6 @@ def _when(ts: Any) -> str:
         return str(ts or "")
 
 
-def html_to_text(fragment: str) -> str:
-    """Readable text from the HTML inside an RSS entry."""
-    if not fragment or not fragment.strip():
-        return ""
-    text = to_markdown(fragment)
-    # bounded: an unbounded [^)]* rescans the rest of the text from every "[[link]]("
-    text = re.sub(r"\[\[link\]\]\([^)\n]{0,2048}\)\s*\[\[comments\]\]\([^)\n]{0,2048}\)", "", text)
-    text = re.sub(r"\[link\]\s*\[comments\]", "", text)
-    text = re.sub(r"[ \t]+", " ", text)
-    return re.sub(r"\n\s*\n\s*\n+", "\n\n", text).strip()
-
-
 def _body(reply: EngineReply) -> str:
     if reply.raw is not None:
         return reply.raw.decode("utf-8", "replace")
@@ -118,7 +115,7 @@ async def _get_json(get: Get, base: str, path: str, params: dict, sleep: Sleep) 
             await sleep(RETRY_DELAYS[attempt])
             continue
         if code != 200 or reply.status != "ok":
-            raise RedditError(f"Arctic Shift HTTP {code}")
+            raise RedditError(f"Arctic Shift archive unavailable (HTTP {code})")
         if reply.final_url and reply.final_url != url:
             raise RedditError("unexpected archive destination")
         if error:
@@ -163,18 +160,6 @@ def _title(post: dict) -> str:
     if text:
         return f'"{text[:80]}{"..." if len(text) > 80 else ""}" (title hidden in archive)'
     return title
-
-
-async def _rss_title(get: Get, pid: str) -> str | None:
-    """The live title from the thread's RSS feed, or None."""
-    try:
-        reply = await get(f"https://www.reddit.com/comments/{pid}/.rss")
-        if reply.http_status != 200 or reply.status != "ok":
-            return None
-        entries = await asyncio.to_thread(_parse_feed, _body(reply))
-        return next((e["title"] for e in entries if e["id"] == pid), None)
-    except Exception:  # noqa: BLE001 - the archived title stands
-        return None
 
 
 # ---------------------------------------------------------------- threads
@@ -244,7 +229,9 @@ def format_comments(comments: list[Comment], max_chars: int) -> list[str]:
         tag = " (OP)" if c.is_submitter else (" (mod)" if c.distinguished == "moderator" else "")
         body = c.body if len(c.body) <= max_chars else c.body[:max_chars].rstrip() + " [...]"
         body = body.replace("\n", f"\n{pad}  ")
-        lines.append(f"{pad}- **u/{c.author}**{tag} [{c.score}] {body}")
+        when = _when(c.created)[:10] if c.created not in (None, "") else ""
+        stamp = f" ({when})" if when[:4].isdigit() else ""
+        lines.append(f"{pad}- **u/{c.author}**{tag} [{c.score}]{stamp} {body}")
         lines.extend(format_comments(c.replies, max_chars))
         if c.more:
             lines.append(f"{pad}  - _[{c.more} more replies not loaded]_")
@@ -270,7 +257,174 @@ async def thread(
     sleep: Sleep = asyncio.sleep,
     now: float | None = None,
 ) -> Thread:
-    """A post and its comment tree as Markdown."""
+    """A post and its comment tree as Markdown: the live page, else the archive."""
+    pid = post_id(ref)
+    try:
+        return await live_thread(
+            get,
+            pid,
+            comment_limit=comment_limit,
+            max_depth=max_depth,
+            max_comment_chars=max_comment_chars,
+        )
+    except RedditError as live:
+        try:
+            t = await archive_thread(
+                get,
+                pid,
+                comment_limit=comment_limit,
+                max_depth=max_depth,
+                max_comment_chars=max_comment_chars,
+                base=base,
+                sleep=sleep,
+                now=now,
+            )
+        except RedditError as archive:
+            raise RedditError(f"{live}; {archive}") from archive
+        t.warnings.insert(0, f"{LIVE_FAILED} ({live}); read from the archive")
+        return t
+
+
+_PAGE_HOST = re.compile(r"^(www\.)?reddit\.com$", re.IGNORECASE)
+_THING_RE = re.compile(r"^t1_[a-z0-9]{1,12}$", re.IGNORECASE)
+_BODY_SUFFIX = "-post-rtjson-content"
+
+
+def _score(value: str | None) -> int | str:
+    try:
+        return int(value or "")
+    except ValueError:
+        return value or "?"
+
+
+def _iso_ts(value: str | None) -> float | str:
+    try:
+        return datetime.fromisoformat(value or "").timestamp()
+    except ValueError:
+        return value or ""
+
+
+def _fragment(el: Any) -> str:
+    if el is None:
+        return ""
+    md = to_markdown(lxml_html.tostring(el, encoding="unicode"), "https://www.reddit.com/")
+    return re.sub(r"(?m)^ (?=\S)", "", md)  # the page's indent before each paragraph
+
+
+def parse_thread_page(
+    page: str, pid: str, *, comment_limit: int, max_depth: int
+) -> tuple[dict, list[Comment], int]:
+    """(post fields, top-level comments, comments on Reddit not on the page) from a
+    logged-out thread page. Raises RedditError when the page holds no such post."""
+    try:
+        root = lxml_html.fromstring(page)
+    except ParserError, ValueError:
+        raise RedditError("Reddit thread page was not HTML") from None
+    # xpath, not iter(): lxml hangs the <template> chunks after </html> where only a
+    # document-wide query reaches them.
+    posts = root.xpath("//shreddit-post[@id=$id]", id=f"t3_{pid}")
+    if not posts:
+        raise RedditError("Reddit thread page had no post (login wall or removed)")
+    p = posts[0]
+    bodies = {
+        el.get("id", "")[: -len(_BODY_SUFFIX)]: el
+        for el in root.xpath("//*[contains(@id, $suffix)]", suffix=_BODY_SUFFIX)
+        if el.get("id", "").endswith(_BODY_SUFFIX)
+    }
+    author = p.get("author") or "[deleted]"
+    post = {
+        "id": pid,
+        "title": p.get("post-title") or "",
+        "author": author,
+        "subreddit": (p.get("subreddit-prefixed-name") or "").removeprefix("r/"),
+        "created_utc": _iso_ts(p.get("created-timestamp")),
+        "score": _score(p.get("score")),
+        "num_comments": _score(p.get("comment-count")),
+        "url": p.get("content-href") or "",
+        "selftext": _fragment(bodies.get(f"t3_{pid}")),
+    }
+    by_id: dict[str, Comment] = {}
+    top: list[Comment] = []
+    shown = hidden = 0
+    for c in root.xpath("//shreddit-comment"):
+        thing = c.get("thingid") or ""
+        if not _THING_RE.match(thing) or (c.get("postid") or f"t3_{pid}") != f"t3_{pid}":
+            continue
+        depth = int(c.get("depth") or 0) if (c.get("depth") or "0").isdigit() else 0
+        parent = by_id.get(c.get("parentid") or "")
+        if depth >= max_depth or shown >= comment_limit:
+            hidden += 1
+            if parent is not None:
+                parent.more += 1
+            continue
+        who = c.get("author") or "[deleted]"
+        comment = Comment(
+            author=who,
+            score=_score(c.get("score")),
+            body=_fragment(bodies.get(thing)) or "[deleted]",
+            created=_iso_ts(c.get("created")),
+            depth=depth,
+            is_submitter=who == author and who != "[deleted]",
+        )
+        by_id[thing] = comment
+        (parent.replies if parent is not None else top).append(comment)
+        shown += 1
+    # "N more replies" buttons sit in an element slotted into the parent comment.
+    for form in root.xpath('//*[@slot="children"]'):
+        owner = next(form.iterancestors("shreddit-comment"), None)
+        parent = by_id.get(owner.get("thingid") or "") if owner is not None else None
+        # The button shows twice: once live, once in its loading state.
+        for n in form.xpath(".//faceplate-number")[:1]:
+            count = _score(n.get("number"))
+            if parent is not None and isinstance(count, int):
+                parent.more += count
+                hidden += count
+    total = post["num_comments"] if isinstance(post["num_comments"], int) else 0
+    return post, top, max(0, total - shown - hidden)
+
+
+async def live_thread(
+    get: Get,
+    pid: str,
+    *,
+    comment_limit: int = 200,
+    max_depth: int = 6,
+    max_comment_chars: int = 1500,
+) -> Thread:
+    """A post and the comments on its logged-out Reddit page."""
+    reply = await get(f"https://www.reddit.com/comments/{pid}/")
+    if reply.http_status != 200 or reply.status != "ok":
+        raise RedditError(f"Reddit thread page HTTP {reply.http_status}")
+    final = urlparse(reply.final_url) if reply.final_url else None
+    if final and (
+        not _PAGE_HOST.match(final.hostname or "") or _ID_RE.search(final.path or "") is None
+    ):
+        raise RedditError("unexpected thread page destination")
+    post, comments, missing = await asyncio.to_thread(
+        parse_thread_page,
+        _body(reply),
+        pid,
+        comment_limit=max(1, comment_limit),
+        max_depth=max(1, max_depth),
+    )
+    heading = "## Comments (Reddit's best order, source: live thread page)"
+    return render_thread(
+        post, comments, missing, max_comment_chars, heading, more_note="not on the logged-out page"
+    )
+
+
+async def archive_thread(
+    get: Get,
+    ref: str,
+    *,
+    comment_limit: int = 200,
+    max_depth: int = 6,
+    max_comment_chars: int = 1500,
+    base: str | None = None,
+    sleep: Sleep = asyncio.sleep,
+    now: float | None = None,
+) -> Thread:
+    """A post and its comment tree from the Arctic Shift archive."""
     pid = post_id(ref)
     base = base or arctic_base()
     posts = await _get_json(get, base, "/api/posts/ids", {"ids": pid}, sleep)
@@ -295,16 +449,39 @@ async def thread(
         str(post.get(field, "")).strip().lower() in ("[removed]", "[deleted]")
         for field in ("title", "selftext")
     )
-    if _title_hidden(post):
-        live = await _rss_title(get, pid)
-        if live:
-            post = {**post, "title": live}
 
     comments, top_more = parse_tree(tree, pid)
+    t = render_thread(
+        post,
+        comments,
+        top_more,
+        max_comment_chars,
+        "## Comments (best first, source: Arctic Shift archive)",
+        now=datetime.now(UTC).timestamp() if now is None else now,
+    )
+    if removed:
+        t.warnings.append("post removed or deleted")
+    if not comments and post.get("num_comments") not in (0, None, "0"):
+        t.warnings.append("the archive returned no comments despite a positive comment count")
+    return t
+
+
+def render_thread(
+    post: dict,
+    comments: list[Comment],
+    top_more: int,
+    max_comment_chars: int,
+    heading: str,
+    *,
+    now: float | None = None,
+    more_note: str = "raise comment_limit",
+) -> Thread:
+    """The thread Markdown. now: archive reads, for the young-post note."""
+    pid = post["id"]
     age_h = 0.0
     try:
-        stamp = datetime.now(UTC).timestamp() if now is None else now
-        age_h = (stamp - float(post.get("created_utc") or "")) / 3600
+        if now is not None:
+            age_h = (now - float(post.get("created_utc") or "")) / 3600
     except TypeError, ValueError:
         pass
     title = _title(post)
@@ -328,75 +505,14 @@ async def thread(
     selftext = (post.get("selftext") or "").strip()
     if selftext:
         out += ["", selftext]
-    out += ["", "## Comments (best first, source: Arctic Shift archive)", ""]
-    out += format_comments(comments, max_comment_chars) or ["_No comments archived._"]
+    out += ["", heading, ""]
+    out += format_comments(comments, max_comment_chars) or ["_No comments._"]
     if top_more:
-        out.append(f"- _[{top_more} more comments not loaded; raise comment_limit]_")
-    warnings = []
-    if removed:
-        warnings.append("post removed or deleted")
-    if not comments and post.get("num_comments") not in (0, None, "0"):
-        warnings.append("the archive returned no comments despite a positive comment count")
-    return Thread(title, "\n".join(out), links, warnings)
+        out.append(f"- _[{top_more} more comments not loaded; {more_note}]_")
+    return Thread(title, "\n".join(out), links, [])
 
 
 # ---------------------------------------------------------------- listings
-
-
-async def rss_entries(get: Get, subreddit: str, sort: str, time: str, limit: int) -> list[dict]:
-    query = f"?limit={limit}" + (f"&t={time}" if sort in ("top", "controversial") else "")
-    url = f"https://www.reddit.com/r/{subreddit}/{sort}/.rss{query}"
-    reply = await get(url)
-    if reply.http_status != 200 or reply.status != "ok":
-        raise RedditError(f"Reddit RSS HTTP {reply.http_status}")
-    if reply.final_url and reply.final_url != url:
-        raise RedditError("unexpected feed destination")
-    return await asyncio.to_thread(_parse_feed, _body(reply), subreddit)
-
-
-def _parse_feed(body: str, subreddit: str = "") -> list[dict]:
-    try:
-        root = ET.fromstring(body.encode())  # noqa: S314
-    except ET.ParseError as exc:
-        raise RedditError("Reddit RSS was not a feed") from exc
-    if root.tag != f"{_ATOM}feed":
-        raise RedditError("Reddit RSS was not a feed")
-    entries = []
-    for e in root.findall(f"{_ATOM}entry"):
-        link = e.find(f"{_ATOM}link")
-        pid = (e.findtext(f"{_ATOM}id") or "").removeprefix("t3_")
-        title = (e.findtext(f"{_ATOM}title") or "").strip()
-        href = link.get("href", "") if link is not None else ""
-        try:
-            parts = urlparse(href)
-        except ValueError:
-            continue
-        match = re.fullmatch(r"/(?:r/([\w]+)/)?comments/([a-z0-9]+)(?:/.*)?", parts.path, re.I)
-        if (
-            not title
-            or not _BARE_ID_RE.fullmatch(pid)
-            or parts.scheme != "https"
-            or not _HOST.search(parts.hostname or "")
-            or not match
-            or match[2] != pid
-            or (subreddit and (match[1] or "").lower() != subreddit.lower())
-        ):
-            continue
-        author = e.find(f"{_ATOM}author/{_ATOM}name")
-        content = e.find(f"{_ATOM}content")
-        entries.append(
-            {
-                "id": pid,
-                "title": title,
-                "author": (author.text if author is not None else "") or "",
-                "created": e.findtext(f"{_ATOM}published") or "",
-                "url": href,
-                "text": html_to_text(content.text or "" if content is not None else ""),
-            }
-        )
-    if not entries:
-        raise RedditError("Reddit RSS contained no usable entries")
-    return entries
 
 
 async def arctic_posts(
@@ -474,7 +590,8 @@ async def posts(
     base: str | None = None,
     sleep: Sleep = asyncio.sleep,
 ) -> Listing:
-    """Subreddit listing (live via RSS) or a keyword or author search (archive)."""
+    """Subreddit listing, keyword or author search, from the archive. Reddit has no
+    logged-out listing source left, so a listing is newest first whatever the sort."""
     subreddit = (subreddit or "").strip().removeprefix("/r/").removeprefix("r/") or None
     sort = sort if sort in SORTS else "hot"
     time = time if time in TIMES else "week"
@@ -488,24 +605,16 @@ async def posts(
         links = [LinkItem(str(i["title"]), str(i["url"])) for i in items if i.get("url")]
         return Listing(title, md, links, warnings)
 
-    if query or author or not subreddit:
-        items = await arctic_posts(get, base, subreddit, query, limit, author, sleep)
-        what = f'"{query}"' if query else "newest posts"
-        scope = f"r/{subreddit}" if subreddit else f"u/{author}"
-        note = "_Source: Arctic Shift archive, newest first. Scores settle ~36 h after posting._"
-        return done(f"{scope}: {what}", items, note, [])
     try:
-        items = await rss_entries(get, subreddit, sort, time, limit)
-        label = sort + (f" ({time})" if sort in ("top", "controversial") else "")
-        note = "_Source: Reddit RSS (live ranking, no scores). Open a thread with reddit_thread._"
-        return done(f"r/{subreddit}: {label}", items, note, [])
+        items = await arctic_posts(get, base, subreddit, query, limit, author, sleep)
     except RedditError as exc:
-        items = await arctic_posts(get, base, subreddit, None, limit, None, sleep)
-        note = (
-            f"_Reddit RSS failed ({exc}); source: Arctic Shift archive, newest first, "
-            f"not ranked by {sort}._"
-        )
-        return done(f"r/{subreddit}: newest posts", items, note, [f"Reddit RSS failed: {exc}"])
+        raise RedditError(f"{exc}; {NEEDS_SESSION}") from exc
+    scope = f"r/{subreddit}" if subreddit else f"u/{author}"
+    note = "_Source: Arctic Shift archive, newest first. Scores settle ~36 h after posting._"
+    if query or author or not subreddit:
+        return done(f'{scope}: "{query}"' if query else f"{scope}: newest posts", items, note, [])
+    warnings = [] if sort == "new" else [f"Reddit has no live {sort} ranking; newest first"]
+    return done(f"{scope}: newest posts", items, note, warnings)
 
 
 # ---------------------------------------------------------------- the crawl route
@@ -583,8 +692,10 @@ class RedditRoute:
                 title, md, links, warnings = lst.title, lst.markdown, lst.links, lst.warnings
         except RedditError as exc:
             return RouteResult("failed", ctx.fetcher_id, reason=str(exc))
+        # A live-page failure note alone: the archive tree is still a whole answer.
+        incomplete = [w for w in warnings if not w.startswith(LIVE_FAILED)]
         return RouteResult(
-            "partial" if kind == "thread" and warnings else "ok",
+            "partial" if kind == "thread" and incomplete else "ok",
             ctx.fetcher_id,
             title=title,
             markdown=md,

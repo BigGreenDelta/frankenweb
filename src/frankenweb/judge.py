@@ -53,6 +53,7 @@ DEFAULT_MIN_CHARS = 400
 DEFAULT_SHELL_RATIO = 0.01
 DEFAULT_MIN_COVERAGE = 0.25
 
+REDDIT_WALL = "join the most real place on the internet"
 # Phrases seen only on bot walls, challenge pages and login walls. Checked on short
 # pages only, so an article that mentions Cloudflare is not mistaken for one.
 CHALLENGE_MARKERS = (
@@ -81,6 +82,8 @@ CHALLENGE_MARKERS = (
     "503 - service unavailable error",
     # Login walls: the page exists but is not readable without an account.
     "log in to use old reddit",
+    # Logged-out Reddit threads: the main-content step keeps only the sign-up banner.
+    REDDIT_WALL,
     "log in to continue",
     "sign in to continue",
     # Proof-of-work walls (PMC sends one as HTTP 203 to browser TLS fingerprints).
@@ -869,7 +872,8 @@ def judge(
     ):
         return Verdict("challenge", "bgp.tools CAPTCHA page")
     if looks_blocked(markdown, html, ignore_login_prompt=ignore_login_prompt):
-        return Verdict("challenge", challenge_reason(reply, html) or "challenge page")
+        wall = "Reddit login wall" if REDDIT_WALL in markdown.lower() else "challenge page"
+        return Verdict("challenge", challenge_reason(reply, html) or wall)
     text = len(markdown.strip())
     if shape == "document":
         return Verdict("ok") if text else Verdict("thin", "no text in the document")

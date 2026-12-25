@@ -93,7 +93,7 @@ def test_fixture(paths: Paths, key: str) -> None:
     core = reader(paths, http)
     result = asyncio.run(probe(core, CASES[key], stats.Call("crawl"), []))
     assert result["failed"] == []
-    assert len(http.calls) == (2 if key == "reddit-thread-old" else 1)
+    assert len(http.calls) == (3 if key == "reddit-thread-old" else 1)
     assert not paths.cache.exists()
 
 
