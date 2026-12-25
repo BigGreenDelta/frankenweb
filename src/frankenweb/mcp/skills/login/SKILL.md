@@ -123,6 +123,15 @@ The user signs in there and completes any Amazon check or one-time code
 themselves. The helper saves automatically after both Amazon UK login
 cookies arrive.
 
+For `/web:login reddit`, choose `web-sessions` and select or create
+`Reddit session`. Import from Firefox is quicker if you're already
+signed in to Reddit in Firefox. The router uses the session for
+`reddit_posts` listings and search, which Reddit serves only to
+signed-in visitors.
+For "Start login", the helper opens the Reddit sign-in page. The user
+signs in there and completes any check or one-time code themselves. The
+helper saves automatically once the `reddit_session` login cookie arrives.
+
 Use only the helper's help and name listings for discovery. Keep passwords,
 codes, cookies, browser state and raw helper output out of the conversation
 and any recordings. Leave router configuration alone. If discovery fails

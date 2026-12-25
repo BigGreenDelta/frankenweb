@@ -602,6 +602,7 @@ def test_site_sessions_reports_discovered_items(
         "ebay": "saved",
         "makerworld": "not saved",
         "printables": "not saved",
+        "reddit": "not saved",
     }
     assert not call(web, "site_sessions")["isError"]
     assert calls == [
