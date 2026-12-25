@@ -304,6 +304,32 @@ def test_reddit_posts_do_not_cache_without_the_live_session(
     assert second["from_cache"] is False and second["title"] == "r/testing: hot posts"
 
 
+def test_reddit_posts_do_not_cache_a_failure_with_a_session(web: TestClient, router: Core) -> None:
+    """Archive down and the live listing blocked while a session is saved: the error is
+    not cached, so the next call tries again (the warning may name /web:login)."""
+    reddit_session(router)
+    up = {"ok": False}
+    fallback = router.fetchers[0].reply
+
+    def reply(url: str) -> EngineReply:
+        if url.startswith("https://www.reddit.com/"):
+            return EngineReply("blocked", 403, url, "text/html", raw=REDDIT_BLOCKED.encode())
+        if up["ok"]:
+            return fallback(url)
+        return EngineReply("failed", 301, url, "text/html", html="")
+
+    router.fetchers[0].reply = reply
+    first = json.loads(
+        call(web, "reddit_posts", format="json", subreddit="testing")["content"][0]["text"]
+    )
+    assert first["status"] == "error" and first["warnings"][0].startswith("Reddit failed: ")
+    up["ok"] = True
+    second = json.loads(
+        call(web, "reddit_posts", format="json", subreddit="testing")["content"][0]["text"]
+    )
+    assert second["from_cache"] is False and second["status"] == "ok"
+
+
 def test_reddit_posts_name_an_expired_session(web: TestClient, router: Core) -> None:
     reddit_session(router, expires=1)
     result = call(web, "reddit_posts", format="json", subreddit="testing", fresh=True)
