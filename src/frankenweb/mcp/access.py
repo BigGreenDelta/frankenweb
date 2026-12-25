@@ -2,7 +2,7 @@
 
 Only the control command consumes raw bearer bytes. Neither process needs
 to retain them. A launcher lifetime has a single principal, independent of
-the service token. A new launcher starts closed.
+the Connect token. A new launcher starts closed.
 """
 
 import hashlib

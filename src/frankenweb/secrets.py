@@ -1,4 +1,4 @@
-"""The 1Password Service Account token, held in memory only.
+"""The 1Password Connect token, held in memory only.
 
 Path of the token: a loader on the host pipes it into `fw secrets load`
 (stdin), which hands it to the launcher over the control socket. The launcher
