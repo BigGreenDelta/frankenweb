@@ -1,0 +1,152 @@
+{
+  "item": {
+    "title": "Dell WD19TB Thunderbolt USB-C Docking Station Black w/ Power Adapter",
+    "price": {
+      "value": "31.38",
+      "currency": "GBP"
+    },
+    "condition": "Used",
+    "localizedAspects": [
+      {
+        "type": "STRING",
+        "name": "Compatible Brand",
+        "value": "For Dell"
+      },
+      {
+        "type": "STRING",
+        "name": "Compatible Laptop Size",
+        "value": "Universal"
+      },
+      {
+        "type": "STRING",
+        "name": "Ports",
+        "value": "DisplayPort, HDMI, USB-C, USB 3.0, Ethernet (RJ-45)"
+      },
+      {
+        "type": "STRING",
+        "name": "Compatible Model",
+        "value": "For Dell WD19TB"
+      },
+      {
+        "type": "STRING",
+        "name": "MPN",
+        "value": "0N4D9P, N4D9P"
+      },
+      {
+        "type": "STRING",
+        "name": "Material",
+        "value": "Rigid Plastic"
+      },
+      {
+        "type": "STRING",
+        "name": "Item Length",
+        "value": "20.5cm"
+      },
+      {
+        "type": "STRING",
+        "name": "Colour",
+        "value": "Black"
+      },
+      {
+        "type": "STRING",
+        "name": "Compatible Product Line",
+        "value": "For Dell WD19TB"
+      },
+      {
+        "type": "STRING",
+        "name": "Brand",
+        "value": "Dell"
+      },
+      {
+        "type": "STRING",
+        "name": "Type",
+        "value": "Docking Station"
+      },
+      {
+        "type": "STRING",
+        "name": "Cooling Type",
+        "value": "Passive Cooling"
+      },
+      {
+        "type": "STRING",
+        "name": "Item Height",
+        "value": "4.9cm"
+      },
+      {
+        "type": "STRING",
+        "name": "Model",
+        "value": "Dell WD19TB"
+      },
+      {
+        "type": "STRING",
+        "name": "Features",
+        "value": "Built-In USB Port"
+      },
+      {
+        "type": "STRING",
+        "name": "Item Width",
+        "value": "9cm"
+      }
+    ],
+    "seller": {
+      "username": "hami-3701",
+      "feedbackPercentage": "100.0",
+      "feedbackScore": 124
+    },
+    "itemLocation": {
+      "country": "GB"
+    },
+    "description": "<p>Listing description replaced to remove seller details.</p>",
+    "shippingOptions": [
+      {
+        "shippingCost": {
+          "value": "3.38",
+          "currency": "GBP"
+        },
+        "type": "Economy Delivery"
+      },
+      {
+        "shippingCost": {
+          "value": "4.00",
+          "currency": "GBP"
+        },
+        "type": "Standard Delivery"
+      }
+    ],
+    "returnTerms": {
+      "returnsAccepted": false
+    }
+  },
+  "search": {
+    "total": 12330,
+    "itemSummaries": [
+      {
+        "title": "Dell WD19TB Thunderbolt USB-C Docking Station Black w/ Power Adapter",
+        "price": {
+          "value": "31.38",
+          "currency": "GBP"
+        },
+        "condition": "Used",
+        "itemWebUrl": "https://www.ebay.co.uk/itm/287815071898"
+      },
+      {
+        "title": "Genuine Dell WD19S Docking Station with Dell 180W power adapter",
+        "price": {
+          "value": "40.22",
+          "currency": "GBP"
+        },
+        "condition": "Used",
+        "itemWebUrl": "https://www.ebay.co.uk/itm/137994184510"
+      },
+      {
+        "title": "UGREEN 14-Port USB-C Hub Docking station 4k display - Black",
+        "price": {
+          "value": "60.00",
+          "currency": "GBP"
+        },
+        "condition": "New",
+        "itemWebUrl": "https://www.ebay.co.uk/itm/860119438083"
+      }
+    ]
+  }
+}

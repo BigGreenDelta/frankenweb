@@ -53,6 +53,7 @@ def load(tokens: TokenHolder | None = None) -> dict[str, Route]:
     """One instance of every route, by name."""
     routes = {name: cls() for name, cls in ROUTES.items()}
     if tokens is not None:
+        routes[EbayRoute.name] = EbayRoute(tokens)
         routes[ThingiverseRoute.name] = ThingiverseRoute(tokens)
     return routes
 

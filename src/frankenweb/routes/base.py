@@ -217,6 +217,23 @@ class RouteContext:
         )
         return _checked(await self.fetcher.fetch(url, opts))
 
+    async def post_form(
+        self, url: str, payload: dict[str, str], *, headers: dict[str, str]
+    ) -> EngineReply:
+        """Send form data to a fixed API endpoint without following redirects."""
+        if self.fetcher is None:
+            raise RuntimeError("no fetcher")
+        if self.pacer:
+            await self.pacer.wait(url)
+        opts = FetchOpts(
+            timeout_s=self.timeout_s,
+            follow_redirects=False,
+            want=frozenset({"raw"}),
+            post_form=payload,
+            headers=headers,
+        )
+        return _checked(await self.fetcher.fetch(url, opts))
+
 
 async def _outlast(
     fetch: Coroutine[object, object, EngineReply], limit: asyncio.Timeout

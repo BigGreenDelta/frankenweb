@@ -84,6 +84,11 @@ def payload_session_prefix(sid: str) -> str:
     return "mcp:" + (session_label(sid) or "stateless") + ":"
 
 
+def _ebay_api_answer(step: str, variant: str, status: str) -> bool:
+    # The eBay browser route marks its successful answers as signed-in pages.
+    return step == "route:ebay" and variant != "session" and status in {"ok", "partial"}
+
+
 def _clean_block(
     value: Any, clean: Callable[[str], str], cookie_mask: logs.CookieMask | None = None
 ) -> Any:
@@ -587,7 +592,8 @@ class Core:
         if wanted and self.sessions and (warning := self.sessions.expired_warning(wanted)):
             if warning not in notes:
                 notes.append(warning)
-        env.warnings.extend(notes)
+        if not _ebay_api_answer(res.step, res.cache_variant, env.status):
+            env.warnings.extend(notes)
         if res.attachment and session and applied and eligible() and self.sessions:
             store, session_ref = self.sessions, weakref(session)
 
@@ -763,7 +769,8 @@ class Core:
         env.from_cache = True
         env.cached_at, env.expires_at = hit.cached_at, hit.expires_at
         env.cost = Cost(wall_s=round(time.monotonic() - started, 3))
-        env.warnings.extend(notes)
+        if not _ebay_api_answer(step, variant, env.status):
+            env.warnings.extend(notes)
         res = chains_mod.ChainResult(
             env.status,
             step=env.engine.step if env.engine else "",
