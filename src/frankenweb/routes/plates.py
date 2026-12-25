@@ -435,3 +435,166 @@ DEALERS: dict[str, _PlateRoute] = {
     "absolute-reg": AbsoluteRegRoute(),
     "carreg": CarRegRoute(),
 }
+
+# ---------------------------------------------------------------- merged search
+
+# The DVLA route (its own issue) joins plate_search once a site rule routes this URL.
+DVLA_SEARCH = (
+    "https://dvlaregistrations.dvla.gov.uk/search/results.html"
+    "?search={term}&action=index&searched=true&language=en"
+)
+DVLA = "dvla"
+SOURCES = (DVLA, *DEALERS)
+MERGED_COLUMNS = [
+    "Registration",
+    "Cheapest total incl. VAT + GBP 80",
+    "Cheapest at",
+    "Spread",
+    "Offers",
+    "Style",
+    "Vehicles after",
+    "Link",
+]
+
+
+def search_term(value: str) -> str | None:
+    return _term(value.strip().replace(" ", ""))
+
+
+def search_url(source: str, term: str) -> str:
+    if source == DVLA:
+        return DVLA_SEARCH.format(term=term)
+    return DEALERS[source].search_url(term)
+
+
+def label(source: str) -> str:
+    return "DVLA" if source == DVLA else DEALERS[source].label
+
+
+@dataclass
+class Offer:
+    source: str
+    total: Decimal | None
+    price: Decimal | None
+    basis: str
+    style: str
+    vehicles_after: str
+    link: str
+
+    def amount(self) -> Decimal | None:
+        return self.total if self.total is not None else self.price
+
+    def text(self) -> str:
+        if self.total is not None:
+            return f"{self.source} {money(self.total)}"
+        if self.price is not None:
+            return f"{self.source} {money(self.price)} ({self.basis or NOT_STATED})"
+        return f"{self.source} price on enquiry"
+
+
+def _column(columns: list[str], *words: str, avoid: str = "") -> int | None:
+    for i, name in enumerate(columns):
+        low = name.lower()
+        if all(w in low for w in words) and not (avoid and avoid in low):
+            return i
+    return None
+
+
+def offers(source: str, table: Table) -> list[tuple[str, Offer]]:
+    """(registration, offer) pairs from a plate table. Reads COLUMNS, and by name any
+    table with a registration and a price column (the DVLA route's)."""
+    cols = table.columns
+    reg = _column(cols, "reg")
+    total = _column(cols, "total")
+    if total is None:
+        total = _column(cols, "price", "incl")
+    price = _column(cols, "price", avoid="basis")
+    if price == total:
+        price = None
+    basis = _column(cols, "basis")
+    style = _column(cols, "style")
+    after = _column(cols, "after")
+    link = _column(cols, "link")
+    if reg is None or (total is None and price is None):
+        return []
+
+    def cell(row: list[str], i: int | None) -> str:
+        return row[i] if i is not None and i < len(row) else ""
+
+    found = []
+    for row in table.rows:
+        registration = " ".join(cell(row, reg).upper().split())
+        if not compact(registration):
+            continue
+        found.append(
+            (
+                registration,
+                Offer(
+                    source,
+                    parse_money(cell(row, total)),
+                    parse_money(cell(row, price)),
+                    cell(row, basis),
+                    cell(row, style),
+                    cell(row, after),
+                    cell(row, link),
+                ),
+            )
+        )
+    return found
+
+
+def merge(term: str, found: list[tuple[str, Offer]]) -> tuple[Table, int]:
+    """One row per registration that contains the term, cheapest first, and the number
+    of lookalike registrations left out (dealers add near matches such as L70 EXB)."""
+    want = compact(term)
+    plates: dict[str, tuple[str, list[Offer]]] = {}
+    dropped: set[str] = set()
+    for registration, offer in found:
+        key = compact(registration)
+        if want not in key:
+            dropped.add(key)
+            continue
+        _, listed = plates.setdefault(key, (registration, []))
+        if all(o.source != offer.source for o in listed):
+            listed.append(offer)
+
+    def cheapest(listed: list[Offer]) -> Offer | None:
+        totals = [o for o in listed if o.total is not None]
+        priced = totals or [o for o in listed if o.price is not None]
+        return min(priced, key=lambda o: o.amount() or 0) if priced else None
+
+    rows: list[tuple[tuple[int, Decimal], list[str]]] = []
+    for registration, listed in plates.values():
+        best = cheapest(listed)
+        listed.sort(key=lambda o: (o.amount() is None, o.amount() or 0))
+        totals = [o.total for o in listed if o.total is not None]
+        spread = money(max(totals) - min(totals)) if len(totals) > 1 else ""
+        if best is None:
+            amount = ""
+        elif best.total is not None:
+            amount = money(best.total)
+        else:
+            amount = f"{money(best.price)} ({best.basis or NOT_STATED})"
+        style = next((o.style for o in listed if o.style), "") or style_of(registration)
+        after = next((o.vehicles_after for o in listed if o.vehicles_after), "")
+        # Plates with no stated basis sort by their listed price, marked as such.
+        rank = (1, Decimal(0)) if best is None else (0, best.amount() or Decimal(0))
+        rows.append(
+            (
+                rank,
+                [
+                    registration,
+                    amount,
+                    best.source if best else "",
+                    spread,
+                    "; ".join(o.text() for o in listed),
+                    style,
+                    after,
+                    best.link if best else next((o.link for o in listed if o.link), ""),
+                ],
+            )
+        )
+    rows.sort(key=lambda pair: pair[0])
+    return Table(f"Plates for {term}", MERGED_COLUMNS, [r for _, r in rows]), len(
+        dropped - set(plates)
+    )

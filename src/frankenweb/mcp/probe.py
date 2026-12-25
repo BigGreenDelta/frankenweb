@@ -18,7 +18,15 @@ from ..secrets import MAX_TOKEN, clean_token
 
 VERSION = "2025-11-25"
 LIMIT = 512 * 1024
-READ = {"crawl", "crawl_site", "search", "reddit_thread", "reddit_posts", "read_payload"}
+READ = {
+    "crawl",
+    "crawl_site",
+    "search",
+    "reddit_thread",
+    "reddit_posts",
+    "read_payload",
+    "plate_search",
+}
 NAMES = READ | {"site_sessions", "aliexpress_fetch_log", "firecrawl_local_log", "plate_ideas"}
 
 

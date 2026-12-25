@@ -9,7 +9,7 @@ import time
 from collections import Counter, deque
 from collections.abc import Awaitable, Callable
 from contextlib import closing
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from urllib.parse import urlsplit
 
 from .. import cache, chains, logs, payloads, plates, stats
@@ -20,15 +20,16 @@ from ..envelope.render import (
     OPTION_KEYS,
     InputError,
     RenderOpts,
+    block_markdown,
     parse_options,
     render,
     to_json,
 )
 from ..envelope.tokens import LINK
-from ..envelope.types import EngineRef, Envelope, Images, LinkItem, Links
+from ..envelope.types import EngineRef, Envelope, Images, LinkItem, Links, Table
 from ..envelope.urls import resolve
 from ..hosts import url_host
-from ..routes import amazon, reddit
+from ..routes import amazon, plates, reddit
 from ..routes.base import RouteContext
 from .catalog import Object
 
@@ -326,8 +327,11 @@ class Invocation:
         """Query tools share the envelope cache, in a separate key namespace."""
         name = self.call.tool
         search = name == "search"
-        url = "frankenweb://search/results" if search else "https://www.reddit.com/"
-        self.call.domain = "" if search else "www.reddit.com"
+        url = {
+            "search": "frankenweb://search/results",
+            "plate_search": "frankenweb://plates/search",
+        }.get(name, "https://www.reddit.com/")
+        self.call.domain = "www.reddit.com" if url.startswith("https:") else ""
         options = {
             k: v for k, v in args.items() if k not in (*OPTION_KEYS, "fresh", "include_content")
         }
@@ -352,6 +356,8 @@ class Invocation:
             async with asyncio.timeout(120):
                 if search:
                     await self.search(env, options)
+                elif name == "plate_search":
+                    await self.plates(env, options, fresh=args["fresh"])
                 else:
                     await self.reddit(env, options)
             budget.check_size(env.markdown)
@@ -451,3 +457,56 @@ class Invocation:
         env.title, env.markdown, env.warnings = result.title, result.markdown, result.warnings
         env.blocks = [Links(result.links)]
         attempt.outcome = "ok"
+
+    def plate_sources(self, wanted: list[str] | None) -> tuple[list[str], list[str]]:
+        """The sources to ask, and warnings for the ones left out. The DVLA joins
+        when a loaded route serves its search URL (until then it is skipped)."""
+        runner = self.core.runner()
+        chosen, warnings = [], []
+        for source in wanted or plates.SOURCES:
+            if source == plates.DVLA:
+                url = plates.search_url(source, "LEX")
+                site = runner.chains.site_for(url)
+                route = runner.routes.get(site.route) if site and site.route else None
+                if route is None or route.target(url) is None:
+                    if wanted:
+                        warnings.append("DVLA plate route not available yet")
+                    continue
+            chosen.append(source)
+        return chosen, warnings
+
+    async def plates(self, env: Envelope, args: Object, *, fresh: bool) -> None:
+        term = args["term"]
+        sources, warnings = self.plate_sources(args["sources"])
+        urls = [plates.search_url(s, term) for s in sources]
+        pages = await self.batch(
+            urls, chains.RequestOpts(fresh=fresh, approver=self.approver), 30, 4
+        )
+        found: list[tuple[str, plates.Offer]] = []
+        lines = []
+        for source, (page, _) in zip(sources, pages, strict=True):
+            name = plates.label(source)
+            tables = [b for b in page.blocks if isinstance(b, Table)]
+            offers = [o for t in tables for o in plates.offers(name, t)]
+            found.extend(offers)
+            lines.append(
+                f"- {name}: {len(offers)} plates"
+                if offers
+                else f"- {name}: no plate table ({page.status})"
+            )
+            warnings.extend(f"{name}: {w}" for w in page.warnings)
+        table, dropped = plates.merge(term, found)
+        if dropped:
+            lines.append(f"- Left out {dropped} lookalike registrations without {term}")
+        env.title = table.caption
+        env.blocks = [table]
+        env.warnings = warnings
+        env.engine = EngineRef("plate-search", "", self.core.generation, "plate_search")
+        if not found:
+            env.status = "partial" if pages else "error"
+        note = (
+            "Totals include VAT and the GBP 80 DVLA assignment fee. A price with another "
+            "basis is marked. Spread is the gap between the highest and lowest total."
+        )
+        body = block_markdown(asdict(table)) if table.rows else "No plates found"
+        env.markdown = "\n\n".join([f"# {table.caption}", note, "\n".join(lines), body])

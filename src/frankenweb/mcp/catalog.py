@@ -8,6 +8,7 @@ from mcp_types import Tool
 from .. import plates
 from ..envelope.render import FIELD_CHOICES, PAGE_MAX, InputError, parse_options
 from ..envelope.schema import SCHEMA_URI
+from ..routes import plates as plate_routes
 from ..routes.reddit import SORTS, TIMES
 
 type Object = dict[str, Any]
@@ -188,6 +189,21 @@ register(
     "post",
 )
 register(
+    "plate_search",
+    "Search UK number plate dealers (and the DVLA when its route is loaded) for a word "
+    "or initials. Returns one table merged by registration, cheapest first, with the "
+    "price spread per plate. Totals include VAT and the GBP 80 DVLA fee; a price with "
+    "another basis says so.",
+    dict(
+        **READ,
+        term=dict(**TEXT, description="Letters and digits, 1 to 8, such as LEX."),
+        sources=dict(
+            **NAMES, description="Limit to some of: " + ", ".join(plate_routes.SOURCES) + "."
+        ),
+    ),
+    "term",
+)
+register(
     "site_sessions",
     "Show session references and in-memory status. Set refresh=true after saving a login "
     "to refresh inventory. Pass site to verify just that saved login. Per-site status values: "
@@ -281,6 +297,16 @@ def apply_limits(name: str, args: Object) -> None:
             raise InputError("Expected 1 to 10 seeds")
         plates.check(args["seeds"], args["first_registered"], args["initials"])
         args["limit"] = min(200, max(1, args["limit"]))
+    elif name == "plate_search":
+        term = plate_routes.search_term(args["term"])
+        if term is None:
+            raise InputError("Expected 1 to 8 letters or digits")
+        args["term"] = term
+        if args["sources"] is not None:
+            names = {s.strip().lower() for s in args["sources"]}
+            if not names or not names <= set(plate_routes.SOURCES):
+                raise InputError("Unknown plate source")
+            args["sources"] = [s for s in plate_routes.SOURCES if s in names]
     elif name.endswith("_log") and not 1 <= args["days"] <= 90:
         raise InputError("Expected 1 to 90 days")
 
