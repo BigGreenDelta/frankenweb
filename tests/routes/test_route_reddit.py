@@ -553,3 +553,137 @@ def test_crawl_route_reads_the_live_thread() -> None:
     assert http.calls == [LIVE]
     assert res.status == "ok" and "source: live thread page" in res.markdown
     assert res.markdown.count("- **u/") == 15
+
+
+# ---------------------------------------------------------------- signed-in listings
+
+FIXTURES = Path(__file__).parent / "fixtures/reddit"
+SIGNED_IN = (FIXTURES / "listing-signed-in.json").read_bytes()
+BLOCKED = (FIXTURES / "listing-blocked-403.html").read_bytes()
+ARCHIVE_DOWN = answer(500, {})
+
+
+def run_posts(signed_in, archive=None, **kw) -> reddit.Listing:
+    get = archive or Script((r"/api/posts/search\?", answer(200, {"data": [POST]})))
+    kw.setdefault("subreddit", "test")
+    return asyncio.run(reddit.posts(get, base=ARCTIC, sleep=Sleeps(), signed_in=signed_in, **kw))
+
+
+def test_signed_in_listing_comes_from_reddit_in_the_asked_order():
+    live = Script((r"^https://www\.reddit\.com/r/test/top\.json\?", answer(200, SIGNED_IN)))
+    archive = Script()  # no archive request
+    lst = run_posts(live, archive, sort="top", time="month", limit=3)
+    assert live.urls == ["https://www.reddit.com/r/test/top.json?limit=3&raw_json=1&t=month"]
+    assert lst.title == "r/test: top posts" and lst.warnings == [] and not lst.stale
+    assert "_Source: Reddit, signed in, top order, month._" in lst.markdown
+    assert "**Which spool holder do you use?** (id `zz1abc`)" in lst.markdown
+    assert "score 412 · 57 comments" in lst.markdown
+    assert [link.href for link in lst.links] == [
+        f"https://www.reddit.com/comments/zz{i}abc/" for i in (1, 2, 3)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kw", "url"),
+    [
+        (
+            dict(query="spool holder", sort="new"),
+            "https://www.reddit.com/r/test/search.json?limit=25&raw_json=1"
+            "&q=spool+holder&sort=new&t=week&restrict_sr=1",
+        ),
+        (
+            dict(subreddit=None, author="example_user_a"),
+            "https://www.reddit.com/user/example_user_a/submitted.json?limit=25&raw_json=1"
+            "&sort=hot&t=week",
+        ),
+        (
+            dict(author="example_user_a", sort="rising"),
+            "https://www.reddit.com/r/test/search.json?limit=25&raw_json=1"
+            "&q=author%3Aexample_user_a&sort=relevance&t=week&restrict_sr=1",
+        ),
+        (
+            dict(subreddit=None, author="example_user_a", query="spool"),
+            "https://www.reddit.com/search.json?limit=25&raw_json=1"
+            "&q=spool+author%3Aexample_user_a&sort=hot&t=week",
+        ),
+    ],
+)
+def test_signed_in_search_urls(kw, url):
+    live = Script((r"^https://www\.reddit\.com/", answer(200, SIGNED_IN)))
+    run_posts(live, **kw)
+    assert live.urls == [url]
+
+
+def redirect(to: str) -> EngineReply:
+    reply = answer(302, b"", "text/html")
+    reply.redirect_to = to
+    return reply
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        answer(401, b"{}"),
+        redirect("https://www.reddit.com/login/?dest=x"),
+        answer(200, b"<html>sign in</html>", "text/html"),
+    ],
+)
+def test_a_refused_session_is_expired_and_the_archive_answers(reply):
+    rejected = []
+    live = Script((r"^https://www\.reddit\.com/", reply))
+    lst = run_posts(live, sort="new", on_rejected=lambda: rejected.append(1))
+    assert rejected == [1]
+    assert lst.warnings[0] == reddit.LOGIN_EXPIRED
+    assert "read from the archive" in lst.warnings[1]
+    assert "Hello" in lst.markdown
+    assert lst.stale
+
+
+def test_a_refused_session_with_the_archive_down_says_expired():
+    live = Script((r"^https://www\.reddit\.com/", answer(401, b"{}")))
+    archive = Script((r"/api/posts/search\?", ARCHIVE_DOWN))
+    with pytest.raises(reddit.RedditError) as err:
+        run_posts(live, archive, on_rejected=lambda: None)
+    assert str(err.value) == (
+        "Arctic Shift archive unavailable (HTTP 500); " + reddit.LOGIN_EXPIRED
+    )
+
+
+@pytest.mark.parametrize(
+    ("reply", "why"),
+    [
+        (answer(403, BLOCKED, "text/html"), "blocked the signed-in request (HTTP 403 network"),
+        (answer(403, b"", "text/html"), "blocked the signed-in request (HTTP 403 network"),
+        (answer(403, {"reason": "private", "message": "Forbidden"}), "refused the listing"),
+        (answer(429, b""), "rate limit"),
+        (redirect("https://www.reddit.com/subreddits/search?q=test"), "redirected"),
+        (answer(200, {"kind": "Listing", "data": {}}), "invalid data"),
+        (
+            answer(200, SIGNED_IN.replace(b'"subreddit": "test"', b'"subreddit": "other"')),
+            "does not match",
+        ),
+    ],
+)
+def test_other_live_failures_keep_the_session(reply, why):
+    live = Script((r"^https://www\.reddit\.com/", reply))
+    lst = run_posts(live, sort="new", on_rejected=lambda: pytest.fail("rejected"))
+    assert len(lst.warnings) == 1 and why in lst.warnings[0]
+    assert lst.warnings[0].startswith(reddit.LIVE_LISTING_FAILED)
+    assert "Hello" in lst.markdown
+    assert lst.stale
+
+
+def test_an_expired_session_is_named_without_a_request():
+    lst = run_posts(None, sort="new", expired=True)
+    assert lst.warnings == [reddit.LOGIN_EXPIRED]
+    assert lst.stale
+    archive = Script((r"/api/posts/search\?", ARCHIVE_DOWN))
+    with pytest.raises(reddit.RedditError, match="login expired: run /web:login reddit"):
+        run_posts(None, archive, expired=True)
+
+
+def test_no_session_error_ends_with_the_login_hint():
+    archive = Script((r"/api/posts/search\?", ARCHIVE_DOWN))
+    with pytest.raises(reddit.RedditError) as err:
+        run_posts(None, archive)
+    assert str(err.value).endswith("run /web:login reddit")

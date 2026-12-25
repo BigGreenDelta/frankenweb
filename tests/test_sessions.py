@@ -113,6 +113,7 @@ def test_auto_discovers_only_at_startup_and_on_refresh(monkeypatch):
         assert {s.name for s in loaded if s and s.state == "logged_in"} == saved.keys()
         assert calls[0] == ["item", "list", "--vault", "web-sessions", "--format", "json"]
         assert len(calls) == 1 + len(saved)
+        first = len(calls)  # one list and one read per saved site
         assert {"site": "amazon", "status": "not saved"} in sessions.status()
         assert all(i["status"] == "loaded" for i in sessions.status() if i["site"] in saved)
         assert CANARY not in json.dumps(sessions.status())
@@ -120,21 +121,21 @@ def test_auto_discovers_only_at_startup_and_on_refresh(monkeypatch):
         saved["amazon"] = SITES["amazon"]
         now = 3600.0
         assert await sessions.get("amazon") is None
-        assert len(calls) == 5
+        assert len(calls) == first
         assert await sessions.refresh() == {"status": "refreshed"}
         assert await sessions.get("amazon")
         assert calls[-2:] == [
             ["item", "list", "--vault", "vaultid", "--format", "json"],
             ["read", "--no-newline", "op://vaultid/amazon/storage_state"],
         ]
-        assert len(calls) == 7
+        assert len(calls) == first + 2
         assert await sessions.refresh() == {"status": "rate_limited", "retry_after_s": 60}
-        assert len(calls) == 7
+        assert len(calls) == first + 2
         now += 60
         assert await sessions.refresh() == {"status": "refreshed"}
         amazon = await sessions.get("amazon")
         assert amazon is not None
-        assert len(calls) == 9  # Re-read an overwritten item even with the same ID.
+        assert len(calls) == first + 4  # Re-read an overwritten item even with the same ID.
         holder.set(None)
         assert sessions.configured("amazon")
         assert not sessions.current(amazon)
@@ -148,7 +149,10 @@ def test_auto_discovers_only_at_startup_and_on_refresh(monkeypatch):
         assert not sessions.current(reloaded)
         replaced = await sessions.get("amazon")
         assert replaced is not None and replaced.cache_scope != reloaded.cache_scope
-        assert calls[9:] == [["read", "--no-newline", "op://vaultid/amazon/storage_state"]] * 2
+        assert (
+            calls[first + 4 :]
+            == [["read", "--no-newline", "op://vaultid/amazon/storage_state"]] * 2
+        )
 
     asyncio.run(exercise())
 
