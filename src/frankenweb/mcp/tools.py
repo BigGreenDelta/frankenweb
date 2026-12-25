@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from .. import cache, chains, logs, payloads, plates, stats
 from ..core import Core, payload_selection, request_opts
-from ..engines.base import Fetcher, Searcher, SearchQuery
+from ..engines.base import EngineReply, Fetcher, Searcher, SearchQuery
 from ..envelope import budget, cursor, normalise
 from ..envelope.render import (
     OPTION_KEYS,
@@ -32,6 +32,7 @@ from ..hosts import url_host
 from ..routes import amazon, reddit
 from ..routes import plates as plate_routes
 from ..routes.base import RouteContext
+from ..sessions import SessionError
 from .catalog import Object
 
 type Page = tuple[Envelope, str | None]
@@ -340,7 +341,11 @@ class Invocation:
         options = {
             k: v for k, v in args.items() if k not in (*OPTION_KEYS, "fresh", "include_content")
         }
-        key = hashlib.sha256(json.dumps([name, options], sort_keys=True).encode()).hexdigest()
+        keyed: list[object] = [name, options]
+        sessions = self.core.sessions
+        if name == "reddit_posts" and sessions and sessions.configured("reddit"):
+            keyed.append("reddit-session")  # a new login does not get the logged-out answer
+        key = hashlib.sha256(json.dumps(keyed, sort_keys=True).encode()).hexdigest()
         store = self.core.cache
         hit = None
         if args.get("cursor"):
@@ -365,13 +370,15 @@ class Invocation:
                 elif name == "plate_search":
                     no_cache = await self.plates(env, options, fresh=args["fresh"])
                 else:
-                    await self.reddit(env, options)
+                    no_cache = await self.reddit(env, options)
             budget.check_size(env.markdown)
         except InputError:
             raise
         except reddit.RedditError as exc:
             # Codes and source names only (RedditError never carries a URL).
             env = Envelope(url, url, fetched_at=env.fetched_at, warnings=[f"Reddit failed: {exc}"])
+            # With a saved session the failure may name a login that /web:login fixes.
+            no_cache = "reddit-session" in keyed
         except Exception:
             env = Envelope(
                 url, url, fetched_at=env.fetched_at, warnings=["Provider unavailable or failed"]
@@ -433,7 +440,8 @@ class Invocation:
         env.status = "error"
         env.warnings.append("No free search provider loaded")
 
-    async def reddit(self, env: Envelope, args: Object) -> None:
+    async def reddit(self, env: Envelope, args: Object) -> bool:
+        """Fill env; True when the signed-in listing failed or was skipped (do not cache)."""
         runner = self.core.runner()
         for eid in runner.chains.steps["http"].engines:
             engine = runner._free(eid)
@@ -442,6 +450,8 @@ class Invocation:
         else:
             raise reddit.RedditError("No free HTTP provider")
         ctx = RouteContext(env.url, 30, chains.RequestOpts(), fetcher=engine, pacer=self.core.pacer)
+        if self.call.tool == "reddit_posts":
+            args |= await self.reddit_session(ctx)
         attempt = chains.Attempt("route:reddit-json", eid, "error")
         self.attempts.append(attempt)
         start = time.monotonic()
@@ -463,6 +473,37 @@ class Invocation:
         env.title, env.markdown, env.warnings = result.title, result.markdown, result.warnings
         env.blocks = [Links(result.links)]
         attempt.outcome = "ok"
+        return isinstance(result, reddit.Listing) and result.stale
+
+    async def reddit_session(self, ctx: RouteContext) -> Object:
+        """posts() arguments for the saved Reddit session: a Get that sends it when it
+        is loaded, or the expired flag. Nothing when no session is saved."""
+        store = self.core.sessions
+        if store is None or not store.configured("reddit"):
+            return {}
+        try:
+            session = await store.get("reddit")
+        except SessionError:
+            return {}
+        if session is None:
+            return {}
+        cookies = store.cookies_for(session, reddit.WWW + "/")
+        if session.state != "logged_in" or not cookies:
+            return {"expired": bool(store.expired_warning("reddit"))}
+        ctx.sessions, ctx.session, ctx.resolved = store, "reddit", session
+
+        async def signed_in(url: str) -> EngineReply:
+            try:
+                reply = await ctx.get(url, raw=True, cookies=cookies, follow_redirects=False)
+            except SessionError:
+                raise reddit.RedditError("session changed during the request") from None
+            except budget.LimitExceeded:
+                raise reddit.RedditError("Reddit listing too large") from None
+            if reply.http_status == 200 and reply.status == "ok":
+                store.accept(session)
+            return reply
+
+        return {"signed_in": signed_in, "on_rejected": ctx.reject_session}
 
     def plate_sources(self, wanted: list[str] | None) -> tuple[list[str], list[str]]:
         """The sources to ask, and warnings for the ones left out. The DVLA joins

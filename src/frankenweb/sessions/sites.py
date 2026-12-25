@@ -119,6 +119,17 @@ SITES: dict[str, SiteSpec] = {
         login_cookies=(("token", ""),),
         login_account_domains=("bambulab.com",),
     ),
+    "reddit": SiteSpec(
+        name="reddit",
+        title="Reddit",
+        login_url="https://www.reddit.com/login/",
+        domains=("reddit.com",),
+        home_url="https://www.reddit.com/",
+        # reddit_session (on .reddit.com) is set only at sign-in. token_v2, loid,
+        # csv and edgebucket are handed to logged-out visitors too, so they prove
+        # nothing on their own.
+        login_cookies=(("reddit_session", ""),),
+    ),
     "printables": SiteSpec(
         name="printables",
         title="Printables",

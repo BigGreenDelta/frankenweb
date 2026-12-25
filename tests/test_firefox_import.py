@@ -259,6 +259,46 @@ def test_import_printables(
     assert VALUE not in output.out + output.err
 
 
+def test_import_reddit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    domains = {
+        "reddit_session": ".reddit.com",
+        "token_v2": ".reddit.com",
+        "loid": ".reddit.com",
+        "csv": ".reddit.com",
+        "edgebucket": ".reddit.com",
+    }
+    rows = [(name, VALUE, domain, "/", EXPIRY, 1, 1, 1, "") for name, domain in domains.items()]
+    rows.append(("reddit_session", VALUE, "reddit.com.example", "/", EXPIRY, 1, 1, 1, ""))
+    rows.append(("session", VALUE, "www.redditstatic.com", "/", EXPIRY, 1, 1, 1, ""))
+    write_db(tmp_path, 15, rows)
+    saved = []
+
+    def save(vault: str, item: str, field: str, state: str, **options: Any) -> str:
+        assert (vault, item, field) == ("web-sessions", "Reddit session", "storage_state")
+        assert options["website"] == "https://www.reddit.com/"
+        saved.extend(json.loads(state)["cookies"])
+        return "op://web-sessions/session/storage_state"
+
+    monkeypatch.setattr(capture, "save", save)
+    assert capture.login(["import-firefox", "--site", "reddit", "--profile", str(tmp_path)]) == 0
+    assert [(cookie["name"], cookie["domain"]) for cookie in saved] == list(domains.items())
+    output = capsys.readouterr()
+    assert "Signed-in cookie present: yes" in output.out
+    assert VALUE not in output.out + output.err
+
+
+def test_import_reddit_without_login_cookie(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A logged-out Firefox still holds token_v2 and loid: not a login.
+    rows = [(n, VALUE, ".reddit.com", "/", EXPIRY, 1, 1, 1, "") for n in ("token_v2", "loid")]
+    write_db(tmp_path, 15, rows)
+    monkeypatch.setattr(capture, "save", lambda *a, **k: pytest.fail("saved"))
+    assert capture.login(["import-firefox", "--site", "reddit", "--profile", str(tmp_path)]) != 0
+
+
 @pytest.mark.parametrize(
     ("reason", "message"),
     [

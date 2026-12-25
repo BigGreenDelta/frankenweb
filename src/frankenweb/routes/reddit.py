@@ -11,7 +11,9 @@ login, logged-out search answers 403 and RSS was shut off on 2026-11-13. This re
   captures posts and comments as they are written: comment trees when the live page
   fails, and every listing and search. Scores settle about 36 h after posting.
 
-Listings and search have no live source without a Reddit session.
+Listings and search have no live source without a Reddit session. With one (saved
+by /web:login reddit), reddit_posts reads Reddit's own listing JSON signed in and
+falls back to the archive when that fails.
 
 Every request goes through the http step's Fetcher. thread() and posts() serve the
 reddit_thread and reddit_posts tools; RedditRoute serves crawl on reddit.com URLs.
@@ -27,7 +29,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlencode, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 from lxml import html as lxml_html
 from lxml.etree import ParserError
@@ -52,7 +54,18 @@ RETRY_DELAYS = (2.0, 5.0)
 # Reddit shut off RSS and answers logged-out search with 403: listings and search
 # need a session once the archive is down.
 LIVE_FAILED = "live thread page failed"
-NEEDS_SESSION = "Reddit listings and search need a Reddit session while the archive is down"
+LIVE_LISTING_FAILED = "signed-in Reddit listing failed"
+NEEDS_SESSION = (
+    "Reddit listings and search need a Reddit session while the archive is down: "
+    "run /web:login reddit"
+)
+# The same words as the session store's dead-login notice.
+LOGIN_EXPIRED = "Reddit login expired: run /web:login reddit to sign in again"
+WWW = "https://www.reddit.com"
+SEARCH_SORTS = ("relevance", "hot", "top", "new")
+_USER_RE = re.compile(r"^[A-Za-z0-9_-]{2,30}$")
+_REASON_RE = re.compile(r"^[a-z_]{1,40}$")
+_BLOCKED = b"blocked by network security"
 
 # url -> reply: one GET through the http step's fetcher.
 type Get = Callable[[str], Awaitable[EngineReply]]
@@ -61,6 +74,10 @@ type Sleep = Callable[[float], Awaitable[None]]
 
 class RedditError(Exception):
     """A Reddit source could not answer. The message holds codes only, never a URL."""
+
+
+class LoginRejected(RedditError):
+    """Reddit turned the saved session away: the login is dead."""
 
 
 def arctic_base(env: dict[str, str] | None = None) -> str:
@@ -617,6 +634,121 @@ async def arctic_posts(
     ]
 
 
+def live_url(
+    subreddit: str | None,
+    *,
+    sort: str,
+    time: str,
+    limit: int,
+    query: str | None,
+    author: str | None,
+) -> str:
+    """Reddit's listing JSON for a subreddit feed, a search or a user's posts."""
+    if author and not _USER_RE.match(author):
+        raise RedditError("not a Reddit user name")
+    params: dict[str, Any] = {"limit": limit, "raw_json": 1}
+    if query or (author and subreddit):
+        words = " ".join(w for w in (query, f"author:{author}" if author else "") if w)
+        params |= {"q": words, "sort": sort if sort in SEARCH_SORTS else "relevance", "t": time}
+        if subreddit:
+            params["restrict_sr"] = 1
+            return f"{WWW}/r/{quote(subreddit)}/search.json?{urlencode(params)}"
+        return f"{WWW}/search.json?{urlencode(params)}"
+    if author:
+        params |= {"sort": sort if sort in ("hot", "new", "top") else "new", "t": time}
+        return f"{WWW}/user/{quote(author)}/submitted.json?{urlencode(params)}"
+    if sort in ("top", "controversial"):
+        params["t"] = time
+    return f"{WWW}/r/{quote(subreddit or '')}/{sort}.json?{urlencode(params)}"
+
+
+def _refused(reply: EngineReply, body: bytes) -> RedditError:
+    """Why a signed-in listing request failed. A 401 or a bounce to the login page
+    means Reddit no longer takes the session. A 403 network-security page (or an
+    empty 403) is an IP, user-agent or fingerprint block, not a dead login, so the
+    session stays. A 403 that names a reason (private, quarantined) is about the
+    subreddit."""
+    code = reply.http_status
+    if code in (301, 302, 303, 307, 308):
+        if "/login" in reply.redirect_to or "/account/" in reply.redirect_to:
+            return LoginRejected(f"Reddit sent the saved session to sign in (HTTP {code})")
+        return RedditError(f"Reddit listing redirected (HTTP {code})")
+    if code == 429:
+        return RedditError("Reddit rate limit (HTTP 429)")
+    if code == 403:
+        try:
+            doc = json.loads(body or b"{}")
+        except ValueError, RecursionError:
+            doc = {}
+        reason = str(doc.get("reason") or "") if isinstance(doc, dict) else ""
+        if _REASON_RE.match(reason):
+            return RedditError(f"Reddit refused the listing ({reason})")
+        if reply.cloudflare_challenge:
+            return RedditError("Reddit bot check (HTTP 403)")
+        if _BLOCKED in body.lower() or not body.strip():
+            return RedditError("Reddit blocked the signed-in request (HTTP 403 network security)")
+    if code == 401:
+        return LoginRejected("Reddit refused the saved session (HTTP 401)")
+    return RedditError(f"Reddit listing {_outcome(reply)}")
+
+
+async def live_posts(
+    get: Get,
+    subreddit: str | None,
+    *,
+    sort: str,
+    time: str,
+    limit: int,
+    query: str | None,
+    author: str | None,
+) -> list[dict]:
+    """Posts from Reddit's listing JSON, through a Get that sends the session."""
+    reply = await get(
+        live_url(subreddit, sort=sort, time=time, limit=limit, query=query, author=author)
+    )
+    body = reply.raw if reply.raw is not None else (reply.html or reply.markdown).encode()
+    if reply.http_status != 200 or reply.status != "ok":
+        raise _refused(reply, body)
+    try:
+        doc = json.loads(body)
+    except ValueError, RecursionError:
+        # A signed-out visitor gets HTML where the JSON should be.
+        raise LoginRejected("Reddit answered a page, not the listing") from None
+    data = doc.get("data") if isinstance(doc, dict) and doc.get("kind") == "Listing" else None
+    children = data.get("children") if isinstance(data, dict) else None
+    if not isinstance(children, list):
+        raise RedditError("Reddit listing returned invalid data")
+    out = []
+    for child in children:
+        p = child.get("data") if isinstance(child, dict) and child.get("kind") == "t3" else None
+        if (
+            not isinstance(p, dict)
+            or not isinstance(p.get("id"), str)
+            or not _BARE_ID_RE.fullmatch(p["id"])
+            or not isinstance(p.get("title"), str)
+            or not isinstance(p.get("selftext") or "", str)
+        ):
+            raise RedditError("Reddit listing returned invalid post data")
+        community = p.get("subreddit")
+        if subreddit and (
+            not isinstance(community, str) or community.casefold() != subreddit.casefold()
+        ):
+            raise RedditError("Reddit listing does not match the requested subreddit")
+        out.append(
+            {
+                "id": p["id"],
+                "title": p["title"],
+                "author": f"/u/{p.get('author')}",
+                "created": _when(p.get("created_utc")),
+                "url": f"{WWW}/comments/{p['id']}/",
+                "text": (p.get("selftext") or "").strip(),
+                "score": p.get("score"),
+                "num_comments": p.get("num_comments"),
+            }
+        )
+    return out
+
+
 def format_listing(header: str, items: list[dict], note: str, max_chars: int) -> str:
     out = [header, note, ""]
     for i, it in enumerate(items, 1):
@@ -640,6 +772,8 @@ class Listing:
     markdown: str
     links: list[LinkItem] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # The live listing failed or was skipped: a later call may answer live.
+    stale: bool = False
 
 
 async def posts(
@@ -654,9 +788,16 @@ async def posts(
     max_text_chars: int = 400,
     base: str | None = None,
     sleep: Sleep = asyncio.sleep,
+    signed_in: Get | None = None,
+    on_rejected: Callable[[], None] | None = None,
+    expired: bool = False,
 ) -> Listing:
-    """Subreddit listing, keyword or author search, from the archive. Reddit has no
-    logged-out listing source left, so a listing is newest first whatever the sort."""
+    """Subreddit listing, keyword or author search.
+
+    signed_in: a Get that sends the Reddit session. Reddit's own listing comes first
+    then, in the asked order; the archive answers when it fails. on_rejected runs when
+    Reddit turns the session away. expired: the saved login is known dead. Without a
+    live answer the archive's listing is newest first whatever the sort."""
     subreddit = (subreddit or "").strip().removeprefix("/r/").removeprefix("r/") or None
     sort = sort if sort in SORTS else "hot"
     time = time if time in TIMES else "week"
@@ -665,21 +806,47 @@ async def posts(
         raise ValueError("give a subreddit or an author")
     base = base or arctic_base()
 
-    def done(title: str, items: list[dict], note: str, warnings: list[str]) -> Listing:
+    def done(
+        title: str, items: list[dict], note: str, warnings: list[str], stale: bool = False
+    ) -> Listing:
         md = format_listing(f"# {title}", items, note, max_text_chars)
         links = [LinkItem(str(i["title"]), str(i["url"])) for i in items if i.get("url")]
-        return Listing(title, md, links, warnings)
+        return Listing(title, md, links, warnings, stale)
 
+    scope = f"r/{subreddit}" if subreddit else f"u/{author}"
+    live = ""
+    if signed_in is not None:
+        try:
+            items = await live_posts(
+                signed_in, subreddit, sort=sort, time=time, limit=limit, query=query, author=author
+            )
+        except LoginRejected as exc:
+            if on_rejected is not None:
+                on_rejected()
+            expired, live = True, str(exc)
+        except RedditError as exc:
+            live = str(exc)
+        else:
+            search = bool(query or (author and subreddit))
+            order = (sort if sort in SEARCH_SORTS else "relevance") if search else sort
+            when = f", {time}" if order in ("top", "controversial") else ""
+            title = f'{scope}: "{query}"' if query else f"{scope}: {order} posts"
+            note = f"_Source: Reddit, signed in, {order} order{when}._"
+            return done(title, items, note, [])
+    pre = [LOGIN_EXPIRED] if expired else []
+    if live:
+        pre.append(f"{LIVE_LISTING_FAILED} ({live}); read from the archive")
     try:
         items = await arctic_posts(get, base, subreddit, query, limit, author, sleep)
     except RedditError as exc:
-        raise RedditError(f"{exc}; {NEEDS_SESSION}") from exc
-    scope = f"r/{subreddit}" if subreddit else f"u/{author}"
+        why = LOGIN_EXPIRED if expired else (f"{LIVE_LISTING_FAILED} ({live})" if live else "")
+        raise RedditError(f"{exc}; {why or NEEDS_SESSION}") from exc
     note = "_Source: Arctic Shift archive, newest first. Scores settle ~36 h after posting._"
     if query or author or not subreddit:
-        return done(f'{scope}: "{query}"' if query else f"{scope}: newest posts", items, note, [])
+        title = f'{scope}: "{query}"' if query else f"{scope}: newest posts"
+        return done(title, items, note, pre, bool(pre))
     warnings = [] if sort == "new" else [f"Reddit has no live {sort} ranking; newest first"]
-    return done(f"{scope}: newest posts", items, note, warnings)
+    return done(f"{scope}: newest posts", items, note, pre + warnings, bool(pre))
 
 
 # ---------------------------------------------------------------- the crawl route
