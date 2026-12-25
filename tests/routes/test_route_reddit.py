@@ -512,6 +512,21 @@ def test_empty_bodies_are_deleted_only_when_reddit_says_so() -> None:
     assert "- **u/[deleted]** [5] (2022-07-16) [deleted]" in md
 
 
+def test_a_live_deleted_comment_reads_as_deleted() -> None:
+    """A real logged-out page (2026-12-25, scrubbed, one branch kept): Reddit marks the
+    comment author="[deleted]" and sends no body or score for it."""
+    deleted = (Path(__file__).parent / "fixtures/reddit/thread-deleted-comment.html").read_text()
+    assert 'thingid="t1_c60npsu"' in deleted and 'author="[deleted]"' in deleted
+    final = "https://www.reddit.com/r/IAmA/comments/z1c9z/i_am_barack_obama/"
+    get = Script((r"reddit\.com/comments/z1c9z/", page(deleted, final=final)))
+    md = asyncio.run(reddit.thread(get, "z1c9z")).markdown
+    comments = [line for line in md.splitlines() if "- **u/" in line]
+    assert len(comments) == 3
+    assert comments[1].startswith("  - **u/user1** (OP) [2951] (2012-08-29) It's hard")
+    assert comments[2] == "    - **u/[deleted]** [?] (2012-08-29) [deleted]"
+    assert "      - _[33 more replies not loaded]_" in md
+
+
 @pytest.mark.parametrize(
     ("reply", "reason"),
     [
