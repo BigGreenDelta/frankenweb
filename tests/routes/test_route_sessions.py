@@ -782,3 +782,93 @@ def test_private_description_masks_before_parse_limit(
         env, _ = asyncio.run(app.fetch(url))
         assert entries.size() > 0 and "your own" in env["markdown"]
         assert "Visible <secret>" in env["markdown"] and marker[:12] not in json.dumps(env)
+
+
+CHAIN = json.loads((uk.REPO / "tests/fixtures/amazon/dp-redirect-chain.json").read_text())
+
+
+def _hops(asin: str, foreign: str = "") -> dict[str, str]:
+    """The recorded /dp -> /clp -> /dp?... chain (#127), moved to another ASIN."""
+    live = CHAIN["hops"][0]["url"].rsplit("/", 1)[1]
+    out = {h["url"].replace(live, asin): h["location"].replace(live, asin) for h in CHAIN["hops"]}
+    if foreign:
+        out[uk.URL_1D] = foreign
+    return out
+
+
+class Hops(uk.Page):
+    def __init__(self, hops: dict[str, str]) -> None:
+        super().__init__(GREETING)
+        self.hops = hops
+
+    async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+        if url in self.hops:
+            self.calls.append(url)
+            self.opts.append(opts)
+            if location := self.hops[url]:
+                return EngineReply("ok", 302, url, redirect_to=location)
+            return EngineReply("ok", 200, url, "text/html", html=self.html)
+        return await super().fetch(url, opts)
+
+
+def test_signed_in_product_follows_the_same_asin_landing_redirects(paths: Paths) -> None:
+    http = Hops(_hops("B0GC4RH7HT"))
+    browser = FakeBrowser("patchright-stealth")
+    with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, _, _, _):
+        env, result = asyncio.run(app.fetch(uk.URL_1D))
+        assert result.status == "ok" and result.step == "route:amazon-variants"
+        assert result.cache_variant == "session" and not browser.calls
+        assert http.calls[:3] == [
+            uk.URL_1D,
+            "https://www.amazon.co.uk/clp/B0GC4RH7HT?lv=shuf&channelId=415",
+            uk.URL_1D + "?lv=shuf&channelId=415&plpRedirect=mhFallback",
+        ]
+        assert all(o.cookies and not o.follow_redirects for o in http.opts[:3])
+        assert env["blocks"][0]["prices"] == "your own, logged in with your Amazon session."
+
+
+@pytest.mark.parametrize(
+    "foreign",
+    [
+        "https://www.amazon.co.uk/clp/B06XW46R2R?lv=shuf",
+        "https://www.amazon.co.uk/b?node=1",
+        "https://www.example.com/dp/B0GC4RH7HT",
+    ],
+)
+def test_signed_in_redirect_elsewhere_fails_to_the_chain(paths: Paths, foreign: str) -> None:
+    http = Hops(_hops("B0GC4RH7HT", foreign))
+    browser = FakeBrowser("patchright-stealth")
+    with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, _, _, _):
+        _, result = asyncio.run(app.fetch(uk.URL_1D))
+        route = result.attempts[0]
+        assert route.step == "route:amazon-variants" and route.outcome == "error"
+        assert route.reason == "unexpected product destination"
+        # Not a final error: the chain went on to its own steps.
+        assert len(result.attempts) > 1 and http.calls[0] == uk.URL_1D
+        assert foreign not in http.calls
+
+
+def test_signed_in_redirect_loop_stops(paths: Paths) -> None:
+    loop = "https://www.amazon.co.uk/clp/B0GC4RH7HT"
+    http = Hops({uk.URL_1D: loop, loop: uk.URL_1D})
+    browser = FakeBrowser("patchright-stealth")
+    with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, _, _, _):
+        _, result = asyncio.run(app.fetch(uk.URL_1D))
+        assert result.attempts[0].reason == "unexpected product destination"
+        assert http.calls[: uk.amazon.MAX_PRODUCT_HOPS + 1] == [uk.URL_1D, loop] * 2
+        assert http.calls[uk.amazon.MAX_PRODUCT_HOPS + 1 :].count(loop) == 0
+
+
+def test_logged_out_product_with_landing_query_reads(paths: Paths) -> None:
+    final = uk.URL_1D + "?lv=shuf&channelId=415&plpRedirect=mhFallback"
+
+    class Followed(uk.Page):
+        async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+            reply = await super().fetch(url, opts)
+            if url == uk.URL_1D:
+                reply.final_url = final
+            return reply
+
+    http = Followed()
+    res = asyncio.run(uk.runner(http, FakeBrowser("patchright-stealth")).run(uk.URL_1D))
+    assert res.status == "ok" and res.step == "route:amazon-variants" and res.markdown

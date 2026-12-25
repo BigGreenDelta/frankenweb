@@ -1,0 +1,20 @@
+{
+  "note": "Live amazon.co.uk replies to an unfollowed GET of /dp/B0DDPLLDBF without cookies, 2026-12-25 (#127). Status and Location only; the redirect bodies were empty and the final product page is not kept.",
+  "hops": [
+    {
+      "url": "https://www.amazon.co.uk/dp/B0DDPLLDBF",
+      "status": 302,
+      "location": "https://www.amazon.co.uk/clp/B0DDPLLDBF?lv=shuf&channelId=415"
+    },
+    {
+      "url": "https://www.amazon.co.uk/clp/B0DDPLLDBF?lv=shuf&channelId=415",
+      "status": 302,
+      "location": "/dp/B0DDPLLDBF?lv=shuf&channelId=415&plpRedirect=mhFallback"
+    },
+    {
+      "url": "https://www.amazon.co.uk/dp/B0DDPLLDBF?lv=shuf&channelId=415&plpRedirect=mhFallback",
+      "status": 200,
+      "location": ""
+    }
+  ]
+}
