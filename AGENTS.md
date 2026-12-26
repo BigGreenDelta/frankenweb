@@ -2,29 +2,14 @@
 
 Rules for anyone, human or agent, who changes this repo.
 
-## What frankenweb is
+## Ground rules
 
-frankenweb is a web reading router for agents. It serves an MCP server named `web`
-with tools such as `crawl`, `crawl_site` and `search`. A small Python core owns the
-behaviour: the escalation chain and page judge, site routes, sessions, the spending
-guard, the result envelope, the cache, usage statistics and the settings site. Every
-fetcher, browser, parser and searcher is a pinned engine that plugs in through a
-small typed interface. The core never imports an engine library directly.
+- Read [Product](docs/PRODUCT.md) before deciding what belongs in the router.
+- Read [Design](docs/DESIGN.md) before changing tools, engines, routing, output or settings.
+- Read [Security](docs/SECURITY.md) before changing access, sessions, storage, spending or deployment.
 
-The design decisions behind it, in short:
-
-- MIT licence, one copyright line. Defaults are tuned for the maintainer's own setup.
-- It ships as a docker-compose stack. A plain `uv run` stays possible for development.
-- Engines are declared in `engines.toml` and pinned in `engines.lock`. Each engine
-  kind keeps its native lock (uv.lock, mise.lock and so on); the aggregate lock ties
-  them together with hashes.
-- A generation is the lock in use plus the core wheel. Engines sync into a
-  content-addressed store before the router starts. A flip to another generation
-  restarts the core child only, and rollback is one command.
-- Python engines that resolve together run in-process. An engine with clashing
-  dependencies gets its own venv and runs as a supervised subprocess. Binaries run
-  as supervised loopback servers.
-- Every call is recorded in a local usage statistics database.
+Keep the MIT licence and single copyright line. Support both Compose and
+plain `uv run` for development.
 
 ## Python and tooling
 
@@ -88,22 +73,3 @@ To add an engine:
 
 `engines.local.toml` and `engines.local.lock` hold one user's overrides. They merge
 in memory only, are gitignored, and never go into this repo.
-
-## Output contract
-
-- Every engine result becomes one result envelope with one schema.
-- Every reading tool takes a required `format`: `markdown`, `json`, or both as a
-  list when the caller explicitly asks. There is no default.
-- No `outputSchema` and no `structuredContent` on the tools. The envelope's JSON
-  Schema is published as an MCP resource.
-- `max_chars`, `sections` and `cursor` pagination cut the answer down. A small first
-  page also works as a cheap shallow look at a site.
-- Rendering happens after the cache: another format, another page or other fields
-  read the cached envelope without a refetch. `fresh=true` bypasses the cache.
-
-## Secrets and statistics
-
-- Secrets never touch disk. They live in memory only and travel through stdin, a
-  pipe or a memfd, never argv, environment files, compose files, logs or the cache.
-- Every call writes one row to the usage statistics: domain only, never full URLs,
-  page content, queries or cookies.
