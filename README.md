@@ -44,7 +44,9 @@ Activate a generation with bearer support before starting this launcher.
 An earlier Core will reject its command line. The private Core socket still
 provides a startup health check. Never publish the socket.
 
-Clients send the bearer on every request. Forward the original Authorization
+Clients send the bearer on MCP requests. For `GET /v0/download`, use the
+separate HTTP Basic credential in the link returned by `read_payload`. It
+expires after 10 minutes. Forward the original Authorization
 header through a trusted TLS proxy. Set `FW_MCP_ALLOWED_HOSTS` to any extra
 MCP Host values as a comma-separated list of exact names with ports where
 needed. Forwarded IP headers grant no access.
