@@ -102,8 +102,8 @@ The link is in MCP server metadata and initialize instructions. Clients that
 only see tools can read it in the `crawl` description via `tools/list`.
 Clients without browser controls can show the link for you to open.
 
-Use `crawl`, `crawl_site`, `search`, `reddit_posts`, `reddit_thread` and `read_payload` with
-a required `format` of `markdown`, `json` or both as a list. Remove
+Use `crawl`, `crawl_site`, `search`, `reddit_posts`, `reddit_thread`, `plate_search`
+and `read_payload` with a required `format` of `markdown`, `json` or both as a list. Remove
 `output_format`. Both views arrive as separate text blocks, Markdown first.
 The JSON schema is at `frankenweb://schema/envelope`. Multi-page batches use
 its Results definition. The other tools are `site_sessions`,
