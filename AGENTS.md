@@ -8,8 +8,8 @@ Rules for anyone, human or agent, who changes this repo.
 - Read [Design](docs/DESIGN.md) before changing tools, engines, routing, output or settings.
 - Read [Security](docs/SECURITY.md) before changing access, sessions, storage, spending or deployment.
 
-Keep the MIT licence and single copyright line. Support both Compose and
-plain `uv run` for development.
+Keep the MIT licence and single copyright line. It ships as a Compose stack.
+Keep plain `uv run` working for development.
 
 ## Python and tooling
 

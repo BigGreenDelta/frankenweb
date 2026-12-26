@@ -25,7 +25,8 @@ The Python core owns reading policy. Paths below start in
 ## Choosing a reader
 
 - Put defaults in [chains.toml](../chains.toml). The first matching
-  `[[site]]` wins. Local rules come first and replace the whole match.
+  `[[site]]` wins. Local entries come first and replace the whole
+  entry, so copy any options you still need.
 - Use a route for site-specific extraction. It runs before the chain.
   Allow fallback unless the route has a reason to stop, such as a
   challenge the next reader would also hit.

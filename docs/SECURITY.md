@@ -16,6 +16,9 @@ content and authenticated download links out of public bug reports.
   Drop loaded sessions on refresh, token change or site rejection.
   Use the applied session's random scope in cache keys. See
   `sessions/store.py`, `secrets.py` and `cache.py`.
+  Never send session cookies to paid, metered or other remote engines
+  (`chains.py`). Keep secrets out of engine environments and run workers
+  as an unprivileged user (`supervisor.py`, `workers/client.py`).
 - **Reading history.** Record one usage row per call. For the target,
   record only the domain. Exclude full URLs, queries, page content
   and cookies from statistics (`stats.py`).
@@ -23,9 +26,9 @@ content and authenticated download links out of public bug reports.
   Enforce the per-call estimate cap. Reserve credits before spending.
   Going over the daily budget requires the person's approval through
   the client. Deny on missing approval or ledger failure (`guard.py`).
-- **Externally reachable handlers.** Require the client bearer for
-  MCP, fetch and health requests. Downloads check their own expiring
-  credential. Keep that credential private for its entire lifetime.
+- **Externally reachable handlers.** Require the client bearer on every
+  public route except downloads, which check their own expiring credential.
+  Keep that credential private for its entire lifetime.
   See `mcp/server.py` and `payloads.py`.
 - **Settings and admin access.** Settings has no login. Keep it private.
   Check the request Host against allowed origins and escape external
@@ -39,5 +42,5 @@ content and authenticated download links out of public bug reports.
 - Short outages during upgrades or recovery. Keep deployment simple.
   Use the exact image digest, check health and restore the previous
   version if the check fails.
-- Formal release audits. Do not add approval files, deployment journals,
-  rehearsals or generated release packages for a routine change.
+- Formal release process. Do not add approval files, deployment journals,
+  rehearsals or generated release packages unless the maintainer asks.
