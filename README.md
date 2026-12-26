@@ -44,7 +44,9 @@ Activate a generation with bearer support before starting this launcher.
 An earlier Core will reject its command line. The private Core socket still
 provides a startup health check. Never publish the socket.
 
-Clients send the bearer on every request. Forward the original Authorization
+Clients send the bearer on MCP requests. For `GET /v0/download`, use the
+separate HTTP Basic credential in the link returned by `read_payload`. It
+expires after 10 minutes. Forward the original Authorization
 header through a trusted TLS proxy. Set `FW_MCP_ALLOWED_HOSTS` to any extra
 MCP Host values as a comma-separated list of exact names with ports where
 needed. Forwarded IP headers grant no access.
@@ -102,8 +104,8 @@ The link is in MCP server metadata and initialize instructions. Clients that
 only see tools can read it in the `crawl` description via `tools/list`.
 Clients without browser controls can show the link for you to open.
 
-Use `crawl`, `crawl_site`, `search`, `reddit_posts`, `reddit_thread` and `read_payload` with
-a required `format` of `markdown`, `json` or both as a list. Remove
+Use `crawl`, `crawl_site`, `search`, `reddit_posts`, `reddit_thread`, `plate_search`
+and `read_payload` with a required `format` of `markdown`, `json` or both as a list. Remove
 `output_format`. Both views arrive as separate text blocks, Markdown first.
 The JSON schema is at `frankenweb://schema/envelope`. Multi-page batches use
 its Results definition. The other tools are `site_sessions`,
@@ -216,7 +218,8 @@ and create or update a concealed field. For automatic discovery, save to
 `web-sessions` with the site's default item title (such as `Amazon session`)
 and field `storage_state`. Leave `SITE_SESSIONS` unset or set it to `auto`.
 The router lists the vault after startup when the token is available. On
-failure it retries up to three times, after waits of 30, 60 and 120 seconds.
+failure it retries after 30, 60 and 120 seconds, then every five minutes
+until the inventory read succeeds.
 After saving a login, call `site_sessions` with `{"refresh": true, "site": "amazon"}`
 using the site you saved. An accepted refresh lists the vault and clears
 the in-memory sessions. It verifies the named site with one read if found.
