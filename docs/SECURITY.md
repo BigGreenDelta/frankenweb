@@ -6,10 +6,11 @@ content and authenticated download links out of public bug reports.
 
 ## What must be protected
 
-- **Secrets.** Keep secrets in memory. Pass them through stdin, a pipe
-  or a memory file descriptor. Keep them out of command arguments,
-  environment files, Compose files, logs and the cache. The launcher
-  retains a verifier for the client bearer (`mcp/access.py`).
+- **Secrets.** Secrets never touch disk, not even in a temporary file.
+  Keep them in memory only. Pass them through stdin, a pipe or a memory
+  file descriptor, never through command arguments, environment files,
+  Compose files, logs or the cache. The launcher retains a verifier for
+  the client bearer (`mcp/access.py`).
 - **Saved logins.** Accept session names from tools. Resolve them
   through the session store and keep cookies within their site scope.
   Drop loaded sessions on refresh, token change or site rejection.

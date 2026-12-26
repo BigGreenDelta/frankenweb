@@ -13,8 +13,11 @@ The Python core owns reading policy. Paths below start in
   adapters. A browser provider owns the browser and gives a route a
   page for the duration of its action.
 - Follow the [engine checklist](../AGENTS.md#engines) for pins and licences.
-  The aggregate lock ties together the native locks. Use a separate
-  worker environment for incompatible Python dependencies.
+  The aggregate lock ties together the native locks.
+- Run Python engines that resolve with the core in-process when their
+  licences allow it. Give an engine with clashing dependencies its own
+  venv and run it as a supervised worker process. Run binaries as
+  supervised servers that listen on loopback only.
 - `store.py` identifies a generation by the effective lock, core wheel
   and local document build hash when enabled. Switching generations
   restarts the core child. See [fw commands](../README.md#the-fw-command).
