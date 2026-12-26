@@ -216,7 +216,8 @@ and create or update a concealed field. For automatic discovery, save to
 `web-sessions` with the site's default item title (such as `Amazon session`)
 and field `storage_state`. Leave `SITE_SESSIONS` unset or set it to `auto`.
 The router lists the vault after startup when the token is available. On
-failure it retries up to three times, after waits of 30, 60 and 120 seconds.
+failure it retries after 30, 60 and 120 seconds, then every five minutes
+until the inventory read succeeds.
 After saving a login, call `site_sessions` with `{"refresh": true, "site": "amazon"}`
 using the site you saved. An accepted refresh lists the vault and clears
 the in-memory sessions. It verifies the named site with one read if found.
