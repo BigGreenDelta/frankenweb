@@ -1,7 +1,7 @@
 """Checks against the built image. They need a container runtime and network.
 
-CI skips them (marker `container`); scripts/host-check.sh runs them where the
-image is built. The stack here mirrors deploy/compose.yaml with throwaway
+The image workflow and scripts/host-check.sh run these `container` tests.
+The stack here mirrors deploy/compose.yaml with throwaway
 volumes: a one-shot engines sync, then the launcher.
 
     FW_TEST_IMAGE   image to test (default localhost/frankenweb:dev)
