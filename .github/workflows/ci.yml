@@ -53,7 +53,7 @@ jobs:
       - name: uv sync --locked
         run: uv sync --locked
       - name: pytest
-        # Hosted runners skip the container and host markers; scripts/host-check.sh runs those.
+        # This job skips the container and host markers.
         run: uv run pytest -n auto -q
       - name: Verify changed enabled engines
         if: github.event_name == 'pull_request'
