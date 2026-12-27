@@ -112,8 +112,8 @@ error-on-warning = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Checks that need the container or the real host carry a marker and run in the
-# host check script (scripts/host-check.sh), not on hosted runners.
+# The default job skips these markers. The image and containers workflows
+# run selected container tests.
 markers = [
     "container: needs a container runtime and the frankenweb image",
     "host: needs the real deploy host",
