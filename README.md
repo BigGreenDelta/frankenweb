@@ -74,6 +74,10 @@ page logged out. Connect can lag a login saved moments ago by a few seconds.
 
 `fw secrets load` takes the Connect token alone and refuses a service account token.
 
+Do not go back to #151 or older with `fw engines use`: those generations read
+secrets the old way and every logged-in read fails. Roll forward instead;
+current and previous are safe.
+
 The session inventory is read as soon as the token loads. A failed read is
 logged as `session inventory unavailable: <reason>` (an HTTP status or an error
 type, never a body) and retried after 30, 60 and 120 seconds, then every 5

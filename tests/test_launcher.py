@@ -252,7 +252,7 @@ def test_the_launcher_keeps_the_connect_token_only(paths, monkeypatch):
         # loaded token stays.
         with pytest.raises(ValueError, match="service account token"):
             launcher._dispatch({"cmd": "token", "len": 9}, a, b"ops_abcde")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="not a 1Password token"):
             launcher._dispatch({"cmd": "token", "len": 20}, a, b"ops_abcde\nconn_fghij")
         assert launcher._token == bytearray(b"conn_klmno")
     monkeypatch.delenv("FW_OP_CONNECT_HOST")
