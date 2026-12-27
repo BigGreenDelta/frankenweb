@@ -275,7 +275,10 @@ CI runs the same on every push and pull request, plus a private-name check over
 the tree and every commit since main, and the copy detector.
 
 Checks that need a container runtime or a running deploy carry the pytest markers
-`container` and `host`. CI skips them; run them with
+`container` and `host`. The default test job skips both. On relevant changes,
+the [image workflow](.github/workflows/image.yml) tests the router image and
+the [containers workflow](.github/workflows/containers.yml) tests engine images.
+Run the router image checks locally and add `--host` to check a running deployment.
 
 ```
 scripts/host-check.sh --build                       # image: fetch, stats row, token canary

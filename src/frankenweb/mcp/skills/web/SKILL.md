@@ -4,8 +4,12 @@ description: Read pages, search and follow references with the web tools.
 ---
 
 Start with search for discovery or crawl for known URLs. Use crawl_site with
-a small max_pages to explore one site. For Reddit prefer reddit_posts for
-listings and reddit_thread for comments. For UK number plates use plate_search.
+a small max_pages to explore one site. Use reddit_thread for comments and
+reddit_posts for listings and search. Live listings need a saved Reddit session.
+Archive results are newest first, regardless of the requested sort.
+
+For UK number plate ideas, pass seeds and first_registered to plate_ideas.
+Use a candidate's search_term as the term for plate_search to compare prices.
 
 Choose format markdown for reading or json for code. Request both only when
 you need both views. The JSON contract lives at frankenweb://schema/envelope.

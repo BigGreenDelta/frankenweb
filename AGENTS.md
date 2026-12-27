@@ -26,9 +26,10 @@ Keep plain `uv run` working for development.
   ```
 
 - Tests come with every change. Checks that need a container or the real host carry
-  the pytest marker `container` or `host`; hosted CI skips them.
-  `scripts/host-check.sh [--build] [--host URL]` runs them on a machine with podman
-  or docker.
+  the pytest marker `container` or `host`. The default test job skips both.
+  The image and containers workflows run selected container tests.
+  Use `scripts/host-check.sh --build` for the router image and add `--host URL`
+  with the bearer on stdin to check a running deployment.
 - Commit after every task, not only at the end.
 
 ## Branches and pull requests
