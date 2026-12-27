@@ -213,7 +213,8 @@ def test_reddit_posts_send_the_saved_session(web: TestClient, router: Core, answ
     assert all(not o.cookies for o in fetcher.opts[1:])  # never to the archive
     assert "synthetic-reddit-marker" not in json.dumps(env)
     if answer == "listing":
-        assert env["status"] == "ok" and env["warnings"] == []
+        assert env["status"] == "ok"
+        assert env["warnings"] == ["Reddit's page held 3 of the 25 asked; more exist"]
         assert env["title"] == "r/test: top posts"
         assert "Which spool holder do you use?" in env["markdown"]
         assert len(fetcher.calls) == 1
@@ -259,7 +260,8 @@ def test_reddit_posts_do_not_cache_a_failed_live_listing(web: TestClient, router
     second = json.loads(
         call(web, "reddit_posts", format="json", subreddit="testing")["content"][0]["text"]
     )
-    assert second["from_cache"] is False and second["warnings"] == []
+    assert second["from_cache"] is False
+    assert not any("archive" in w for w in second["warnings"])
     assert second["title"] == "r/testing: hot posts"
     third = json.loads(
         call(web, "reddit_posts", format="json", subreddit="testing")["content"][0]["text"]
@@ -366,6 +368,91 @@ def test_reddit_posts_name_an_expired_session(web: TestClient, router: Core) -> 
         for i in json.loads(call(web, "site_sessions")["content"][0]["text"])["sessions"]
     }
     assert status["reddit"] == "expired"
+
+
+REDDIT_FEED = (Path(__file__).parent / "routes/fixtures/reddit/old-feed-signed-in.html").read_text()
+REDDIT_SIGNED_OUT = REDDIT_FEED.replace(" loggedin new-page", " new-page")
+REDDIT_SIGN_IN = "<html><body><form action='/login'></form></body></html>"
+
+
+@pytest.mark.parametrize(
+    ("sort", "page"), [("new", REDDIT_SIGNED_OUT), ("new", REDDIT_SIGN_IN), ("hot", REDDIT_SIGN_IN)]
+)
+def test_a_dead_reddit_login_is_expired_on_the_second_refusal(
+    web: TestClient, router: Core, sort: str, page: str
+) -> None:
+    """The refusal comes as HTTP 200. A check page in between neither counts as a
+    refusal nor as a working login; a listing that was read starts the count again."""
+    reddit_session(router)
+    fallback = router.fetchers[0].reply
+    listing = REDDIT_FEED if sort == "new" else REDDIT_LISTING
+    listing = listing.replace('subreddit": "test"', 'subreddit": "testing"')
+    listing = listing.replace('subreddit="test"', 'subreddit="testing"')
+    shown = {"page": ""}
+
+    def reply(url: str) -> EngineReply:
+        if "reddit.com/r/" not in url:
+            return fallback(url)
+        return EngineReply("ok", 200, url, "text/html", raw=shown["page"].encode())
+
+    router.fetchers[0].reply = reply
+
+    def ask(raw: str) -> tuple[list[str], str]:
+        shown["page"] = raw
+        args = dict(subreddit="testing", sort=sort, fresh=True)
+        env = json.loads(call(web, "reddit_posts", format="json", **args)["content"][0]["text"])
+        sites = json.loads(call(web, "site_sessions")["content"][0]["text"])["sessions"]
+        return env["warnings"], {i["site"]: i["status"] for i in sites}["reddit"]
+
+    expired = "Reddit login expired: run /web:login reddit to sign in again"
+    check = "<html><body>Checking you</body></html>"
+    for _ in range(3):
+        warnings, status = ask(check)
+        assert expired not in warnings and status != "expired"
+    warnings, status = ask(page)
+    assert warnings[0] == expired and status != "expired"
+    warnings, status = ask(listing)
+    assert expired not in warnings and status != "expired"
+    assert ask(page)[1] != "expired"  # the listing above restored the allowance
+    assert ask(check)[1] != "expired"
+    assert ask(page)[1] == "expired"
+    sent = sum(bool(o.cookies) for o in router.fetchers[0].opts)
+    assert ask(page)[0][0] == expired
+    assert sum(bool(o.cookies) for o in router.fetchers[0].opts) == sent
+
+
+REDDIT_FOUND = (
+    Path(__file__).parent / "routes/fixtures/reddit/old-search-signed-in.html"
+).read_text()
+
+
+def test_reddit_posts_search_all_of_reddit_with_a_session(web: TestClient, router: Core) -> None:
+    """A query alone: refused with the reason without a session, live with one."""
+
+    def ask(**args: Any) -> dict:
+        result = call(web, "reddit_posts", format="json", **args)
+        assert not result.get("isError")
+        return json.loads(result["content"][0]["text"])
+
+    fetcher = router.fetchers[0]
+    env = ask(query="bearing fit")
+    assert env["status"] == "error" and env["warnings"] == [
+        "Reddit failed: Search over all of Reddit needs a Reddit session: run "
+        "/web:login reddit. The archive can search only with a subreddit or an author"
+    ]
+    env = ask()
+    assert env["warnings"] == ["Reddit failed: give a subreddit, an author or a query"]
+    assert fetcher.calls == []
+
+    reddit_session(router)
+    fetcher.reply = lambda url: EngineReply("ok", 200, url, "text/html", raw=REDDIT_FOUND.encode())
+    env = ask(query="bearing fit", sort="new")
+    assert env["status"] == "ok" and env["title"] == 'All of Reddit: "bearing fit"'
+    assert "Bearing fit for a lazy susan" in env["markdown"] and env["warnings"] == []
+    assert len(fetcher.calls) == 1
+    assert fetcher.calls[0].startswith("https://old.reddit.com/search/?q=bearing+fit&sort=new&")
+    sent = fetcher.opts[0]
+    assert sent.cookies and [c["name"] for c in sent.cookies] == ["reddit_session"]
 
 
 def test_reddit_dispatch(web: TestClient, router: Core) -> None:
