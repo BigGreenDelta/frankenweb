@@ -241,16 +241,19 @@ def test_the_launcher_keeps_the_connect_token_only(paths, monkeypatch):
     assert launcher.status()["connect"] == "missing"
     a, b = socket.socketpair()
     with a, b:
-        payload = b"ops_abcde\r\nconn_fghij\r\n"  # the older two-line form
+        payload = b"conn_fghij\r\n"
         launcher._dispatch({"cmd": "token", "len": len(payload)}, a, payload)
         assert launcher._token == bytearray(b"conn_fghij")
         status = launcher.status()
         assert (status["sessions"], status["connect"]) == ("unlocked", "loaded")
         launcher._dispatch({"cmd": "token", "len": 10}, a, b"conn_klmno")
         assert launcher._token == bytearray(b"conn_klmno")
-        # A service account token alone is refused; the loaded token stays.
+        # A service account token is refused, alone or before a Connect token; the
+        # loaded token stays.
         with pytest.raises(ValueError, match="service account token"):
             launcher._dispatch({"cmd": "token", "len": 9}, a, b"ops_abcde")
+        with pytest.raises(ValueError, match="not a 1Password token"):
+            launcher._dispatch({"cmd": "token", "len": 20}, a, b"ops_abcde\nconn_fghij")
         assert launcher._token == bytearray(b"conn_klmno")
     monkeypatch.delenv("FW_OP_CONNECT_HOST")
     assert launcher.status()["connect"] == "off"

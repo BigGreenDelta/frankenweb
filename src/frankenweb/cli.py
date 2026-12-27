@@ -8,8 +8,8 @@ fw engines use <genid|previous> flip the live generation
 fw engines status               engines, versions, rules, health, generations
 fw engines gc [--keep N]        drop old generations
 fw engines health --browser ID  launch one browser headless (child process), render a page
-fw secrets load                 token on stdin to the launcher (memory only); a
-                                Connect token may follow on a second line
+fw secrets load                 1Password Connect token on stdin to the launcher
+                                (memory only)
 fw secrets status               locked or unlocked, Connect vaults, sessions
 fw fetch <url>                  one page through the core
 fw stats [--days N] [--recent N]
@@ -325,7 +325,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--quiet",
         action="store_true",
-        help="exit 0 unlocked, 3 locked, 4 unlocked without the Connect token",
+        help="exit 0 unlocked, 3 locked, 4 Connect off (FW_OP_CONNECT_HOST not set)",
     )
     p.set_defaults(fn=cmd_secrets_status)
     sec.add_parser("lock").set_defaults(fn=cmd_secrets_lock)

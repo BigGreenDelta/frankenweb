@@ -72,8 +72,11 @@ page logged out. Connect can lag a login saved moments ago by a few seconds.
 `fw secrets status` shows `connect` (`off`, `missing`, `loaded`); `--quiet` exits
 3 when locked and 4 when Connect is `off`.
 
-The older two-line form (service token, then Connect token) still loads: the
-first line is dropped. A service account token alone is refused.
+`fw secrets load` takes the Connect token alone and refuses a service account token.
+
+Do not go back to #151 or older with `fw engines use`: those generations read
+secrets the old way and every logged-in read fails. Roll forward instead;
+current and previous are safe.
 
 The session inventory is read as soon as the token loads. A failed read is
 logged as `session inventory unavailable: <reason>` (an HTTP status or an error
@@ -82,14 +85,6 @@ minutes until it works. A request for a site whose session is still unknown also
 reads it again, at most once a minute, so no manual `site_sessions refresh=true`
 is needed after Connect comes back. A good read logs
 `session inventory read: <n> saved sites`.
-
-Rolling back to #151 or older breaks logged-in reads, both as an image rollback
-and as `fw engines use` (which swaps only the core, so the launcher that drops
-the first token line stays). A #151 core takes the Connect token for a service
-account token, every read fails, and status still says `unlocked`. Roll forward
-again instead. If the old generation must run, roll back the image too and load
-it with the old two-line loader, as long as the service account token still
-exists.
 
 ## The web MCP server
 

@@ -30,7 +30,7 @@ from .secrets import (
     MAX_TOKEN,
     WORKER_USER,
     account,
-    clean_tokens,
+    clean_connect_token,
     connect_host,
     frame,
     wipe,
@@ -300,7 +300,7 @@ class Launcher:
                     break
                 data += chunk
             try:
-                token = bytearray(clean_tokens(bytes(data[:size])))
+                token = bytearray(clean_connect_token(bytes(data[:size])))
             finally:
                 wipe(data)
             with self._lock:
