@@ -158,7 +158,8 @@ register(
 register(
     "reddit_posts",
     "List a community feed or search posts by words or author. Live and in order with a "
-    "saved Reddit session (/web:login reddit), else newest first from an archive.",
+    "saved Reddit session (/web:login reddit), else newest first from an archive. "
+    "A query alone searches all of Reddit and needs that session.",
     dict(
         **READ,
         subreddit=OPTIONAL,

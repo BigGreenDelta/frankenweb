@@ -305,11 +305,6 @@ def test_archive_fallback_checks_every_community(
         assert not res.markdown and not res.blocks
 
 
-def test_listing_needs_a_subreddit_or_author():
-    with pytest.raises(ValueError, match="subreddit or an author"):
-        asyncio.run(reddit.posts(Script(), None, base=ARCTIC))
-
-
 def test_route_reads_a_listing_and_fails_softly():
     class Fetch:
         id = "h"
@@ -560,6 +555,8 @@ def test_crawl_route_reads_the_live_thread() -> None:
 FIXTURES = Path(__file__).parent / "fixtures/reddit"
 SIGNED_IN = (FIXTURES / "listing-signed-in.json").read_bytes()
 BLOCKED = (FIXTURES / "listing-blocked-403.html").read_bytes()
+FEED = (FIXTURES / "old-feed-signed-in.html").read_bytes()
+FOUND = (FIXTURES / "old-search-signed-in.html").read_bytes()
 ARCHIVE_DOWN = answer(500, {})
 
 
@@ -583,35 +580,118 @@ def test_signed_in_listing_comes_from_reddit_in_the_asked_order():
     ]
 
 
+OLD_SEARCH = "https://old.reddit.com/r/test/search/"
+
+
 @pytest.mark.parametrize(
-    ("kw", "url"),
+    ("kw", "url", "note"),
     [
+        (dict(), "https://www.reddit.com/r/test.json?limit=25&raw_json=1", "hot order"),
+        (
+            dict(sort="top", time="month"),
+            "https://www.reddit.com/r/test/top.json?limit=25&raw_json=1&t=month",
+            "top order, month",
+        ),
+        (
+            dict(sort="controversial"),
+            "https://www.reddit.com/r/test/controversial.json?limit=25&raw_json=1&t=week",
+            "controversial order, week",
+        ),
+        (dict(sort="new"), "https://old.reddit.com/r/test/new/?limit=25", "new order"),
+        (dict(sort="rising"), "https://old.reddit.com/r/test/rising/?limit=25", "rising order"),
         (
             dict(query="spool holder", sort="new"),
-            "https://www.reddit.com/r/test/search.json?limit=25&raw_json=1"
-            "&q=spool+holder&sort=new&t=week&restrict_sr=1",
+            f"{OLD_SEARCH}?q=spool+holder&sort=new&t=week&type=link&limit=25&restrict_sr=on",
+            "new order, week",
+        ),
+        (
+            dict(author="example_user_a", sort="rising"),
+            f"{OLD_SEARCH}?q=author%3Aexample_user_a&sort=relevance&t=week&type=link&limit=25"
+            "&restrict_sr=on",
+            "relevance order, week",
         ),
         (
             dict(subreddit=None, author="example_user_a"),
             "https://www.reddit.com/user/example_user_a/submitted.json?limit=25&raw_json=1"
             "&sort=hot&t=week",
+            "hot order",
         ),
         (
-            dict(author="example_user_a", sort="rising"),
-            "https://www.reddit.com/r/test/search.json?limit=25&raw_json=1"
-            "&q=author%3Aexample_user_a&sort=relevance&t=week&restrict_sr=1",
+            dict(subreddit=None, author="example_user_a", sort="rising"),
+            "https://www.reddit.com/user/example_user_a/submitted.json?limit=25&raw_json=1"
+            "&sort=new&t=week",
+            "new order",
         ),
         (
             dict(subreddit=None, author="example_user_a", query="spool"),
-            "https://www.reddit.com/search.json?limit=25&raw_json=1"
-            "&q=spool+author%3Aexample_user_a&sort=hot&t=week",
+            "https://old.reddit.com/search/?q=spool+author%3Aexample_user_a&sort=hot&t=week"
+            "&type=link&limit=25",
+            "hot order, week",
+        ),
+        (
+            dict(subreddit=None, query="spool", sort="top", time="year"),
+            "https://old.reddit.com/search/?q=spool&sort=top&t=year&type=link&limit=25",
+            "top order, year",
         ),
     ],
 )
-def test_signed_in_search_urls(kw, url):
-    live = Script((r"^https://www\.reddit\.com/", answer(200, SIGNED_IN)))
-    run_posts(live, **kw)
+def test_each_signed_in_shape_asks_the_source_reddit_serves(kw, url, note):
+    """Reddit answers 403 to signed-in hot.json, new.json, rising.json and search.json."""
+    live = Script(
+        (r"^https://www\.reddit\.com/", answer(200, SIGNED_IN)),
+        (r"^https://old\.reddit\.com/(r/test/)?search/", answer(200, FOUND, "text/html")),
+        (r"^https://old\.reddit\.com/r/test/(new|rising)/", answer(200, FEED, "text/html")),
+    )
+    lst = run_posts(live, Script(), **kw)
     assert live.urls == [url]
+    assert f"_Source: Reddit, signed in, {note}._" in lst.markdown
+    assert lst.links and not lst.stale
+
+
+def test_signed_in_feed_page():
+    live = Script((r"/r/test/new/", answer(200, FEED, "text/html")))
+    lst = run_posts(live, Script(), sort="new")
+    assert [link.href for link in lst.links] == [
+        "https://www.reddit.com/comments/zz1abc/",
+        "https://www.reddit.com/comments/zz2abc/",
+    ]  # in page order, without the promoted one
+    assert "1. **Printed a cable chain** (id `zz1abc`)" in lst.markdown
+    assert (
+        "/u/example_user_a · 2026-12-23 07:26 UTC · score 1204 · 2 comments · "
+        "https://www.reddit.com/comments/zz1abc/\n   It has **40** links.\n"
+    ) in lst.markdown
+    # The page does not carry a text post's text: say so, never "no text".
+    assert "2. **Which spool holder & bearing?**" in lst.markdown
+    assert lst.markdown.endswith("[text not in this listing]")
+    assert lst.warnings == [
+        "Reddit's new page leaves out the text of 1 post: read one with reddit_thread"
+    ]
+
+
+def test_signed_in_search_page():
+    live = Script((r"/r/test/search/", answer(200, FOUND, "text/html")))
+    lst = run_posts(live, Script(), query="bearing fit", sort="top")
+    assert lst.title == 'r/test: "bearing fit"' and lst.warnings == []
+    assert "1. **Bearing fit for a lazy susan** (id `zz4abc`)" in lst.markdown
+    assert "/u/example_user_a · 2026-12-21 01:43 UTC · score 1480 · 32 comments" in lst.markdown
+    assert "   How much clearance?\n   \n   I use 0.15 mm.\n" in lst.markdown
+    assert "/u/[deleted] · 2026-12-20 10:00 UTC · score 1 · 0 comments" in lst.markdown
+
+
+@pytest.mark.parametrize("page", [FEED, FOUND])
+def test_an_empty_signed_in_page_is_an_empty_listing(page):
+    empty = re.sub(rb'data-fullname="[^"]*"', b"", page)
+    empty = empty.replace(b" thing ", b" ").replace(b"search-result-link", b"")
+    live = Script((r"^https://old\.reddit\.com/", answer(200, empty, "text/html")))
+    lst = run_posts(live, Script(), sort="new", query="zq" if page is FOUND else None)
+    assert "_No posts found._" in lst.markdown and lst.links == [] and lst.warnings == []
+
+
+def test_an_author_without_listed_posts_may_have_hidden_them():
+    none = {"kind": "Listing", "data": {"children": []}}
+    live = Script((r"/user/example_user_a/submitted\.json", answer(200, none)))
+    lst = run_posts(live, Script(), subreddit=None, author="example_user_a")
+    assert "_No posts found._" in lst.markdown and lst.warnings == [reddit.AUTHOR_EMPTY]
 
 
 def redirect(to: str) -> EngineReply:
@@ -625,18 +705,25 @@ def redirect(to: str) -> EngineReply:
     [
         answer(401, b"{}"),
         redirect("https://www.reddit.com/login/?dest=x"),
-        answer(200, b"<html>sign in</html>", "text/html"),
+        answer(200, FEED.replace(b" loggedin new-page", b" new-page"), "text/html"),
     ],
 )
 def test_a_refused_session_is_expired_and_the_archive_answers(reply):
     rejected = []
-    live = Script((r"^https://www\.reddit\.com/", reply))
+    live = Script((r"^https://old\.reddit\.com/", reply))
     lst = run_posts(live, sort="new", on_rejected=lambda: rejected.append(1))
     assert rejected == [1]
     assert lst.warnings[0] == reddit.LOGIN_EXPIRED
     assert "read from the archive" in lst.warnings[1]
     assert "Hello" in lst.markdown
     assert lst.stale
+
+
+def test_a_page_in_place_of_the_listing_json_means_signed_out():
+    rejected = []
+    live = Script((r"/r/test\.json", answer(200, b"<html>sign in</html>", "text/html")))
+    lst = run_posts(live, on_rejected=lambda: rejected.append(1))
+    assert rejected == [1] and lst.warnings[0] == reddit.LOGIN_EXPIRED
 
 
 def test_a_refused_session_with_the_archive_down_says_expired():
@@ -664,10 +751,34 @@ def test_a_refused_session_with_the_archive_down_says_expired():
         ),
     ],
 )
-def test_other_live_failures_keep_the_session(reply, why):
-    live = Script((r"^https://www\.reddit\.com/", reply))
-    lst = run_posts(live, sort="new", on_rejected=lambda: pytest.fail("rejected"))
-    assert len(lst.warnings) == 1 and why in lst.warnings[0]
+def test_other_live_json_failures_keep_the_session(reply, why):
+    check_kept(reply, why, "hot")
+
+
+@pytest.mark.parametrize(
+    ("reply", "why"),
+    [
+        (answer(403, BLOCKED, "text/html"), "blocked the signed-in request (HTTP 403 network"),
+        (answer(429, b""), "rate limit"),
+        (answer(200, b"", "text/html"), "not HTML"),
+        # A bot check served with 200 says nothing about the login.
+        (answer(200, b"<html><body>Checking you</body></html>", "text/html"), "no post list"),
+        (answer(200, FEED.replace(b"t3_zz1abc", b""), "text/html"), "invalid post data"),
+        (answer(200, FEED.replace(b'"title may-blank', b'"x'), "text/html"), "invalid post data"),
+        (
+            answer(200, FEED.replace(b'data-subreddit="test"', b'data-subreddit="b"'), "text/html"),
+            "does not match",
+        ),
+    ],
+)
+def test_other_live_page_failures_keep_the_session(reply, why):
+    check_kept(reply, why, "new")
+
+
+def check_kept(reply: EngineReply, why: str, sort: str) -> None:
+    live = Script((r"^https://(www|old)\.reddit\.com/", reply))
+    lst = run_posts(live, sort=sort, on_rejected=lambda: pytest.fail("rejected"))
+    assert why in lst.warnings[0]
     assert lst.warnings[0].startswith(reddit.LIVE_LISTING_FAILED)
     assert "Hello" in lst.markdown
     assert lst.stale
@@ -687,3 +798,34 @@ def test_no_session_error_ends_with_the_login_hint():
     with pytest.raises(reddit.RedditError) as err:
         run_posts(None, archive)
     assert str(err.value).endswith("run /web:login reddit")
+
+
+@pytest.mark.parametrize(
+    ("signed_in", "expired", "message"),
+    [
+        (None, False, reddit.SEARCH_NEEDS_SESSION),
+        (None, True, reddit.LOGIN_EXPIRED),
+        (answer(401, b""), False, reddit.LOGIN_EXPIRED),
+        (
+            answer(403, BLOCKED, "text/html"),
+            False,
+            f"{reddit.LIVE_LISTING_FAILED} (Reddit blocked the signed-in request "
+            "(HTTP 403 network security))",
+        ),
+    ],
+)
+def test_a_query_alone_never_asks_the_archive(signed_in, expired, message):
+    live = signed_in and Script((r"^https://old\.reddit\.com/search/", signed_in))
+    with pytest.raises(reddit.RedditError) as err:
+        run_posts(live, Script(), subreddit=None, query="spool", expired=expired)
+    assert str(err.value) == f"{message}. {reddit.ARCHIVE_NEEDS_SCOPE}"
+
+
+def test_a_query_alone_names_its_scope():
+    live = Script((r"^https://old\.reddit\.com/search/", answer(200, FOUND, "text/html")))
+    assert run_posts(live, Script(), subreddit=None, query="x").title == 'All of Reddit: "x"'
+
+
+def test_no_scope_and_no_query_says_what_is_missing():
+    with pytest.raises(reddit.RedditError, match="give a subreddit, an author or a query"):
+        run_posts(None, Script(), subreddit=None, query=" ")

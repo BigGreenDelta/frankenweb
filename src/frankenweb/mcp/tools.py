@@ -472,8 +472,6 @@ class Invocation:
                 env.url = env.final_url = f"https://www.reddit.com/comments/{pid}/"
                 result = await reddit.thread(ctx.get, pid, **args)
             else:
-                if not (args["subreddit"] or args["author"]):
-                    raise InputError("Specify a subreddit or author")
                 result = await reddit.posts(ctx.get, **args)
         finally:
             attempt.wall_s = time.monotonic() - start

@@ -7,6 +7,10 @@ Start with search for discovery or crawl for known URLs. Use crawl_site with
 a small max_pages to explore one site. Use reddit_thread for comments and
 reddit_posts for listings and search. Live listings need a saved Reddit session.
 Archive results are newest first, regardless of the requested sort.
+Give reddit_posts a query alone to search all of Reddit. That needs the saved
+session too, since the archive needs a subreddit or author. A search keeps to
+the time argument, one week by default. Live new and rising feeds leave out
+the text of text posts. Read one with reddit_thread.
 
 For UK number plate ideas, pass seeds and first_registered to plate_ideas.
 Use a candidate's search_term as the term for plate_search to compare prices.

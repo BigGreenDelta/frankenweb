@@ -368,6 +368,40 @@ def test_reddit_posts_name_an_expired_session(web: TestClient, router: Core) -> 
     assert status["reddit"] == "expired"
 
 
+REDDIT_FOUND = (
+    Path(__file__).parent / "routes/fixtures/reddit/old-search-signed-in.html"
+).read_text()
+
+
+def test_reddit_posts_search_all_of_reddit_with_a_session(web: TestClient, router: Core) -> None:
+    """A query alone: refused with the reason without a session, live with one."""
+
+    def ask(**args: Any) -> dict:
+        result = call(web, "reddit_posts", format="json", **args)
+        assert not result.get("isError")
+        return json.loads(result["content"][0]["text"])
+
+    fetcher = router.fetchers[0]
+    env = ask(query="bearing fit")
+    assert env["status"] == "error" and env["warnings"] == [
+        "Reddit failed: Search over all of Reddit needs a Reddit session: run "
+        "/web:login reddit. The archive can search only with a subreddit or an author"
+    ]
+    env = ask()
+    assert env["warnings"] == ["Reddit failed: give a subreddit, an author or a query"]
+    assert fetcher.calls == []
+
+    reddit_session(router)
+    fetcher.reply = lambda url: EngineReply("ok", 200, url, "text/html", raw=REDDIT_FOUND.encode())
+    env = ask(query="bearing fit", sort="new")
+    assert env["status"] == "ok" and env["title"] == 'All of Reddit: "bearing fit"'
+    assert "Bearing fit for a lazy susan" in env["markdown"] and env["warnings"] == []
+    assert len(fetcher.calls) == 1
+    assert fetcher.calls[0].startswith("https://old.reddit.com/search/?q=bearing+fit&sort=new&")
+    sent = fetcher.opts[0]
+    assert sent.cookies and [c["name"] for c in sent.cookies] == ["reddit_session"]
+
+
 def test_reddit_dispatch(web: TestClient, router: Core) -> None:
     posts = call(
         web,
