@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Checks CI cannot run: the built image (marker `container`) and a running deploy
-# (marker `host`), and the store against real uv (marker `uv`). Run from the repository
+# Check the built image (`container`), a running deploy (`host`),
+# and the store against real uv (`uv`). Run from the repository
 # root on a machine with podman or docker.
 #
 #   scripts/host-check.sh [--build] [--host URL]
