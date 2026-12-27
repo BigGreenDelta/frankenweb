@@ -500,16 +500,18 @@ class Invocation:
 
         async def signed_in(url: str) -> EngineReply:
             try:
-                reply = await ctx.get(url, raw=True, cookies=cookies, follow_redirects=False)
+                return await ctx.get(url, raw=True, cookies=cookies, follow_redirects=False)
             except SessionError:
                 raise reddit.RedditError("session changed during the request") from None
             except budget.LimitExceeded:
                 raise reddit.RedditError("Reddit listing too large") from None
-            if reply.http_status == 200 and reply.status == "ok":
-                store.accept(session)
-            return reply
 
-        return {"signed_in": signed_in, "on_rejected": ctx.reject_session}
+        # Accepted only once posts() has read the reply: a signed-out page is HTTP 200 too.
+        return {
+            "signed_in": signed_in,
+            "on_accepted": lambda: store.accept(session),
+            "on_rejected": ctx.reject_session,
+        }
 
     def plate_sources(self, wanted: list[str] | None) -> tuple[list[str], list[str]]:
         """The sources to ask, and warnings for the ones left out. The DVLA joins

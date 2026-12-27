@@ -77,6 +77,8 @@ WWW = "https://www.reddit.com"
 OLD = "https://old.reddit.com"
 SEARCH_SORTS = ("relevance", "hot", "top", "new")
 _USER_RE = re.compile(r"^[A-Za-z0-9_-]{2,30}$")
+# A subreddit, or u_<name> for a profile.
+_NAME_RE = re.compile(r"[A-Za-z0-9_-]{2,32}")
 _REASON_RE = re.compile(r"^[a-z_]{1,40}$")
 _BLOCKED = b"blocked by network security"
 
@@ -667,8 +669,11 @@ def live_url(
 ) -> str:
     """The signed-in source of a subreddit feed, a search or a user's posts: listing
     JSON where Reddit serves it, else the old.reddit.com page (see the module notes)."""
-    if author and not _USER_RE.match(author):
+    if author and not _USER_RE.fullmatch(author):
         raise RedditError("not a Reddit user name")
+    # A name with a slash or dots would send the session to another path.
+    if subreddit and not _NAME_RE.fullmatch(subreddit):
+        raise RedditError("not a subreddit name")
     search = bool(query or (author and subreddit))
     order = _live_order(sort, search=search, author=author)
     if search:
@@ -705,21 +710,34 @@ def _md(el: Any) -> str:
     return "\n\n".join(_fragment(md) for md in el.xpath(f".//div[{_has_class('md')}]")).strip()
 
 
-def parse_listing_page(page: str) -> list[dict]:
+def _is_sign_in(root: Any) -> bool:
+    """Whether a page is Reddit's sign-in page (auth-flow-manager, seen 2026-12-27) or
+    carries a login form."""
+    return bool(
+        root.xpath(
+            "//auth-flow-manager[@step-name='login'] | //input[@type='password']"
+            " | //form[contains(@action, '/login')]"
+        )
+    )
+
+
+def parse_listing_page(page: str) -> tuple[list[dict], bool]:
     """Posts of a signed-in old.reddit.com feed or search page, with the field names of
-    Reddit's listing JSON. text_missing: the page says the post has a text and does not
-    carry it (a feed loads the text of text posts on a click)."""
+    Reddit's listing JSON, and whether a next page exists. text_missing: the page says the
+    post has a text and does not carry it (a feed loads the text of text posts on a
+    click)."""
     try:
         root = lxml_html.fromstring(page)
     except ParserError, ValueError:
         raise RedditError("Reddit listing page was not HTML") from None
     feed = root.xpath("//*[@id='siteTable']")
     found = root.xpath(f"//div[{_has_class('search-result-listing')}]")
+    signed_out = not root.xpath(f"//body[{_has_class('loggedin')}]")
+    # Only a listing or the sign-in page tells: a check page must not cost the login.
+    if signed_out and (feed or found or _is_sign_in(root)):
+        raise LoginRejected("Reddit answered a signed-out page")
     if not feed and not found:
         raise RedditError("Reddit listing page had no post list")
-    # Only a real listing page tells: a check page must not cost the saved login.
-    if not root.xpath(f"//body[{_has_class('loggedin')}]"):
-        raise LoginRejected("Reddit answered a signed-out page")
     out = []
     for box in found:
         for el in box.xpath(f".//div[{_has_class('search-result-link')}]"):
@@ -761,23 +779,35 @@ def parse_listing_page(page: str) -> list[dict]:
                 "text_missing": not text and bool(el.xpath(f".//div[{button}]")),
             }
         )
-    return out
+    # No post and no notice means markup this parser does not know, not an empty list.
+    notice = f".//*[@id='noresults'] | .//footer/p[{_has_class('info')}]"
+    lists = found or feed
+    if not out and not any(box.xpath(notice) for box in lists):
+        raise RedditError("Reddit listing page had no posts and no empty notice")
+    following = ".//a[contains(concat(' ', normalize-space(@rel), ' '), ' next ')]"
+    return out, any(box.xpath(following) for box in lists)
 
 
-def _listing_json(body: bytes) -> list[Any]:
-    """The posts of Reddit's listing JSON; None for a child that is not a post."""
+def _listing_json(body: bytes) -> tuple[list[Any], bool]:
+    """The posts of Reddit's listing JSON (None for a child that is not a post), and
+    whether a next page exists."""
     try:
         doc = json.loads(body)
     except ValueError, RecursionError:
-        # A signed-out visitor gets HTML where the JSON should be.
-        raise LoginRejected("Reddit answered a page, not the listing") from None
+        try:
+            sign_in = _is_sign_in(lxml_html.fromstring(body.decode("utf-8", "replace")))
+        except ParserError, ValueError:
+            sign_in = False
+        if sign_in:
+            raise LoginRejected("Reddit answered its sign-in page") from None
+        raise RedditError("Reddit answered a page, not the listing") from None
     data = doc.get("data") if isinstance(doc, dict) and doc.get("kind") == "Listing" else None
-    children = data.get("children") if isinstance(data, dict) else None
-    if not isinstance(children, list):
+    if not isinstance(data, dict) or not isinstance(children := data.get("children"), list):
         raise RedditError("Reddit listing returned invalid data")
-    return [
+    posts = [
         c.get("data") if isinstance(c, dict) and c.get("kind") == "t3" else None for c in children
     ]
+    return posts, bool(data.get("after"))
 
 
 def _refused(reply: EngineReply, body: bytes) -> RedditError:
@@ -819,19 +849,20 @@ async def live_posts(
     limit: int,
     query: str | None,
     author: str | None,
-) -> list[dict]:
-    """Posts from Reddit itself, through a Get that sends the session."""
+) -> tuple[list[dict], bool]:
+    """At most limit posts from Reddit itself, through a Get that sends the session,
+    and whether Reddit has more after its page."""
     url = live_url(subreddit, sort=sort, time=time, limit=limit, query=query, author=author)
     reply = await get(url)
     body = reply.raw if reply.raw is not None else (reply.html or reply.markdown).encode()
     if reply.http_status != 200 or reply.status != "ok":
         raise _refused(reply, body)
     if url.startswith(OLD):
-        found = await asyncio.to_thread(parse_listing_page, body.decode("utf-8", "replace"))
+        found, more = await asyncio.to_thread(parse_listing_page, body.decode("utf-8", "replace"))
     else:
-        found = _listing_json(body)
+        found, more = _listing_json(body)
     out = []
-    for p in found:
+    for p in found[:limit]:
         if (
             not isinstance(p, dict)
             or not isinstance(p.get("id"), str)
@@ -857,9 +888,11 @@ async def live_posts(
                 "score": p.get("score"),
                 "num_comments": p.get("num_comments"),
                 "text_missing": bool(p.get("text_missing")),
+                # Said per post only where the title does not name it.
+                "subreddit": "" if subreddit else community,
             }
         )
-    return out
+    return out, more
 
 
 def format_listing(header: str, items: list[dict], note: str, max_chars: int) -> str:
@@ -869,7 +902,8 @@ def format_listing(header: str, items: list[dict], note: str, max_chars: int) ->
         if it.get("score") is not None:
             stats = f" · score {it['score']} · {it.get('num_comments')} comments"
         out.append(f"{i}. **{it['title']}** (id `{it['id']}`)")
-        out.append(f"   {it['author']} · {it['created']}{stats} · {it['url']}")
+        where = f" · r/{it['subreddit']}" if it.get("subreddit") else ""
+        out.append(f"   {it['author']}{where} · {it['created']}{stats} · {it['url']}")
         text = it.get("text") or ""
         if text:
             short = text if len(text) <= max_chars else text[:max_chars].rstrip() + " [...]"
@@ -904,6 +938,7 @@ async def posts(
     base: str | None = None,
     sleep: Sleep = asyncio.sleep,
     signed_in: Get | None = None,
+    on_accepted: Callable[[], None] | None = None,
     on_rejected: Callable[[], None] | None = None,
     expired: bool = False,
 ) -> Listing:
@@ -911,9 +946,10 @@ async def posts(
     Reddit, which only the signed-in site can do.
 
     signed_in: a Get that sends the Reddit session. Reddit's own listing comes first
-    then, in the asked order; the archive answers when it fails. on_rejected runs when
-    Reddit turns the session away. expired: the saved login is known dead. Without a
-    live answer the archive's listing is newest first whatever the sort."""
+    then, in the asked order; the archive answers when it fails. on_accepted runs once
+    that listing was read, on_rejected when Reddit turns the session away. expired: the
+    saved login is known dead. Without a live answer the archive's listing is newest first
+    whatever the sort."""
     subreddit = (subreddit or "").strip().removeprefix("/r/").removeprefix("r/") or None
     sort = sort if sort in SORTS else "hot"
     time = time if time in TIMES else "week"
@@ -934,7 +970,7 @@ async def posts(
     live = ""
     if signed_in is not None:
         try:
-            items = await live_posts(
+            items, more = await live_posts(
                 signed_in, subreddit, sort=sort, time=time, limit=limit, query=query, author=author
             )
         except LoginRejected as exc:
@@ -944,6 +980,8 @@ async def posts(
         except RedditError as exc:
             live = str(exc)
         else:
+            if on_accepted is not None:
+                on_accepted()
             search = bool(query or (author and subreddit))
             order = _live_order(sort, search=search, author=author)
             # Search keeps to the time range in every order.
@@ -954,6 +992,8 @@ async def posts(
             left_out = f"Reddit's {order} page leaves out the text of {hidden} "
             left_out += f"{_plural(hidden, 'post', 'posts')}: read one with reddit_thread"
             notes = [left_out] if hidden else []
+            if more and len(items) < limit:
+                notes.append(f"Reddit's page held {len(items)} of the {limit} asked; more exist")
             if author and not query and not items:
                 notes.append(AUTHOR_EMPTY)
             return done(title, items, note, notes)
