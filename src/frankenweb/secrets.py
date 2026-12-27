@@ -45,10 +45,7 @@ read`, `op item get --format json`) run op with OP_CONNECT_HOST and
 OP_CONNECT_TOKEN; the session inventory (an item list, which op's Connect mode
 lacks) and the status check use the Connect REST API directly. Every call has a
 short time limit and fails at once when Connect does not answer: there is no
-other account to fall back to.
-
-The loader used to send the service token, then the Connect token on a second
-line. That form is still accepted during the rollout: the first line is dropped.
+other account to fall back to. A service account token is refused.
 """
 
 import logging
@@ -67,7 +64,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-TOKEN_ENV = "OP_SERVICE_ACCOUNT_TOKEN"  # noqa: S105 - never set; opreap strips it
+TOKEN_ENV = "OP_SERVICE_ACCOUNT_TOKEN"  # noqa: S105 - a name only; opreap strips it
 MAX_TOKEN = 16384
 CONNECT_HOST_ENV = "FW_OP_CONNECT_HOST"  # https URL of a 1Password Connect server
 CONNECT_VARS = ("OP_CONNECT_HOST", "OP_CONNECT_TOKEN")  # what op reads; opreap sets them
@@ -151,14 +148,10 @@ def connect_host(environ: dict[str, str] | os._Environ) -> str | None:
     return f"https://{url.hostname}" + (f":{port}" if port else "")
 
 
-def clean_tokens(raw: bytes) -> bytes:
-    """What `fw secrets load` got: the Connect token, cleaned. The older two-line
-    form (service token, then Connect token) gives its second line; a service
-    account token alone is refused, since nothing here can use it."""
-    lines = raw.strip().split(b"\n")
-    if len(lines) > 2:
-        raise ValueError("expected the 1Password Connect token")
-    token = clean_token(lines[-1])
+def clean_connect_token(raw: bytes) -> bytes:
+    """What `fw secrets load` got: the Connect token, cleaned. A service account
+    token is refused, since nothing here can use it."""
+    token = clean_token(raw)
     if token.startswith(SERVICE_TOKEN_PREFIX):
         raise ValueError(
             "that is a service account token: frankenweb reads through 1Password Connect"
@@ -411,11 +404,7 @@ class TokenHolder:
         return unsubscribe
 
     def set(self, token: bytes | bytearray | None) -> None:
-        new = None
-        if token:
-            # The launcher sends the cleaned Connect token; a two-line frame from an
-            # older launcher carries it on its second line.
-            new = bytearray(bytes(token).rpartition(b"\n")[2])
+        new = bytearray(token) if token else None
         with self._lock:
             old, self._token = self._token, new
             callbacks = tuple(self._on_change)

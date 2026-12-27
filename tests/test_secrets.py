@@ -910,14 +910,6 @@ def test_connect_host_settings():
     assert secrets.connect_host({}) is None
 
 
-def test_an_older_launcher_frame_keeps_the_connect_line(tmp_path, monkeypatch):
-    log = _connect_op(tmp_path, monkeypatch)
-    h = _holder(token=b"ops_service\nconnect_canary")
-    assert h.read("op://web-sessions/item/field") == b"via-connect"
-    (call,) = _calls(log)
-    assert call["connect"] == "connect_canary" and call["service"] is None
-
-
 def test_lock_drops_the_connect_token(tmp_path, monkeypatch):
     log = _connect_op(tmp_path, monkeypatch)
     h = _holder()
@@ -936,24 +928,23 @@ def test_lock_drops_the_connect_token(tmp_path, monkeypatch):
     ("raw", "want"),
     [
         (b"conn_a\n", b"conn_a"),
-        (b"ops_a\r\nconn_b\r\n", b"conn_b"),  # the older two-line form
-        (b"\xef\xbb\xbfops_a\nconn_b", b"conn_b"),
+        (b"\xef\xbb\xbfconn_a\r\n", b"conn_a"),
     ],
 )
-def test_clean_tokens(raw, want):
-    assert secrets.clean_tokens(raw) == want
+def test_clean_connect_token(raw, want):
+    assert secrets.clean_connect_token(raw) == want
 
 
-@pytest.mark.parametrize("raw", [b"ops_a\nconn b", b"ops_a\nb\nc", b"ops_a\n\nconn_b"])
-def test_clean_tokens_rejects(raw):
+@pytest.mark.parametrize("raw", [b"", b"conn a", b"conn_a\nconn_b", b"ops_a\nconn_b"])
+def test_clean_connect_token_rejects(raw):
     with pytest.raises(ValueError):
-        secrets.clean_tokens(raw)
+        secrets.clean_connect_token(raw)
 
 
-@pytest.mark.parametrize("raw", [b"ops_service", b"x\nops_service"])
-def test_a_service_account_token_alone_is_refused(raw):
+@pytest.mark.parametrize("raw", [b"ops_service", b"\xef\xbb\xbfops_service\r\n"])
+def test_a_service_account_token_is_refused(raw):
     with pytest.raises(ValueError, match="service account token"):
-        secrets.clean_tokens(raw)
+        secrets.clean_connect_token(raw)
 
 
 @pytest.mark.parametrize(
