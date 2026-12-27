@@ -6,7 +6,6 @@ when the release has one). `fw engines sync` runs `mise install --locked`
 with its data directory in the store, so a URL without a checksum is refused.
 """
 
-import os
 import shutil
 import tomllib
 from pathlib import Path
@@ -123,10 +122,3 @@ def sync(spec: EngineSpec, mise_dir: Path, store: Path) -> tuple[Path, str]:
     if not marker.is_file():
         marker.write_text(tree + "\n")
     return dest, tree
-
-
-def find_bin(install_dir: Path, name: str) -> Path | None:
-    for dirpath, _dirs, files in os.walk(install_dir):
-        if name in files:
-            return Path(dirpath, name)
-    return None
