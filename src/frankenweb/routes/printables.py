@@ -386,7 +386,18 @@ def _listing(
     params: dict[str, list[str]],
     paging: dict[str, Any],
     more: bool,
+    total: int,
+    unit: str,
 ) -> RouteResult:
+    warnings = []
+    if not lines and (paging["offset"] or total):
+        if paging["offset"] and paging["offset"] >= total:
+            warnings.append(f"This page is past the last {unit} served by Printables.")
+        else:
+            warnings.append(f"Printables returned an empty page despite reporting {total} {unit}.")
+    if total or not paging["offset"]:
+        count = "10000+" if unit == "models" and total == 10000 else str(total)
+        title += f" ({count} {unit})"
     if more:
         parts = urlparse(ctx.url)
         query = parse_qs(parts.query, keep_blank_values=True)
@@ -398,7 +409,8 @@ def _listing(
         ctx.fetcher_id,
         title=title,
         markdown="\n\n".join([f"# {title}", *lines]) + "\n",
-        warnings=[f"Unsupported Printables parameter: {_label(key)}" for key in params],
+        warnings=warnings + [f"Unsupported Printables parameter: {_label(key)}" for key in params],
+        no_cache=bool(warnings),
         final_url=ctx.url,
     )
 
@@ -439,11 +451,13 @@ async def _search(ctx: RouteContext) -> RouteResult:
         return RouteResult("failed", ctx.fetcher_id, reason="invalid search results")
     return _listing(
         ctx,
-        f"{_label(query)} ({total} models)",
+        _label(query),
         lines,
         params,
         variables,
         bool(lines) and variables["offset"] + variables["limit"] < total,
+        total,
+        "models",
     )
 
 
@@ -475,7 +489,7 @@ async def _comments(ctx: RouteContext, model_id: str) -> RouteResult:
         lines.append(_comment(entry))
         lines.extend(_comment(reply, reply=True) for reply in _entries(entry, "replies"))
     return _listing(
-        ctx, f"{_name(model)} ({total} comments)", lines, params, paging, len(comments) > limit
+        ctx, _name(model), lines, params, paging, len(comments) > limit, total, "comments"
     )
 
 

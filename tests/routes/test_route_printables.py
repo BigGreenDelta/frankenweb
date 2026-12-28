@@ -407,3 +407,32 @@ def _read(url: str, data: dict[str, Any], *, errors: bool = False) -> RouteResul
 def test_zero_ratings() -> None:
     result = _read(BASE, {"print": {"name": "Clamp", "ratingCount": 0, "ratingAvg": "0"}})
     assert "Rating: unrated (0)" in result.markdown
+
+
+SEARCH = "https://www.printables.com/search/models?q=clamp"
+
+
+def test_capped_search_total() -> None:
+    item = {"name": "Clamp", "id": "1"}
+    result = _read(SEARCH, {"searchPrints2": {"items": [item], "totalCount": 10000}})
+    assert "10000+ models" in result.title
+
+
+@pytest.mark.parametrize("page,total", [(1, 46), (101, 46), (501, 0), (1, 0)])
+def test_empty_search_page(page: int, total: int) -> None:
+    result = _read(f"{SEARCH}&page={page}", {"searchPrints2": {"items": [], "totalCount": total}})
+    assert result.status == "ok"
+    assert ("0 models" in result.title) == (page == 1 and total == 0)
+    assert bool(result.warnings) == result.no_cache == (page > 1 or total > 0)
+    assert "Next page" not in result.markdown
+
+
+@pytest.mark.parametrize("page,total", [(1, 9912), (2, 0), (1, 0)])
+def test_empty_comments_page(page: int, total: int) -> None:
+    result = _read(
+        f"{BASE}/comments?page={page}",
+        {"print": {"name": "Clamp", "commentCount": total}, "printComments": []},
+    )
+    assert result.status == "ok"
+    assert ("0 comments" in result.title) == (page == 1 and total == 0)
+    assert bool(result.warnings) == result.no_cache == (page > 1 or total > 0)
