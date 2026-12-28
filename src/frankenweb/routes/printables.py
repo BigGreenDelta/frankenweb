@@ -299,7 +299,7 @@ def _files(ctx: RouteContext, model: dict[str, Any], print_id: str) -> Discovery
 
 
 async def _request(
-    ctx: RouteContext, query: str, variables: dict[str, Any]
+    ctx: RouteContext, query: str, variables: dict[str, Any], gaps: set[str]
 ) -> dict[str, Any] | RouteResult:
     reply = await ctx.post_json(API, {"query": query, "variables": variables})
     if reply.status == "blocked":
@@ -310,27 +310,53 @@ async def _request(
         payload = json.loads(reply.raw)
     except ValueError, UnicodeError:
         return RouteResult("failed", ctx.fetcher_id, reason="invalid model API response")
+    if isinstance(payload, dict) and payload.get("errors"):
+        gaps.add("GraphQL errors")
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, dict):
-        return RouteResult("failed", ctx.fetcher_id, reason="missing model API data")
+        return _missing(ctx, "missing model API data", gaps)
     return data
 
 
-def _stats(model: dict[str, Any]) -> str:
+def _warnings(gaps: set[str]) -> list[str]:
+    return ["Incomplete Printables response: " + ", ".join(sorted(gaps))] if gaps else []
+
+
+def _missing(ctx: RouteContext, reason: str, gaps: set[str]) -> RouteResult:
+    return RouteResult(
+        "failed", ctx.fetcher_id, reason=reason, warnings=_warnings(gaps), no_cache=True
+    )
+
+
+def _count(obj: dict[str, Any], key: str, gaps: set[str]) -> int | None:
+    value = obj.get(key)
+    if type(value) is int and value >= 0:
+        return value
+    gaps.add(f"missing or invalid {key}")
+    return None
+
+
+def _stats(model: dict[str, Any], gaps: set[str], *, search: bool = False) -> str:
     rating = _measure(model.get("ratingAvg"))
     if re.fullmatch(r"[0-9]+\.[0-9]+", rating):
         rating = f"{float(rating):.2f}"
-    count = _measure(model.get("ratingCount"))
-    if count == "0":
-        rating = "unrated"
-    fields = [f"Rating: {rating or 'unrated'} ({count})"] if count else []
+    count = _count(model, "ratingCount", gaps)
+    fields = []
+    if count == 0:
+        fields.append("Rating: unrated (0)")
+    elif count is not None:
+        if not rating:
+            gaps.add("missing ratingAvg")
+        fields.append(f"Rating: {rating or 'unknown'} ({count})")
     for key, label in (
         ("likesCount", "Likes"),
         ("downloadCount", "Downloads"),
         ("makesCount", "Makes"),
         ("commentCount", "Comments"),
     ):
-        if value := _measure(model.get(key)):
+        if search and key == "commentCount":
+            continue
+        if (value := _count(model, key, gaps)) is not None:
             fields.append(f"{label}: {value}")
     return " | ".join(fields)
 
@@ -386,16 +412,16 @@ def _listing(
     params: dict[str, list[str]],
     paging: dict[str, Any],
     more: bool,
-    total: int,
+    total: int | None,
     unit: str,
+    gaps: set[str],
 ) -> RouteResult:
-    warnings = []
-    if not lines and (paging["offset"] or total):
+    if not lines and total is not None and (paging["offset"] or total):
         if paging["offset"] and paging["offset"] >= total:
-            warnings.append(f"This page is past the last {unit} served by Printables.")
+            gaps.add("page past the last result served by Printables")
         else:
-            warnings.append(f"Printables returned an empty page despite reporting {total} {unit}.")
-    if total or not paging["offset"]:
+            gaps.add(f"empty page despite a reported total of {total} {unit}")
+    if total is not None and (total or not paging["offset"]):
         count = "10000+" if unit == "models" and total == 10000 else str(total)
         title += f" ({count} {unit})"
     if more:
@@ -409,8 +435,9 @@ def _listing(
         ctx.fetcher_id,
         title=title,
         markdown="\n\n".join([f"# {title}", *lines]) + "\n",
-        warnings=warnings + [f"Unsupported Printables parameter: {_label(key)}" for key in params],
-        no_cache=bool(warnings),
+        warnings=_warnings(gaps)
+        + [f"Unsupported Printables parameter: {_label(key)}" for key in params],
+        no_cache=bool(gaps),
         final_url=ctx.url,
     )
 
@@ -420,15 +447,23 @@ async def _search(ctx: RouteContext) -> RouteResult:
     query = params.pop("q", [""])[0].strip()
     if not query:
         return RouteResult("failed", ctx.fetcher_id, reason="missing search query")
-    variables = {"query": query, **_filters(params)}
-    data = await _request(ctx, _SEARCH, variables)
+    variables: dict[str, Any] = {"query": query, **_filters(params)}
+    gaps: set[str] = set()
+    data = await _request(ctx, _SEARCH, variables, gaps)
     if isinstance(data, RouteResult):
         return data
     result = data.get("searchPrints2")
-    if not isinstance(result, dict) or not isinstance(result.get("items"), list):
-        return RouteResult("failed", ctx.fetcher_id, reason="missing search results")
+    if not isinstance(result, dict):
+        return _missing(ctx, "missing search results", gaps)
     lines = []
-    for item in _entries(result, "items"):
+    items = result.get("items")
+    if not isinstance(items, list):
+        gaps.add("missing search rows")
+        items = []
+    for item in items:
+        if not isinstance(item, dict):
+            gaps.add("invalid search row")
+            continue
         model_id = item.get("id")
         if (
             not isinstance(model_id, str)
@@ -436,6 +471,7 @@ async def _search(ctx: RouteContext) -> RouteResult:
             or not model_id.isdigit()
             or not (name := _name(item))
         ):
+            gaps.add("invalid search row")
             continue
         slug = item.get("slug")
         suffix = (
@@ -444,20 +480,20 @@ async def _search(ctx: RouteContext) -> RouteResult:
         author = _name(item.get("user"), "publicUsername")
         date = _name(item, "datePublished")[:10]
         lines.append(
-            f"## [{name}]({SITE}/model/{model_id}{suffix})\n\n{author} | {date} | {_stats(item)}"
+            f"## [{name}]({SITE}/model/{model_id}{suffix})\n\n"
+            f"{author} | {date} | {_stats(item, gaps, search=True)}"
         )
-    total = result.get("totalCount")
-    if type(total) is not int or (result["items"] and not lines):
-        return RouteResult("failed", ctx.fetcher_id, reason="invalid search results")
+    total = _count(result, "totalCount", gaps)
     return _listing(
         ctx,
         _label(query),
         lines,
         params,
         variables,
-        bool(lines) and variables["offset"] + variables["limit"] < total,
+        bool(lines) and total is not None and variables["offset"] + variables["limit"] < total,
         total,
         "models",
+        gaps,
     )
 
 
@@ -474,22 +510,45 @@ async def _comments(ctx: RouteContext, model_id: str) -> RouteResult:
     paging = _paging(params, maximum_limit=99)
     # The total includes replies. Page over top-level comments with one lookahead.
     limit = paging["limit"]
+    gaps: set[str] = set()
     data = await _request(
-        ctx, _COMMENTS, {"id": model_id, "offset": paging["offset"], "limit": limit + 1}
+        ctx, _COMMENTS, {"id": model_id, "offset": paging["offset"], "limit": limit + 1}, gaps
     )
     if isinstance(data, RouteResult):
         return data
     model = data.get("print")
-    total = model.get("commentCount") if isinstance(model, dict) else None
-    if type(total) is not int or not isinstance(data.get("printComments"), list):
-        return RouteResult("failed", ctx.fetcher_id, reason="missing model comments")
-    comments = _entries(data, "printComments")
+    comments = data.get("printComments")
+    if not isinstance(model, dict) and not isinstance(comments, list):
+        return _missing(ctx, "missing model comments", gaps)
+    total = _count(model if isinstance(model, dict) else {}, "commentCount", gaps)
+    if not isinstance(comments, list):
+        gaps.add("missing comments")
+        comments = []
     lines = []
     for entry in comments[:limit]:
+        if not isinstance(entry, dict) or "text" not in entry:
+            gaps.add("invalid comment")
+            continue
         lines.append(_comment(entry))
-        lines.extend(_comment(reply, reply=True) for reply in _entries(entry, "replies"))
+        replies = entry.get("replies")
+        if not isinstance(replies, list):
+            gaps.add("missing replies")
+            continue
+        for reply in replies:
+            if not isinstance(reply, dict) or "text" not in reply:
+                gaps.add("invalid reply")
+                continue
+            lines.append(_comment(reply, reply=True))
     return _listing(
-        ctx, _name(model), lines, params, paging, len(comments) > limit, total, "comments"
+        ctx,
+        _name(model) or f"Model {model_id}",
+        lines,
+        params,
+        paging,
+        len(comments) > limit,
+        total,
+        "comments",
+        gaps,
     )
 
 
@@ -515,19 +574,20 @@ class PrintablesRoute:
             return RouteResult("failed", reason="invalid model path")
         if match[2] == "/comments":
             return await _comments(ctx, match[1])
-        data = await _request(ctx, _QUERY, {"id": match[1]})
+        gaps: set[str] = set()
+        data = await _request(ctx, _QUERY, {"id": match[1]}, gaps)
         if isinstance(data, RouteResult):
             return data
         model = data.get("print")
         if not isinstance(model, dict) or not (title := _name(model)):
-            return RouteResult("failed", ctx.fetcher_id, reason="model API returned no model")
+            return _missing(ctx, "model API returned no model", gaps)
 
         author = _name(model.get("user"), "publicUsername")
         tags = [name for item in _entries(model, "tags") if (name := _name(item))]
         lines = [f"# {title}"]
         if author:
             lines.append(f"**Author:** {author}")
-        if stats := _stats(model):
+        if stats := _stats(model, gaps):
             lines.append(stats)
         if tags:
             lines.append(f"**Tags:** {', '.join(tags)}")
@@ -541,5 +601,7 @@ class PrintablesRoute:
             markdown="\n\n".join(lines) + "\n",
             blocks=_blocks(model),
             final_url=ctx.url,
+            warnings=_warnings(gaps),
+            no_cache=bool(gaps),
             discovered=_files(ctx, model, match[1]),
         )

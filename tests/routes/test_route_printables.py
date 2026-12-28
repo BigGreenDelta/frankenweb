@@ -72,13 +72,17 @@ def test_crawl_model_and_files(suffix: str, monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_mcp_printables_metadata_registers_payloads_and_stays_cached(paths: Paths) -> None:
     calls = []
+    payload = json.loads(FIXTURE.read_bytes())
+    payload["data"]["print"].update(
+        ratingCount=0, ratingAvg="0", likesCount=1, downloadCount=2, makesCount=0, commentCount=0
+    )
 
     class PrintablesFetcher(FakeFetcher):
         async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
             calls.append(url)
             assert url == API and opts.post_json is not None
             assert opts.post_json["variables"] == {"id": "1618268"}
-            return EngineReply("ok", 200, API, raw=FIXTURE.read_bytes())
+            return EngineReply("ok", 200, API, raw=json.dumps(payload).encode())
 
     router, recorder = _core(paths, PrintablesFetcher("scrapling-http"))
     router.chains = chains.parse(tomllib.loads((REPO / "chains.toml").read_text()))
@@ -436,3 +440,76 @@ def test_empty_comments_page(page: int, total: int) -> None:
     assert result.status == "ok"
     assert ("0 comments" in result.title) == (page == 1 and total == 0)
     assert bool(result.warnings) == result.no_cache == (page > 1 or total > 0)
+
+
+@pytest.mark.parametrize("bad", [None, {}, {"name": "Bad", "id": "?"}])
+def test_partial_search(bad: Any) -> None:
+    item = {"name": "Clamp", "id": "1"}
+    result = _read(SEARCH, {"searchPrints2": {"items": [item, bad], "totalCount": 2}}, errors=True)
+    assert result.status == "ok" and "Clamp" in result.markdown and result.no_cache
+    (warning,) = result.warnings
+    assert "GraphQL" in warning and "search row" in warning and "ratingCount" in warning
+    assert "commentCount" not in warning
+
+
+@pytest.mark.parametrize(
+    "threads,gap",
+    [
+        ([None], "invalid comment"),
+        ([{"text": "Thread", "replies": None}], "replies"),
+        ([{"text": "Thread", "replies": [None]}], "reply"),
+        ([{"text": "Thread"}], "replies"),
+        (None, "comments"),
+    ],
+)
+def test_partial_comments(threads: Any, gap: str) -> None:
+    result = _read(
+        BASE + "/comments",
+        {"print": {"name": "Clamp", "commentCount": 1}, "printComments": threads},
+    )
+    assert result.status == "ok" and result.no_cache
+    assert gap in " ".join(result.warnings)
+
+
+def test_invalid_comment_does_not_move_lookahead_to_current_page() -> None:
+    data = {
+        "print": {"name": "Clamp", "commentCount": 2},
+        "printComments": [None, {"text": "Next", "replies": []}],
+    }
+    result = _read(BASE + "/comments?limit=1", data)
+    assert "Next page" in result.markdown and "**Unknown author**" not in result.markdown
+    assert result.no_cache
+
+
+def test_partial_model_retains_files() -> None:
+    result = _read(BASE, json.loads(FIXTURE.read_bytes())["data"], errors=True)
+    assert result.status == "ok" and result.no_cache
+    assert result.discovered and len(result.discovered.candidates) == 13
+    assert isinstance(result.blocks[0], Table)
+    (warning,) = result.warnings
+    assert "GraphQL" in warning and "commentCount" in warning and "likesCount" in warning
+
+
+@pytest.mark.parametrize("comments", [True, False])
+def test_missing_listing_count(comments: bool) -> None:
+    if comments:
+        result = _read(
+            BASE + "/comments",
+            {"print": {"name": "Clamp"}, "printComments": [{"text": "Good", "replies": []}]},
+        )
+    else:
+        result = _read(SEARCH, {"searchPrints2": {"items": [{"name": "Good", "id": "1"}]}})
+    assert result.status == "ok" and "Good" in result.markdown and result.no_cache
+    assert ("commentCount" if comments else "totalCount") in " ".join(result.warnings)
+
+
+def test_graphql_errors_alone_prevent_caching() -> None:
+    result = _read(SEARCH, {"searchPrints2": {"items": [], "totalCount": 0}}, errors=True)
+    assert result.no_cache and "GraphQL" in result.warnings[0]
+
+
+@pytest.mark.parametrize("url", [SEARCH, BASE, BASE + "/comments"])
+def test_graphql_errors_without_usable_data(url: str) -> None:
+    result = _read(url, {}, errors=True)
+    assert result.status == "failed" and result.no_cache
+    assert "GraphQL" in result.warnings[0]
