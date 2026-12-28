@@ -72,6 +72,8 @@ def test_post_id_refuses_other_text():
         ),
         ("https://www.reddit.com/r/selfhosted/", "https://www.reddit.com/r/selfhosted/hot/"),
         ("https://www.reddit.com/r/selfhosted/top", "https://www.reddit.com/r/selfhosted/top/"),
+        ("https://www.reddit.com/r/Reddit.com/", "https://www.reddit.com/r/Reddit.com/hot/"),
+        ("https://www.reddit.com/r/example.com/", None),
         ("https://www.reddit.com/user/someone/", None),
         ("https://notreddit.com/r/selfhosted/", None),
         ("https://example.com/comments/abc123/", None),
@@ -752,6 +754,8 @@ def test_a_short_page_says_that_more_posts_exist():
         dict(subreddit="..", query="q"),
         dict(subreddit="test/../../message/inbox", sort="new"),
         dict(subreddit="test?x=1", sort="top"),
+        dict(subreddit="example.com"),
+        dict(subreddit="redd\u0131t.com"),
         dict(subreddit=None, author="example_user_a\n"),
     ],
 )
@@ -761,6 +765,14 @@ def test_a_name_that_is_not_a_name_never_carries_the_session(kw):
     lst = run_posts(live, archive, on_rejected=lambda: pytest.fail("rejected"), **kw)
     assert live.urls == []
     assert "(not a " in lst.warnings[0] and lst.stale
+
+
+def test_signed_in_listing_for_the_original_subreddit():
+    page = SIGNED_IN.replace(b'"subreddit": "test"', b'"subreddit": "reddit.com"')
+    live = Script((r"/r/reddit\.com\.json\?", answer(200, page)))
+    lst = run_posts(live, Script(), subreddit="reddit.com")
+    assert live.urls == ["https://www.reddit.com/r/reddit.com.json?limit=25&raw_json=1"]
+    assert lst.links and not lst.stale
 
 
 def test_a_profile_is_a_community_name():
