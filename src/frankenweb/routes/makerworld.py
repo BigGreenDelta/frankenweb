@@ -195,8 +195,15 @@ def _review(hit: object, model: str) -> str:
 
 
 async def _model_page(ctx: RouteContext, model: str) -> RouteResult:
+    failed = RouteResult(
+        "failed",
+        ctx.browser_id,
+        reason="MakerWorld model did not load",
+        warnings=["MakerWorld reviews did not load."],
+        no_cache=True,
+    )
     if not ctx.browser:
-        return RouteResult("failed", reason="MakerWorld browser unavailable")
+        return failed
     reply = await ctx.run_page(
         BrowserOpts(timeout_s=ctx.timeout_s, capture=(_REVIEWS,), capture_ms=6500),
         within_route_deadline=True,
@@ -210,7 +217,7 @@ async def _model_page(ctx: RouteContext, model: str) -> RouteResult:
         or _destination(reply.final_url) not in _ORIGINS
         or str(design.get("id")) != model
     ):
-        return RouteResult("failed", ctx.browser_id, reason="MakerWorld model did not load")
+        return failed
     title = _text(design.get("title"))
     data = _reviews(reply, model)
     total = _count(props.get("commentAndInstRatingCount"))

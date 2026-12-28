@@ -2,15 +2,24 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from public_app import authenticated
+from starlette.testclient import TestClient
+from test_core import PAGE, REPO_ROOT, _core
+from test_payloads import doc
 
+from frankenweb import chains, routes
+from frankenweb.cache import Cache
 from frankenweb.chains import RequestOpts
 from frankenweb.engines.base import BrowserOpts, Captured, EngineReply, Health, PageAction
+from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.envelope.convert import Converted
 from frankenweb.envelope.types import ImageItem, Images, LinkItem, Links, Table
+from frankenweb.paths import Paths
 from frankenweb.routes.base import RouteContext, RouteResult
 from frankenweb.routes.makerworld import MakerWorldRoute
 
@@ -129,3 +138,25 @@ def test_model_keeps_converted_blocks() -> None:
     ctx = RouteContext(MODEL, 15, RequestOpts(), browser=browser, convert=convert)
     result = asyncio.run(MakerWorldRoute().run(ctx))
     assert result.blocks == list(blocks)
+
+
+def test_model_fallback_warns_and_retries(paths: Paths) -> None:
+    browser = FakeBrowser("playwright-page")
+    http = FakeFetcher(
+        "scrapling-http", reply=EngineReply("ok", 200, MODEL, "text/html", html=PAGE)
+    )
+    router, recorder = _core(paths, http)
+    router.slots[browser.id] = chains.Slot(browser, "free")
+    router.chains = chains.load(replace(paths, defaults=REPO_ROOT), env={})
+    router.routes = routes.load()
+    router.cache = Cache(paths.cache, router.chains)
+    try:
+        with TestClient(authenticated(router)) as web:
+            for _ in range(2):
+                response = web.post("/v0/fetch", json={"url": MODEL, "format": "json"})
+                result = doc(response.json()["blocks"][0])
+                assert result["status"] == "ok"
+                assert "MakerWorld reviews did not load." in result["warnings"]
+        assert browser.calls == http.calls == [MODEL, MODEL]
+    finally:
+        recorder.close()
