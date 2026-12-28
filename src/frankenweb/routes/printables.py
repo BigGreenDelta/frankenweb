@@ -518,7 +518,7 @@ async def _comments(ctx: RouteContext, model_id: str) -> RouteResult:
         return data
     model = data.get("print")
     comments = data.get("printComments")
-    if not isinstance(model, dict) and not isinstance(comments, list):
+    if not isinstance(model, dict) and not comments:
         return _missing(ctx, "missing model comments", gaps)
     total = _count(model if isinstance(model, dict) else {}, "commentCount", gaps)
     if not isinstance(comments, list):

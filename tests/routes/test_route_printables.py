@@ -431,6 +431,11 @@ def test_empty_search_page(page: int, total: int) -> None:
     assert "Next page" not in result.markdown
 
 
+def test_missing_model_with_empty_comments() -> None:
+    result = _read(BASE + "/comments", {"print": None, "printComments": []})
+    assert result.status == "failed"
+
+
 @pytest.mark.parametrize("page,total", [(1, 9912), (2, 0), (1, 0)])
 def test_empty_comments_page(page: int, total: int) -> None:
     result = _read(
