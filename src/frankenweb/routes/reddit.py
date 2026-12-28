@@ -78,6 +78,7 @@ OLD = "https://old.reddit.com"
 SEARCH_SORTS = ("relevance", "hot", "top", "new")
 _USER_RE = re.compile(r"^[A-Za-z0-9_-]{2,30}$")
 # A subreddit, or u_<name> for a profile.
+# Reject reddit.com on purpose. Reddit returns an empty list and only the archive has its posts.
 _NAME_RE = re.compile(r"[A-Za-z0-9_-]{2,32}")
 _REASON_RE = re.compile(r"^[a-z_]{1,40}$")
 _BLOCKED = b"blocked by network security"
