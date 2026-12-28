@@ -1776,3 +1776,33 @@ def test_a_request_rereads_the_inventory_once_connect_is_back(paths) -> None:
     assert not any("session unknown" in w for w in env["warnings"])
     status = {i["site"]: i["status"] for i in c.sessions.status()}
     assert status["aliexpress"] == "loaded"
+
+
+@pytest.mark.parametrize("host", ["uk.farnell.com", "cpc.farnell.com"])
+def test_element14_bypasses_page_cache(paths, monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    monkeypatch.setenv("FW_ELEMENT14_REF", "test-reference")
+
+    class ShopReader(Reader):
+        def read(self, ref: str) -> bytes:
+            self.reads += 1
+            return CANARY.encode()
+
+    reader = ShopReader()
+    data = {"numberOfResults": 1, "products": [{"sku": "123", "displayName": "Fuse"}]}
+    body = json.dumps({"keywordSearchReturn": data}).encode()
+    http = fakes.FakeFetcher("scrapling-http", reply=EngineReply("ok", 200, "", raw=body))
+    c, rec = make_core(paths, http, reader=reader)
+    repo = Path(__file__).resolve().parents[1]
+    c.chains = chains.load(replace(paths, defaults=repo), use_local=False, env={})
+    c.routes = routes.load(reader)
+    monkeypatch.setattr(c.cache, "get", lambda key: pytest.fail("unexpected cache lookup"))
+    try:
+        for _ in range(2):
+            page, result = asyncio.run(c.fetch(f"https://{host}/search?st=fuse"))
+            assert result.step == "route:element14" and result.no_cache
+            assert "Fuse" in page["markdown"] and not page["from_cache"]
+            assert CANARY not in json.dumps(page) and CANARY not in repr(result)
+            assert not result.cache_ref and not c.cache.size()
+        assert len(http.calls) == 2 and reader.reads == 1
+    finally:
+        rec.close()

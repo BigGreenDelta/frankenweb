@@ -469,6 +469,9 @@ class Core:
         # Public intent results have their own keys. Scoped intent evidence only
         # lives in the active request, where the session is still authorized.
         use_cache = opts.intent is None or not wanted
+        # The element14 terms prohibit retaining product data, including cursor pages.
+        if site and site.route == "element14":
+            use_cache = False
         if opts.cursor is not None:
             # A checksum protects against typos only. Authorize the key before
             # touching SQLite and check the returned session again after I/O.
