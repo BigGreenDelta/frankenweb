@@ -23,6 +23,7 @@ from .cex import CexApiRoute, CexSearchRoute
 from .drive import DriveHonestJohnRoute
 from .dvla import DvlaAuctionRoute, DvlaPlatesRoute
 from .ebay import EbayRoute
+from .element14 import Element14Route
 from .group1 import Group1Route
 from .hetzner import HetznerPricingRoute
 from .makerworld import MakerWorldRoute
@@ -41,6 +42,7 @@ ROUTES: dict[str, type[Route]] = {
     AliExpressRoute.name: AliExpressRoute,
     AliExpressSearchRoute.name: AliExpressSearchRoute,
     EbayRoute.name: EbayRoute,
+    Element14Route.name: Element14Route,
     Group1Route.name: Group1Route,
     CexApiRoute.name: CexApiRoute,
     CexSearchRoute.name: CexSearchRoute,
@@ -62,6 +64,7 @@ def load(tokens: TokenHolder | None = None) -> dict[str, Route]:
     routes = {name: cls() for name, cls in ROUTES.items()}
     if tokens is not None:
         routes[EbayRoute.name] = EbayRoute(tokens)
+        routes[Element14Route.name] = Element14Route(tokens)
         routes[ThingiverseRoute.name] = ThingiverseRoute(tokens)
     return routes
 

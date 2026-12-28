@@ -229,6 +229,12 @@ Explicit refreshes are limited to one every 60 seconds. The tool reports
 For custom references, use `SITE_SESSIONS` with a comma-separated list of
 `site=op://...` pairs or set the reference in local chain configuration.
 
+For CPC and Farnell UK, set `FW_ELEMENT14_REF` to the secret reference for
+the element14 Product Search API key. The core reads the key through its
+existing secret pipe. Never put the key itself in the environment. Use
+`/search?st=fuse&page=2&pageSize=25` to request another page. The
+[API terms](https://partner.element14.com/terms) prohibit caching results.
+
 Use `/web:login ebay` for eBay UK and US. Save the login as `eBay session`
 in the `web-sessions` vault. In the capture browser, sign in on both sites
 before pressing Enter in the terminal.
