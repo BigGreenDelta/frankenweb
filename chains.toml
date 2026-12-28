@@ -462,6 +462,22 @@ match = "api.thingiverse.com/things/*/files*"
 route = "thingiverse"
 
 [[site]]
+match = "printables.com/search/models"
+route = "printables"
+
+[[site]]
+match = "printables.com/search/models/"
+route = "printables"
+
+[[site]]
+match = "www.printables.com/search/models"
+route = "printables"
+
+[[site]]
+match = "www.printables.com/search/models/"
+route = "printables"
+
+[[site]]
 match = "printables.com/model/*"
 route = "printables"
 
