@@ -72,7 +72,6 @@ def test_post_id_refuses_other_text():
         ),
         ("https://www.reddit.com/r/selfhosted/", "https://www.reddit.com/r/selfhosted/hot/"),
         ("https://www.reddit.com/r/selfhosted/top", "https://www.reddit.com/r/selfhosted/top/"),
-        ("https://www.reddit.com/r/Reddit.com/", "https://www.reddit.com/r/Reddit.com/hot/"),
         ("https://www.reddit.com/r/example.com/", None),
         ("https://www.reddit.com/user/someone/", None),
         ("https://notreddit.com/r/selfhosted/", None),
@@ -767,12 +766,15 @@ def test_a_name_that_is_not_a_name_never_carries_the_session(kw):
     assert "(not a " in lst.warnings[0] and lst.stale
 
 
-def test_signed_in_listing_for_the_original_subreddit():
-    page = SIGNED_IN.replace(b'"subreddit": "test"', b'"subreddit": "reddit.com"')
-    live = Script((r"/r/reddit\.com\.json\?", answer(200, page)))
-    lst = run_posts(live, Script(), subreddit="reddit.com")
-    assert live.urls == ["https://www.reddit.com/r/reddit.com.json?limit=25&raw_json=1"]
-    assert lst.links and not lst.stale
+def test_reddit_com_posts_come_from_the_archive_even_when_signed_in():
+    live = Script()
+    post = dict(POST, subreddit="reddit.com")
+    archive = Script((r"/api/posts/search\?", answer(200, {"data": [post]})))
+    lst = run_posts(live, archive, subreddit="reddit.com")
+    assert live.urls == []
+    assert len(archive.urls) == 1 and "subreddit=reddit.com" in archive.urls[0]
+    assert "Arctic Shift archive" in lst.markdown
+    assert [link.href for link in lst.links] == ["https://www.reddit.com/comments/abc123/"]
 
 
 def test_a_profile_is_a_community_name():

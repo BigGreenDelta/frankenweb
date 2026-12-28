@@ -50,9 +50,7 @@ NAME = "reddit-json"
 DEFAULT_ARCTIC = "https://arctic-shift.photon-reddit.com"
 _ID_RE = re.compile(r"/comments/([a-z0-9]+)", re.IGNORECASE)
 _BARE_ID_RE = re.compile(r"^(?:t3_)?([a-z0-9]{4,12})$", re.IGNORECASE)
-_SUB_RE = re.compile(
-    r"^/r/([A-Za-z0-9_]{2,21}|(?ai:reddit\.com))(?:/(hot|new|top|rising|controversial))?/?$"
-)
+_SUB_RE = re.compile(r"^/r/([A-Za-z0-9_]{2,21})(?:/(hot|new|top|rising|controversial))?/?$")
 _HOST = re.compile(r"(^|\.)reddit\.com$", re.IGNORECASE)
 _POST_FIELDS = (
     "id,title,author,score,num_comments,created_utc,selftext,url,subreddit,link_flair_text"
@@ -80,7 +78,8 @@ OLD = "https://old.reddit.com"
 SEARCH_SORTS = ("relevance", "hot", "top", "new")
 _USER_RE = re.compile(r"^[A-Za-z0-9_-]{2,30}$")
 # A subreddit, or u_<name> for a profile.
-_NAME_RE = re.compile(r"[A-Za-z0-9_-]{2,32}|reddit\.com", re.IGNORECASE | re.ASCII)
+# Reject reddit.com on purpose. Reddit returns an empty list and only the archive has its posts.
+_NAME_RE = re.compile(r"[A-Za-z0-9_-]{2,32}")
 _REASON_RE = re.compile(r"^[a-z_]{1,40}$")
 _BLOCKED = b"blocked by network security"
 
