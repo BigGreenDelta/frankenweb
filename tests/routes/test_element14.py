@@ -13,7 +13,9 @@ from frankenweb.secrets import OpError, TokenHolder
 
 
 @pytest.mark.parametrize("host", ["cpc.farnell.com", "uk.farnell.com"])
-@pytest.mark.parametrize("path", ["/search", "/w/search"])
+@pytest.mark.parametrize(
+    "path", ["/search", "/w/search", "/search/prl/results", "/w/search/prl/results"]
+)
 def test_search(host: str, path: str) -> None:
     params, warnings = request_params(
         f"https://{host}{path}?st=24V+heater&page=3&pageSize=10&brand=example"
@@ -237,3 +239,28 @@ def test_key_retry(monkeypatch: pytest.MonkeyPatch, failure: type[Exception]) ->
     for _now in (400, 800):
         assert asyncio.run(route.run(ctx)).status == "ok"
     assert reader.reads == 2
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/dp/1360825?st=solder&krypto=x",
+        "/search?st=fuse&gclid=x&utm_source=x&CMP=x&ost=x&krypto=x&ddkey=x&gs=x",
+    ],
+)
+def test_tracking(path: str) -> None:
+    params, warnings = request_params(f"https://uk.farnell.com{path}")
+    assert not warnings
+    assert render(params, RESULT, warnings).status == "ok"
+
+
+@pytest.mark.parametrize(
+    "result", [{"numberOfResults": 25}, {"numberOfResults": 24, "products": []}]
+)
+def test_empty_page(result: dict[str, object]) -> None:
+    params, warnings = request_params("https://uk.farnell.com/search?st=fuse&page=2")
+    page = render(params, result, warnings)
+    assert page.status == "ok"
+    assert (
+        f"No results on this page. {result['numberOfResults']} results in total." in page.markdown
+    )

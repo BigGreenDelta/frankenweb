@@ -14,6 +14,7 @@ from ..secrets import OpError, SessionLocked, TokenHolder
 from .base import Need, RouteContext, RouteResult
 
 _KEY_RETRY_S = 300
+_NOISE = {"gclid", "cmp", "ost", "krypto", "ddkey", "gs"}
 SHOPS = {"cpc.farnell.com": "CPC", "uk.farnell.com": "Farnell UK"}
 ENDPOINT = "https://api.element14.com/catalog/products"
 
@@ -33,7 +34,10 @@ def request_params(url: str) -> tuple[dict[str, str], list[str]]:
     path = unquote(parts.path.rstrip("/"))
     if match := re.search(r"/dp/([A-Za-z0-9._-]+)$", path):
         params["term"] = "id:" + match[1]
-    elif path in {"/search", "/w/search"} and (words := query.get("st", [""])[0].strip()):
+        return params, []
+    if path in {"/search", "/w/search", "/search/prl/results", "/w/search/prl/results"} and (
+        words := query.get("st", [""])[0].strip()
+    ):
         params["term"] = "any:" + words
         if len(query["st"]) == 1:
             del query["st"]
@@ -53,7 +57,11 @@ def request_params(url: str) -> tuple[dict[str, str], list[str]]:
         params["resultsSettings.numberOfResults"] = str(size)
     else:
         raise ValueError("element14 cannot list categories. Use a search URL like /search?st=fuse")
-    return params, [f"Unsupported filter ignored: {name}" for name in query]
+    return params, [
+        f"Unsupported filter ignored: {name}"
+        for name in query
+        if name.lower() not in _NOISE and not name.lower().startswith("utm_")
+    ]
 
 
 type Product = dict[str, Any]
@@ -128,20 +136,22 @@ def render(params: dict[str, str], result: Product, warnings: list[str]) -> Rout
     kind, _, term = params["term"].partition(":")
     total = result.get("numberOfResults")
     items = [p for p in _items(result.get("products")) if p.get("sku") and p.get("displayName")]
-    if type(total) is not int or total < 0 or (total and not items):
+    offset = int(params.get("resultsSettings.offset", "0"))
+    if type(total) is not int or total < 0 or (offset < total and not items):
         raise ValueError("Invalid element14 response")
     title = f"{shop} results for {_text(term)}"
     lines = [f"Source: {shop} via element14. Delivery cost is unavailable.", ""]
     blocks: list[Block] = []
     if not items:
-        lines.append("No results.")
+        lines.append(
+            f"No results on this page. {total} results in total." if total else "No results."
+        )
     else:
         if kind == "id":
             item = next(p for p in items if str(p["sku"]).casefold() == term.casefold())
             title = _text(item["displayName"])
             table = _details(item, lines)
         else:
-            offset = int(params["resultsSettings.offset"])
             lines.append(f"Showing {offset + 1} to {offset + len(items)} of {total} results.")
             rows = []
             for item in items:
