@@ -253,3 +253,45 @@ def test_invalid_or_missing_model_falls_back(body: bytes) -> None:
 @pytest.mark.parametrize("url", [BASE + "/comments", "https://example.com/model/1618268"])
 def test_target_rejects_other_pages(url: str) -> None:
     assert PrintablesRoute().target(url) is None
+
+
+def test_search_page() -> None:
+    url = "https://printables.com/search/models/?q=pcb%20clamp&page=2&ordering=latest&hasMake=1&other=x"
+    target = PrintablesRoute().target(url)
+    assert target and target.startswith("https://www.printables.com/search/models?")
+    # Public search response, trimmed to one item and anonymized.
+    item = {
+        "id": "742392",
+        "name": "Versatile PCB Clamp and Holder",
+        "slug": "versatile-pcb-clamp-and-holder",
+        "ratingAvg": "5.0000000000",
+        "ratingCount": 6,
+        "likesCount": 83,
+        "downloadCount": 340,
+        "makesCount": 8,
+        "datePublished": "2024-01-28T21:25:55.155158+00:00",
+        "user": {"publicUsername": "Maker"},
+    }
+    body = json.dumps({"data": {"searchPrints2": {"items": [item], "totalCount": 46}}}).encode()
+    fetcher = FakeFetcher("http", reply=EngineReply("ok", 200, API, raw=body))
+    result = asyncio.run(PrintablesRoute().run(context(target, fetcher=fetcher)))
+    assert fetcher.calls == [API]
+    post = fetcher.opts[0].post_json
+    assert post and post["variables"] == {
+        "query": "pcb clamp",
+        "limit": 20,
+        "offset": 20,
+        "ordering": "latest",
+        "hasMake": True,
+    }
+    assert result.status == "ok" and "46 models" in result.title
+    assert (
+        "[Versatile PCB Clamp and Holder](https://www.printables.com/model/742392-versatile-pcb-clamp-and-holder)"
+        in result.markdown
+    )
+    assert (
+        "Maker | 2024-01-28 | Rating: 5.00 (6) | Likes: 83 | Downloads: 340 | Makes: 8"
+        in result.markdown
+    )
+    assert "page=3" in result.markdown and "ordering=latest" in result.markdown
+    assert result.warnings == ["Unsupported Printables parameter: other"]

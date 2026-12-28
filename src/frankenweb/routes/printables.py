@@ -1,4 +1,4 @@
-"""Read public Printables model details from the site's GraphQL API."""
+"""Read public Printables models and searches from the site's GraphQL API."""
 
 import asyncio
 import json
@@ -8,7 +8,7 @@ from dataclasses import replace
 from functools import partial
 from html import escape
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from ..engines.base import Cookies, request_cookies
 from ..envelope.types import Block, ImageItem, Images, PayloadItem, Table
@@ -43,6 +43,21 @@ _BEARER = re.compile(r"[A-Za-z0-9._~+/-]+=*")
 _LOGIN = "Printables login is needed. Run /web:login printables."
 _TURNSTILE = "Printables requires Turnstile verification. Download the file on Printables."
 _UNAVAILABLE = "Printables did not return a file."
+_SEARCH = """
+query PrintablesSearch($query: String!, $limit: Int, $offset: Int, $ordering: SearchChoicesEnum,
+                       $categoryId: ID, $hasMake: Boolean, $licenses: [ID!],
+                       $printerIds: [Int], $materialIds: [Int]) {
+  searchPrints2(query: $query, limit: $limit, offset: $offset, ordering: $ordering,
+                categoryId: $categoryId, hasMake: $hasMake, licenses: $licenses,
+                printerIds: $printerIds, materialIds: $materialIds) {
+    totalCount
+    items {
+      id name slug user { publicUsername } datePublished
+      ratingAvg ratingCount likesCount downloadCount makesCount
+    }
+  }
+}
+"""
 _QUERY = """
 query PrintablesModel($id: ID!) {
   print(id: $id) {
@@ -273,6 +288,147 @@ def _files(ctx: RouteContext, model: dict[str, Any], print_id: str) -> Discovery
     return Discovery(tuple(candidates))
 
 
+async def _request(
+    ctx: RouteContext, query: str, variables: dict[str, Any]
+) -> dict[str, Any] | RouteResult:
+    reply = await ctx.post_json(API, {"query": query, "variables": variables})
+    if reply.status == "blocked":
+        return RouteResult("blocked", ctx.fetcher_id, reason="model API blocked")
+    if reply.status != "ok" or not reply.raw:
+        return RouteResult("failed", ctx.fetcher_id, reason="model API unavailable")
+    try:
+        payload = json.loads(reply.raw)
+    except ValueError, UnicodeError:
+        return RouteResult("failed", ctx.fetcher_id, reason="invalid model API response")
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        return RouteResult("failed", ctx.fetcher_id, reason="missing model API data")
+    return data
+
+
+def _stats(model: dict[str, Any]) -> str:
+    rating = _measure(model.get("ratingAvg"))
+    if re.fullmatch(r"[0-9]+\.[0-9]+", rating):
+        rating = f"{float(rating):.2f}"
+    count = _measure(model.get("ratingCount"))
+    fields = [f"Rating: {rating or 'unrated'} ({count})"] if count else []
+    for key, label in (
+        ("likesCount", "Likes"),
+        ("downloadCount", "Downloads"),
+        ("makesCount", "Makes"),
+    ):
+        if value := _measure(model.get(key)):
+            fields.append(f"{label}: {value}")
+    return " | ".join(fields)
+
+
+def _paging(params: dict[str, list[str]]) -> dict[str, Any]:
+    def number(key: str, default: int, maximum: int) -> int:
+        match params.get(key):
+            case [value] if re.fullmatch(r"[0-9]{1,8}", value) and 1 <= int(value) <= maximum:
+                del params[key]
+                return int(value)
+        return default
+
+    limit = number("limit", 20, 100)
+    return {"limit": limit, "offset": (number("page", 1, 1000000) - 1) * limit}
+
+
+def _filters(params: dict[str, list[str]]) -> dict[str, Any]:
+    variables = _paging(params)
+    for key, values in list(params.items()):
+        value = values[0] if len(values) == 1 else ""
+        match key:
+            case "ordering" | "sort" if (
+                value
+                in {
+                    "latest",
+                    "popular",
+                    "best_match",
+                    "rating",
+                    "makes_count",
+                }
+                and "ordering" not in variables
+            ):
+                variables["ordering"] = value
+            case "category" | "categoryId" if re.fullmatch(r"[0-9]+", value):
+                variables["categoryId"] = value
+            case "hasMake" if value.lower() in {"true", "false", "1", "0"}:
+                variables[key] = value.lower() in {"true", "1"}
+            case "licenses" | "printerIds" | "materialIds":
+                ids = ",".join(values).split(",")
+                if not all(re.fullmatch(r"[0-9]{1,9}", item) for item in ids):
+                    continue
+                variables[key] = [int(item) for item in ids]
+            case _:
+                continue
+        del params[key]
+    return variables
+
+
+def _listing(
+    ctx: RouteContext, title: str, lines: list[str], params: dict[str, list[str]], more: bool
+) -> RouteResult:
+    if more:
+        parts = urlparse(ctx.url)
+        query = parse_qs(parts.query, keep_blank_values=True)
+        paging = _paging(query)
+        query["page"] = [str(paging["offset"] // paging["limit"] + 2)]
+        query["limit"] = [str(paging["limit"])]
+        lines.append(f"[Next page]({SITE}{parts.path}?{urlencode(query, doseq=True)})")
+    return RouteResult(
+        "ok",
+        ctx.fetcher_id,
+        title=title,
+        markdown="\n\n".join([f"# {title}", *lines]) + "\n",
+        warnings=[f"Unsupported Printables parameter: {_label(key)}" for key in params],
+        final_url=ctx.url,
+    )
+
+
+async def _search(ctx: RouteContext) -> RouteResult:
+    params = parse_qs(urlparse(ctx.url).query, keep_blank_values=True)
+    query = params.pop("q", [""])[0].strip()
+    if not query:
+        return RouteResult("failed", ctx.fetcher_id, reason="missing search query")
+    variables = {"query": query, **_filters(params)}
+    data = await _request(ctx, _SEARCH, variables)
+    if isinstance(data, RouteResult):
+        return data
+    result = data.get("searchPrints2")
+    if not isinstance(result, dict) or not isinstance(result.get("items"), list):
+        return RouteResult("failed", ctx.fetcher_id, reason="missing search results")
+    lines = []
+    for item in _entries(result, "items"):
+        model_id = item.get("id")
+        if (
+            not isinstance(model_id, str)
+            or not model_id.isascii()
+            or not model_id.isdigit()
+            or not (name := _name(item))
+        ):
+            continue
+        slug = item.get("slug")
+        suffix = (
+            f"-{slug}" if isinstance(slug, str) and re.fullmatch(r"[a-zA-Z0-9_-]+", slug) else ""
+        )
+        author = _name(item.get("user"), "publicUsername")
+        date = _name(item, "datePublished")[:10]
+        lines.append(
+            f"## [{name}]({SITE}/model/{model_id}{suffix})\n\n{author} | {date} | {_stats(item)}"
+        )
+    total = result.get("totalCount")
+    if type(total) is not int or (result["items"] and not lines):
+        return RouteResult("failed", ctx.fetcher_id, reason="invalid search results")
+    return _listing(
+        ctx,
+        f"{_label(query)} ({total} models)",
+        lines,
+        params,
+        bool(lines) and variables["offset"] + variables["limit"] < total,
+    )
+
+
 class PrintablesRoute:
     name = "printables"
     needs: frozenset[Need] = frozenset({"fetcher"})
@@ -280,25 +436,22 @@ class PrintablesRoute:
     def target(self, url: str) -> str | None:
         parts = urlparse(url)
         if parts.hostname in {"printables.com", "www.printables.com"}:
+            if parts.path in {"/search/models", "/search/models/"}:
+                return f"{SITE}/search/models?{parts.query}"
             if match := _MODEL.fullmatch(parts.path):
                 return f"{SITE}/model/{match[1]}{match[2] or ''}"
         return None
 
     async def run(self, ctx: RouteContext) -> RouteResult:
+        if urlparse(ctx.url).path.rstrip("/") == "/search/models":
+            return await _search(ctx)
         match = _MODEL.fullmatch(urlparse(ctx.url).path)
         if match is None:
             return RouteResult("failed", reason="invalid model path")
-        reply = await ctx.post_json(API, {"query": _QUERY, "variables": {"id": match[1]}})
-        if reply.status == "blocked":
-            return RouteResult("blocked", ctx.fetcher_id, reason="model API blocked")
-        if reply.status != "ok" or not reply.raw:
-            return RouteResult("failed", ctx.fetcher_id, reason="model API unavailable")
-        try:
-            payload = json.loads(reply.raw)
-        except ValueError, UnicodeError:
-            return RouteResult("failed", ctx.fetcher_id, reason="invalid model API response")
-        data = payload.get("data") if isinstance(payload, dict) else None
-        model = data.get("print") if isinstance(data, dict) else None
+        data = await _request(ctx, _QUERY, {"id": match[1]})
+        if isinstance(data, RouteResult):
+            return data
+        model = data.get("print")
         if not isinstance(model, dict) or not (title := _name(model)):
             return RouteResult("failed", ctx.fetcher_id, reason="model API returned no model")
 
