@@ -1680,6 +1680,8 @@ class Runner:
                 res.warnings.append(f"{route.name}: timed out adding page details")
                 return res
             if extra is not None:
+                if res.status == "ok" and extra.status == "partial":
+                    res.status = "partial"
                 res.markdown = extra.markdown + ("\n" + res.markdown if res.markdown else "")
                 res.blocks[:0] = extra.blocks
                 res.warnings.extend(extra.warnings)

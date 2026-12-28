@@ -13,12 +13,13 @@ from html import escape
 from importlib.metadata import version
 from typing import Any
 from unicodedata import category
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, quote, urlencode, urlparse
 
 from lxml import etree
 from lxml.html import fromstring
 
 from ..engines.base import BrowserOpts, Captured, CaptureVerdict, EngineReply, ResponseMatch
+from ..envelope import budget
 from ..envelope.types import LinkItem, Links, PayloadItem, Table
 from ..extraction import FieldName, Observation, ResourceFile, resource_file
 from ..logs import REDACTOR
@@ -31,7 +32,7 @@ from ..payloads import (
     public_observations,
     safe_url,
 )
-from ..secrets import OpError, SessionLocked, TokenHolder
+from ..secrets import CONNECT_TIMEOUT_S, OpError, SessionLocked, TokenHolder
 from ._html import inline, to_markdown
 from .base import Need, ResponseTooLarge, RouteContext, RouteResult
 
@@ -51,6 +52,7 @@ CDN_CHALLENGE = "Cloudflare challenge blocked the Thingiverse CDN download"
 # One retry after this pause when Cloudflare challenges a request. The
 # challenge is never solved: an intermittent one is often gone a moment later.
 CHALLENGE_RETRY_S = 3.0
+_TOKEN_WAIT_S = 2 * CONNECT_TIMEOUT_S + 1  # helper and CLI, plus process startup
 _HOST = re.compile(r"^(www\.)?thingiverse\.com$", re.IGNORECASE)
 _THING_PATH = re.compile(r"^/thing:(\d+)(/[a-z]*)?/?$", re.IGNORECASE)
 _PUBLIC_FILE = re.compile(r"/download:([0-9]+)/?", re.IGNORECASE)
@@ -68,6 +70,10 @@ def thing_id(url: str) -> str | None:
         return None
     found = _THING_PATH.match(parts.path or "")
     return found.group(1) if found else None
+
+
+def _fallback(engine: str, reason: str) -> RouteResult:
+    return RouteResult("failed", engine, reason=reason, warnings=[reason], no_cache=True)
 
 
 def _retry_in(seconds: float) -> int:
@@ -482,6 +488,107 @@ def _evidence(
     return fields
 
 
+_SORTS = {
+    "relevant": "relevant",
+    "relevance": "relevant",
+    "newest": "newest",
+    "new": "newest",
+    "popular": "popular",
+    "likes": "popular",
+    "most_liked": "popular",
+    "makes": "makes",
+    "most_makes": "makes",
+}
+
+
+def _search_path(url: str, warnings: list[str]) -> str:
+    params = {"type": "things"}
+    query = ""
+    seen: set[str] = set()
+    for key, value in parse_qsl(urlparse(url).query, keep_blank_values=True):
+        if key not in seen:
+            seen.add(key)
+            if key == "q":
+                query = value.strip()
+                continue
+            if key == "type" and value == "things":
+                continue
+            if key == "sort" and value in _SORTS:
+                params[key] = _SORTS[value]
+                continue
+            if key in {"page", "per_page"} and re.fullmatch(r"[1-9][0-9]{0,8}", value):
+                params[key] = value
+                continue
+        label = " ".join(key.split())[:80] or "(unnamed)"
+        warnings.append(f"Thingiverse search ignored parameter {label}")
+    if query in {"", ".", ".."}:
+        return ""
+    return f"/search/{quote(query, safe='')}?{urlencode(params)}"
+
+
+def _search_result(ctx: RouteContext, body: bytes, warnings: list[str]) -> RouteResult:
+    try:
+        data = json.loads(body)
+    except ValueError, RecursionError:
+        data = None
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("hits"), list)
+        or not _count(data.get("total"))
+        or data.get("error")
+    ):
+        return RouteResult(
+            "final", ctx.fetcher_id, reason="Unreadable Thingiverse search response", no_cache=True
+        )
+
+    title = f"Thingiverse search ({data['total']:,} total)"
+    lines = [f"# {title}", ""]
+    rows = []
+    missing = False
+    for hit in data["hits"]:
+        if (
+            not isinstance(hit, dict)
+            or not _count(hit.get("id"))
+            or not hit["id"]
+            or not isinstance(hit.get("name"), str)
+            or not hit["name"].strip()
+        ):
+            missing = True
+            continue
+        name = " ".join(hit["name"].split())
+        link = f"{SITE}/thing:{hit['id']}"
+        creator = hit.get("creator")
+        designer = creator.get("name") if isinstance(creator, dict) else None
+        designer = " ".join(designer.split()) if isinstance(designer, str) else ""
+        date = hit.get("created_at")
+        date = _date(date) if isinstance(date, str) else ""
+        likes, makes = [
+            str(hit[k]) if _count(hit.get(k)) else "" for k in ("like_count", "make_count")
+        ]
+        missing |= not all((designer, date, likes, makes))
+        rows.append([name, link, designer, likes, makes, date])
+        label = re.sub(r"([\\\[\]])", r"\\\1", name)
+        lines.append(
+            f"- [{label}]({link}) by {designer or '?'} | Likes {likes or '?'}"
+            f" | Makes {makes or '?'} | {date or '?'}"
+        )
+    if missing:
+        warnings.append("Some Thingiverse search results or fields were unreadable")
+    if not data["hits"]:
+        lines.append("No results on this page.")
+    return RouteResult(
+        "partial" if warnings else "ok",
+        ctx.fetcher_id,
+        title=title,
+        markdown="\n".join(lines),
+        final_url=ctx.url,
+        warnings=warnings,
+        blocks=[Table(title, ["Title", "Link", "Designer", "Likes", "Makes", "Date"], rows)]
+        if rows
+        else [],
+    )
+
+
 class ThingiverseRoute:
     name = NAME
 
@@ -516,7 +623,13 @@ class ThingiverseRoute:
             return ""
         return token if re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token) else ""
 
-    async def _run_api(self, ctx: RouteContext, tokens: TokenHolder, found: str) -> RouteResult:
+    async def _run_api(
+        self,
+        ctx: RouteContext,
+        tokens: TokenHolder,
+        found: str,
+        guard: asyncio.Timeout | None = None,
+    ) -> RouteResult:
         engine = ctx.fetcher_id
 
         def token_problem(reason: str) -> RouteResult:
@@ -540,7 +653,20 @@ class ThingiverseRoute:
             task = self._app_token
             if task is None or task.cancelled() or (task.done() and now >= task.result()[1]):
                 task = self._app_token = asyncio.create_task(self._load_app_token(tokens))
-        token, retry_at = await asyncio.shield(task)
+        # The first read can take longer than the API budget. Bound it separately
+        # and start the request deadlines only once the shared read finishes.
+        if ctx.limit:
+            ctx.limit.reschedule(None)
+        try:
+            async with asyncio.timeout(_TOKEN_WAIT_S):
+                token, retry_at = await asyncio.shield(task)
+        except TimeoutError:
+            return token_problem("Thingiverse token read timed out")
+        if ctx.limit:
+            when = asyncio.get_running_loop().time() + ctx.timeout_s
+            ctx.limit.reschedule(when)
+            if guard:
+                guard.reschedule(when - 0.1)
         if problem := changed():
             return problem
         if not token:
@@ -555,27 +681,52 @@ class ThingiverseRoute:
         zipped = _ZIP.fullmatch(path)
         detail_path = f"/things/{found}"
         files_path = f"{detail_path}/files"
+        warnings: list[str] = []
+        search = path in {"/search", "/search/"}
         if file:
             file_path = f"/files/{file[1]}"
             download_path = f"{file_path}/download"
             paths = (file_path, download_path)
         else:
             file_path = download_path = ""
-            paths = (files_path,) if listing or zipped else (detail_path, files_path)
+            if search:
+                search_path = _search_path(ctx.url, warnings)
+                if not search_path:
+                    return RouteResult(
+                        "final",
+                        engine,
+                        reason="Thingiverse search needs a valid q parameter",
+                        warnings=warnings,
+                        no_cache=True,
+                    )
+                paths = (search_path,)
+            else:
+                paths = (files_path,) if listing or zipped else (detail_path, files_path)
         values = []
-        warnings = []
         with REDACTOR.protect([{"name": "Authorization", "value": token}]):
             for path in paths:
                 if problem := changed():
                     return problem
-                reply = await _get(
-                    ctx,
-                    API + path,
-                    raw=True,
-                    follow_redirects=False,
-                    bearer_token=token,
-                    user_agent=_APP_USER_AGENT,
-                )
+                try:
+                    # Leave time to render a valid detail even if its files stall.
+                    when = ctx.limit.when() if ctx.limit else None
+                    async with asyncio.timeout_at(
+                        when - 0.2 if when and values and not file else None
+                    ):
+                        reply = await _get(
+                            ctx,
+                            API + path,
+                            raw=True,
+                            follow_redirects=False,
+                            bearer_token=token,
+                            user_agent=_APP_USER_AGENT,
+                        )
+                except TimeoutError:
+                    if not values or file:
+                        raise
+                    warnings.append("Thingiverse API file list timed out")
+                    values.append(None)
+                    break
                 status = reply.http_status
                 if status == 401 and not reply.cloudflare_challenge:
                     with self._token_lock:
@@ -583,6 +734,17 @@ class ThingiverseRoute:
                             self._app_token = None
                             self._app_rejected_until = self._clock() + _APP_RETRY_S
                     return token_problem(REJECTED_REASON)
+                if (
+                    values
+                    and not file
+                    and (reply.cloudflare_challenge or status != 200 or reply.status != "ok")
+                ):
+                    why = f"HTTP {status}" if status else "request failed"
+                    if reply.cloudflare_challenge:
+                        why = f"Cloudflare challenge, {why}"
+                    warnings.append(f"Thingiverse API file list unavailable ({why})")
+                    values.append(None)
+                    break
                 if reply.cloudflare_challenge:
                     # Cloudflare answers before Thingiverse sees the token.
                     return RouteResult(
@@ -595,6 +757,8 @@ class ThingiverseRoute:
                         block=True,
                         no_cache=True,
                     )
+                if status == 403 and path == detail_path:
+                    return _fallback(engine, "Thingiverse API refused access (HTTP 403)")
                 if status == 403:
                     return RouteResult(
                         "final",
@@ -611,12 +775,16 @@ class ThingiverseRoute:
                         if status
                         else "Thingiverse API request failed"
                     )
+                    if path == detail_path:
+                        return _fallback(engine, reason)
                     return RouteResult("final", engine, reason=reason, no_cache=True)
                 body = reply.raw or b""
                 if token.encode() in body:
                     return RouteResult(
                         "final", engine, reason="Unexpected Thingiverse API response", no_cache=True
                     )
+                if search:
+                    return _search_result(ctx, body, warnings)
                 if path == file_path:
                     try:
                         metadata = json.loads(body)
@@ -645,6 +813,12 @@ class ThingiverseRoute:
                     detail=path == detail_path,
                 )
                 if value is None:
+                    if values:
+                        warnings.append(
+                            "Thingiverse API file list unavailable (unreadable response)"
+                        )
+                        values.append(None)
+                        break
                     return RouteResult(
                         "final", engine, reason="Unreadable Thingiverse API response", no_cache=True
                     )
@@ -669,13 +843,12 @@ class ThingiverseRoute:
         }
         if isinstance(description := detail.get("description_html"), str):
             thing["description_html"] = description
-        for row in files:
+        for row in files or []:
             file_id = str(row.get("id", ""))
             row["public_url"] = safe_url(
                 SITE, str(row.get("public_url") or row.get("download_url") or "")
             ) or (f"{SITE}/download:{file_id}" if re.fullmatch(r"[0-9]+", file_id) else "")
-        declared = thing.setdefault("file_count", len(files))
-        if declared != len(files):
+        if files is not None and thing.setdefault("file_count", len(files)) != len(files):
             warnings.append("the file list does not match the published file count")
         if zipped:
             warnings.append(
@@ -685,6 +858,7 @@ class ThingiverseRoute:
             "partial" if warnings else "ok",
             engine,
             title=thing["name"],
+            no_cache=files is None,
             markdown=await asyncio.to_thread(thing_markdown, thing, files, ctx.url),
             blocks=await asyncio.to_thread(thing_blocks, thing, files),
             warnings=warnings,
@@ -764,6 +938,8 @@ class ThingiverseRoute:
                 if listing := _API_LIST.fullmatch(parts.path):
                     return f"{API}/things/{listing[1]}/files"
             if _HOST.fullmatch(parts.hostname or ""):
+                if parts.path in {"/search", "/search/"}:
+                    return f"{SITE}/search?{parts.query}"
                 if file := _PUBLIC_FILE.fullmatch(parts.path):
                     return f"{SITE}/download:{file[1]}"
                 if zipped := _ZIP.fullmatch(parts.path):
@@ -771,12 +947,45 @@ class ThingiverseRoute:
         found = thing_id(url)
         return f"{SITE}/thing:{found}" if found else None
 
+    async def enrich(self, ctx: RouteContext, html: str, final_url: str) -> RouteResult | None:
+        """Keep the public designer and title alongside the fallback page text."""
+        found = thing_id(ctx.url)
+        if self._tokens is None or not found or thing_id(final_url) != found:
+            return None
+        thing, _ = await asyncio.to_thread(_public_listing, html, ctx.url, found)
+        if not thing:
+            return None
+        thing.pop("description_html", None)
+        return RouteResult("partial", markdown=thing_markdown(thing, None, ctx.url))
+
     async def run(self, ctx: RouteContext) -> RouteResult:
         found = thing_id(ctx.url) or ""
         if self._tokens is not None:
             if listing := _API_LIST.fullmatch(urlparse(ctx.url).path):
                 found = listing[1]
-            return await self._run_api(ctx, self._tokens, found)
+            path = urlparse(ctx.url).path
+            search = path in {"/search", "/search/"}
+            if not search and (not found or _ZIP.fullmatch(path) or listing):
+                return await self._run_api(ctx, self._tokens, found)
+            # The chain records an escaped exception only in the attempt log.
+            # Finish inside its deadline so the fallback gets a reader warning.
+            try:
+                async with asyncio.timeout_at(None) as guard:
+                    return await self._run_api(ctx, self._tokens, found, guard)
+            except budget.LimitExceeded:
+                raise
+            except TimeoutError:
+                reason = (
+                    "Thingiverse API search timed out"
+                    if search
+                    else "Thingiverse API detail request timed out"
+                )
+            except Exception as exc:  # noqa: BLE001 - preserve the chain's safe fallback
+                operation = "search" if search else "route"
+                reason = f"Thingiverse API {operation} failed ({type(exc).__name__})"
+            if search:
+                return RouteResult("final", ctx.fetcher_id, reason=reason, no_cache=True)
+            return _fallback(ctx.fetcher_id, reason)
         complete_path = f"/api/v2/things/{found}/complete"
         files_path = f"/api/things/{found}/files"
         complete = ResponseMatch(

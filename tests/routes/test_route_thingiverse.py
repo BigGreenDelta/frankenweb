@@ -28,7 +28,7 @@ from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.envelope.types import Links, Table
 from frankenweb.extraction import Intent
 from frankenweb.pacing import Pacer
-from frankenweb.paths import Paths
+from frankenweb.paths import Paths, resolve
 from frankenweb.routes import load
 from frankenweb.routes import thingiverse as tv
 from frankenweb.secrets import OpError, TokenHolder
@@ -280,9 +280,10 @@ def test_official_api_blocks_without_access(monkeypatch, status):
             context(URL, fetcher=fetcher, fetcher_id=fetcher.id, browser=br, browser_id=br.id)
         )
     )
-    assert result.status == "final" and result.no_cache
-    # Only a refusal by the site is a block; a token problem is not.
-    assert result.block == (status == 403)
+    assert result.status == ("failed" if status == 403 else "final")
+    assert result.no_cache and not result.block
+    if status == 403:
+        assert result.warnings == [result.reason]
     assert (
         result.reason
         == {
@@ -1272,3 +1273,230 @@ def test_paced_capture_shares_chain_route_deadline(
         assert any("file sizes missing" in warning for warning in result.warnings)
         assert page.closed and page.delivered == [200, 200]
         assert elapsed == pytest.approx(14.8)
+
+
+def test_cold_token_has_its_own_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    holder = TokenHolder()
+    holder.set(b"fake-session")
+    route = tv.ThingiverseRoute(holder)
+    now = 10.0
+
+    async def load(_: TokenHolder) -> tuple[str, float]:
+        nonlocal now
+        now += 18
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        return "fake-token", float("inf")
+
+    def reply(path: str) -> EngineReply:
+        body = FILES if path.endswith("/files") else THING
+        return EngineReply("ok", 200, path, "application/json", raw=json.dumps(body).encode())
+
+    monkeypatch.setattr(route, "_load_app_token", load)
+    fetcher = FakeFetcher("http", reply=reply)
+
+    async def run() -> chains.ChainResult:
+        monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: now)
+        return await _api_runner(route, fetcher).run(URL, 15.0)
+
+    result = asyncio.run(run())
+    assert result.status == "ok" and "Test Holder" in result.markdown
+    assert fetcher.calls == [tv.API + "/things/42", tv.API + "/things/42/files"]
+
+
+class _PageMain:
+    def select(self, html: str, url: str) -> str:
+        return html
+
+
+def _api_runner(route: tv.ThingiverseRoute, fetcher: FakeFetcher) -> chains.Runner:
+    conf = replace(
+        chains.http_only([fetcher.id]),
+        sites=(chains.Site("www.thingiverse.com/*", route=tv.NAME),),
+    )
+    return chains.Runner(
+        conf, {fetcher.id: chains.Slot(fetcher, "free")}, None, routes={tv.NAME: route}
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "failure", "reason"),
+    [
+        ("/search?q=test", "stall", "Thingiverse API search timed out"),
+        ("/search?q=test", "exception", "Thingiverse API search failed (ValueError)"),
+        ("/search?q=test", "token", "Thingiverse token read timed out"),
+        ("/thing:42", "token", "Thingiverse token read timed out"),
+    ],
+)
+def test_api_deadline(
+    monkeypatch: pytest.MonkeyPatch, path: str, failure: str, reason: str
+) -> None:
+    holder = TokenHolder()
+    holder.set(b"fake-session")
+    route = tv.ThingiverseRoute(holder)
+
+    async def load(_: TokenHolder) -> tuple[str, float]:
+        if failure == "token":
+            await asyncio.Event().wait()
+        return "fake-token", float("inf")
+
+    async def fetch(*args: Any, **kwargs: Any) -> EngineReply:
+        if failure == "stall":
+            await asyncio.Event().wait()
+        raise ValueError("private upstream text")
+
+    monkeypatch.setattr(route, "_load_app_token", load)
+    monkeypatch.setattr(tv, "_TOKEN_WAIT_S", 0.2)
+    monkeypatch.setattr(tv, "_get", fetch)
+    runner = _api_runner(route, FakeFetcher("http"))
+    result = asyncio.run(runner.run(tv.SITE + path, 0.4))
+    assert result.status == "error" and result.no_cache
+    assert result.warnings == [f"{tv.NAME}: {reason}"]
+
+
+@pytest.mark.parametrize(
+    "failure", ["detail", "files", "challenge", "cut", "error", "exception", "denied"]
+)
+def test_thing_api_fallback(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    # Reduced from the public detail response, with a synthetic designer.
+    detail = {
+        "id": 3375798,
+        "name": "Magnetic spring loaded PCB holder",
+        "file_count": 5,
+        "creator": {"name": "example-maker"},
+    }
+    url = f"{tv.SITE}/thing:3375798"
+    holder = TokenHolder()
+    holder.set(b"fake-session")
+    monkeypatch.setattr(holder, "read", lambda _: b"fake-token")
+    route = tv.ThingiverseRoute(holder)
+
+    def reply(path: str) -> EngineReply:
+        if failure == "exception":
+            raise ValueError("private upstream text")
+        if failure == "denied":
+            return EngineReply("blocked", 403, path)
+        if path.endswith("/files"):
+            if failure == "challenge":
+                return EngineReply("blocked", 403, path, cloudflare_challenge=True)
+            if failure in {"cut", "error"}:
+                return EngineReply(
+                    "ok", 200, path, raw=b"[" if failure == "cut" else b'{"error":"x"}'
+                )
+        if failure == "detail" or path.endswith("/files"):
+            raise TimeoutError
+        return EngineReply("ok", 200, path, raw=json.dumps(detail).encode())
+
+    fetcher = FakeFetcher("http", reply=reply)
+    ctx = context(url, fetcher=fetcher, fetcher_id=fetcher.id)
+    result = asyncio.run(route.run(ctx))
+    assert result.no_cache
+    if failure in {"files", "challenge", "cut", "error"}:
+        assert result.status == "partial"
+        assert "example-maker" in result.markdown and "Files 5" in result.markdown
+        why = {
+            "files": "timed out",
+            "challenge": "unavailable (Cloudflare challenge, HTTP 403)",
+        }.get(failure, "unavailable (unreadable response)")
+        assert result.warnings == [f"Thingiverse API file list {why}"]
+        assert len(fetcher.calls) == (3 if failure == "challenge" else 2)
+        return
+    assert result.status == "failed" and result.warnings == [result.reason]
+    assert {"exception": "ValueError", "detail": "timed out", "denied": "HTTP 403"}[
+        failure
+    ] in result.reason
+    assert "private upstream text" not in repr(result)
+    product = {
+        "@type": "Product",
+        "url": url,
+        "mpn": "3375798",
+        "name": detail["name"],
+        "description": "Original page text",
+        "mainEntityOfPage": {"url": url, "author": detail["creator"]},
+    }
+    html = f'<script type="application/ld+json">{json.dumps(product)}</script>'
+    extra = asyncio.run(route.enrich(ctx, html, url))
+    assert extra and "example-maker" in extra.markdown and "PCB holder" in extra.markdown
+    assert "Original page text" not in extra.markdown
+    if failure == "denied":
+        page = html + "<article>" + "Original page text. " * 100 + "</article>"
+        fetcher.reply = lambda path: (
+            EngineReply("ok", 200, path, "text/html", html=page) if path == url else reply(path)
+        )
+        runner = _api_runner(route, fetcher)
+        monkeypatch.setattr(runner, "main", _PageMain())
+        fallback = asyncio.run(runner.run(url, opts=chains.RequestOpts(intent=Intent("unknown"))))
+        assert "Original page text" in fallback.markdown and "example-maker" in fallback.markdown
+        assert fallback.status == "partial" and fallback.no_cache
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        ("", ""),
+        ("&page=2&per_page=3&sort=newest", "&page=2&per_page=3&sort=newest"),
+        ("&sort=likes", "&sort=popular"),
+        ("&sort=makes", "&sort=makes"),
+        ("&sort=relevant", "&sort=relevant"),
+        ("&sort=unknown&page=0&colour=red", ""),
+    ],
+)
+def test_search_api(monkeypatch: pytest.MonkeyPatch, params: str, expected: str) -> None:
+    # Reduced from the first hit of the live pcb clamp query. Display text,
+    # designer and timestamp are placeholders.
+    data = {
+        "total": 997,
+        "hits": [
+            {
+                "id": 12756,
+                "name": "Example clamp",
+                "creator": {"name": "example-maker"},
+                "created_at": "2020-01-02T12:00:00+00:00",
+                "like_count": 1326,
+                "make_count": 54,
+            }
+        ],
+    }
+    holder = TokenHolder()
+    holder.set(b"fake-session")
+    monkeypatch.setattr(holder, "read", lambda _: b"fake-token")
+    route = load(holder)[tv.NAME]
+    cfg = chains.load(resolve(), use_local=False, env={})
+    query = "?q=pcb+clamp&type=things" + params
+    url = tv.SITE + "/search" + query
+    for prefix in [tv.SITE + "/search", "https://thingiverse.com/search/"]:
+        site = cfg.site_for(prefix + query)
+        assert site and site.route == tv.NAME
+        assert route.target(prefix + query) == url
+    assert route.target(tv.SITE + "/searching" + query) is None
+    fetcher = FakeFetcher("http", reply=EngineReply("ok", 200, url, raw=json.dumps(data).encode()))
+    result = asyncio.run(route.run(context(url, fetcher=fetcher, fetcher_id=fetcher.id)))
+    assert fetcher.calls == [tv.API + "/search/pcb%20clamp?type=things" + expected]
+    assert not fetcher.opts[0].follow_redirects and fetcher.opts[0].bearer_token == "fake-token"
+    if "unknown" in params:
+        assert result.status == "partial"
+        assert [warning.split()[-1] for warning in result.warnings] == ["sort", "page", "colour"]
+    else:
+        assert result.status == "ok" and not result.warnings
+    assert "997 total" in result.markdown
+    assert "[Example clamp](https://www.thingiverse.com/thing:12756)" in result.markdown
+    assert "example-maker | Likes 1326 | Makes 54 | 2020-01-02" in result.markdown
+    assert isinstance(result.blocks[0], Table) and result.blocks[0].rows[0][-2] == "54"
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        ({"hits": [], "total": 0}, "ok"),
+        ({"hits": [None], "total": 1}, "partial"),
+        ({"hits": [{"id": 1, "name": "Example"}], "total": 1}, "partial"),
+        ({"hits": "wrong", "total": 0}, "final"),
+        ({"error": "not a search"}, "final"),
+    ],
+)
+def test_search_shapes(body: object, status: str) -> None:
+    ctx = context(tv.SITE + "/search?q=test")
+    result = tv._search_result(ctx, json.dumps(body).encode(), [])
+    assert result.status == status
+    if status == "ok":
+        assert "No results" in result.markdown
