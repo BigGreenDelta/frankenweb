@@ -1,6 +1,14 @@
+import asyncio
+import json
+
 import pytest
 
-from frankenweb.routes.element14 import render, request_params
+from frankenweb.chains import RequestOpts
+from frankenweb.engines.base import EngineReply
+from frankenweb.engines.fakes import FakeFetcher
+from frankenweb.routes.base import RouteContext
+from frankenweb.routes.element14 import Element14Route, render, request_params
+from frankenweb.secrets import TokenHolder
 
 
 @pytest.mark.parametrize("host", ["cpc.farnell.com", "uk.farnell.com"])
@@ -65,3 +73,31 @@ def test_search_table() -> None:
     page = render(params, {**RESULT, "products": [item]}, warnings)
     assert "0001.1001 | 1360825 | £1.2 incl. VAT | 0 |" in page.markdown
     assert "https://cpc.farnell.com/dp/1360825" in page.markdown
+
+
+class Reader(TokenHolder):
+    reads = 0
+
+    def read(self, ref: str) -> bytes:
+        self.reads += 1
+        assert ref == "test-reference"
+        return b"sample-credential"
+
+
+def test_secret_pipe(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FW_ELEMENT14_REF", "test-reference")
+    reader = Reader()
+    reader.set(b"mock")
+    route = Element14Route(reader)
+    body = json.dumps({"keywordSearchReturn": RESULT}).encode()
+    http = FakeFetcher("http", reply=EngineReply("ok", 200, "", raw=body))
+    ctx = RouteContext("https://uk.farnell.com/search?st=fuse", 2, RequestOpts(), http)
+    for _ in range(2):
+        page = asyncio.run(route.run(ctx))
+        assert page.status == "ok"
+        assert "sample-credential" not in repr(page)
+    assert reader.reads == 1
+    assert not http.opts[0].follow_redirects
+    assert "callInfo.apiKey=sample-credential" in http.calls[0]
+    reader.set(None)
+    assert "Missing element14" in asyncio.run(route.run(ctx)).reason

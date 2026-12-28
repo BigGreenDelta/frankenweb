@@ -1,11 +1,16 @@
 """CPC and Farnell UK via the element14 Product Search API."""
 
+import asyncio
+import json
+import os
 import re
 from typing import Any
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 from ..envelope.types import Block, Table
-from .base import RouteResult
+from ..logs import REDACTOR
+from ..secrets import OpError, SessionLocked, TokenHolder
+from .base import Need, RouteContext, RouteResult
 
 SHOPS = {"cpc.farnell.com": "CPC", "uk.farnell.com": "Farnell UK"}
 ENDPOINT = "https://api.element14.com/catalog/products"
@@ -173,3 +178,73 @@ def render(params: dict[str, str], result: Product, warnings: list[str]) -> Rout
         warnings=warnings,
         no_cache=True,
     )
+
+
+class Element14Route:
+    name = "element14"
+    needs: frozenset[Need] = frozenset({"fetcher"})
+
+    def __init__(self, tokens: TokenHolder | None = None) -> None:
+        self._tokens = tokens
+        self._ref = os.environ.get("FW_ELEMENT14_REF", "").strip()
+        self._pending: asyncio.Task[str] | None = None
+        if tokens:
+            tokens.on_change(self._reset)
+
+    def _reset(self) -> None:
+        self._pending = None
+
+    def target(self, url: str) -> str | None:
+        return url if urlsplit(url).hostname in SHOPS else None
+
+    def _read(self, tokens: TokenHolder) -> str:
+        try:
+            return tokens.read(self._ref).decode("ascii").strip()
+        except OpError, SessionLocked, UnicodeError:
+            return ""
+
+    async def run(self, ctx: RouteContext) -> RouteResult:
+        def error(reason: str) -> RouteResult:
+            return RouteResult("final", ctx.fetcher_id, reason=reason, no_cache=True)
+
+        try:
+            params, warnings = request_params(ctx.url)
+        except ValueError as exc:
+            return error(str(exc))
+
+        missing = "Missing element14 API key. Configure FW_ELEMENT14_REF and load the secret pipe."
+        if not self._ref or not self._tokens or not self._tokens.loaded:
+            return error(missing)
+        if self._pending is None:
+            self._pending = asyncio.create_task(asyncio.to_thread(self._read, self._tokens))
+        task = self._pending
+        key = await asyncio.shield(task)
+        if not key or task is not self._pending:
+            return error(missing)
+
+        # The URL, redirect target, exception and even a JSON error may echo the key.
+        with REDACTOR.protect([{"name": "callInfo.apiKey", "value": key}]) as clean:
+            query = urlencode({**params, "callInfo.apiKey": key})
+            try:
+                reply = await ctx.get(f"{ENDPOINT}?{query}", raw=True, follow_redirects=False)
+            except Exception:  # noqa: BLE001 - never expose the request URL
+                return error("element14 request failed")
+            if reply.status != "ok" or reply.http_status != 200:
+                code = f" (HTTP {reply.http_status})" if reply.http_status else ""
+                return error("element14 request failed" + code)
+            try:
+                data = json.loads(reply.raw or b"")
+                if not isinstance(data, dict) or data.get("error") or data.get("errors"):
+                    return error("element14 API returned an error")
+                result = next(v for k, v in data.items() if k.endswith("SearchReturn"))
+                if not isinstance(result, dict) or result.get("error") or result.get("errors"):
+                    return error("element14 API returned an error")
+                # Check decoded values too, including JSON Unicode escapes.
+                body = json.dumps(result, ensure_ascii=False)
+                if key in body or clean(body) != body:
+                    return error("element14 API reflected credentials")
+                page = render(params, result, warnings)
+            except ValueError, StopIteration, RecursionError:
+                return error("Invalid element14 API response")
+        page.engine_id = ctx.fetcher_id
+        return page
