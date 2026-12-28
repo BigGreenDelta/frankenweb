@@ -32,7 +32,7 @@ from ..payloads import (
     public_observations,
     safe_url,
 )
-from ..secrets import OpError, SessionLocked, TokenHolder
+from ..secrets import CONNECT_TIMEOUT_S, OpError, SessionLocked, TokenHolder
 from ._html import inline, to_markdown
 from .base import Need, ResponseTooLarge, RouteContext, RouteResult
 
@@ -52,6 +52,7 @@ CDN_CHALLENGE = "Cloudflare challenge blocked the Thingiverse CDN download"
 # One retry after this pause when Cloudflare challenges a request. The
 # challenge is never solved: an intermittent one is often gone a moment later.
 CHALLENGE_RETRY_S = 3.0
+_TOKEN_WAIT_S = 2 * CONNECT_TIMEOUT_S + 1  # helper and CLI, plus process startup
 _HOST = re.compile(r"^(www\.)?thingiverse\.com$", re.IGNORECASE)
 _THING_PATH = re.compile(r"^/thing:(\d+)(/[a-z]*)?/?$", re.IGNORECASE)
 _PUBLIC_FILE = re.compile(r"/download:([0-9]+)/?", re.IGNORECASE)
@@ -622,7 +623,13 @@ class ThingiverseRoute:
             return ""
         return token if re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token) else ""
 
-    async def _run_api(self, ctx: RouteContext, tokens: TokenHolder, found: str) -> RouteResult:
+    async def _run_api(
+        self,
+        ctx: RouteContext,
+        tokens: TokenHolder,
+        found: str,
+        guard: asyncio.Timeout | None = None,
+    ) -> RouteResult:
         engine = ctx.fetcher_id
 
         def token_problem(reason: str) -> RouteResult:
@@ -646,12 +653,20 @@ class ThingiverseRoute:
             task = self._app_token
             if task is None or task.cancelled() or (task.done() and now >= task.result()[1]):
                 task = self._app_token = asyncio.create_task(self._load_app_token(tokens))
-        when = ctx.limit.when() if ctx.limit else None
+        # The first read can take longer than the API budget. Bound it separately
+        # and start the request deadlines only once the shared read finishes.
+        if ctx.limit:
+            ctx.limit.reschedule(None)
         try:
-            async with asyncio.timeout_at(when - 0.2 if when else None):
+            async with asyncio.timeout(_TOKEN_WAIT_S):
                 token, retry_at = await asyncio.shield(task)
         except TimeoutError:
             return token_problem("Thingiverse token read timed out")
+        if ctx.limit:
+            when = asyncio.get_running_loop().time() + ctx.timeout_s
+            ctx.limit.reschedule(when)
+            if guard:
+                guard.reschedule(when - 0.1)
         if problem := changed():
             return problem
         if not token:
@@ -798,7 +813,7 @@ class ThingiverseRoute:
                     detail=path == detail_path,
                 )
                 if value is None:
-                    if values and not file:
+                    if values:
                         warnings.append(
                             "Thingiverse API file list unavailable (unreadable response)"
                         )
@@ -954,10 +969,9 @@ class ThingiverseRoute:
                 return await self._run_api(ctx, self._tokens, found)
             # The chain records an escaped exception only in the attempt log.
             # Finish inside its deadline so the fallback gets a reader warning.
-            when = ctx.limit.when() if ctx.limit else None
             try:
-                async with asyncio.timeout_at(when - 0.1 if when else None):
-                    return await self._run_api(ctx, self._tokens, found)
+                async with asyncio.timeout_at(None) as guard:
+                    return await self._run_api(ctx, self._tokens, found, guard)
             except budget.LimitExceeded:
                 raise
             except TimeoutError:

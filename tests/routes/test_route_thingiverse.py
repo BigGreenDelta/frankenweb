@@ -1275,6 +1275,35 @@ def test_paced_capture_shares_chain_route_deadline(
         assert elapsed == pytest.approx(14.8)
 
 
+def test_cold_token_has_its_own_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    holder = TokenHolder()
+    holder.set(b"fake-session")
+    route = tv.ThingiverseRoute(holder)
+    now = 10.0
+
+    async def load(_: TokenHolder) -> tuple[str, float]:
+        nonlocal now
+        now += 18
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        return "fake-token", float("inf")
+
+    def reply(path: str) -> EngineReply:
+        body = FILES if path.endswith("/files") else THING
+        return EngineReply("ok", 200, path, "application/json", raw=json.dumps(body).encode())
+
+    monkeypatch.setattr(route, "_load_app_token", load)
+    fetcher = FakeFetcher("http", reply=reply)
+
+    async def run() -> chains.ChainResult:
+        monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: now)
+        return await _api_runner(route, fetcher).run(URL, 15.0)
+
+    result = asyncio.run(run())
+    assert result.status == "ok" and "Test Holder" in result.markdown
+    assert fetcher.calls == [tv.API + "/things/42", tv.API + "/things/42/files"]
+
+
 class _PageMain:
     def select(self, html: str, url: str) -> str:
         return html
@@ -1317,6 +1346,7 @@ def test_api_deadline(
         raise ValueError("private upstream text")
 
     monkeypatch.setattr(route, "_load_app_token", load)
+    monkeypatch.setattr(tv, "_TOKEN_WAIT_S", 0.2)
     monkeypatch.setattr(tv, "_get", fetch)
     runner = _api_runner(route, FakeFetcher("http"))
     result = asyncio.run(runner.run(tv.SITE + path, 0.4))
