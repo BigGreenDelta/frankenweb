@@ -6,6 +6,7 @@ import pytest
 from frankenweb.chains import RequestOpts
 from frankenweb.engines.base import EngineReply
 from frankenweb.engines.fakes import FakeFetcher
+from frankenweb.logs import REDACTOR
 from frankenweb.routes.base import RouteContext
 from frankenweb.routes.element14 import Element14Route, render, request_params
 from frankenweb.secrets import TokenHolder
@@ -109,3 +110,56 @@ def test_category_guidance(path: str) -> None:
     page = asyncio.run(Element14Route().run(ctx))
     assert page.status == "final"
     assert "/search?st=fuse" in page.reason
+
+
+@pytest.mark.parametrize("failure", ["exception", "http", "json", "error", "reflection"])
+def test_no_key_in_failures(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    monkeypatch.setenv("FW_ELEMENT14_REF", "test-reference")
+    reader = Reader()
+    reader.set(b"mock")
+    log = []
+
+    def fail(url: str) -> EngineReply:
+        log.append(REDACTOR.scrub(f"request to {url} using sample-credential"))
+        if failure == "exception":
+            raise RuntimeError(url)
+        if failure == "http":
+            return EngineReply("failed", 403, url, error=url)
+        if failure == "json":
+            return EngineReply("ok", 200, url, raw=url.encode())
+        if failure == "error":
+            data = {"error": {"message": url}}
+        else:
+            item = {**FUSE, "displayName": url}
+            data = {"keywordSearchReturn": {**RESULT, "products": [item]}}
+        return EngineReply("ok", 200, url, raw=json.dumps(data).encode())
+
+    http = FakeFetcher("http", reply=fail)
+    ctx = RouteContext("https://uk.farnell.com/search?st=fuse", 2, RequestOpts(), http)
+    page = asyncio.run(Element14Route(reader).run(ctx))
+    assert log and page.status == "final" and page.no_cache
+    for secret in ("sample-credential", "callInfo.apiKey"):
+        assert secret not in repr((page, log))
+
+
+def test_missing_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FW_ELEMENT14_REF", raising=False)
+    reader = Reader()
+    reader.set(b"mock")
+    ctx = RouteContext("https://uk.farnell.com/search?st=fuse", 2, RequestOpts())
+    page = asyncio.run(Element14Route(reader).run(ctx))
+    assert "Missing element14 API key" in page.reason and reader.reads == 0
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_order_lookup(monkeypatch: pytest.MonkeyPatch, found: bool) -> None:
+    monkeypatch.setenv("FW_ELEMENT14_REF", "test-reference")
+    reader = Reader()
+    reader.set(b"mock")
+    body = json.dumps({"partNumberSearchReturn": RESULT if found else {"numberOfResults": 0}})
+    http = FakeFetcher("http", reply=EngineReply("ok", 200, "", raw=body.encode()))
+    ctx = RouteContext("https://uk.farnell.com/dp/1360825", 2, RequestOpts(), http)
+    page = asyncio.run(Element14Route(reader).run(ctx))
+    assert "term=id%3A1360825" in http.calls[0]
+    assert page.status == "ok" and page.no_cache
+    assert ("Price breaks" if found else "No results") in page.markdown
