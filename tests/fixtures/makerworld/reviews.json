@@ -1,0 +1,121 @@
+{
+  "commentCount": 53,
+  "ratingCount": 108,
+  "total": 134,
+  "hits": [
+    {
+      "comment": {
+        "designId": 123,
+        "replyCount": 3,
+        "commentReply": [
+          {"designId": 123, "user": {"name": "Reader A"}, "content": "Which size?"}
+        ],
+        "user": {
+          "name": "Reader 0"
+        },
+        "content": "Fits well.",
+        "createTime": "2025-01-01T00:00:00Z"
+      }
+    },
+    {
+      "ratingItem": {
+        "replyCount": 1,
+        "instRatingReply": [
+          {"creator": {"name": "Reader B"}, "content": "Thanks!"}
+        ],
+        "designId": 123,
+        "creator": {
+          "name": "Reader 1"
+        },
+        "content": "Fits well.",
+        "createTime": "2025-01-01T00:00:00Z",
+        "score": 5
+      }
+    },
+    {
+      "comment": {
+        "designId": 123,
+        "user": {
+          "name": "Reader 2"
+        },
+        "replyCount": 1,
+        "content": "Fits well.",
+        "createTime": "2025-01-01T00:00:00Z"
+      }
+    },
+    {
+      "ratingItem": {
+        "designId": 123,
+        "creator": {
+          "name": "Reader 3"
+        },
+        "content": "Fits well.",
+        "createTime": "2025-01-01T00:00:00Z",
+        "score": 5
+      }
+    },
+    {
+      "comment": {
+        "designId": 123,
+        "user": {
+          "name": "Reader 4"
+        },
+        "content": "Fits well.",
+        "createTime": "2025-01-01T00:00:00Z"
+      }
+    },
+    {
+      "comment": {
+        "designId": 123,
+        "user": {
+          "name": "Reader 5"
+        },
+        "content": "Fits well.",
+        "createTime": "2025-01-01T00:00:00Z"
+      }
+    },
+    {
+      "ratingItem": {
+        "designId": 123,
+        "creator": {
+          "name": "Reader 6"
+        },
+        "content": "Fits well.",
+        "createTime": "2025-01-01T00:00:00Z",
+        "score": 5
+      }
+    },
+    {
+      "comment": {
+        "designId": 123,
+        "user": {
+          "name": "Reader 7"
+        },
+        "content": "Fits well.",
+        "createTime": "2025-01-01T00:00:00Z"
+      }
+    },
+    {
+      "ratingItem": {
+        "designId": 123,
+        "creator": {
+          "name": "Reader 8"
+        },
+        "content": "Fits well.",
+        "createTime": "2025-01-01T00:00:00Z",
+        "score": 5
+      }
+    },
+    {
+      "ratingItem": {
+        "designId": 123,
+        "creator": {
+          "name": "Reader 9"
+        },
+        "content": "Fits well.",
+        "createTime": "2025-01-01T00:00:00Z",
+        "score": 5
+      }
+    }
+  ]
+}

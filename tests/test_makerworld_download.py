@@ -282,11 +282,27 @@ def test_large_download_explains_the_reported_size(reader, monkeypatch) -> None:
     assert not result.get("available_on_request")
 
 
-def test_model_details_and_profile_preview_keep_the_default_chain(reader) -> None:
+def test_api_details_and_profile_preview_keep_the_default_chain(reader) -> None:
     router, _, _ = reader
     for url in (
-        ORIGIN + "/en/models/3364240",
         DESIGN.removesuffix("/model"),
         INSTANCE.replace("type=download", "type=preview"),
     ):
         assert router.chains.site_for(url) is None
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/en/models/3364240",
+        "/models/123-test",
+        "/en/search/models?keyword=pcb+clamp",
+        "/search/models?keyword=test",
+    ],
+)
+def test_public_pages_have_no_download_session(reader, path: str) -> None:
+    router, _, _ = reader
+    url = ORIGIN + path
+    site = router.chains.site_for(url)
+    assert site and site.browser == "playwright-page" and not site.session
+    assert router.routes[site.route].target(url) == url

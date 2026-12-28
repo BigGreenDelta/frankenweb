@@ -1,0 +1,25 @@
+{
+  "design": {
+    "id": 123,
+    "title": "Test clamp",
+    "instances": [
+      {
+        "ratingCount": 60,
+        "ratingScoreTotal": 294
+      },
+      {
+        "ratingCount": 28,
+        "ratingScoreTotal": 137
+      },
+      {
+        "ratingCount": 7,
+        "ratingScoreTotal": 35
+      },
+      {
+        "ratingCount": 2,
+        "ratingScoreTotal": 10
+      }
+    ]
+  },
+  "commentAndInstRatingCount": 161
+}

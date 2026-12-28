@@ -114,6 +114,47 @@ match = "www.hetzner.com/dedicated-rootserver"
 route = "hetzner-pricing"
 browser = "patchright-stealth"
 
+# Public MakerWorld pages use the existing site route without a session.
+[[site]]
+match = "makerworld.com/*/models/[0-9]*"
+route = "makerworld-download"
+browser = "playwright-page"
+
+[[site]]
+match = "makerworld.com/models/[0-9]*"
+route = "makerworld-download"
+browser = "playwright-page"
+
+[[site]]
+match = "www.makerworld.com/*/models/[0-9]*"
+route = "makerworld-download"
+browser = "playwright-page"
+
+[[site]]
+match = "www.makerworld.com/models/[0-9]*"
+route = "makerworld-download"
+browser = "playwright-page"
+
+[[site]]
+match = "makerworld.com/*/search/models*"
+route = "makerworld-download"
+browser = "playwright-page"
+
+[[site]]
+match = "makerworld.com/search/models*"
+route = "makerworld-download"
+browser = "playwright-page"
+
+[[site]]
+match = "www.makerworld.com/*/search/models*"
+route = "makerworld-download"
+browser = "playwright-page"
+
+[[site]]
+match = "www.makerworld.com/search/models*"
+route = "makerworld-download"
+browser = "playwright-page"
+
 # MakerWorld downloads require a captured login and have no guest fallback.
 
 [[site]]
