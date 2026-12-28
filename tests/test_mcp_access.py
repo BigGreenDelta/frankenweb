@@ -109,21 +109,26 @@ min_chars=0
 steps=["docs"]
 min_chars=0
 """)
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    url = f"http://127.0.0.1:{port}/mcp"
     monkeypatch.setenv("FW_RUN", str(paths.run))
     monkeypatch.setenv("FW_SETTINGS_URL", LAN_URL)
     monkeypatch.setenv(FD, "9999")
     assert FD not in supervisor.engine_env([FD])
     # Use the development interpreter against the synthetic generations.
-    script = """from frankenweb import cache,core,paths,store
+    # Let each public listener bind port zero. A port picked and released by
+    # the parent can be taken by another worker before the Core starts.
+    script = """from frankenweb import cache,core,paths,store,util
 from frankenweb.engines.searxng import Remote
 import sys, uvicorn
-generation = store.read_pointer(paths.resolve(), "current")
+layout = paths.resolve()
+generation = store.read_pointer(layout, "current")
+startup = uvicorn.Server.startup
 shutdown, close = uvicorn.Server.shutdown, cache.Cache.close
 stop_core, stop_remote = core.Core.stop, Remote.stop
+async def started(self, *args, **kwargs):
+    await startup(self, *args, **kwargs)
+    if not self.config.uds:
+        port = self.servers[0].sockets[0].getsockname()[1]
+        util.atomic_write(layout.run / f"{generation}.port", str(port))
 async def drained(self, *args, **kwargs):
     await shutdown(self, *args, **kwargs)
     print(generation, "admin" if self.config.uds else "public", flush=True)
@@ -137,12 +142,11 @@ async def stopped(self):
 async def remote_stopped(self):
     await stop_remote(self)
     print("stopped remote", flush=True)
-uvicorn.Server.shutdown, cache.Cache.close = drained, closed
+uvicorn.Server.startup, uvicorn.Server.shutdown = started, drained
+cache.Cache.close = closed
 core.Core.stop, Remote.stop = stopped, remote_stopped
-sys.exit(core.main(["--require-mcp-handoff","--port",sys.argv[1],"--generation",generation]))"""
-    launcher = Launcher(
-        paths, "127.0.0.1", port, child_argv=[sys.executable, "-c", script, str(port)]
-    )
+sys.exit(core.main(["--require-mcp-handoff","--port","0","--generation",generation]))"""
+    launcher = Launcher(paths, "127.0.0.1", 0, child_argv=[sys.executable, "-c", script])
     assert FD not in launcher._env()
     stop = threading.Event()
     thread = threading.Thread(target=launcher.run, args=(stop,), daemon=True)
@@ -157,20 +161,21 @@ sys.exit(core.main(["--require-mcp-handoff","--port",sys.argv[1],"--generation",
             timeout=30,
         )
 
-    def wait(gen: str) -> None:
+    def wait(gen: str) -> tuple[int, str]:
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             try:
                 status, body = control.core_request(paths.core_sock, "GET", "/health", timeout=1)
                 if status == 200 and body.get("generation") == gen:
-                    return
+                    port = int((paths.run / f"{gen}.port").read_text())
+                    return port, f"http://127.0.0.1:{port}/mcp"
             except control.Unreachable, OSError:
                 pass
             time.sleep(0.1)
         pytest.fail("Core never ready")
 
     try:
-        wait(one)
+        port, url = wait(one)
         pinned = launcher.corpus.live_endpoint()
         result = runner.checked(pinned, one, corpus.load(paths.defaults).digest, "empty")
         assert result["failed"] == [] and "proof" not in result
@@ -196,8 +201,7 @@ sys.exit(core.main(["--require-mcp-handoff","--port",sys.argv[1],"--generation",
             assert handshake["serverInfo"]["websiteUrl"] == LAN_URL
             assert LAN_URL in handshake["instructions"]
         assert probe.check(url, token, one) == one
-        search = ("mcp-check", "--server", url, "--search")
-        assert cli(*search).returncode != 0
+        assert cli("mcp-check", "--server", url, "--search").returncode != 0
         assert not provider
         assert cli("mcp-check", "--server", url, stdin=b"wrong").returncode != 0
         assert cli("mcp-check", "--server", url, "--generation", two).returncode != 0
@@ -207,7 +211,7 @@ sys.exit(core.main(["--require-mcp-handoff","--port",sys.argv[1],"--generation",
         assert first and first.poll() is None
         assert control.call(paths.control_sock, {"cmd": "use", "target": two})["ok"]
         assert first.poll() == 0
-        wait(two)
+        port, url = wait(two)
         second = launcher.core.proc
         assert second and second is not first
         with pytest.raises(RuntimeError, match="instance changed"):
@@ -215,6 +219,7 @@ sys.exit(core.main(["--require-mcp-handoff","--port",sys.argv[1],"--generation",
         check = cli("mcp-check", "--server", url, "--generation", two)
         assert check.returncode == 0 and check.stdout == two.encode() + b"\n"
         assert not provider
+        search = ("mcp-check", "--server", url, "--search")
         success = cli(*search, "--generation", two)
         assert success.returncode == 0 and success.stdout == two.encode() + b"\n"
         assert not success.stderr
