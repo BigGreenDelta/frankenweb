@@ -9,7 +9,7 @@ from frankenweb.engines.fakes import FakeFetcher
 from frankenweb.logs import REDACTOR
 from frankenweb.routes.base import RouteContext
 from frankenweb.routes.element14 import Element14Route, render, request_params
-from frankenweb.secrets import TokenHolder
+from frankenweb.secrets import OpError, TokenHolder
 
 
 @pytest.mark.parametrize("host", ["cpc.farnell.com", "uk.farnell.com"])
@@ -101,7 +101,7 @@ def test_secret_pipe(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not http.opts[0].follow_redirects
     assert "callInfo.apiKey=sample-credential" in http.calls[0]
     reader.set(None)
-    assert "Missing element14" in asyncio.run(route.run(ctx)).reason
+    assert "Could not read the element14 API key" in asyncio.run(route.run(ctx)).reason
 
 
 @pytest.mark.parametrize("path", ["/w/fuses", "/w/search", "/search?st="])
@@ -210,3 +210,30 @@ def test_refusal(
     page = asyncio.run(Element14Route(reader).run(ctx))
     assert page.status == "final" and page.reason == "element14 " + reason
     assert "sample-credential" not in repr(page)
+
+
+@pytest.mark.parametrize("failure", [OpError, OSError])
+def test_key_retry(monkeypatch: pytest.MonkeyPatch, failure: type[Exception]) -> None:
+    _now = 100
+    monkeypatch.setattr("frankenweb.routes.element14.monotonic", lambda: _now)
+    monkeypatch.setenv("FW_ELEMENT14_REF", "test-reference")
+
+    class FlakyReader(Reader):
+        def read(self, ref: str) -> bytes:
+            key = super().read(ref)
+            if self.reads == 1:
+                raise failure("sample-credential")
+            return key
+
+    reader = FlakyReader()
+    reader.set(b"mock")
+    route = Element14Route(reader)
+    body = json.dumps({"keywordSearchReturn": RESULT}).encode()
+    http = FakeFetcher("http", reply=EngineReply("ok", 200, "", raw=body))
+    ctx = RouteContext("https://uk.farnell.com/search?st=fuse", 2, RequestOpts(), http)
+    for _now in (100, 399):
+        assert asyncio.run(route.run(ctx)).reason == "Could not read the element14 API key"
+    assert reader.reads == 1 and not http.calls
+    for _now in (400, 800):
+        assert asyncio.run(route.run(ctx)).status == "ok"
+    assert reader.reads == 2

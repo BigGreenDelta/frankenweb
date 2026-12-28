@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+from time import monotonic
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
@@ -12,6 +13,7 @@ from ..logs import REDACTOR
 from ..secrets import OpError, SessionLocked, TokenHolder
 from .base import Need, RouteContext, RouteResult
 
+_KEY_RETRY_S = 300
 SHOPS = {"cpc.farnell.com": "CPC", "uk.farnell.com": "Farnell UK"}
 ENDPOINT = "https://api.element14.com/catalog/products"
 
@@ -187,7 +189,7 @@ class Element14Route:
     def __init__(self, tokens: TokenHolder | None = None) -> None:
         self._tokens = tokens
         self._ref = os.environ.get("FW_ELEMENT14_REF", "").strip()
-        self._pending: asyncio.Task[str] | None = None
+        self._pending: asyncio.Task[tuple[str, float]] | None = None
         if tokens:
             tokens.on_change(self._reset)
 
@@ -197,11 +199,12 @@ class Element14Route:
     def target(self, url: str) -> str | None:
         return url if urlsplit(url).hostname in SHOPS else None
 
-    def _read(self, tokens: TokenHolder) -> str:
+    def _read(self, tokens: TokenHolder) -> tuple[str, float]:
         try:
-            return tokens.read(self._ref).decode("ascii").strip()
-        except OpError, SessionLocked, UnicodeError:
-            return ""
+            key = tokens.read(self._ref).decode("ascii").strip()
+        except OpError, SessionLocked, UnicodeError, OSError:
+            key = ""
+        return key, float("inf") if key else monotonic() + _KEY_RETRY_S
 
     async def run(self, ctx: RouteContext) -> RouteResult:
         def error(reason: str) -> RouteResult:
@@ -212,15 +215,19 @@ class Element14Route:
         except ValueError as exc:
             return error(str(exc))
 
-        missing = "Missing element14 API key. Configure FW_ELEMENT14_REF and load the secret pipe."
-        if not self._ref or not self._tokens or not self._tokens.loaded:
-            return error(missing)
-        if self._pending is None:
-            self._pending = asyncio.create_task(asyncio.to_thread(self._read, self._tokens))
+        if not self._ref:
+            return error(
+                "Missing element14 API key. Configure FW_ELEMENT14_REF and load the secret pipe."
+            )
+        unreadable = "Could not read the element14 API key"
+        if not self._tokens or not self._tokens.loaded:
+            return error(unreadable)
         task = self._pending
-        key = await asyncio.shield(task)
+        if task is None or task.cancelled() or (task.done() and monotonic() >= task.result()[1]):
+            task = self._pending = asyncio.create_task(asyncio.to_thread(self._read, self._tokens))
+        key, _ = await asyncio.shield(task)
         if not key or task is not self._pending:
-            return error(missing)
+            return error(unreadable)
 
         # The URL, redirect target, exception and even a JSON error may echo the key.
         with REDACTOR.protect([{"name": "callInfo.apiKey", "value": key}]) as clean:
