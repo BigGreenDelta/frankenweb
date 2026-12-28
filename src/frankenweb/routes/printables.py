@@ -1,4 +1,4 @@
-"""Read public Printables models and searches from the site's GraphQL API."""
+"""Read public Printables models, searches and comments from the site's GraphQL API."""
 
 import asyncio
 import json
@@ -26,7 +26,7 @@ from .base import Need, RouteContext, RouteResult, SessionError
 SITE = "https://www.printables.com"
 API = "https://api.printables.com/graphql/"
 MEDIA = "https://media.printables.com/"
-_MODEL = re.compile(r"/model/([0-9]+)(?:-[^/]+)?(/files)?/?")
+_MODEL = re.compile(r"/model/([0-9]+)(?:-[^/]+)?(/files|/comments)?/?")
 _IMAGE = re.compile(r"/?(media/prints/[A-Za-z0-9_./%~-]+)")
 _FILE_TYPE = {"stls": "stl", "gcodes": "gcode", "slas": "sla", "otherFiles": "other"}
 _MIME = {".stl": "model/stl", ".3mf": "model/3mf", ".zip": "application/zip"}
@@ -55,6 +55,15 @@ query PrintablesSearch($query: String!, $limit: Int, $offset: Int, $ordering: Se
       id name slug user { publicUsername } datePublished
       ratingAvg ratingCount likesCount downloadCount makesCount
     }
+  }
+}
+"""
+_COMMENTS = """
+query PrintablesComments($id: ID!, $limit: Int, $offset: Int) {
+  print(id: $id) { name commentCount }
+  printComments(printId: $id, limit: $limit, offset: $offset) {
+    author { publicUsername } created text
+    replies { author { publicUsername } created text }
   }
 }
 """
@@ -324,7 +333,7 @@ def _stats(model: dict[str, Any]) -> str:
     return " | ".join(fields)
 
 
-def _paging(params: dict[str, list[str]]) -> dict[str, Any]:
+def _paging(params: dict[str, list[str]], maximum_limit: int = 100) -> dict[str, Any]:
     def number(key: str, default: int, maximum: int) -> int:
         match params.get(key):
             case [value] if re.fullmatch(r"[0-9]{1,8}", value) and 1 <= int(value) <= maximum:
@@ -332,7 +341,7 @@ def _paging(params: dict[str, list[str]]) -> dict[str, Any]:
                 return int(value)
         return default
 
-    limit = number("limit", 20, 100)
+    limit = number("limit", 20, maximum_limit)
     return {"limit": limit, "offset": (number("page", 1, 1000000) - 1) * limit}
 
 
@@ -369,12 +378,16 @@ def _filters(params: dict[str, list[str]]) -> dict[str, Any]:
 
 
 def _listing(
-    ctx: RouteContext, title: str, lines: list[str], params: dict[str, list[str]], more: bool
+    ctx: RouteContext,
+    title: str,
+    lines: list[str],
+    params: dict[str, list[str]],
+    paging: dict[str, Any],
+    more: bool,
 ) -> RouteResult:
     if more:
         parts = urlparse(ctx.url)
         query = parse_qs(parts.query, keep_blank_values=True)
-        paging = _paging(query)
         query["page"] = [str(paging["offset"] // paging["limit"] + 2)]
         query["limit"] = [str(paging["limit"])]
         lines.append(f"[Next page]({SITE}{parts.path}?{urlencode(query, doseq=True)})")
@@ -427,7 +440,40 @@ async def _search(ctx: RouteContext) -> RouteResult:
         f"{_label(query)} ({total} models)",
         lines,
         params,
+        variables,
         bool(lines) and variables["offset"] + variables["limit"] < total,
+    )
+
+
+def _comment(entry: dict[str, Any], *, reply: bool = False) -> str:
+    author = _name(entry.get("author"), "publicUsername") or "Unknown author"
+    date = _name(entry, "created")[:10]
+    text = _name(entry, "text") or "[No text]"
+    heading = "Reply by " if reply else ""
+    return f"**{heading}{author}** ({date})\n\n{text}"
+
+
+async def _comments(ctx: RouteContext, model_id: str) -> RouteResult:
+    params = parse_qs(urlparse(ctx.url).query, keep_blank_values=True)
+    paging = _paging(params, maximum_limit=99)
+    # The total includes replies. Page over top-level comments with one lookahead.
+    limit = paging["limit"]
+    data = await _request(
+        ctx, _COMMENTS, {"id": model_id, "offset": paging["offset"], "limit": limit + 1}
+    )
+    if isinstance(data, RouteResult):
+        return data
+    model = data.get("print")
+    total = model.get("commentCount") if isinstance(model, dict) else None
+    if type(total) is not int or not isinstance(data.get("printComments"), list):
+        return RouteResult("failed", ctx.fetcher_id, reason="missing model comments")
+    comments = _entries(data, "printComments")
+    lines = []
+    for entry in comments[:limit]:
+        lines.append(_comment(entry))
+        lines.extend(_comment(reply, reply=True) for reply in _entries(entry, "replies"))
+    return _listing(
+        ctx, f"{_name(model)} ({total} comments)", lines, params, paging, len(comments) > limit
     )
 
 
@@ -441,7 +487,8 @@ class PrintablesRoute:
             if parts.path in {"/search/models", "/search/models/"}:
                 return f"{SITE}/search/models?{parts.query}"
             if match := _MODEL.fullmatch(parts.path):
-                return f"{SITE}/model/{match[1]}{match[2] or ''}"
+                query = f"?{parts.query}" if match[2] == "/comments" and parts.query else ""
+                return f"{SITE}/model/{match[1]}{match[2] or ''}{query}"
         return None
 
     async def run(self, ctx: RouteContext) -> RouteResult:
@@ -450,6 +497,8 @@ class PrintablesRoute:
         match = _MODEL.fullmatch(urlparse(ctx.url).path)
         if match is None:
             return RouteResult("failed", reason="invalid model path")
+        if match[2] == "/comments":
+            return await _comments(ctx, match[1])
         data = await _request(ctx, _QUERY, {"id": match[1]})
         if isinstance(data, RouteResult):
             return data

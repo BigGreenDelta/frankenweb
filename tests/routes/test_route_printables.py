@@ -250,7 +250,7 @@ def test_invalid_or_missing_model_falls_back(body: bytes) -> None:
     assert result.status == "failed"
 
 
-@pytest.mark.parametrize("url", [BASE + "/comments", "https://example.com/model/1618268"])
+@pytest.mark.parametrize("url", [BASE + "/remixes", "https://example.com/model/1618268"])
 def test_target_rejects_other_pages(url: str) -> None:
     assert PrintablesRoute().target(url) is None
 
@@ -314,3 +314,39 @@ def test_model_statistics() -> None:
         "Rating: 4.94 (4243) | Likes: 23281 | Downloads: 623612 | Makes: 9196 | Comments: 9912"
         in result.markdown
     )
+
+
+@pytest.mark.parametrize("more", [False, True])
+def test_comments_with_replies(more: bool) -> None:
+    target = PrintablesRoute().target(
+        "https://printables.com/model/742392-clamp/comments?page=2&limit=1"
+    )
+    assert target == "https://www.printables.com/model/742392/comments?page=2&limit=1"
+    # Trimmed response with usernames and free text replaced.
+    thread = {
+        "author": {"publicUsername": "Maker"},
+        "created": "2024-01-30T17:28:32.865516+00:00",
+        "text": "Which material?",
+        "replies": [
+            {
+                "author": {"publicUsername": "Designer"},
+                "created": "2024-01-30T18:14:54.302307+00:00",
+                "text": "PLA",
+            }
+        ],
+    }
+    comments = [thread]
+    if more:
+        comments.append({"text": "Next thread"})
+    data = {"print": {"name": "Clamp", "commentCount": 9}, "printComments": comments}
+    fetcher = FakeFetcher(
+        "http", reply=EngineReply("ok", 200, API, raw=json.dumps({"data": data}).encode())
+    )
+    result = asyncio.run(PrintablesRoute().run(context(target, fetcher=fetcher)))
+    post = fetcher.opts[0].post_json
+    assert post and post["variables"] == {"id": "742392", "limit": 2, "offset": 1}
+    assert result.status == "ok" and "9 comments" in result.title
+    assert "**Maker** (2024-01-30)\n\nWhich material?" in result.markdown
+    assert "**Reply by Designer** (2024-01-30)\n\nPLA" in result.markdown
+    assert "Next thread" not in result.markdown
+    assert ("page=3" in result.markdown) == more
