@@ -189,6 +189,7 @@ def _review_line(row: dict[str, Any]) -> str:
     content = _text(row.get("content")) or _text(row.get("contentTranslated"))
     return "- " + " | ".join(filter(None, [author, date, stars, content]))
 
+
 def _review(hit: object, model: str) -> str:
     item = _object(hit)
     row = _object(item.get("comment")) or _object(item.get("ratingItem"))
@@ -208,7 +209,6 @@ def _review(hit: object, model: str) -> str:
         noun = "reply" if missing == 1 else "replies"
         lines.append(f"  - {missing} {noun} not shown")
     return "\n".join(lines)
-
 
 
 async def _model_page(ctx: RouteContext, model: str) -> RouteResult:
@@ -286,7 +286,7 @@ _COUNTS = {
     "collectionCount": "Collections",
     "downloadCount": "Downloads",
     "printCount": "Prints",
-    "commentCount": "Comments",
+    "commentCount": "Comments and ratings",
     "boostCnt": "Boosts",
 }
 
@@ -340,7 +340,7 @@ async def _search_page(ctx: RouteContext) -> RouteResult:
         title += f" for {actual}"
     heading = f"# {title}"
     if total is not None:
-        heading += f" ({total})"
+        heading += f"\n\nShowing {len(rows)} of {total} results"
     partial = len(rows) != len(designs)
     return RouteResult(
         "partial" if partial else "ok",

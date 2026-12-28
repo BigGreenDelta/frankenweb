@@ -108,9 +108,7 @@ def test_search() -> None:
     assert result.status == "ok"
     assert "[Test clamp](https://makerworld.com/en/models/123)" in result.markdown
     assert "Designer A" in result.markdown
-    assert (
-        "Likes 408 | Collections 1879 | Downloads 584 | Prints 76 | Comments 34" in result.markdown
-    )
+    assert "Likes 408 | Collections 1879 | Downloads 584 | Prints 76" in result.markdown
 
 
 @pytest.mark.parametrize("props", [{}, {"designs": [], "total": 10}, {"designs": None, "total": 0}])
@@ -168,3 +166,14 @@ def test_reviews_show_captured_replies_and_count_missing_ones() -> None:
     assert "  - Reader B | Thanks!" in text
     assert "  - 2 replies not shown" in text
     assert text.count("1 reply not shown") == 1
+
+
+def test_search_reports_displayed_and_total_results() -> None:
+    props = fixture("search")
+    props["designs"] *= 20
+    props["total"] = 1416
+    assert "Showing 20 of 1416 results" in read(SEARCH, props).markdown
+
+
+def test_search_labels_combined_count() -> None:
+    assert "Comments and ratings 34" in read(SEARCH, fixture("search")).markdown
