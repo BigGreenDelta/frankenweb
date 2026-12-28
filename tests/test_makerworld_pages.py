@@ -87,3 +87,27 @@ def test_unrated_model() -> None:
     result = read(MODEL, props)
     assert result.status == "ok"
     assert "No ratings" in result.markdown
+
+
+SEARCH = "https://makerworld.com/en/search/models?keyword=pcb+clamp"
+
+
+def test_search() -> None:
+    result = read(SEARCH, fixture("search"))
+    assert result.status == "ok"
+    assert "[Test clamp](https://makerworld.com/en/models/123)" in result.markdown
+    assert "Designer A" in result.markdown
+    assert (
+        "Likes 408 | Collections 1879 | Downloads 584 | Prints 76 | Comments 34" in result.markdown
+    )
+
+
+@pytest.mark.parametrize("props", [{}, {"designs": [], "total": 10}, {"designs": None, "total": 0}])
+def test_search_failed(props: dict[str, Any]) -> None:
+    result = read(SEARCH, props)
+    assert result.status == "final" and "did not load" in result.reason
+
+
+def test_empty_search() -> None:
+    result = read(SEARCH, {"designs": [], "total": 0})
+    assert result.status == "ok" and "No matching models" in result.markdown

@@ -253,6 +253,79 @@ async def _model_page(ctx: RouteContext, model: str) -> RouteResult:
     )
 
 
+_SEARCH = re.compile(r"/(?:[\w-]+/)?search/models/?")
+_COUNTS = {
+    "likeCount": "Likes",
+    "collectionCount": "Collections",
+    "downloadCount": "Downloads",
+    "printCount": "Prints",
+    "commentCount": "Comments",
+    "boostCnt": "Boosts",
+}
+
+
+def _search_row(value: object) -> str:
+    item = _object(value)
+    model = _count(item.get("id"))
+    title = _text(item.get("title"))
+    if not model or not title:
+        return ""
+    creator = _object(item.get("designCreator"))
+    designer = _text(creator.get("name")) or _text(creator.get("handle")) or "Unknown designer"
+    counts = [
+        f"{label} {n}" for key, label in _COUNTS.items() if (n := _count(item.get(key))) is not None
+    ]
+    title = re.sub(r"([\\\[\]])", r"\\\1", title)
+    link = f"[{title}](https://makerworld.com/en/models/{model})"
+    return "- " + " | ".join([link, f"Designer {designer}", *counts])
+
+
+async def _search_page(ctx: RouteContext) -> RouteResult:
+    failed = RouteResult(
+        "final", ctx.browser_id, reason="MakerWorld search results did not load", no_cache=True
+    )
+    if not ctx.browser:
+        return failed
+    reply = await ctx.run_page(BrowserOpts(timeout_s=ctx.timeout_s), within_route_deadline=True)
+    if reply.cloudflare_challenge or reply.http_status in (403, 429):
+        return RouteResult("final", ctx.browser_id, block=True, reason="MakerWorld blocked access")
+    if (
+        reply.http_status != 200
+        or _destination(reply.final_url) not in _ORIGINS
+        or not _SEARCH.fullmatch(urlsplit(reply.final_url).path)
+    ):
+        return failed
+    props = _props(reply.html)
+    designs = props.get("designs")
+    total = _count(props.get("total"))
+    if not isinstance(designs, list):
+        return failed
+    rows = [row for item in designs if (row := _search_row(item))]
+    title = "MakerWorld model search"
+    if not rows:
+        if total != 0 or designs:
+            return failed
+        return RouteResult(
+            "ok", ctx.browser_id, title, "No matching models.", final_url=reply.final_url
+        )
+    actual = _text(_object(props.get("searchInstead")).get("actualQuery"))
+    if actual:
+        title += f" for {actual}"
+    heading = f"# {title}"
+    if total is not None:
+        heading += f" ({total})"
+    partial = len(rows) != len(designs)
+    return RouteResult(
+        "partial" if partial else "ok",
+        ctx.browser_id,
+        title,
+        heading + "\n\n" + "\n".join(rows),
+        final_url=reply.final_url,
+        warnings=["Some search results did not load."] if partial else [],
+        no_cache=partial,
+    )
+
+
 class MakerWorldRoute:
     name = _NAME
     needs: frozenset[Need] = frozenset({"fetcher"})
@@ -261,7 +334,7 @@ class MakerWorldRoute:
         parts = urlsplit(url)
         if parts.netloc.lower() not in _ORIGINS or parts.scheme not in {"http", "https"}:
             return None
-        if _MODEL.fullmatch(parts.path):
+        if _MODEL.fullmatch(parts.path) or _SEARCH.fullmatch(parts.path):
             return parts._replace(scheme="https", netloc="makerworld.com").geturl()
         path = parts.path.removeprefix(_API).strip("/")
         endpoint = _ENDPOINT.fullmatch(path)
@@ -281,6 +354,9 @@ class MakerWorldRoute:
     async def run(self, ctx: RouteContext) -> RouteResult:
         if match := _MODEL.fullmatch(urlsplit(ctx.url).path):
             return await _model_page(ctx, match[1])
+
+        if _SEARCH.fullmatch(urlsplit(ctx.url).path):
+            return await _search_page(ctx)
 
         def login_needed(reason: str = _LOGIN) -> RouteResult:
             return RouteResult("final", ctx.fetcher_id, block=True, reason=reason, no_cache=True)
