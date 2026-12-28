@@ -321,6 +321,8 @@ def _stats(model: dict[str, Any]) -> str:
     if re.fullmatch(r"[0-9]+\.[0-9]+", rating):
         rating = f"{float(rating):.2f}"
     count = _measure(model.get("ratingCount"))
+    if count == "0":
+        rating = "unrated"
     fields = [f"Rating: {rating or 'unrated'} ({count})"] if count else []
     for key, label in (
         ("likesCount", "Likes"),

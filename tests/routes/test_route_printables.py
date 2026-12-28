@@ -21,6 +21,7 @@ from frankenweb.engines.fakes import FakeFetcher
 from frankenweb.engines.scrapling import HttpEngine
 from frankenweb.envelope.types import Images, Table
 from frankenweb.paths import Paths
+from frankenweb.routes.base import RouteResult
 from frankenweb.routes.printables import API, PrintablesRoute
 from frankenweb.sessions import OpSessionStore, refs_from
 
@@ -391,3 +392,18 @@ def test_missing_listing_falls_back(path: str) -> None:
         PrintablesRoute().run(context("https://printables.com/" + path, fetcher=fetcher))
     )
     assert result.status == "failed"
+
+
+def _read(url: str, data: dict[str, Any], *, errors: bool = False) -> RouteResult:
+    payload: dict[str, Any] = {"data": data}
+    if errors:
+        payload["errors"] = [{"message": "example"}]
+    fetcher = FakeFetcher(
+        "http", reply=EngineReply("ok", 200, API, raw=json.dumps(payload).encode())
+    )
+    return asyncio.run(PrintablesRoute().run(context(url, fetcher=fetcher)))
+
+
+def test_zero_ratings() -> None:
+    result = _read(BASE, {"print": {"name": "Clamp", "ratingCount": 0, "ratingAvg": "0"}})
+    assert "Rating: unrated (0)" in result.markdown
