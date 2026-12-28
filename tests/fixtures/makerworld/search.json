@@ -1,0 +1,21 @@
+{
+  "total": 1332,
+  "designs": [
+    {
+      "id": 123,
+      "title": "Test clamp",
+      "slug": "test-clamp",
+      "designCreator": {
+        "name": "Designer A"
+      },
+      "likeCount": 408,
+      "collectionCount": 1879,
+      "shareCount": 0,
+      "printCount": 76,
+      "downloadCount": 584,
+      "rawModelFileDownloadCount": 0,
+      "commentCount": 34,
+      "readCount": 0
+    }
+  ]
+}
