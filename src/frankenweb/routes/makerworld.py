@@ -1,11 +1,15 @@
-"""Resolve signed-in MakerWorld model and print-profile downloads."""
+"""Read public MakerWorld pages and resolve signed-in downloads."""
 
 import json
 import re
 from email.message import Message
+from typing import Any
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
-from ..engines.base import Cookies, EngineReply, request_cookies
+from lxml.etree import ParserError
+from lxml.html import fromstring
+
+from ..engines.base import BrowserOpts, Cookies, EngineReply, ResponseMatch, request_cookies
 from ..envelope.types import PayloadItem
 from ..payloads import MAX_DOWNLOAD_BYTES, Candidate, media_type
 from .base import Need, ResponseTooLarge, RouteContext, RouteResult, SessionError
@@ -118,6 +122,137 @@ def _attachment(reply: EngineReply, hint: str, source: str) -> Candidate | None:
     )
 
 
+_MODEL = re.compile(r"/(?:[\w-]+/)?models/([0-9]+)(?:-[^/]*)?/?")
+_REVIEWS = ResponseMatch(
+    "/api/v1/comment-service/commentandrating", origin="https://makerworld.com"
+)
+
+
+def _object(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _text(value: object) -> str:
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def _count(value: object) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _props(html: str) -> dict[str, Any]:
+    try:
+        data = fromstring(html).xpath('string(//script[@id="__NEXT_DATA__"])')
+        return _object(_object(_object(json.loads(data)).get("props")).get("pageProps"))
+    except ValueError, ParserError, RecursionError:
+        return {}
+
+
+def _reviews(reply: EngineReply, model: str) -> dict[str, Any]:
+    for response in reply.captured:
+        if response.status != 200 or not _REVIEWS.matches_url(response.url):
+            continue
+        if parse_qs(urlsplit(response.url).query).get("designId") != [model]:
+            continue
+        try:
+            data = _object(json.loads(response.body))
+        except ValueError, RecursionError:
+            continue
+        if isinstance(data.get("hits"), list):
+            return data
+    return {}
+
+
+def _rating(design: dict[str, Any]) -> str:
+    # The feed includes ratings for profiles absent from the public profile list.
+    profiles = design.get("instances")
+    if not isinstance(profiles, list):
+        return "Print profile rating unavailable"
+    points = count = 0
+    for profile in profiles:
+        n = _count(_object(profile).get("ratingCount"))
+        score = _count(_object(profile).get("ratingScoreTotal"))
+        if n and score is not None and n <= score <= 5 * n:
+            points += score
+            count += n
+    if not count:
+        return "No ratings on listed print profiles"
+    return f"Print profile rating {points / count:.2f}/5 ({count} ratings)"
+
+
+def _review(hit: object, model: str) -> str:
+    item = _object(hit)
+    row = _object(item.get("comment")) or _object(item.get("ratingItem"))
+    if str(row.get("designId")) != model:
+        return ""
+    user = _object(row.get("user")) or _object(row.get("creator"))
+    author = _text(user.get("name")) or _text(user.get("handle")) or "Unknown author"
+    date = _text(row.get("createTime"))[:10]
+    score = _count(row.get("score"))
+    stars = f"{score}/5 stars" if score and score <= 5 else ""
+    content = _text(row.get("content")) or _text(row.get("contentTranslated"))
+    return "- " + " | ".join(filter(None, [author, date, stars, content]))
+
+
+async def _model_page(ctx: RouteContext, model: str) -> RouteResult:
+    if not ctx.browser:
+        return RouteResult("failed", reason="MakerWorld browser unavailable")
+    reply = await ctx.run_page(
+        BrowserOpts(timeout_s=ctx.timeout_s, capture=(_REVIEWS,), capture_ms=6500),
+        within_route_deadline=True,
+    )
+    if reply.cloudflare_challenge or reply.http_status in (403, 429):
+        return RouteResult("final", ctx.browser_id, block=True, reason="MakerWorld blocked access")
+    props = _props(reply.html)
+    design = _object(props.get("design"))
+    if (
+        reply.http_status != 200
+        or _destination(reply.final_url) not in _ORIGINS
+        or str(design.get("id")) != model
+    ):
+        return RouteResult("failed", ctx.browser_id, reason="MakerWorld model did not load")
+    title = _text(design.get("title"))
+    data = _reviews(reply, model)
+    total = _count(props.get("commentAndInstRatingCount"))
+    comments = _count(data.get("commentCount"))
+    ratings = _count(data.get("ratingCount"))
+    if comments is not None and ratings is not None:
+        total = comments + ratings
+    lines = [
+        f"# {title}",
+        _rating(design),
+        "## Reviews & Ratings" + (f" ({total})" if total is not None else ""),
+    ]
+    if comments is not None and ratings is not None:
+        lines.append(f"Comments {comments} | Ratings {ratings}")
+    hits = data.get("hits", [])
+    rows = [row for hit in hits if (row := _review(hit, model))]
+    warnings = []
+    if rows:
+        available = _count(data.get("total"))
+        lines.append(
+            f"Showing {len(rows)} of {available} feed entries"
+            if available is not None
+            else f"Showing {len(rows)} feed entries"
+        )
+        lines.append("\n".join(rows))
+    if len(rows) != len(hits) or (not rows and total != 0):
+        warnings.append("MakerWorld reviews did not load in full.")
+    if ctx.convert:
+        page = await ctx.convert(reply.html, reply.final_url)
+        lines.append(page.markdown)
+        warnings.extend(page.warnings)
+    return RouteResult(
+        "partial" if warnings else "ok",
+        ctx.browser_id,
+        title,
+        "\n\n".join(lines),
+        warnings=warnings,
+        final_url=reply.final_url,
+        no_cache=bool(warnings),
+    )
+
+
 class MakerWorldRoute:
     name = _NAME
     needs: frozenset[Need] = frozenset({"fetcher"})
@@ -126,6 +261,8 @@ class MakerWorldRoute:
         parts = urlsplit(url)
         if parts.netloc.lower() not in _ORIGINS or parts.scheme not in {"http", "https"}:
             return None
+        if _MODEL.fullmatch(parts.path):
+            return parts._replace(scheme="https", netloc="makerworld.com").geturl()
         path = parts.path.removeprefix(_API).strip("/")
         endpoint = _ENDPOINT.fullmatch(path)
         if endpoint is None:
@@ -142,6 +279,9 @@ class MakerWorldRoute:
         return None
 
     async def run(self, ctx: RouteContext) -> RouteResult:
+        if match := _MODEL.fullmatch(urlsplit(ctx.url).path):
+            return await _model_page(ctx, match[1])
+
         def login_needed(reason: str = _LOGIN) -> RouteResult:
             return RouteResult("final", ctx.fetcher_id, block=True, reason=reason, no_cache=True)
 

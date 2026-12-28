@@ -1,0 +1,89 @@
+"""Public MakerWorld reads from reduced, anonymised page and feed responses."""
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from frankenweb.chains import RequestOpts
+from frankenweb.engines.base import BrowserOpts, Captured, EngineReply, Health, PageAction
+from frankenweb.routes.base import RouteContext, RouteResult
+from frankenweb.routes.makerworld import MakerWorldRoute
+
+FIXTURES = Path(__file__).parent / "fixtures" / "makerworld"
+MODEL = "https://makerworld.com/en/models/123-test-clamp"
+FEED = "https://makerworld.com/api/v1/comment-service/commentandrating?designId=123"
+
+
+def fixture(name: str) -> dict[str, Any]:
+    return json.loads((FIXTURES / f"{name}.json").read_text())
+
+
+class Browser:
+    id = "playwright-page"
+    version = "test"
+    caps = frozenset({"response_capture"})
+
+    def __init__(self, props: dict[str, Any], captured: list[Captured]) -> None:
+        self.props = props
+        self.captured = captured
+
+    async def start(self) -> None:
+        pass
+
+    async def stop(self) -> None:
+        pass
+
+    async def health(self) -> Health:
+        return Health(True)
+
+    async def run_page(
+        self, url: str, opts: BrowserOpts, action: PageAction | None = None
+    ) -> EngineReply:
+        assert opts.cookies is None
+        if url == MODEL:
+            assert opts.capture_ms and opts.capture[0].matches_url(FEED)
+        data = json.dumps({"props": {"pageProps": self.props}})
+        html = f'<script id="__NEXT_DATA__" type="application/json">{data}</script>'
+        return EngineReply("ok", 200, url, html=html, captured=self.captured)
+
+
+def read(url: str, props: dict[str, Any], feed: str = "") -> RouteResult:
+    captured = (
+        [Captured(feed, 200, "application/json", (FIXTURES / "reviews.json").read_bytes())]
+        if feed
+        else []
+    )
+    browser = Browser(props, captured)
+    ctx = RouteContext(url, 15, RequestOpts(), browser=browser, browser_id=browser.id)
+    return asyncio.run(MakerWorldRoute().run(ctx))
+
+
+def test_reviews() -> None:
+    result = read(MODEL, fixture("model"), FEED)
+    assert result.status == "ok"
+    assert "4.91/5 (97 ratings)" in result.markdown
+    assert "Reviews & Ratings (161)" in result.markdown
+    assert "Comments 53 | Ratings 108" in result.markdown
+    assert "10 of 134 feed entries" in result.markdown
+    assert "Reader 0 | 2025-01-01 | Fits well." in result.markdown
+    assert "Reader 1 | 2025-01-01 | 5/5 stars | Fits well." in result.markdown
+
+
+@pytest.mark.parametrize("feed", ["", FEED + "4", FEED.replace("makerworld.com", "example.org")])
+def test_missing_or_unrelated_feed(feed: str) -> None:
+    result = read(MODEL, fixture("model"), feed)
+    assert result.status == "partial" and result.no_cache
+    assert "Reader" not in result.markdown
+    assert "161" in result.markdown
+
+
+def test_unrated_model() -> None:
+    props = fixture("model")
+    props["commentAndInstRatingCount"] = 0
+    props["design"]["instances"] = []
+    result = read(MODEL, props)
+    assert result.status == "ok"
+    assert "No ratings" in result.markdown
