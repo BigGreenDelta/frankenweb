@@ -14,6 +14,7 @@ from ..secrets import OpError, SessionLocked, TokenHolder
 from .base import Need, RouteContext, RouteResult
 
 _KEY_RETRY_S = 300
+_POSITIVE_NUMBER = re.compile(r"[1-9][0-9]{0,5}")
 _NOISE = {"gclid", "cmp", "ost", "krypto", "ddkey", "gs"}
 SHOPS = {"cpc.farnell.com": "CPC", "uk.farnell.com": "Farnell UK"}
 ENDPOINT = "https://api.element14.com/catalog/products"
@@ -35,9 +36,9 @@ def request_params(url: str) -> tuple[dict[str, str], list[str]]:
     if match := re.search(r"/dp/([A-Za-z0-9._-]+)$", path):
         params["term"] = "id:" + match[1]
         return params, []
-    if path in {"/search", "/w/search", "/search/prl/results", "/w/search/prl/results"} and (
-        words := query.get("st", [""])[0].strip()
-    ):
+    search = re.fullmatch(r"(?:/w)?/search(?:/prl/results(?:/([0-9]+))?)?", path)
+    warnings: list[str] = []
+    if search and (words := query.get("st", [""])[0].strip()):
         params["term"] = "any:" + words
         if len(query["st"]) == 1:
             del query["st"]
@@ -46,18 +47,26 @@ def request_params(url: str) -> tuple[dict[str, str], list[str]]:
             for name in names:
                 if name in query and len(query[name]) == 1:
                     value = query[name][0]
-                    if re.fullmatch(r"[1-9][0-9]{0,5}", value):
+                    if _POSITIVE_NUMBER.fullmatch(value):
                         del query[name]
                         return int(value)
             return default
 
-        page = number(("page", "pageNumber", "pg"), 1)
+        page = number(("page", "pageNumber", "pg"), 0)
+        if path_page := search[1]:
+            if _POSITIVE_NUMBER.fullmatch(path_page):
+                if page and page != int(path_page):
+                    warnings.append(f"Using path page {path_page} instead of query page {page}")
+                page = int(path_page)
+            else:
+                warnings.append("Unsupported filter ignored: page")
+        page = page or 1
         size = number(("pageSize", "page-size", "pagesize", "resultsPerPage", "ps"), 25)
         params["resultsSettings.offset"] = str((page - 1) * size)
         params["resultsSettings.numberOfResults"] = str(size)
     else:
         raise ValueError("element14 cannot list categories. Use a search URL like /search?st=fuse")
-    return params, [
+    return params, warnings + [
         f"Unsupported filter ignored: {name}"
         for name in query
         if name.lower() not in _NOISE and not name.lower().startswith("utm_")
