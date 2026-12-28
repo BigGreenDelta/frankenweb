@@ -1275,6 +1275,50 @@ def test_paced_capture_shares_chain_route_deadline(
         assert elapsed == pytest.approx(14.8)
 
 
+def _api_runner(route: tv.ThingiverseRoute, fetcher: FakeFetcher) -> chains.Runner:
+    conf = replace(
+        chains.http_only([fetcher.id]),
+        sites=(chains.Site("www.thingiverse.com/*", route=tv.NAME),),
+    )
+    return chains.Runner(
+        conf, {fetcher.id: chains.Slot(fetcher, "free")}, None, routes={tv.NAME: route}
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "failure", "reason"),
+    [
+        ("/search?q=test", "stall", "Thingiverse API search timed out"),
+        ("/search?q=test", "exception", "Thingiverse API search failed (ValueError)"),
+        ("/search?q=test", "token", "Thingiverse token read timed out"),
+        ("/thing:42", "token", "Thingiverse token read timed out"),
+    ],
+)
+def test_api_deadline(
+    monkeypatch: pytest.MonkeyPatch, path: str, failure: str, reason: str
+) -> None:
+    holder = TokenHolder()
+    holder.set(b"fake-session")
+    route = tv.ThingiverseRoute(holder)
+
+    async def load(_: TokenHolder) -> tuple[str, float]:
+        if failure == "token":
+            await asyncio.Event().wait()
+        return "fake-token", float("inf")
+
+    async def fetch(*args: Any, **kwargs: Any) -> EngineReply:
+        if failure == "stall":
+            await asyncio.Event().wait()
+        raise ValueError("private upstream text")
+
+    monkeypatch.setattr(route, "_load_app_token", load)
+    monkeypatch.setattr(tv, "_get", fetch)
+    runner = _api_runner(route, FakeFetcher("http"))
+    result = asyncio.run(runner.run(tv.SITE + path, 0.4))
+    assert result.status == "error" and result.no_cache
+    assert result.warnings == [f"{tv.NAME}: {reason}"]
+
+
 @pytest.mark.parametrize("failure", ["detail", "files", "exception", "denied"])
 def test_thing_api_fallback(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
     # Reduced from the public detail response, with a synthetic designer.

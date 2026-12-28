@@ -646,7 +646,12 @@ class ThingiverseRoute:
             task = self._app_token
             if task is None or task.cancelled() or (task.done() and now >= task.result()[1]):
                 task = self._app_token = asyncio.create_task(self._load_app_token(tokens))
-        token, retry_at = await asyncio.shield(task)
+        when = ctx.limit.when() if ctx.limit else None
+        try:
+            async with asyncio.timeout_at(when - 0.2 if when else None):
+                token, retry_at = await asyncio.shield(task)
+        except TimeoutError:
+            return token_problem("Thingiverse token read timed out")
         if problem := changed():
             return problem
         if not token:
@@ -931,7 +936,9 @@ class ThingiverseRoute:
         if self._tokens is not None:
             if listing := _API_LIST.fullmatch(urlparse(ctx.url).path):
                 found = listing[1]
-            if not found or _ZIP.fullmatch(urlparse(ctx.url).path) or listing:
+            path = urlparse(ctx.url).path
+            search = path in {"/search", "/search/"}
+            if not search and (not found or _ZIP.fullmatch(path) or listing):
                 return await self._run_api(ctx, self._tokens, found)
             # The chain records an escaped exception only in the attempt log.
             # Finish inside its deadline so the fallback gets a reader warning.
@@ -942,9 +949,16 @@ class ThingiverseRoute:
             except budget.LimitExceeded:
                 raise
             except TimeoutError:
-                reason = "Thingiverse API detail request timed out"
+                reason = (
+                    "Thingiverse API search timed out"
+                    if search
+                    else "Thingiverse API detail request timed out"
+                )
             except Exception as exc:  # noqa: BLE001 - preserve the chain's safe fallback
-                reason = f"Thingiverse API route failed ({type(exc).__name__})"
+                operation = "search" if search else "route"
+                reason = f"Thingiverse API {operation} failed ({type(exc).__name__})"
+            if search:
+                return RouteResult("final", ctx.fetcher_id, reason=reason, no_cache=True)
             return _fallback(ctx.fetcher_id, reason)
         complete_path = f"/api/v2/things/{found}/complete"
         files_path = f"/api/things/{found}/files"
