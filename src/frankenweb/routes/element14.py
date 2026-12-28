@@ -236,8 +236,15 @@ class Element14Route:
                 data = json.loads(reply.raw or b"")
                 if not isinstance(data, dict) or data.get("error") or data.get("errors"):
                     return error("element14 API returned an error")
-                result = next(v for k, v in data.items() if k.endswith("SearchReturn"))
-                if not isinstance(result, dict) or result.get("error") or result.get("errors"):
+                wrapper = (
+                    "premierFarnellPartNumberReturn"
+                    if params["term"].startswith("id:")
+                    else "keywordSearchReturn"
+                )
+                result = data.get(wrapper)
+                if not isinstance(result, dict):
+                    return error("Invalid element14 API response")
+                if result.get("error") or result.get("errors"):
                     return error("element14 API returned an error")
                 # Check decoded values too, including JSON Unicode escapes.
                 body = json.dumps(result, ensure_ascii=False)

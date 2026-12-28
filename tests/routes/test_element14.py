@@ -156,10 +156,22 @@ def test_order_lookup(monkeypatch: pytest.MonkeyPatch, found: bool) -> None:
     monkeypatch.setenv("FW_ELEMENT14_REF", "test-reference")
     reader = Reader()
     reader.set(b"mock")
-    body = json.dumps({"partNumberSearchReturn": RESULT if found else {"numberOfResults": 0}})
+    body = json.dumps(
+        {"premierFarnellPartNumberReturn": RESULT if found else {"numberOfResults": 0}}
+    )
     http = FakeFetcher("http", reply=EngineReply("ok", 200, "", raw=body.encode()))
     ctx = RouteContext("https://uk.farnell.com/dp/1360825", 2, RequestOpts(), http)
     page = asyncio.run(Element14Route(reader).run(ctx))
     assert "term=id%3A1360825" in http.calls[0]
     assert page.status == "ok" and page.no_cache
     assert ("Price breaks" if found else "No results") in page.markdown
+
+
+def test_wrong_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FW_ELEMENT14_REF", "test-reference")
+    reader = Reader()
+    reader.set(b"mock")
+    body = json.dumps({"keywordSearchReturn": RESULT}).encode()
+    http = FakeFetcher("http", reply=EngineReply("ok", 200, "", raw=body))
+    ctx = RouteContext("https://uk.farnell.com/dp/1360825", 2, RequestOpts(), http)
+    assert asyncio.run(Element14Route(reader).run(ctx)).reason == "Invalid element14 API response"
