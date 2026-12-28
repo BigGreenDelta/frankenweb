@@ -28,7 +28,7 @@ from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.envelope.types import Links, Table
 from frankenweb.extraction import Intent
 from frankenweb.pacing import Pacer
-from frankenweb.paths import Paths
+from frankenweb.paths import Paths, resolve
 from frankenweb.routes import load
 from frankenweb.routes import thingiverse as tv
 from frankenweb.secrets import OpError, TokenHolder
@@ -1325,3 +1325,75 @@ def test_thing_api_fallback(monkeypatch: pytest.MonkeyPatch, failure: str) -> No
     extra = asyncio.run(route.enrich(ctx, html, url))
     assert extra and "example-maker" in extra.markdown and "PCB holder" in extra.markdown
     assert "Original page text" not in extra.markdown
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        ("", ""),
+        ("&page=2&per_page=3&sort=newest", "&page=2&per_page=3&sort=newest"),
+        ("&sort=likes", "&sort=popular"),
+        ("&sort=makes", "&sort=makes"),
+        ("&sort=relevant", "&sort=relevant"),
+        ("&sort=unknown&page=0&colour=red", ""),
+    ],
+)
+def test_search_api(monkeypatch: pytest.MonkeyPatch, params: str, expected: str) -> None:
+    # Reduced from the first hit of the live pcb clamp query. Display text,
+    # designer and timestamp are placeholders.
+    data = {
+        "total": 997,
+        "hits": [
+            {
+                "id": 12756,
+                "name": "Example clamp",
+                "creator": {"name": "example-maker"},
+                "created_at": "2020-01-02T12:00:00+00:00",
+                "like_count": 1326,
+                "make_count": 54,
+            }
+        ],
+    }
+    holder = TokenHolder()
+    holder.set(b"fake-session")
+    monkeypatch.setattr(holder, "read", lambda _: b"fake-token")
+    route = load(holder)[tv.NAME]
+    cfg = chains.load(resolve(), use_local=False, env={})
+    query = "?q=pcb+clamp&type=things" + params
+    url = tv.SITE + "/search" + query
+    for prefix in [tv.SITE + "/search", "https://thingiverse.com/search/"]:
+        site = cfg.site_for(prefix + query)
+        assert site and site.route == tv.NAME
+        assert route.target(prefix + query) == url
+    assert route.target(tv.SITE + "/searching" + query) is None
+    fetcher = FakeFetcher("http", reply=EngineReply("ok", 200, url, raw=json.dumps(data).encode()))
+    result = asyncio.run(route.run(context(url, fetcher=fetcher, fetcher_id=fetcher.id)))
+    assert fetcher.calls == [tv.API + "/search/pcb%20clamp?type=things" + expected]
+    assert not fetcher.opts[0].follow_redirects and fetcher.opts[0].bearer_token == "fake-token"
+    if "unknown" in params:
+        assert result.status == "partial"
+        assert [warning.split()[-1] for warning in result.warnings] == ["sort", "page", "colour"]
+    else:
+        assert result.status == "ok" and not result.warnings
+    assert "997 total" in result.markdown
+    assert "[Example clamp](https://www.thingiverse.com/thing:12756)" in result.markdown
+    assert "example-maker | Likes 1326 | Makes 54 | 2020-01-02" in result.markdown
+    assert isinstance(result.blocks[0], Table) and result.blocks[0].rows[0][-2] == "54"
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        ({"hits": [], "total": 0}, "ok"),
+        ({"hits": [None], "total": 1}, "partial"),
+        ({"hits": [{"id": 1, "name": "Example"}], "total": 1}, "partial"),
+        ({"hits": "wrong", "total": 0}, "final"),
+        ({"error": "not a search"}, "final"),
+    ],
+)
+def test_search_shapes(body: object, status: str) -> None:
+    ctx = context(tv.SITE + "/search?q=test")
+    result = tv._search_result(ctx, json.dumps(body).encode(), [])
+    assert result.status == status
+    if status == "ok":
+        assert "No results" in result.markdown

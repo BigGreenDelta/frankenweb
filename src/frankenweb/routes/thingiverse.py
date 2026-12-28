@@ -13,7 +13,7 @@ from html import escape
 from importlib.metadata import version
 from typing import Any
 from unicodedata import category
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, quote, urlencode, urlparse
 
 from lxml import etree
 from lxml.html import fromstring
@@ -487,6 +487,107 @@ def _evidence(
     return fields
 
 
+_SORTS = {
+    "relevant": "relevant",
+    "relevance": "relevant",
+    "newest": "newest",
+    "new": "newest",
+    "popular": "popular",
+    "likes": "popular",
+    "most_liked": "popular",
+    "makes": "makes",
+    "most_makes": "makes",
+}
+
+
+def _search_path(url: str, warnings: list[str]) -> str:
+    params = {"type": "things"}
+    query = ""
+    seen: set[str] = set()
+    for key, value in parse_qsl(urlparse(url).query, keep_blank_values=True):
+        if key not in seen:
+            seen.add(key)
+            if key == "q":
+                query = value.strip()
+                continue
+            if key == "type" and value == "things":
+                continue
+            if key == "sort" and value in _SORTS:
+                params[key] = _SORTS[value]
+                continue
+            if key in {"page", "per_page"} and re.fullmatch(r"[1-9][0-9]{0,8}", value):
+                params[key] = value
+                continue
+        label = " ".join(key.split())[:80] or "(unnamed)"
+        warnings.append(f"Thingiverse search ignored parameter {label}")
+    if query in {"", ".", ".."}:
+        return ""
+    return f"/search/{quote(query, safe='')}?{urlencode(params)}"
+
+
+def _search_result(ctx: RouteContext, body: bytes, warnings: list[str]) -> RouteResult:
+    try:
+        data = json.loads(body)
+    except ValueError, RecursionError:
+        data = None
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("hits"), list)
+        or not _count(data.get("total"))
+        or data.get("error")
+    ):
+        return RouteResult(
+            "final", ctx.fetcher_id, reason="Unreadable Thingiverse search response", no_cache=True
+        )
+
+    title = f"Thingiverse search ({data['total']:,} total)"
+    lines = [f"# {title}", ""]
+    rows = []
+    missing = False
+    for hit in data["hits"]:
+        if (
+            not isinstance(hit, dict)
+            or not _count(hit.get("id"))
+            or not hit["id"]
+            or not isinstance(hit.get("name"), str)
+            or not hit["name"].strip()
+        ):
+            missing = True
+            continue
+        name = " ".join(hit["name"].split())
+        link = f"{SITE}/thing:{hit['id']}"
+        creator = hit.get("creator")
+        designer = creator.get("name") if isinstance(creator, dict) else None
+        designer = " ".join(designer.split()) if isinstance(designer, str) else ""
+        date = hit.get("created_at")
+        date = _date(date) if isinstance(date, str) else ""
+        likes, makes = [
+            str(hit[k]) if _count(hit.get(k)) else "" for k in ("like_count", "make_count")
+        ]
+        missing |= not all((designer, date, likes, makes))
+        rows.append([name, link, designer, likes, makes, date])
+        label = re.sub(r"([\\\[\]])", r"\\\1", name)
+        lines.append(
+            f"- [{label}]({link}) by {designer or '?'} | Likes {likes or '?'}"
+            f" | Makes {makes or '?'} | {date or '?'}"
+        )
+    if missing:
+        warnings.append("Some Thingiverse search results or fields were unreadable")
+    if not data["hits"]:
+        lines.append("No results on this page.")
+    return RouteResult(
+        "partial" if warnings else "ok",
+        ctx.fetcher_id,
+        title=title,
+        markdown="\n".join(lines),
+        final_url=ctx.url,
+        warnings=warnings,
+        blocks=[Table(title, ["Title", "Link", "Designer", "Likes", "Makes", "Date"], rows)]
+        if rows
+        else [],
+    )
+
+
 class ThingiverseRoute:
     name = NAME
 
@@ -560,15 +661,28 @@ class ThingiverseRoute:
         zipped = _ZIP.fullmatch(path)
         detail_path = f"/things/{found}"
         files_path = f"{detail_path}/files"
+        warnings: list[str] = []
+        search = path in {"/search", "/search/"}
         if file:
             file_path = f"/files/{file[1]}"
             download_path = f"{file_path}/download"
             paths = (file_path, download_path)
         else:
             file_path = download_path = ""
-            paths = (files_path,) if listing or zipped else (detail_path, files_path)
+            if search:
+                search_path = _search_path(ctx.url, warnings)
+                if not search_path:
+                    return RouteResult(
+                        "final",
+                        engine,
+                        reason="Thingiverse search needs a valid q parameter",
+                        warnings=warnings,
+                        no_cache=True,
+                    )
+                paths = (search_path,)
+            else:
+                paths = (files_path,) if listing or zipped else (detail_path, files_path)
         values = []
-        warnings = []
         with REDACTOR.protect([{"name": "Authorization", "value": token}]):
             for path in paths:
                 if problem := changed():
@@ -643,6 +757,8 @@ class ThingiverseRoute:
                     return RouteResult(
                         "final", engine, reason="Unexpected Thingiverse API response", no_cache=True
                     )
+                if search:
+                    return _search_result(ctx, body, warnings)
                 if path == file_path:
                     try:
                         metadata = json.loads(body)
@@ -790,6 +906,8 @@ class ThingiverseRoute:
                 if listing := _API_LIST.fullmatch(parts.path):
                     return f"{API}/things/{listing[1]}/files"
             if _HOST.fullmatch(parts.hostname or ""):
+                if parts.path in {"/search", "/search/"}:
+                    return f"{SITE}/search?{parts.query}"
                 if file := _PUBLIC_FILE.fullmatch(parts.path):
                     return f"{SITE}/download:{file[1]}"
                 if zipped := _ZIP.fullmatch(parts.path):
