@@ -177,3 +177,27 @@ def test_search_reports_displayed_and_total_results() -> None:
 
 def test_search_labels_combined_count() -> None:
     assert "Comments and ratings 34" in read(SEARCH, fixture("search")).markdown
+
+
+def test_slow_model_page_keeps_the_review_warning(paths: Paths) -> None:
+    class Slow(FakeBrowser):
+        async def run_page(
+            self, url: str, opts: BrowserOpts, action: PageAction | None = None
+        ) -> EngineReply:
+            await asyncio.sleep(opts.timeout_s)
+            return EngineReply("failed", None, url, error="TimeoutError")
+
+    browser = Slow("playwright-page")
+    http = FakeFetcher(
+        "scrapling-http", reply=EngineReply("ok", 200, MODEL, "text/html", html=PAGE)
+    )
+    router, recorder = _core(paths, http)
+    router.slots[browser.id] = chains.Slot(browser, "free")
+    router.chains = chains.load(replace(paths, defaults=REPO_ROOT), env={})
+    router.routes = routes.load()
+    try:
+        _, result = asyncio.run(router.fetch_envelope(MODEL, 2, [], RequestOpts()))
+        assert result.status == "ok" and result.no_cache
+        assert "MakerWorld reviews did not load." in result.warnings
+    finally:
+        recorder.close()

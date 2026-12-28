@@ -10,6 +10,7 @@ from lxml.etree import ParserError
 from lxml.html import fromstring
 
 from ..engines.base import BrowserOpts, Cookies, EngineReply, ResponseMatch, request_cookies
+from ..envelope import budget
 from ..envelope.types import Block, PayloadItem
 from ..payloads import MAX_DOWNLOAD_BYTES, Candidate, media_type
 from .base import Need, ResponseTooLarge, RouteContext, RouteResult, SessionError
@@ -221,10 +222,16 @@ async def _model_page(ctx: RouteContext, model: str) -> RouteResult:
     )
     if not ctx.browser:
         return failed
-    reply = await ctx.run_page(
-        BrowserOpts(timeout_s=ctx.timeout_s, capture=(_REVIEWS,), capture_ms=6500),
-        within_route_deadline=True,
-    )
+    try:
+        # End before the route's own deadline, so a slow page still reports its warning.
+        reply = await ctx.run_page(
+            BrowserOpts(timeout_s=ctx.timeout_s * 0.9, capture=(_REVIEWS,), capture_ms=6500),
+            within_route_deadline=True,
+        )
+    except budget.LimitExceeded:
+        raise
+    except Exception:  # noqa: BLE001 - the chain still reads the page, with the warning
+        return failed
     if reply.cloudflare_challenge or reply.http_status in (403, 429):
         return RouteResult("final", ctx.browser_id, block=True, reason="MakerWorld blocked access")
     props = _props(reply.html)
