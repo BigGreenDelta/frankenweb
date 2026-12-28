@@ -19,6 +19,7 @@ from lxml import etree
 from lxml.html import fromstring
 
 from ..engines.base import BrowserOpts, Captured, CaptureVerdict, EngineReply, ResponseMatch
+from ..envelope import budget
 from ..envelope.types import LinkItem, Links, PayloadItem, Table
 from ..extraction import FieldName, Observation, ResourceFile, resource_file
 from ..logs import REDACTOR
@@ -68,6 +69,10 @@ def thing_id(url: str) -> str | None:
         return None
     found = _THING_PATH.match(parts.path or "")
     return found.group(1) if found else None
+
+
+def _fallback(engine: str, reason: str) -> RouteResult:
+    return RouteResult("failed", engine, reason=reason, warnings=[reason], no_cache=True)
 
 
 def _retry_in(seconds: float) -> int:
@@ -568,14 +573,26 @@ class ThingiverseRoute:
             for path in paths:
                 if problem := changed():
                     return problem
-                reply = await _get(
-                    ctx,
-                    API + path,
-                    raw=True,
-                    follow_redirects=False,
-                    bearer_token=token,
-                    user_agent=_APP_USER_AGENT,
-                )
+                try:
+                    # Leave time to render a valid detail even if its files stall.
+                    when = ctx.limit.when() if ctx.limit else None
+                    async with asyncio.timeout_at(
+                        when - 0.2 if when and values and not file else None
+                    ):
+                        reply = await _get(
+                            ctx,
+                            API + path,
+                            raw=True,
+                            follow_redirects=False,
+                            bearer_token=token,
+                            user_agent=_APP_USER_AGENT,
+                        )
+                except TimeoutError:
+                    if not values or file:
+                        raise
+                    warnings.append("Thingiverse API file list timed out")
+                    values.append(None)
+                    break
                 status = reply.http_status
                 if status == 401 and not reply.cloudflare_challenge:
                     with self._token_lock:
@@ -595,6 +612,13 @@ class ThingiverseRoute:
                         block=True,
                         no_cache=True,
                     )
+                if values and not file and (status != 200 or reply.status != "ok"):
+                    why = f"HTTP {status}" if status else "request failed"
+                    warnings.append(f"Thingiverse API file list unavailable ({why})")
+                    values.append(None)
+                    break
+                if status == 403 and path == detail_path:
+                    return _fallback(engine, "Thingiverse API refused access (HTTP 403)")
                 if status == 403:
                     return RouteResult(
                         "final",
@@ -611,6 +635,8 @@ class ThingiverseRoute:
                         if status
                         else "Thingiverse API request failed"
                     )
+                    if path == detail_path:
+                        return _fallback(engine, reason)
                     return RouteResult("final", engine, reason=reason, no_cache=True)
                 body = reply.raw or b""
                 if token.encode() in body:
@@ -669,13 +695,12 @@ class ThingiverseRoute:
         }
         if isinstance(description := detail.get("description_html"), str):
             thing["description_html"] = description
-        for row in files:
+        for row in files or []:
             file_id = str(row.get("id", ""))
             row["public_url"] = safe_url(
                 SITE, str(row.get("public_url") or row.get("download_url") or "")
             ) or (f"{SITE}/download:{file_id}" if re.fullmatch(r"[0-9]+", file_id) else "")
-        declared = thing.setdefault("file_count", len(files))
-        if declared != len(files):
+        if files is not None and thing.setdefault("file_count", len(files)) != len(files):
             warnings.append("the file list does not match the published file count")
         if zipped:
             warnings.append(
@@ -685,6 +710,7 @@ class ThingiverseRoute:
             "partial" if warnings else "ok",
             engine,
             title=thing["name"],
+            no_cache=files is None,
             markdown=await asyncio.to_thread(thing_markdown, thing, files, ctx.url),
             blocks=await asyncio.to_thread(thing_blocks, thing, files),
             warnings=warnings,
@@ -771,12 +797,37 @@ class ThingiverseRoute:
         found = thing_id(url)
         return f"{SITE}/thing:{found}" if found else None
 
+    async def enrich(self, ctx: RouteContext, html: str, final_url: str) -> RouteResult | None:
+        """Keep the public designer and title alongside the fallback page text."""
+        found = thing_id(ctx.url)
+        if self._tokens is None or not found or thing_id(final_url) != found:
+            return None
+        thing, _ = await asyncio.to_thread(_public_listing, html, ctx.url, found)
+        if not thing:
+            return None
+        thing.pop("description_html", None)
+        return RouteResult("partial", markdown=thing_markdown(thing, None, ctx.url))
+
     async def run(self, ctx: RouteContext) -> RouteResult:
         found = thing_id(ctx.url) or ""
         if self._tokens is not None:
             if listing := _API_LIST.fullmatch(urlparse(ctx.url).path):
                 found = listing[1]
-            return await self._run_api(ctx, self._tokens, found)
+            if not found or _ZIP.fullmatch(urlparse(ctx.url).path) or listing:
+                return await self._run_api(ctx, self._tokens, found)
+            # The chain records an escaped exception only in the attempt log.
+            # Finish inside its deadline so the fallback gets a reader warning.
+            when = ctx.limit.when() if ctx.limit else None
+            try:
+                async with asyncio.timeout_at(when - 0.1 if when else None):
+                    return await self._run_api(ctx, self._tokens, found)
+            except budget.LimitExceeded:
+                raise
+            except TimeoutError:
+                reason = "Thingiverse API detail request timed out"
+            except Exception as exc:  # noqa: BLE001 - preserve the chain's safe fallback
+                reason = f"Thingiverse API route failed ({type(exc).__name__})"
+            return _fallback(ctx.fetcher_id, reason)
         complete_path = f"/api/v2/things/{found}/complete"
         files_path = f"/api/things/{found}/files"
         complete = ResponseMatch(

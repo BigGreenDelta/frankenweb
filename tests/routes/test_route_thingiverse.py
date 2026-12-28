@@ -280,9 +280,10 @@ def test_official_api_blocks_without_access(monkeypatch, status):
             context(URL, fetcher=fetcher, fetcher_id=fetcher.id, browser=br, browser_id=br.id)
         )
     )
-    assert result.status == "final" and result.no_cache
-    # Only a refusal by the site is a block; a token problem is not.
-    assert result.block == (status == 403)
+    assert result.status == ("failed" if status == 403 else "final")
+    assert result.no_cache and not result.block
+    if status == 403:
+        assert result.warnings == [result.reason]
     assert (
         result.reason
         == {
@@ -1272,3 +1273,55 @@ def test_paced_capture_shares_chain_route_deadline(
         assert any("file sizes missing" in warning for warning in result.warnings)
         assert page.closed and page.delivered == [200, 200]
         assert elapsed == pytest.approx(14.8)
+
+
+@pytest.mark.parametrize("failure", ["detail", "files", "exception", "denied"])
+def test_thing_api_fallback(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    # Reduced from the public detail response, with a synthetic designer.
+    detail = {
+        "id": 3375798,
+        "name": "Magnetic spring loaded PCB holder",
+        "file_count": 5,
+        "creator": {"name": "example-maker"},
+    }
+    url = f"{tv.SITE}/thing:3375798"
+    holder = TokenHolder()
+    holder.set(b"fake-session")
+    monkeypatch.setattr(holder, "read", lambda _: b"fake-token")
+    route = tv.ThingiverseRoute(holder)
+
+    def reply(path: str) -> EngineReply:
+        if failure == "exception":
+            raise ValueError("private upstream text")
+        if failure == "denied":
+            return EngineReply("blocked", 403, path)
+        if failure == "detail" or path.endswith("/files"):
+            raise TimeoutError
+        return EngineReply("ok", 200, path, raw=json.dumps(detail).encode())
+
+    fetcher = FakeFetcher("http", reply=reply)
+    ctx = context(url, fetcher=fetcher, fetcher_id=fetcher.id)
+    result = asyncio.run(route.run(ctx))
+    assert result.no_cache
+    if failure == "files":
+        assert result.status == "partial"
+        assert "example-maker" in result.markdown and "Files 5" in result.markdown
+        assert result.warnings == ["Thingiverse API file list timed out"]
+        return
+    assert result.status == "failed" and result.warnings == [result.reason]
+    assert {"exception": "ValueError", "detail": "timed out", "denied": "HTTP 403"}[
+        failure
+    ] in result.reason
+    assert "private upstream text" not in repr(result)
+    product = {
+        "@type": "Product",
+        "url": url,
+        "mpn": "3375798",
+        "name": detail["name"],
+        "description": "Original page text",
+        "mainEntityOfPage": {"url": url, "author": detail["creator"]},
+    }
+    html = f'<script type="application/ld+json">{json.dumps(product)}</script>'
+    extra = asyncio.run(route.enrich(ctx, html, url))
+    assert extra and "example-maker" in extra.markdown and "PCB holder" in extra.markdown
+    assert "Original page text" not in extra.markdown
