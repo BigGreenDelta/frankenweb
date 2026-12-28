@@ -416,6 +416,22 @@ browser = "patchright-stealth"
 session = "aliexpress"
 
 [[site]]
+match = "thingiverse.com/search"
+route = "thingiverse"
+
+[[site]]
+match = "thingiverse.com/search/"
+route = "thingiverse"
+
+[[site]]
+match = "www.thingiverse.com/search"
+route = "thingiverse"
+
+[[site]]
+match = "www.thingiverse.com/search/"
+route = "thingiverse"
+
+[[site]]
 match = "thingiverse.com/thing:*"
 route = "thingiverse"
 browser = "patchright-stealth"
