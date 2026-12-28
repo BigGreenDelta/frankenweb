@@ -27,6 +27,32 @@ def test_search(host: str, path: str) -> None:
     assert warnings == ["Unsupported filter ignored: brand"]
 
 
+@pytest.mark.parametrize("host", ["cpc.farnell.com", "uk.farnell.com"])
+@pytest.mark.parametrize("path", ["/search/prl/results/2", "/w/search/prl/results/2/"])
+def test_search_path_page(host: str, path: str) -> None:
+    params, warnings = request_params(f"https://{host}{path}?st=fuse")
+    assert params["resultsSettings.offset"] == "25"
+    assert not warnings
+
+
+@pytest.mark.parametrize("query_page", [2, 3])
+def test_search_path_and_query_pages(query_page: int) -> None:
+    params, warnings = request_params(
+        f"https://uk.farnell.com/search/prl/results/2?st=fuse&pg={query_page}&pageSize=10"
+    )
+    assert params["resultsSettings.offset"] == "10"
+    if query_page == 2:
+        assert not warnings
+    else:
+        assert warnings == ["Using path page 2 instead of query page 3"]
+
+
+@pytest.mark.parametrize("page", ["0", "1000000", "9" * 5000], ids=["zero", "large", "huge"])
+def test_invalid_path_page(page: str) -> None:
+    url = "https://cpc.farnell.com/search/prl/results"
+    assert request_params(f"{url}/{page}?st=fuse") == request_params(f"{url}?st=fuse&page={page}")
+
+
 def test_product() -> None:
     params, warnings = request_params("https://cpc.farnell.com/fuses/dp/FF01234/")
     assert params["term"] == "id:FF01234"
@@ -106,7 +132,9 @@ def test_secret_pipe(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "Could not read the element14 API key" in asyncio.run(route.run(ctx)).reason
 
 
-@pytest.mark.parametrize("path", ["/w/fuses", "/w/search", "/search?st="])
+@pytest.mark.parametrize(
+    "path", ["/w/fuses", "/w/search", "/search?st=", "/c/fuses/prl/results/2?st=fuse"]
+)
 def test_category_guidance(path: str) -> None:
     ctx = RouteContext(f"https://uk.farnell.com{path}", 2, RequestOpts())
     page = asyncio.run(Element14Route().run(ctx))
