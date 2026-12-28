@@ -175,3 +175,38 @@ def test_wrong_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
     http = FakeFetcher("http", reply=EngineReply("ok", 200, "", raw=body))
     ctx = RouteContext("https://uk.farnell.com/dp/1360825", 2, RequestOpts(), http)
     assert asyncio.run(Element14Route(reader).run(ctx)).reason == "Invalid element14 API response"
+
+
+@pytest.mark.parametrize(
+    ("status", "detail", "reason"),
+    [
+        (200, "200001", "has no such product"),
+        (400, "200004", "has no such product"),
+        (500, "200001", "has no such product"),
+        (403, "Developer Over Qps", "request limit reached"),
+        (403, "Developer Over Rate", "request limit reached"),
+        (429, "", "request limit reached"),
+        (403, "Developer Inactive", "refused the API key"),
+        (401, "", "refused the API key"),
+        (503, "", "service is unavailable"),
+        (None, "", "service is unavailable"),
+    ],
+)
+def test_refusal(
+    monkeypatch: pytest.MonkeyPatch, status: int | None, detail: str, reason: str
+) -> None:
+    monkeypatch.setenv("FW_ELEMENT14_REF", "test-reference")
+    reader = Reader()
+    reader.set(b"mock")
+    if detail.isdigit():
+        fault = {"searchException": {"exceptionCode": detail, "message": "sample-credential"}}
+        raw = json.dumps({"Fault": {"Detail": fault}}).encode()
+    else:
+        raw = detail.encode() + b" sample-credential"
+    reply = EngineReply("ok" if status == 200 else "failed", status, "", raw=raw)
+    ctx = RouteContext(
+        "https://uk.farnell.com/dp/1360825", 2, RequestOpts(), FakeFetcher("http", reply=reply)
+    )
+    page = asyncio.run(Element14Route(reader).run(ctx))
+    assert page.status == "final" and page.reason == "element14 " + reason
+    assert "sample-credential" not in repr(page)

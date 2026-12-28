@@ -228,13 +228,30 @@ class Element14Route:
             try:
                 reply = await ctx.get(f"{ENDPOINT}?{query}", raw=True, follow_redirects=False)
             except Exception:  # noqa: BLE001 - never expose the request URL
-                return error("element14 request failed")
-            if reply.status != "ok" or reply.http_status != 200:
-                code = f" (HTTP {reply.http_status})" if reply.http_status else ""
-                return error("element14 request failed" + code)
+                return error("element14 service is unavailable")
+            raw = reply.raw or b""
             try:
-                data = json.loads(reply.raw or b"")
-                if not isinstance(data, dict) or data.get("error") or data.get("errors"):
+                data = json.loads(raw)
+            except ValueError, RecursionError:
+                data = None
+            match data:
+                case {"Fault": {"Detail": {"searchException": {"exceptionCode": code}}}} if str(
+                    code
+                ) in {"200001", "200004"}:
+                    return error("element14 has no such product")
+            status = reply.http_status
+            if status == 429 or (status == 403 and re.search(rb"over (qps|rate)", raw, re.I)):
+                return error("element14 request limit reached")
+            if status in (401, 403):
+                return error("element14 refused the API key")
+            if not status or 500 <= status < 600:
+                return error("element14 service is unavailable")
+            if reply.status != "ok" or status != 200:
+                return error(f"element14 request failed (HTTP {status})")
+            if not isinstance(data, dict):
+                return error("Invalid element14 API response")
+            try:
+                if "Fault" in data or data.get("error") or data.get("errors"):
                     return error("element14 API returned an error")
                 wrapper = (
                     "premierFarnellPartNumberReturn"
