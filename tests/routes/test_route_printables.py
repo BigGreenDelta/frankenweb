@@ -350,3 +350,44 @@ def test_comments_with_replies(more: bool) -> None:
     assert "**Reply by Designer** (2024-01-30)\n\nPLA" in result.markdown
     assert "Next thread" not in result.markdown
     assert ("page=3" in result.markdown) == more
+
+
+@pytest.mark.parametrize("host", ["printables.com", "www.printables.com"])
+def test_search_chain_empty_results(host: str) -> None:
+    fetcher = FakeFetcher(
+        "scrapling-http",
+        reply=EngineReply(
+            "ok", 200, API, raw=b'{"data":{"searchPrints2":{"items":[],"totalCount":0}}}'
+        ),
+    )
+    runner = chains.Runner(
+        chains.parse(tomllib.loads((REPO / "chains.toml").read_text())),
+        {"scrapling-http": chains.Slot(fetcher, "free")},
+        None,
+        env={},
+        routes=routes.load(),
+    )
+    url = f"https://{host}/search/models?q=clamp&sort=rating&category=2&printerIds=3,4&limit=0"
+    result = asyncio.run(runner.run(url, 5))
+    assert result.status == "ok" and "0 models" in result.markdown
+    assert "Next page" not in result.markdown
+    assert any("limit" in warning for warning in result.warnings)
+    assert fetcher.calls == [API]
+    post = fetcher.opts[0].post_json
+    assert post and post["variables"] == {
+        "query": "clamp",
+        "limit": 20,
+        "offset": 0,
+        "ordering": "rating",
+        "categoryId": "2",
+        "printerIds": [3, 4],
+    }
+
+
+@pytest.mark.parametrize("path", ["search/models?q=clamp", "model/3161/comments"])
+def test_missing_listing_falls_back(path: str) -> None:
+    fetcher = FakeFetcher("http", reply=EngineReply("ok", 200, API, raw=b'{"data":{}}'))
+    result = asyncio.run(
+        PrintablesRoute().run(context("https://printables.com/" + path, fetcher=fetcher))
+    )
+    assert result.status == "failed"
