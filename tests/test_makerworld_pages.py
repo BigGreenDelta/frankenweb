@@ -160,3 +160,11 @@ def test_model_fallback_warns_and_retries(paths: Paths) -> None:
         assert browser.calls == http.calls == [MODEL, MODEL]
     finally:
         recorder.close()
+
+
+def test_reviews_show_captured_replies_and_count_missing_ones() -> None:
+    text = read(MODEL, fixture("model"), FEED).markdown
+    assert "  - Reader A | Which size?" in text
+    assert "  - Reader B | Thanks!" in text
+    assert "  - 2 replies not shown" in text
+    assert text.count("1 reply not shown") == 1

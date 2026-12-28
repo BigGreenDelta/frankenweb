@@ -180,11 +180,7 @@ def _rating(design: dict[str, Any]) -> str:
     return f"Print profile rating {points / count:.2f}/5 ({count} ratings)"
 
 
-def _review(hit: object, model: str) -> str:
-    item = _object(hit)
-    row = _object(item.get("comment")) or _object(item.get("ratingItem"))
-    if str(row.get("designId")) != model:
-        return ""
+def _review_line(row: dict[str, Any]) -> str:
     user = _object(row.get("user")) or _object(row.get("creator"))
     author = _text(user.get("name")) or _text(user.get("handle")) or "Unknown author"
     date = _text(row.get("createTime"))[:10]
@@ -192,6 +188,27 @@ def _review(hit: object, model: str) -> str:
     stars = f"{score}/5 stars" if score and score <= 5 else ""
     content = _text(row.get("content")) or _text(row.get("contentTranslated"))
     return "- " + " | ".join(filter(None, [author, date, stars, content]))
+
+def _review(hit: object, model: str) -> str:
+    item = _object(hit)
+    row = _object(item.get("comment")) or _object(item.get("ratingItem"))
+    if str(row.get("designId")) != model:
+        return ""
+    lines = [_review_line(row)]
+    missing = _count(row.get("replyCount")) or 0
+    replies = row.get("commentReply") or row.get("instRatingReply")
+    if isinstance(replies, list):
+        for reply in replies:
+            if not isinstance(reply, dict) or str(reply.get("designId", model)) != model:
+                continue
+            if _text(reply.get("content")) or _text(reply.get("contentTranslated")):
+                lines.append("  " + _review_line(reply))
+                missing -= 1
+    if missing > 0:
+        noun = "reply" if missing == 1 else "replies"
+        lines.append(f"  - {missing} {noun} not shown")
+    return "\n".join(lines)
+
 
 
 async def _model_page(ctx: RouteContext, model: str) -> RouteResult:
