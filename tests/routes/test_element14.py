@@ -101,3 +101,11 @@ def test_secret_pipe(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "callInfo.apiKey=sample-credential" in http.calls[0]
     reader.set(None)
     assert "Missing element14" in asyncio.run(route.run(ctx)).reason
+
+
+@pytest.mark.parametrize("path", ["/w/fuses", "/w/search", "/search?st="])
+def test_category_guidance(path: str) -> None:
+    ctx = RouteContext(f"https://uk.farnell.com{path}", 2, RequestOpts())
+    page = asyncio.run(Element14Route().run(ctx))
+    assert page.status == "final"
+    assert "/search?st=fuse" in page.reason
