@@ -72,6 +72,7 @@ def test_post_id_refuses_other_text():
         ),
         ("https://www.reddit.com/r/selfhosted/", "https://www.reddit.com/r/selfhosted/hot/"),
         ("https://www.reddit.com/r/selfhosted/top", "https://www.reddit.com/r/selfhosted/top/"),
+        ("https://www.reddit.com/r/example.com/", None),
         ("https://www.reddit.com/user/someone/", None),
         ("https://notreddit.com/r/selfhosted/", None),
         ("https://example.com/comments/abc123/", None),
@@ -752,6 +753,8 @@ def test_a_short_page_says_that_more_posts_exist():
         dict(subreddit="..", query="q"),
         dict(subreddit="test/../../message/inbox", sort="new"),
         dict(subreddit="test?x=1", sort="top"),
+        dict(subreddit="example.com"),
+        dict(subreddit="redd\u0131t.com"),
         dict(subreddit=None, author="example_user_a\n"),
     ],
 )
@@ -761,6 +764,17 @@ def test_a_name_that_is_not_a_name_never_carries_the_session(kw):
     lst = run_posts(live, archive, on_rejected=lambda: pytest.fail("rejected"), **kw)
     assert live.urls == []
     assert "(not a " in lst.warnings[0] and lst.stale
+
+
+def test_reddit_com_posts_come_from_the_archive_even_when_signed_in():
+    live = Script()
+    post = dict(POST, subreddit="reddit.com")
+    archive = Script((r"/api/posts/search\?", answer(200, {"data": [post]})))
+    lst = run_posts(live, archive, subreddit="reddit.com")
+    assert live.urls == []
+    assert len(archive.urls) == 1 and "subreddit=reddit.com" in archive.urls[0]
+    assert "Arctic Shift archive" in lst.markdown
+    assert [link.href for link in lst.links] == ["https://www.reddit.com/comments/abc123/"]
 
 
 def test_a_profile_is_a_community_name():
