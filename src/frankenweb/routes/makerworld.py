@@ -10,7 +10,7 @@ from lxml.etree import ParserError
 from lxml.html import fromstring
 
 from ..engines.base import BrowserOpts, Cookies, EngineReply, ResponseMatch, request_cookies
-from ..envelope.types import PayloadItem
+from ..envelope.types import Block, PayloadItem
 from ..payloads import MAX_DOWNLOAD_BYTES, Candidate, media_type
 from .base import Need, ResponseTooLarge, RouteContext, RouteResult, SessionError
 
@@ -238,15 +238,18 @@ async def _model_page(ctx: RouteContext, model: str) -> RouteResult:
         lines.append("\n".join(rows))
     if len(rows) != len(hits) or (not rows and total != 0):
         warnings.append("MakerWorld reviews did not load in full.")
+    blocks: list[Block] = []
     if ctx.convert:
         page = await ctx.convert(reply.html, reply.final_url)
         lines.append(page.markdown)
+        blocks = list(page.blocks)
         warnings.extend(page.warnings)
     return RouteResult(
         "partial" if warnings else "ok",
         ctx.browser_id,
         title,
         "\n\n".join(lines),
+        blocks=blocks,
         warnings=warnings,
         final_url=reply.final_url,
         no_cache=bool(warnings),

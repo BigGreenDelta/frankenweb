@@ -9,6 +9,8 @@ import pytest
 
 from frankenweb.chains import RequestOpts
 from frankenweb.engines.base import BrowserOpts, Captured, EngineReply, Health, PageAction
+from frankenweb.envelope.convert import Converted
+from frankenweb.envelope.types import ImageItem, Images, LinkItem, Links, Table
 from frankenweb.routes.base import RouteContext, RouteResult
 from frankenweb.routes.makerworld import MakerWorldRoute
 
@@ -111,3 +113,19 @@ def test_search_failed(props: dict[str, Any]) -> None:
 def test_empty_search() -> None:
     result = read(SEARCH, {"designs": [], "total": 0})
     assert result.status == "ok" and "No matching models" in result.markdown
+
+
+def test_model_keeps_converted_blocks() -> None:
+    blocks = (
+        Images([ImageItem("https://example.org/clamp.png")]),
+        Links([LinkItem("Instructions", "https://example.org/guide")]),
+        Table(columns=["Size"], rows=[["Small"]]),
+    )
+
+    async def convert(html: str, url: str) -> Converted:
+        return Converted("Clamp", "Description", blocks=blocks)
+
+    browser = Browser(fixture("model"), [])
+    ctx = RouteContext(MODEL, 15, RequestOpts(), browser=browser, convert=convert)
+    result = asyncio.run(MakerWorldRoute().run(ctx))
+    assert result.blocks == list(blocks)
