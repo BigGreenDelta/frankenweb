@@ -295,3 +295,22 @@ def test_search_page() -> None:
     )
     assert "page=3" in result.markdown and "ordering=latest" in result.markdown
     assert result.warnings == ["Unsupported Printables parameter: other"]
+
+
+def test_model_statistics() -> None:
+    model = {
+        "name": "3D BENCHY",
+        "likesCount": 23281,
+        "downloadCount": 623612,
+        "makesCount": 9196,
+        "ratingAvg": "4.9408437426",
+        "ratingCount": 4243,
+        "commentCount": 9912,
+    }
+    body = json.dumps({"data": {"print": model}}).encode()
+    fetcher = FakeFetcher("http", reply=EngineReply("ok", 200, API, raw=body))
+    result = asyncio.run(PrintablesRoute().run(context(BASE, fetcher=fetcher)))
+    assert (
+        "Rating: 4.94 (4243) | Likes: 23281 | Downloads: 623612 | Makes: 9196 | Comments: 9912"
+        in result.markdown
+    )

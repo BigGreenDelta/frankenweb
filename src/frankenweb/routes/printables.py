@@ -63,6 +63,7 @@ query PrintablesModel($id: ID!) {
   print(id: $id) {
     name
     description
+    ratingAvg ratingCount likesCount downloadCount makesCount commentCount
     tags { name }
     user { publicUsername }
     images { filePath }
@@ -316,6 +317,7 @@ def _stats(model: dict[str, Any]) -> str:
         ("likesCount", "Likes"),
         ("downloadCount", "Downloads"),
         ("makesCount", "Makes"),
+        ("commentCount", "Comments"),
     ):
         if value := _measure(model.get(key)):
             fields.append(f"{label}: {value}")
@@ -460,6 +462,8 @@ class PrintablesRoute:
         lines = [f"# {title}"]
         if author:
             lines.append(f"**Author:** {author}")
+        if stats := _stats(model):
+            lines.append(stats)
         if tags:
             lines.append(f"**Tags:** {', '.join(tags)}")
         description = model.get("description")
