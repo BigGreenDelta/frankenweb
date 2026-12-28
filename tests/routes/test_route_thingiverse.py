@@ -1275,6 +1275,11 @@ def test_paced_capture_shares_chain_route_deadline(
         assert elapsed == pytest.approx(14.8)
 
 
+class _PageMain:
+    def select(self, html: str, url: str) -> str:
+        return html
+
+
 def _api_runner(route: tv.ThingiverseRoute, fetcher: FakeFetcher) -> chains.Runner:
     conf = replace(
         chains.http_only([fetcher.id]),
@@ -1319,7 +1324,9 @@ def test_api_deadline(
     assert result.warnings == [f"{tv.NAME}: {reason}"]
 
 
-@pytest.mark.parametrize("failure", ["detail", "files", "exception", "denied"])
+@pytest.mark.parametrize(
+    "failure", ["detail", "files", "challenge", "cut", "error", "exception", "denied"]
+)
 def test_thing_api_fallback(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
     # Reduced from the public detail response, with a synthetic designer.
     detail = {
@@ -1339,6 +1346,13 @@ def test_thing_api_fallback(monkeypatch: pytest.MonkeyPatch, failure: str) -> No
             raise ValueError("private upstream text")
         if failure == "denied":
             return EngineReply("blocked", 403, path)
+        if path.endswith("/files"):
+            if failure == "challenge":
+                return EngineReply("blocked", 403, path, cloudflare_challenge=True)
+            if failure in {"cut", "error"}:
+                return EngineReply(
+                    "ok", 200, path, raw=b"[" if failure == "cut" else b'{"error":"x"}'
+                )
         if failure == "detail" or path.endswith("/files"):
             raise TimeoutError
         return EngineReply("ok", 200, path, raw=json.dumps(detail).encode())
@@ -1347,10 +1361,15 @@ def test_thing_api_fallback(monkeypatch: pytest.MonkeyPatch, failure: str) -> No
     ctx = context(url, fetcher=fetcher, fetcher_id=fetcher.id)
     result = asyncio.run(route.run(ctx))
     assert result.no_cache
-    if failure == "files":
+    if failure in {"files", "challenge", "cut", "error"}:
         assert result.status == "partial"
         assert "example-maker" in result.markdown and "Files 5" in result.markdown
-        assert result.warnings == ["Thingiverse API file list timed out"]
+        why = {
+            "files": "timed out",
+            "challenge": "unavailable (Cloudflare challenge, HTTP 403)",
+        }.get(failure, "unavailable (unreadable response)")
+        assert result.warnings == [f"Thingiverse API file list {why}"]
+        assert len(fetcher.calls) == (3 if failure == "challenge" else 2)
         return
     assert result.status == "failed" and result.warnings == [result.reason]
     assert {"exception": "ValueError", "detail": "timed out", "denied": "HTTP 403"}[
@@ -1369,6 +1388,16 @@ def test_thing_api_fallback(monkeypatch: pytest.MonkeyPatch, failure: str) -> No
     extra = asyncio.run(route.enrich(ctx, html, url))
     assert extra and "example-maker" in extra.markdown and "PCB holder" in extra.markdown
     assert "Original page text" not in extra.markdown
+    if failure == "denied":
+        page = html + "<article>" + "Original page text. " * 100 + "</article>"
+        fetcher.reply = lambda path: (
+            EngineReply("ok", 200, path, "text/html", html=page) if path == url else reply(path)
+        )
+        runner = _api_runner(route, fetcher)
+        monkeypatch.setattr(runner, "main", _PageMain())
+        fallback = asyncio.run(runner.run(url, opts=chains.RequestOpts(intent=Intent("unknown"))))
+        assert "Original page text" in fallback.markdown and "example-maker" in fallback.markdown
+        assert fallback.status == "partial" and fallback.no_cache
 
 
 @pytest.mark.parametrize(

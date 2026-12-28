@@ -719,6 +719,17 @@ class ThingiverseRoute:
                             self._app_token = None
                             self._app_rejected_until = self._clock() + _APP_RETRY_S
                     return token_problem(REJECTED_REASON)
+                if (
+                    values
+                    and not file
+                    and (reply.cloudflare_challenge or status != 200 or reply.status != "ok")
+                ):
+                    why = f"HTTP {status}" if status else "request failed"
+                    if reply.cloudflare_challenge:
+                        why = f"Cloudflare challenge, {why}"
+                    warnings.append(f"Thingiverse API file list unavailable ({why})")
+                    values.append(None)
+                    break
                 if reply.cloudflare_challenge:
                     # Cloudflare answers before Thingiverse sees the token.
                     return RouteResult(
@@ -731,11 +742,6 @@ class ThingiverseRoute:
                         block=True,
                         no_cache=True,
                     )
-                if values and not file and (status != 200 or reply.status != "ok"):
-                    why = f"HTTP {status}" if status else "request failed"
-                    warnings.append(f"Thingiverse API file list unavailable ({why})")
-                    values.append(None)
-                    break
                 if status == 403 and path == detail_path:
                     return _fallback(engine, "Thingiverse API refused access (HTTP 403)")
                 if status == 403:
@@ -792,6 +798,12 @@ class ThingiverseRoute:
                     detail=path == detail_path,
                 )
                 if value is None:
+                    if values and not file:
+                        warnings.append(
+                            "Thingiverse API file list unavailable (unreadable response)"
+                        )
+                        values.append(None)
+                        break
                     return RouteResult(
                         "final", engine, reason="Unreadable Thingiverse API response", no_cache=True
                     )
