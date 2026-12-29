@@ -24,6 +24,7 @@ Start with the [README](../README.md) for what Frankenweb is and a quick start.
 
 | Page | What is in it |
 |---|---|
+| [Releasing](releasing.md) | The changelog, version numbers, what a merge publishes. |
 | [Development](development.md) | Setup, checks, running from source, container tests. |
 | [Product](PRODUCT.md) | What belongs in the router and what does not. |
 | [Design](DESIGN.md) | Where things live and the rules for changing them. |

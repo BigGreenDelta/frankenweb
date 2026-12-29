@@ -17,6 +17,36 @@ moves the published port.
 
 The public port starts locked. Load a client bearer next: see [Client access](access.md).
 
+## Use the published image
+
+From the first [release](https://github.com/BigGreenDelta/frankenweb/releases) (0.2.0) on,
+there is a ready image for Linux x64, so you can skip the build. Until that release exists,
+build it as above.
+
+Take the compose file from the same version, and name the image in `FW_IMAGE`:
+
+```
+git clone --branch v0.2.0 https://github.com/BigGreenDelta/frankenweb.git
+cd frankenweb/deploy
+mkdir -p local
+export FW_IMAGE=ghcr.io/biggreendelta/frankenweb:0.2.0
+podman compose up -d
+```
+
+`FW_IMAGE` must be set for every later `compose` command too. A `.env` file in `deploy/`
+with that line (without `export`) does it. Each release also names its image by digest,
+which never changes; `latest` is the newest release.
+
+To update, check out the new tag, set the new `FW_IMAGE`, build its engines and make them
+live, then restart:
+
+```
+podman compose run --rm engines-sync fw engines sync --locked --activate
+podman compose up -d
+```
+
+Load the client bearer again after the restart.
+
 ## Local overrides
 
 Put one user's overrides in `deploy/local/` (`engines.local.toml`,
