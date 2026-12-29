@@ -38,6 +38,18 @@ Keep plain `uv run` working for development.
 - Required checks: `lint`, `types`, `tests`, `private-name check` and
   `copy detector`. The branch must be up to date with `main`.
 
+## Changelog and versions
+
+A merge can publish a release: see [Releasing](docs/releasing.md).
+
+- A change that people who run the image would notice adds a line to `CHANGELOG.md`, in
+  plain words, with a link to its PR. Docs, tests, CI and refactoring do not.
+- The top version has no release yet: add the line there. It has one: add a new version
+  above it and set the same number in `src/frankenweb/__init__.py`. The last number goes
+  up for fixes, the middle one for something new.
+- Never add to a released version, and never create tags, releases or packages by hand.
+- The image is public. Nothing goes into it that may not be passed on.
+
 ## Clean rewrite
 
 frankenweb is a clean rewrite. Code from DasDigitaleMomentum/searxNcrawl is not

@@ -529,7 +529,6 @@ wheels = [
 
 [[package]]
 name = "frankenweb"
-version = "0.1.1"
 source = { editable = "." }
 dependencies = [
     { name = "docling-slim", extra = ["format-docx", "format-pdf"] },
@@ -565,7 +564,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "docling-slim", extras = ["format-pdf", "format-docx"], specifier = "==2.150.1" },
+    { name = "docling-slim", extras = ["format-docx", "format-pdf"], specifier = "==2.150.1" },
     { name = "html-to-markdown", specifier = "==4.0.3" },
     { name = "httpx", specifier = "==0.29.0" },
     { name = "idna", specifier = ">=3.10" },

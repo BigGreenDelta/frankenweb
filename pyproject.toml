@@ -1,6 +1,6 @@
 [project]
 name = "frankenweb"
-version = "0.1.1"
+dynamic = ["version"]  # src/frankenweb/__init__.py holds it, the only place to edit
 description = "Own web reading router for agents: a small core that borrows pinned engines."
 readme = "README.md"
 license = "MIT"
@@ -61,6 +61,9 @@ dev = [
 [build-system]
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/frankenweb/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/frankenweb"]
