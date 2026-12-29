@@ -18,12 +18,16 @@ page with the cloud on, without the entrypoint, must reach it (control).
 
 import json
 import os
+import secrets
+import select
 import shutil
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -95,19 +99,55 @@ def healthcheck(port: int) -> subprocess.CompletedProcess[str]:
     )
 
 
-def wait_listening(port: int, proc: subprocess.Popen[str], seconds: float = 30) -> None:
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            out, err = proc.communicate()
-            pytest.fail(f"exited with {proc.returncode}: {out} {err}")
+@contextmanager
+def running_server(
+    launch: Callable[[int], subprocess.Popen[str]], *, container_name: str = ""
+) -> Generator[tuple[int, int]]:
+    """Only contact a server after that launch reports a successful bind."""
+    for port in secrets.SystemRandom().sample(range(10240, 65536), 3):
+        proc = launch(port)
         try:
-            with OPENER.open(f"http://127.0.0.1:{port}/health", timeout=2) as answer:
-                if answer.status == 200:
-                    return
-        except OSError:
-            time.sleep(0.2)
-    pytest.fail(f"nothing answered on 127.0.0.1:{port} within {seconds} s")
+            assert proc.stderr is not None
+            marker = f"firecrawl-local listening on http://127.0.0.1:{port}\n".encode()
+            output = b""
+            deadline = time.monotonic() + 30
+            while marker not in output:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([proc.stderr], [], [], remaining)[0]:
+                    pytest.fail(f"no startup message: {output!r}")
+                chunk = os.read(proc.stderr.fileno(), 4096)
+                if not chunk:
+                    if b"Address already in use" in output:
+                        break
+                    pytest.fail(f"server exited before binding: {output!r}")
+                output += chunk
+            else:
+                yield port, proc.pid
+                return
+        finally:
+            if container_name:
+                engine_run("rm", "-f", container_name)
+            stop(proc)
+    pytest.fail("three busy ports")
+
+
+def test_running_server_retries_a_busy_port() -> None:
+    attempts = []
+
+    def launch(port: int) -> subprocess.Popen[str]:
+        attempts.append(port)
+        script = (
+            "import sys; sys.exit('Address already in use')"
+            if len(attempts) == 1
+            else "import sys, time; "
+            f"print('firecrawl-local listening on http://127.0.0.1:{port}', file=sys.stderr); "
+            "time.sleep(60)"
+        )
+        return subprocess.Popen([sys.executable, "-c", script], stderr=subprocess.PIPE, text=True)
+
+    with running_server(launch) as (port, _):
+        assert len(attempts) == 2
+        assert attempts[0] != port == attempts[1]
 
 
 def scrape(port: int, url: str) -> dict:
@@ -168,16 +208,16 @@ def start_entrypoint(bindir: Path, env: dict[str, str], *args: str) -> subproces
 
 
 @pytest.fixture
-def served_binary(bindir: Path, port: int, cloud_stub) -> Iterator[tuple[int, int]]:
-    """(port, pid) of the binary started through the entrypoint, hostile caller env."""
-    proc = start_entrypoint(
-        bindir, hostile_env(cloud_stub.base), "--port", str(port), "--allow-private"
-    )
-    try:
-        wait_listening(port, proc)
-        yield port, proc.pid  # the entrypoint execs: same pid
-    finally:
-        stop(proc)
+def served_binary(bindir: Path, cloud_stub) -> Iterator[tuple[int, int]]:
+    """The entrypoint execs the binary, preserving its pid."""
+
+    def launch(port: int) -> subprocess.Popen[str]:
+        return start_entrypoint(
+            bindir, hostile_env(cloud_stub.base), "--port", str(port), "--allow-private"
+        )
+
+    with running_server(launch) as server:
+        yield server
 
 
 @needs_bin
@@ -242,35 +282,35 @@ def test_binary_entrypoint_refuses_other_arguments(
 
 @needs_bin
 def test_control_without_entrypoint_the_cloud_hand_off_is_on(
-    port: int, tmp_path: Path, blocked, cloud_stub
+    tmp_path: Path, blocked, cloud_stub
 ) -> None:
     """Proves the probes above can fail: cloud auto, no entrypoint."""
     home = tmp_path / "home"
     home.mkdir()
-    proc = subprocess.Popen(
-        [TEST_BIN, *serve_args(port), "--allow-private"],
-        env={
-            "PATH": "/usr/bin:/bin",
-            "HOME": str(home),
-            "FIRECRAWL_CLOUD": "auto",
-            "FIRECRAWL_API_URL": cloud_stub.base,
-            "FIRECRAWL_LOCAL_HOME": str(home / ".firecrawl-local"),
-            "FIRECRAWL_CLI_CREDENTIALS": str(home / "no-login.json"),
-        },
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        wait_listening(port, proc)
+
+    def launch(port: int) -> subprocess.Popen[str]:
+        return subprocess.Popen(
+            [TEST_BIN, *serve_args(port), "--allow-private"],
+            env={
+                "PATH": "/usr/bin:/bin",
+                "HOME": str(home),
+                "FIRECRAWL_CLOUD": "auto",
+                "FIRECRAWL_API_URL": cloud_stub.base,
+                "FIRECRAWL_LOCAL_HOME": str(home / ".firecrawl-local"),
+                "FIRECRAWL_CLI_CREDENTIALS": str(home / "no-login.json"),
+            },
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+    with running_server(launch) as (port, _):
         done = healthcheck(port)
         assert done.returncode == 1
         assert "403" in done.stderr
         answer = scrape(port, f"{blocked.base}/blocked")
         assert "FROM-CLOUD" in json.dumps(answer)
         assert cloud_stub.hits == ["POST /v2/scrape"]
-    finally:
-        stop(proc)
 
 
 # ---- the image ----
@@ -305,27 +345,38 @@ def wait_healthy(name: str, port: int) -> None:
         time.sleep(0.5)
 
 
+@contextmanager
+def running_image(args: Callable[[int], list[str]]) -> Generator[tuple[str, int]]:
+    # Host networking lets the image reach the loopback fixtures. Stay attached
+    # so the bind message belongs to this container, even on a busy host.
+    name = f"fw-fl-test-{secrets.token_hex(6)}"
+
+    def launch(port: int) -> subprocess.Popen[str]:
+        return subprocess.Popen(
+            [ENGINE, "run", "--rm", "--name", name, "--network", "host", *args(port)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+    with running_server(launch, container_name=name) as (port, _):
+        yield name, port
+
+
 @pytest.fixture
-def container(image: str, port: int, cloud_stub) -> Iterator[tuple[str, int]]:
-    # Host network so the container's loopback is this test's loopback, the way
-    # it shares the core's network namespace in the stack.
-    name = f"fw-fl-test-{port}"
+def container(image: str, cloud_stub) -> Iterator[tuple[str, int]]:
     env = [
         arg
         for key, value in hostile_env(cloud_stub.base).items()
         for arg in ("-e", f"{key}={value}")
     ]
-    started = engine_run(
-        "run", "-d", "--rm", "--name", name, "--network", "host",
-        "-e", f"FIRECRAWL_LOCAL_PORT={port}", *env,
-        image, "--allow-private",
-    )  # fmt: skip
-    assert started.returncode == 0, started.stderr
-    try:
+
+    def args(port: int) -> list[str]:
+        return ["-e", f"FIRECRAWL_LOCAL_PORT={port}", *env, image, "--allow-private"]
+
+    with running_image(args) as (name, port):
         wait_healthy(name, port)
         yield name, port
-    finally:
-        engine_run("rm", "-f", name)
 
 
 @pytest.mark.container
@@ -383,19 +434,17 @@ def test_image_refuses_other_arguments(image: str, args: list[str]) -> None:
 
 
 @pytest.mark.container
-def test_image_control_cloud_on_without_entrypoint(
-    image: str, port: int, blocked, cloud_stub
-) -> None:
+def test_image_control_cloud_on_without_entrypoint(image: str, blocked, cloud_stub) -> None:
     """Proves the container probes can fail: the binary alone, cloud auto."""
-    name = f"fw-fl-test-auto-{port}"
-    started = engine_run(
-        "run", "-d", "--rm", "--name", name, "--network", "host",
-        "-e", "FIRECRAWL_CLOUD=auto", "-e", f"FIRECRAWL_API_URL={cloud_stub.base}",
-        "--entrypoint", "/usr/local/bin/firecrawl-local",
-        image, *serve_args(port), "--allow-private",
-    )  # fmt: skip
-    assert started.returncode == 0, started.stderr
-    try:
+
+    def args(port: int) -> list[str]:
+        return [
+            "-e", "FIRECRAWL_CLOUD=auto", "-e", f"FIRECRAWL_API_URL={cloud_stub.base}",
+            "--entrypoint", "/usr/local/bin/firecrawl-local",
+            image, *serve_args(port), "--allow-private",
+        ]  # fmt: skip
+
+    with running_image(args) as (_, port):
         deadline = time.monotonic() + 30
         while True:
             done = healthcheck(port)
@@ -407,5 +456,3 @@ def test_image_control_cloud_on_without_entrypoint(
         answer = scrape(port, f"{blocked.base}/blocked")
         assert "FROM-CLOUD" in json.dumps(answer)
         assert cloud_stub.hits == ["POST /v2/scrape"]
-    finally:
-        engine_run("rm", "-f", name)

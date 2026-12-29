@@ -16,7 +16,6 @@ import json
 import os
 import secrets
 import shutil
-import socket
 import subprocess
 import time
 from pathlib import Path
@@ -30,26 +29,31 @@ ROOT = Path(__file__).parent.parent
 SOCKET = "/run/frankenweb-admin/admin.sock"
 
 
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 class Project:
     def __init__(self, workdir: Path) -> None:
         self.name = f"fwtest-{secrets.token_hex(4)}"
         self.dir = workdir
         shutil.copyfile(ROOT / "deploy" / "compose.yaml", workdir / "compose.yaml")
         (workdir / "local").mkdir()
-        self.web_port = str(free_port())
-        self.settings_port = str(free_port())
-        self.env = {
-            **os.environ,
-            "FW_IMAGE": IMAGE,
-            "FW_PORT": self.web_port,
-            "FW_SETTINGS_PORT": self.settings_port,
-        }
+        self.env = {**os.environ, "FW_IMAGE": IMAGE}
+
+    def up(self) -> None:
+        # Settings needs the same port inside and out for Host validation.
+        # Let Compose bind both directly and retry only a publishing collision.
+        for attempt in range(3):
+            self.web_port, self.settings_port = map(
+                str, secrets.SystemRandom().sample(range(10240, 65536), 2)
+            )
+            self.env.update(FW_PORT=self.web_port, FW_SETTINGS_PORT=self.settings_port)
+            result = self.compose("up", "-d", check=False)
+            if result.returncode == 0:
+                return
+            error = (result.stdout + result.stderr).lower()
+            if attempt == 2 or not any(
+                msg in error for msg in (b"address already in use", b"port is already allocated")
+            ):
+                result.check_returncode()
+            self.compose("down", "--remove-orphans")
 
     def compose(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -110,7 +114,7 @@ class Project:
 def project(tmp_path_factory):
     p = Project(tmp_path_factory.mktemp("compose"))
     try:
-        p.compose("up", "-d")
+        p.up()
         deadline = time.monotonic() + 300
         while time.monotonic() < deadline:
             code, body = p.page("/engines")
