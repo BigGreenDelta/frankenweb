@@ -1177,6 +1177,10 @@ class ChainResult:
         return [a.label() for a in self.attempts]
 
 
+NO_RECOVERY = "Recovery stopped: no eligible action for required evidence"
+_UNRESOLVED = "Required evidence unresolved: "
+
+
 def _apply_evidence(result: ChainResult, opts: RequestOpts) -> None:
     report = result.extraction
     if (
@@ -1191,9 +1195,21 @@ def _apply_evidence(result: ChainResult, opts: RequestOpts) -> None:
     )
     result.status = "partial" if useful else "error"
     result.warnings.append(
-        "Required evidence unresolved: "
-        + ", ".join(f"{name} ({report.fields[name].state})" for name in report.gaps)
+        _UNRESOLVED + ", ".join(f"{name} ({report.fields[name].state})" for name in report.gaps)
     )
+
+
+def _add_facts(result: ChainResult, opts: RequestOpts, found: extraction_mod.RouteFacts) -> None:
+    """Count what a route found in the page the chain returned, and judge it again."""
+    if opts.intent is None or result.extraction is None or not found:
+        return
+    result.extraction = extraction_mod.add_facts(result.extraction, found)
+    result.warnings = [note for note in result.warnings if not note.startswith(_UNRESOLVED)]
+    if not result.extraction.gaps and NO_RECOVERY in result.warnings:
+        # Only the missing evidence made this page partial.
+        result.warnings.remove(NO_RECOVERY)
+        result.status = "ok"
+    _apply_evidence(result, opts)
 
 
 class Pacer(Protocol):
@@ -1679,9 +1695,11 @@ class Runner:
                 res.warnings.append(f"{route.name}: timed out adding page details")
                 return res
             if extra is not None:
+                found = extraction_mod.route_facts(route.name, extra.blocks, extra.evidence)
+                _add_facts(res, opts, found)
                 if res.status == "ok" and extra.status == "partial":
                     res.status = "partial"
-                res.markdown = extra.markdown + ("\n" + res.markdown if res.markdown else "")
+                res.markdown = "\n".join(filter(None, (extra.markdown, res.markdown)))
                 res.blocks[:0] = extra.blocks
                 res.warnings.extend(extra.warnings)
                 res.no_cache |= extra.no_cache
@@ -2504,9 +2522,7 @@ class Runner:
                                 return end_recovery("deadline reached")
                             break
                     if verdict.kind == "ok" or (verdict.kind == "thin" and not thin_can_render):
-                        warnings.append(
-                            "Recovery stopped: no eligible action for required evidence"
-                        )
+                        warnings.append(NO_RECOVERY)
                         return finish("partial", got)
                 if verdict.kind == "ok" or (
                     verdict.kind == "thin"

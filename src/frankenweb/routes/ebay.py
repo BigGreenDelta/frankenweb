@@ -180,7 +180,8 @@ class EbayRoute:
         if self._api is None or not (item_id or search):
             return await self._read_session(ctx)
         variation = params.get("var", [""])[0]
-        if not re.fullmatch(r"[0-9]{1,20}", variation):
+        # eBay writes var=0 for a listing without a selected variation.
+        if not re.fullmatch(r"[0-9]{1,20}", variation) or not variation.strip("0"):
             variation = ""
         result = await self._api.run(ctx, item_id, search, variation)
         if result.status != "failed" or ctx.browser is None:
@@ -189,6 +190,15 @@ class EbayRoute:
         fallback.warnings[:0] = result.warnings
         fallback.no_cache |= result.no_cache
         return fallback
+
+    async def enrich(self, ctx: RouteContext, html: str, final_url: str) -> RouteResult | None:
+        """The item facts of a listing page another step returned, for intent only."""
+        item_id = _item_id(ctx.url)
+        if ctx.opts.intent is None or not item_id or item_id != _item_id(final_url):
+            return None
+        if await asyncio.to_thread(read_page, html, final_url) is None:
+            return None
+        return RouteResult("ok", evidence=await asyncio.to_thread(_facts, html))
 
     async def _read_session(self, ctx: RouteContext) -> RouteResult:
         if ctx.browser is None:
@@ -232,7 +242,9 @@ class EbayRoute:
             if page:
                 title, markdown = page
                 evidence: RouteFacts = {}
-                if ctx.opts.intent is not None and _item_id(reply.final_url):
+                item_id = _item_id(ctx.url)
+                same_page = item_id == _item_id(reply.final_url)
+                if ctx.opts.intent is not None and item_id and same_page:
                     evidence = await asyncio.to_thread(_facts, reply.html)
                 return RouteResult(
                     "ok",
@@ -242,6 +254,7 @@ class EbayRoute:
                     final_url=reply.final_url,
                     cache_variant="session",
                     evidence=evidence,
-                    evidence_page=reply,
+                    # A page about something else proves nothing the caller asked for.
+                    evidence_page=reply if same_page or ctx.opts.intent is None else None,
                 )
         return RouteResult("failed", ctx.browser_id, reason="no eBay page details", no_cache=True)

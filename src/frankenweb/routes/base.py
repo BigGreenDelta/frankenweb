@@ -335,7 +335,7 @@ class Enricher(Protocol):
     whatever step returned the product page)."""
 
     async def enrich(self, ctx: RouteContext, html: str, final_url: str) -> RouteResult | None:
-        """Blocks and Markdown to add, or None. Never raises for a bad page."""
+        """Blocks, Markdown and evidence to add, or None. Never raises for a bad page."""
         ...
 
 

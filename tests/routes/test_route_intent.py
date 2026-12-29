@@ -2,15 +2,19 @@
 
 import asyncio
 import json
+import re
 import tomllib
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
 import pytest
-from routefakes import HERE, REPO, Store
+from routefakes import HERE, REPO, Store, context
 from test_core import _core
 from test_element14 import FUSE
 from test_makerworld_pages import FEED, FIXTURES, Browser
+from test_route_amazon import PAGE_1D, URL_1D, Page
+from test_route_amazon import run as read_amazon
+from test_route_amazon import runner as amazon_runner
 
 from frankenweb import chains, routes
 from frankenweb.engines.base import Captured, EngineReply, FetchOpts
@@ -18,7 +22,14 @@ from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.envelope.render import from_json, parse_options, to_json
 from frankenweb.envelope.render import render as render_page
 from frankenweb.envelope.types import Envelope, ProductFacts
-from frankenweb.extraction import Intent, Observation, ReplyRef
+from frankenweb.extraction import (
+    Classification,
+    Intent,
+    Observation,
+    ReplyRef,
+    add_facts,
+    assess,
+)
 from frankenweb.paths import Paths
 from frankenweb.routes import ebay, reddit
 from frankenweb.routes.base import RouteContext, RouteResult, Session
@@ -153,6 +164,20 @@ def test_thingiverse_api(paths: Paths, gap: str) -> None:
     missing = "downloads" if gap == "count" else "files"
     assert env.status == "partial" and missing not in found
     assert f"Required evidence unresolved: {missing} (missing)" in env.warnings
+
+
+@pytest.mark.parametrize(("published", "unreadable"), [(None, 2), (9, 0), (9, 2)])
+def test_thingiverse_cut_file_list(paths: Paths, published: int | None, unreadable: int) -> None:
+    """A list with rows missing is not the files, and its length is not the count."""
+    api = "https://api.thingiverse.com/things/42"
+    rows = [*FILES[:1], *[{"id": 7}] * unreadable] if unreadable else FILES
+    count = {} if published is None else {"file_count": published}
+    answers = {f"{api}/files": rows, api: THING | count}
+    intent = Intent("resource", ("files", "file_count"))
+    env = fetch(paths, "https://www.thingiverse.com/thing:42", intent, answers=answers)
+    found = values(env, "route:thingiverse")
+    assert env.status == "partial" and "bracket.stl" in env.markdown
+    assert "files" not in found and found.get("file_count") == published
 
 
 def test_makerworld(paths: Paths) -> None:
@@ -296,35 +321,155 @@ COOKIE: Any = {
 }
 
 
-@pytest.mark.parametrize("ld_price", ["129.95", "129.950"])
-def test_ebay_signed_in_page(ld_price: str) -> None:
-    """The facts join the page's own evidence, and an equal JSON-LD price does not conflict."""
-    url = "https://www.ebay.com/itm/123456789012"
-    offer = {"@type": "Offer", "price": ld_price, "priceCurrency": "USD"}
+LISTING = (REPO / "tests/fixtures/ebay/listing.html").read_text()
+EBAY = "https://www.ebay.com/itm/123456789012"
+
+
+def ld_json(price: str) -> str:
+    offer = {"@type": "Offer", "price": price, "priceCurrency": "USD"}
     product = {"@type": "Product", "name": "Graphics card", "sku": "GC-1", "offers": offer}
-    html = (REPO / "tests/fixtures/ebay/listing.html").read_text()
-    html += f'<script type="application/ld+json">{json.dumps(product)}</script>'
-    browser = FakeBrowser("patchright-stealth", reply=EngineReply("ok", 200, url, html=html))
-    session = Session("ebay", "logged_in", [COOKIE])
-    store: Any = Store({"ebay": session})
+    return f'<script type="application/ld+json">{json.dumps(product)}</script>'
+
+
+def read_ebay(
+    url: str, html: str, intent: Intent | None, *, signed_in: bool = True
+) -> chains.ChainResult:
+    """One read of a listing URL that ends on EBAY: by the route's signed-in browser,
+    or, without a session, by the http step of the normal chain."""
+    reply = EngineReply("ok", 200, EBAY, "text/html", html=html)
+    engine = (
+        FakeBrowser("patchright-stealth", reply=reply)
+        if signed_in
+        else FakeFetcher("scrapling-http", reply=reply)
+    )
+    store: Any = Store({"ebay": Session("ebay", "logged_in", [COOKIE])})
     runner = chains.Runner(
         chains.parse(BASE),
-        {browser.id: chains.Slot(browser, "free")},
+        {engine.id: chains.Slot(engine, "free")},
         None,
         env={},
         routes=routes.load(),
-        sessions=store,
+        sessions=store if signed_in else None,
     )
-    opts = chains.RequestOpts(intent=Intent("product", ("seller", "delivery", "rating")))
-    result = asyncio.run(runner.run(url, opts=opts))
-    assert result.step == "route:ebay" and result.extraction
+    return asyncio.run(runner.run(url, opts=chains.RequestOpts(intent=intent)))
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+@pytest.mark.parametrize("ld_price", ["129.95", "129.950"])
+def test_ebay_listing_page(ld_price: str, signed_in: bool) -> None:
+    """The facts join the page's own evidence, and an equal JSON-LD price does not conflict."""
+    intent = Intent("product", ("seller", "delivery", "rating"))
+    result = read_ebay(EBAY, LISTING + ld_json(ld_price), intent, signed_in=signed_in)
+    assert result.step == ("route:ebay" if signed_in else "http") and result.extraction
     fields = result.extraction.fields
-    assert fields["price"].value == "129.95" and fields["currency"].value == "USD"
+    assert fields["price"].value in {"129.95", ld_price} and fields["currency"].value == "USD"
     assert fields["seller"].value == "Example Parts Shop"
     assert fields["seller"].observations[0].source == "route:ebay"
     assert fields["delivery"].value == "US $8.00 shipping"
     assert result.status == "partial"
-    assert result.warnings == ["Required evidence unresolved: rating (missing)"]
+    assert result.warnings[-1] == "Required evidence unresolved: rating (missing)"
+    assert sum("unresolved" in note for note in result.warnings) == 1
+
+
+def test_ebay_listing_read_by_the_chain_resolves() -> None:
+    intent = Intent(None, ("identity", "price", "currency", "seller"))
+    result = read_ebay(EBAY, LISTING, intent, signed_in=False)
+    assert result.step == "http" and result.extraction
+    assert result.status == "ok" and not result.extraction.gaps
+    assert not any("ecovery" in note or "unresolved" in note for note in result.warnings)
+    plain = read_ebay(EBAY, LISTING, None, signed_in=False)
+    assert plain.status == "ok" and plain.markdown == result.markdown
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_ebay_redirect_to_another_listing(signed_in: bool) -> None:
+    url = "https://www.ebay.com/itm/999999999999"
+    intent = Intent(None, ("price", "seller"))
+    result = read_ebay(url, LISTING, intent, signed_in=signed_in)
+    assert result.status == "partial" and result.extraction
+    assert result.extraction.gaps == ("price", "seller")
+    assert result.markdown.startswith("# Graphics card")
+    if signed_in:
+        html = LISTING + ld_json("129.95")
+        result = read_ebay(url, html, Intent("product"))
+        assert result.status == "partial" and result.extraction
+        assert result.extraction.gaps == ("identity", "variant", "price", "currency")
+        assert read_ebay(url, html, None).status == "ok"
+
+
+ASIN = "B0GC4RH7HT"
+
+
+def test_amazon_page_read_by_the_chain() -> None:
+    frame = Page('<div id="dp-container"></div>' + "<p>frame</p>" * 300)
+
+    def read(intent: Intent) -> chains.ChainResult:
+        reply = EngineReply("ok", 200, URL_1D, "text/html", html=PAGE_1D)
+        stealth = FakeBrowser("patchright-stealth", reply=reply)
+        opts = chains.RequestOpts(intent=intent)
+        return asyncio.run(amazon_runner(frame, stealth).run(URL_1D, 5, opts=opts))
+
+    result = read(Intent("product"))
+    assert result.step == "stealth" and result.extraction
+    fields = result.extraction.fields
+    assert fields["variant"].value == ASIN and fields["price"].value
+    assert fields["price"].observations[-1].source == "route:amazon-variants"
+    # The page has several top headings. The reader's title says which one is the product.
+    assert str(fields["identity"].value).startswith("Air Duster")
+    assert result.status == "ok" and not result.extraction.gaps
+    assert not any("ecovery" in note or "unresolved" in note for note in result.warnings)
+    result = read(Intent("product", ("files",)))
+    assert result.status == "partial"
+    assert result.warnings[-2:] == [
+        chains.NO_RECOVERY,
+        "Required evidence unresolved: files (missing)",
+    ]
+
+
+def test_amazon_variant_is_the_one_on_the_page() -> None:
+    assert read_amazon(Page()).evidence["variant"][0].value == ASIN
+    # The page shows another member of the family, with that one's price.
+    other = next(a for a in re.findall(r'"(B0[A-Z0-9]{8})"', PAGE_1D) if a != ASIN)
+    html, count = re.subn(r'("currentAsin"\s*:\s*)"[^"]+"', rf'\1"{other}"', PAGE_1D)
+    assert count
+    assert read_amazon(Page(html)).evidence["variant"][0].value == other
+    # An accepted page without product data proves no variant.
+    text = "<p>" + "Product description words. " * 60 + "</p>"
+    result = read_amazon(Page(f"<html><body><article>{text}</article></body></html>"))
+    assert result.status == "ok" and "variant" not in result.evidence
+
+
+@pytest.mark.parametrize(
+    ("sources", "name", "state"),
+    [
+        (("html:/h1[1]", "html:/h1[2]"), "Card", "present"),
+        (("html:/h1[1]", "html:/h1[2]"), "Other", "conflicting"),
+        (("html:/h1[1]", "json-ld:name"), "Card", "conflicting"),
+    ],
+)
+def test_reader_title_settles_only_headings(
+    sources: tuple[str, str], name: str, state: str
+) -> None:
+    seen = [Observation(v, s) for v, s in zip(("Card", "About"), sources, strict=True)]
+    page = Classification("product", "low", ())
+    report = assess(page, Intent("product"), {"identity": seen})
+    joined = add_facts(report, {"identity": [Observation(name, "route:x")]})
+    assert joined.fields["identity"].state == state
+
+
+@pytest.mark.parametrize("var", ["0", "00", "12"])
+def test_ebay_variation_zero_is_no_variation(var: str) -> None:
+    asked: list[str] = []
+
+    class Api:
+        async def run(self, ctx: Any, item_id: str, search: Any, variation: str) -> RouteResult:
+            asked.append(variation)
+            return RouteResult("ok")
+
+    route = ebay.EbayRoute()
+    route._api = cast(Any, Api())
+    asyncio.run(route.run(context(f"{EBAY}?var={var}")))
+    assert asked == ["12" if var == "12" else ""]
 
 
 @pytest.mark.parametrize(

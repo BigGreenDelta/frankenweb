@@ -716,6 +716,7 @@ class ThingiverseRoute:
             else:
                 paths = (files_path,) if listing or zipped else (detail_path, files_path)
         values = []
+        cut = False  # the file list lacks rows
         with REDACTOR.protect([{"name": "Authorization", "value": token}]):
             for path in paths:
                 if problem := changed():
@@ -836,6 +837,7 @@ class ThingiverseRoute:
                         "final", engine, reason="Unreadable Thingiverse API response", no_cache=True
                     )
                 if verdict == "partial":
+                    cut = True
                     warnings.append("the file list has rows the route could not read")
                 values.append(value)
 
@@ -861,7 +863,10 @@ class ThingiverseRoute:
             row["public_url"] = safe_url(
                 SITE, str(row.get("public_url") or row.get("download_url") or "")
             ) or (f"{SITE}/download:{file_id}" if re.fullmatch(r"[0-9]+", file_id) else "")
-        if files is not None and thing.setdefault("file_count", len(files)) != len(files):
+        if files is not None and not cut:
+            thing.setdefault("file_count", len(files))
+        if files is not None and thing.get("file_count", len(files)) != len(files):
+            cut = True
             warnings.append("the file list does not match the published file count")
         if zipped:
             warnings.append(
@@ -876,7 +881,13 @@ class ThingiverseRoute:
             blocks=await asyncio.to_thread(thing_blocks, thing, files),
             warnings=warnings,
             final_url=ctx.url,
-            evidence=_evidence(thing if detail else None, files, ctx.url, detail_path, files_path),
+            evidence=_evidence(
+                thing if detail else None,
+                None if cut else files,
+                ctx.url,
+                detail_path,
+                files_path,
+            ),
         )
 
     @staticmethod
