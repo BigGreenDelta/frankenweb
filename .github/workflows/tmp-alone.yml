@@ -41,14 +41,13 @@ jobs:
           source "$RUNNER_TEMP/start.sh" 2>&1 | tee ../start.log
           grep -q "Example Domain" ../start.log
           cd frankenweb
-          export FW_TOKEN=$(openssl rand -hex 32)
+          # The quick start loaded FW_TOKEN; it can change only with a restart.
           load() {
             for i in {1..60}; do
               printf %s "$FW_TOKEN" | docker compose exec -T web fw secrets load-mcp && return; sleep 2
             done
             return 1
           }
-          load
           bash "$RUNNER_TEMP/mcp.sh"
           ls -A
 
