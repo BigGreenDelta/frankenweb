@@ -165,6 +165,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
       - name: is it still to be released
         # Another publish may have finished since the build, and so may an earlier
         # attempt of this job.
