@@ -27,7 +27,7 @@ jobs:
           sid="$(tr -d '\r' < headers.txt | sed -n 's/^mcp-session-id: //Ip')"
           [ -z "$sid" ] || h+=(-H "Mcp-Session-Id: $sid")
           curl -sS --fail-with-body "$url" "${h[@]}" -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
-          curl -sS --fail-with-body "$url" "${h[@]}" -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"crawl","arguments":{"urls":["https://example.com/"]}}}' > page.txt
+          curl -sS --fail-with-body "$url" "${h[@]}" -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"crawl","arguments":{"urls":["https://example.com/"],"format":"markdown"}}}' > page.txt
           head -c 3000 page.txt; echo
           grep -q "Example Domain" page.txt
           rm headers.txt init.txt page.txt
