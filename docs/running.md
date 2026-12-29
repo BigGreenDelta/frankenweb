@@ -43,9 +43,9 @@ It can also fetch pages if selected in the local browser step.
 
 ## VPN exit
 
-A page that was blocked can get one more try through a VPN. The router is not a VPN
-client: it sends that one read through a proxy that your VPN offers (`http`, `https`,
-`socks5` or `socks5h`). Set `FETCH_VPN_PROXY` for the `web` service in
+A page that was blocked or failed to load can get one more try through a VPN. The router
+is not a VPN client: it sends that one read through a proxy that your VPN offers (`http`,
+`https`, `socks5` or `socks5h`). Set `FETCH_VPN_PROXY` for the `web` service in
 [`local/compose.override.yaml`](#local-overrides):
 
 ```yaml
@@ -56,8 +56,8 @@ services:
 ```
 
 The address must be reachable from inside the container. The step is a plain HTTP read
-that runs after the direct ones, and only when a site blocked one of them. Without the
-setting it is skipped. A result that came this way says `"step": "vpn"` in `engine`.
+that runs after the direct ones, and only when one of them was blocked or failed (a dropped
+connection counts too). Without the setting it is skipped. A result that came this way says `"step": "vpn"` in `engine`.
 
 A password in the proxy URL would sit in that file in plain text, so prefer a proxy on
 your own network that needs none.
