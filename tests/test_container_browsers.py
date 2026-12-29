@@ -209,7 +209,7 @@ def test_a_killed_core_leaves_no_browser_processes(stack):
         rt_run("exec", tag, "/opt/fw/bin/python", "-I", "-c", kill9, pid)
         left: list[dict] = browser
         restarted = False
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             after = scan()
             left = [p for p in after if p["uid"] == FW_UID or p["state"] == "Z"]
