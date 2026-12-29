@@ -21,6 +21,7 @@ jobs:
           set -euo pipefail
           h=(-H "Authorization: Bearer $FW_TOKEN" -H 'Content-Type: application/json'
              -H 'Accept: application/json, text/event-stream')
+          for i in {1..60}; do docker compose exec -T web fw fetch https://example.com/ > /dev/null 2>&1 && break; sleep 2; done
           url=http://127.0.0.1:9555/mcp
           curl -sS --fail-with-body -D headers.txt "$url" "${h[@]}" -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' > init.txt
           cat init.txt; echo
