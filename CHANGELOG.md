@@ -9,9 +9,9 @@ made: [docs/releasing.md](docs/releasing.md).
 
 - A `fw engines use` or a restart during the first start, while the 1Password program was
   still downloading, started the core twice.
-  ([#NN](https://github.com/BigGreenDelta/frankenweb/pull/NN))
+  ([#186](https://github.com/BigGreenDelta/frankenweb/pull/186))
 - A very slow download of the 1Password program could run far past its two-minute limit.
-  ([#NN](https://github.com/BigGreenDelta/frankenweb/pull/NN))
+  ([#186](https://github.com/BigGreenDelta/frankenweb/pull/186))
 
 ## 0.2.0
 
