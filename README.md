@@ -7,7 +7,7 @@
 
 <p align="center">
   <b>A web reader for AI agents, stitched together from other people's best engines.</b><br>
-  It tries the cheap way first, checks what came back, and says so when something is missing.
+  The cheap way first, your VPN when a site slams the door, and an honest answer when something is missing.
 </p>
 
 <p align="center">
@@ -75,6 +75,9 @@ warnings: ["Recovery stopped: no eligible action for required evidence",
   characters, then continue from a cursor. Repeated reads come from a cache.
 - **Read documents.** PDF and Word files are converted on your own CPU, with OCR for scans.
 - **Search** through your own SearXNG, follow a site's links, read Reddit threads.
+- **Take another way out.** Some sites turn away a whole country or network. Give it the proxy
+  of your VPN, and a blocked page gets one more try from there. Everything else goes out
+  directly. [How to set it](docs/running.md#vpn-exit).
 - **Use your logins, carefully.** You sign in yourself. Cookies live in 1Password and in
   memory, never on the router's disk, and never go to a remote engine.
 - **Never surprise you with a bill.** No paid engine ships today. The guard for one does: no
