@@ -160,6 +160,7 @@ jobs:
         shell: bash
         run: |
           cd "$RUNNER_TEMP/frankenweb"
+          docker system df -v | cut -c1-150
           sed -i 's/^__version__ = .*/__version__ = "9.9.9"/' src/frankenweb/__init__.py
           version() {
             for i in {1..90}; do docker compose exec -T web fw fetch https://example.com/ >/dev/null 2>&1 && break; sleep 2; done
@@ -175,7 +176,12 @@ jobs:
           echo "== up only"; docker compose up -d; docker compose images; version
           echo "== documented update"
           time docker compose run --rm engines-sync fw engines sync --locked --activate
-          docker compose up -d; docker compose ps; version | tee v; grep 9.9.9 v
+          docker compose up -d --force-recreate; version | tee v; grep 9.9.9 v
+          echo "== pin 0.2.0"
+          echo FW_IMAGE=ghcr.io/biggreendelta/frankenweb:0.2.0 > .env
+          docker compose pull -q
+          docker compose run --rm engines-sync fw engines sync --locked --activate
+          docker compose up -d --force-recreate; version | tee v; grep 0.2.0 v
       - name: TEMPORARY - logs
         if: failure()
         run: cd "$RUNNER_TEMP/frankenweb/deploy" && docker compose ps -a && docker compose logs --tail 80
