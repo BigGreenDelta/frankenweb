@@ -33,6 +33,7 @@ from lxml import html
 
 from ..envelope.render import block_markdown
 from ..envelope.types import Block, LinkItem, Links, Table
+from ..extraction import entries, facts
 from ..judge import looks_blocked
 from .base import Need, RouteContext, RouteResult
 
@@ -434,6 +435,11 @@ class DvlaPlatesRoute:
             blocks=blocks,
             warnings=warnings,
             final_url=reply.final_url,
+            evidence=facts(
+                entries=entries((row[0], row[7]) for row in page.rows),
+                total=page.matches,
+                next_page=page.next_url,
+            ),
         )
 
 
@@ -612,6 +618,7 @@ class DvlaAuctionRoute:
         title = f"DVLA auction: {event.title or 'catalogue'}"
         warnings: list[str] = []
         rows: list[list[str]] = []
+        next_url = ""
         total: int | None = None
         if event.event_id:
             lots = await ctx.get(
@@ -674,4 +681,10 @@ class DvlaAuctionRoute:
             warnings=warnings,
             final_url=reply.final_url,
             no_cache=bool(warnings),
+            evidence=facts(
+                identity=event.title,
+                entries=entries((row[1], row[-1]) for row in rows) if rows else None,
+                total=total if rows else None,
+                next_page=next_url,
+            ),
         )

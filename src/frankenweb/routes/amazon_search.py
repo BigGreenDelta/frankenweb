@@ -10,6 +10,7 @@ from lxml.html import HtmlElement
 from ..engines.base import BrowserOpts
 from ..envelope.render import block_markdown
 from ..envelope.types import LinkItem, Links, Table
+from ..extraction import entries, facts
 from . import amazon, product_facts
 from .base import Need, RouteContext, RouteResult, SessionError
 
@@ -171,4 +172,7 @@ class AmazonSearchRoute:
             final_url=reply.final_url,
             no_cache=info.configured and not logged_in,
             cache_variant="session" if logged_in else "",
+            evidence=facts(
+                entries=entries((row[0], row[1]) for row in rows), total=None if rows else 0
+            ),
         )

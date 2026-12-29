@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from ..engines.base import EngineReply
 from ..envelope import budget
 from ..envelope.types import Block, ImageItem, Images, Table
+from ..extraction import entries, facts
 from ..logs import REDACTOR
 from ..secrets import OpError, SessionLocked, TokenHolder
 from . import _html
@@ -367,7 +368,27 @@ def _listing(
     if images := _images([item, *items]):
         lines.extend(["", "## Images", "", *(f"![](<{image.src}>)" for image in images)])
         blocks.append(Images(images))
-    return RouteResult("ok", ctx.fetcher_id, title, "\n".join(lines), blocks, final_url=ctx.url)
+    price = _object(item.get("price"))
+    amount, currency = _text(price.get("value")), _text(price.get("currency"))
+    # Without a selected variation the price is the first one's, not the listing's.
+    if first or not (re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", amount) and currency):
+        amount = currency = ""
+    return RouteResult(
+        "ok",
+        ctx.fetcher_id,
+        title,
+        "\n".join(lines),
+        blocks,
+        final_url=ctx.url,
+        evidence=facts(
+            identity=title,
+            variant=_text(item.get("itemId")).rpartition("|")[2] if selected else None,
+            price=amount,
+            currency=currency,
+            seller=seller_name,
+            delivery="; ".join(_shipping(item)),
+        ),
+    )
 
 
 def _search(ctx: RouteContext, data: JsonObject, params: dict[str, str]) -> RouteResult:
@@ -376,10 +397,12 @@ def _search(ctx: RouteContext, data: JsonObject, params: dict[str, str]) -> Rout
         raise ApiError("eBay Browse API returned no search total")
     offset = int(params.get("offset", "0"))
     rows = []
+    found = []
     for item in _objects(data.get("itemSummaries"))[: int(params["limit"])]:
         if not (title := _text(item.get("title"))):
             continue
         link = _item_link(item.get("itemWebUrl"))
+        found.append((title, link))
         rows.append(
             [
                 _cell(title),
@@ -418,6 +441,7 @@ def _search(ctx: RouteContext, data: JsonObject, params: dict[str, str]) -> Rout
         blocks,
         warnings=["eBay Browse API search results are partial"] if partial else [],
         final_url=ctx.url,
+        evidence=facts(entries=entries(found), total=total),
     )
 
 

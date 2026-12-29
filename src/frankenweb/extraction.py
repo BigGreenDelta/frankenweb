@@ -4,8 +4,8 @@ import json
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any, Literal, cast
 from urllib.parse import parse_qs, urlsplit
@@ -14,7 +14,15 @@ from lxml import etree
 from lxml.html import HtmlElement, HTMLParser, fromstring
 
 from .engines.base import Captured
-from .envelope.types import EvidenceAlternative, EvidenceRecord, ExtractedField, Extraction
+from .envelope.types import (
+    Block,
+    EvidenceAlternative,
+    EvidenceRecord,
+    ExtractedField,
+    Extraction,
+    Price,
+    ProductFacts,
+)
 from .envelope.urls import resolve
 
 type PageKind = Literal[
@@ -274,6 +282,88 @@ def access_barrier(reason: str, source: str) -> PageExtraction:
         Intent(),
         {"barrier": [Observation(reason, source)]},
     )
+
+
+type RouteFacts = dict[FieldName, list[Observation]]
+
+
+def facts(**found: Value | None) -> RouteFacts:
+    """What a site route found, by field name. None and empty text were not found.
+    Zero and an empty list are found values."""
+    fields: RouteFacts = {}
+    for name, value in found.items():
+        if isinstance(value, str):
+            value = " ".join(value.split())
+        if value is not None and value != "":
+            fields[cast(FieldName, name)] = [Observation(value, "")]
+    return fields
+
+
+def entries(rows: Iterable[tuple[str, str]]) -> tuple[Entry, ...]:
+    return tuple(dict.fromkeys(Entry(" ".join(name.split()), href) for name, href in rows))
+
+
+def amount(price: Price) -> str:
+    cents = f"{price.amount:.2f}"
+    return cents if float(cents) == price.amount else str(price.amount)
+
+
+def route_facts(name: str, blocks: Iterable[Block], evidence: RouteFacts) -> RouteFacts:
+    """A route's evidence and its typed product facts, with the route as the source."""
+    found: RouteFacts = {}
+    if product := next((block for block in blocks if isinstance(block, ProductFacts)), None):
+        price = product.price
+        found = facts(
+            price=amount(price) if price else None,
+            currency=price.currency if price else None,
+            seller=product.seller,
+            delivery=product.delivery,
+            rating=str(product.rating) if product.rating is not None else None,
+        )
+    return {
+        field: [replace(item, source=f"route:{name} {item.source}".rstrip()) for item in items]
+        for field, items in (found | evidence).items()
+    }
+
+
+def assess_route(intent: Intent, found: RouteFacts) -> PageExtraction:
+    """Apply intent to the facts of a route that kept no page. The page kind follows
+    from the facts and adds no requirement that the caller did not ask for."""
+    page = Classification("unknown", "low", ("Route evidence unavailable",))
+    kinds: tuple[PageKind, ...] = ("resource", "product", "discussion", "listing")
+    for kind in kinds:
+        required, optional = _CONTRACTS[kind]
+        if found.keys() & {*required, *optional} - {"identity"}:
+            page = Classification(kind, "high", ("facts from the site reader",))
+            break
+    return assess(page, replace(intent, kind=intent.kind or "unknown"), found)
+
+
+def _same_half(a: object, b: object) -> bool:
+    try:
+        return Decimal(str(a)) == Decimal(str(b))
+    except ArithmeticError:
+        return a == b
+
+
+def add_facts(report: PageExtraction, found: RouteFacts) -> PageExtraction:
+    """Fill what a page left open with the facts a site reader found in it."""
+    fields = dict(report.fields)
+    for name, items in found.items():
+        if (field := fields.get(name)) is None:
+            continue
+        # An amount and its currency are one fact: never join two sources' halves.
+        other = {"price": "currency", "currency": "price"}.get(name)
+        if other and (half := report.fields.get(other)) and half.state != "missing":
+            mine = found.get(other)
+            if not mine or not _same_half(half.value, mine[0].value):
+                continue
+        # Several headings leave the item open. The reader knows which one names it.
+        named = name == "identity" and any(o.value == items[0].value for o in field.observations)
+        headings = all(o.source.startswith("html:/") for o in field.observations)
+        if field.state == "missing" or (field.state == "conflicting" and named and headings):
+            fields[name] = reconcile(tuple(items))
+    return replace(report, fields=fields)
 
 
 def parse_intent(value: Any) -> Intent:
@@ -1224,15 +1314,19 @@ def inspect_html(
             ):
                 amounts: dict[Decimal, str] = {}
                 for price in prices:
-                    amount = str(price)
-                    amounts.setdefault(Decimal(amount), amount)
+                    text = str(price)
+                    amounts.setdefault(Decimal(text), text)
+                for item in observations.get("price", ()):
+                    # A route can write the same amount with other decimals.
+                    if isinstance(item.value, str) and Decimal(item.value) in amounts:
+                        amounts[Decimal(item.value)] = item.value
                 if (
                     len(amounts) > 1
                     or len(prices) == 1
                     or (valid_currencies and len(set(currencies)) == 1)
                 ):
-                    for amount in amounts.values():
-                        add("price", amount, "json-ld:offers.price")
+                    for text in amounts.values():
+                        add("price", text, "json-ld:offers.price")
             if valid_currencies:
                 for currency in currencies:
                     add("currency", currency, "json-ld:offers.priceCurrency")
