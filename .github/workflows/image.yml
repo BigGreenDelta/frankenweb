@@ -187,7 +187,9 @@ jobs:
           digest="$(scripts/publish-image.sh "$RUNNER_TEMP/frankenweb.tar" "$IMAGE" "$VERSION")"
           uv run --no-project python scripts/release.py notes "$IMAGE" "$digest" > "$RUNNER_TEMP/notes.md"
           # One call makes both: the tag exists only when the release does.
-          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          # The compose file of this commit goes with it, so that nobody has to clone. gh
+          # uploads to a draft and publishes only after that: a release never lacks it.
+          gh release create "v$VERSION" deploy/compose.yaml --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --latest
           echo "published $IMAGE:$VERSION as $digest" >> "$GITHUB_STEP_SUMMARY"
           skopeo inspect --no-tags --no-creds "docker://$IMAGE@$digest" >/dev/null ||

@@ -134,6 +134,8 @@ def notes(pending: list[Section], image: str, digest: str) -> str:
         f"For Linux x64. How to run it: [docs/running.md]({REPO_URL}/blob/"
         f"v{pending[0].version}/docs/running.md#use-the-published-image).\n\n"
         f"```\npodman pull {image}:{pending[0].version}\n```\n\n"
+        f"To run the whole stack, download the attached `compose.yaml` and follow the "
+        f"[quick start]({REPO_URL}/blob/v{pending[0].version}/README.md#quick-start).\n\n"
         f"The exact image of this release:\n\n```\n{image}@{digest}\n```\n"
     )
 

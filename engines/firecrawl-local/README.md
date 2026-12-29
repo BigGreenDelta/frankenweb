@@ -118,7 +118,8 @@ The image declares it as `HEALTHCHECK`. Podman keeps that only with
 ## Using it in the stack
 
 Build once per recipe on a trusted machine. From the project root, set the
-builder output to the directory that compose mounts read-only at sync time.
+builder output to the directory that compose mounts read-only at sync time: `local/`
+in the folder with `compose.yaml`, which is `deploy/local/` when you run from the clone.
 
 ```
 FW_BINARY_OUT=deploy/local/firecrawl-local bash engines/firecrawl-local/build.sh

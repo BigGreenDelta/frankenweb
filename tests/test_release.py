@@ -105,8 +105,20 @@ def test_notes_name_the_image_and_cover_every_open_version():
     one = release.notes(sections[:1], "ghcr.io/x/y", digest)
     assert one.startswith("### New\n\n- Reads more pages.")
     assert "podman pull ghcr.io/x/y:0.3.0\n" in one and f"ghcr.io/x/y@{digest}\n" in one
+    assert (
+        "To run the whole stack, download the attached `compose.yaml` and follow the"
+        f" [quick start]({release.REPO_URL}/blob/v0.3.0/README.md#quick-start).\n"
+    ) in one
     both = release.notes(sections, "ghcr.io/x/y", digest)
     assert both.index("## 0.3.0") < both.index("## 0.2.1") < both.index("## Container image")
+
+
+def test_the_release_attaches_the_compose_file_the_readme_downloads():
+    """The asset keeps the file's name, and the README links it under that name."""
+    workflow = (ROOT / ".github" / "workflows" / "image.yml").read_text()
+    assert 'gh release create "v$VERSION" deploy/compose.yaml --repo' in workflow
+    readme = (ROOT / "README.md").read_text()
+    assert f"\ncurl -fLO {release.REPO_URL}/releases/latest/download/compose.yaml\n" in readme
 
 
 def test_notes_have_one_line_per_paragraph_and_entry():

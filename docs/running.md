@@ -1,11 +1,16 @@
 # Running the stack
 
 ```
-git clone https://github.com/BigGreenDelta/frankenweb.git
-cd frankenweb/deploy
+mkdir -p frankenweb
+cd frankenweb
+curl -fLO https://github.com/BigGreenDelta/frankenweb/releases/latest/download/compose.yaml
 mkdir -p local
 podman compose up -d        # or docker compose
 ```
+
+The one file is attached to each release, and nothing else from the repository is needed.
+Below, "the Frankenweb folder" is the folder with `compose.yaml` in it. Run every `compose`
+command there.
 
 `engines-sync` fills the store for the lock in use, then `web` starts the launcher on
 port 9555, published on 127.0.0.1 only (`FW_BIND` widens it; do that only behind
@@ -18,21 +23,23 @@ The public port starts locked. Load a client bearer next: see [Client access](ac
 
 Compose runs `ghcr.io/biggreendelta/frankenweb:latest`, the newest
 [release](https://github.com/BigGreenDelta/frankenweb/releases), for Linux x64. `FW_IMAGE`
-names another image. Put it in a `.env` file in `deploy/`, so that every `compose` command
-sees it.
+names another image. Put it in a `.env` file in the Frankenweb folder, so that every
+`compose` command sees it.
 
 ### Update
 
-From `deploy/`:
+In the Frankenweb folder:
 
 ```
-git pull
+curl -fLO https://github.com/BigGreenDelta/frankenweb/releases/latest/download/compose.yaml
 podman compose pull
 podman compose run --rm engines-sync fw engines sync --locked --activate
 podman compose up -d --force-recreate
 ```
 
-The third line builds the engines of the new version and makes them live, and the last one
+The first line replaces `compose.yaml` with the newest one, so keep your own settings in
+the override file, not in it. If you run it from a clone of the repository, use `git pull` as
+the first line. The third line builds the engines of the new version and makes them live, and the last one
 restarts the router with them. `pull` and a plain `up` are not enough: the new image would
 keep running the old core.
 
@@ -46,19 +53,23 @@ your settings are lost until the next start that names both files.
 
 ### Stay on one version
 
-Check out the tag of that version, so that the compose file matches:
+Get the compose file of that version, so that the two match. In the Frankenweb folder:
 
 ```
-git checkout v0.2.0
+curl -fLO https://github.com/BigGreenDelta/frankenweb/releases/download/v0.3.0/compose.yaml
 ```
 
-Set this line in `deploy/.env`, and keep the other lines of the file:
+Releases before 0.3.0 have no file attached. Take theirs from the tag, for example
+`https://raw.githubusercontent.com/BigGreenDelta/frankenweb/v0.2.1/deploy/compose.yaml`.
+In a clone of the repository, check out the tag instead.
+
+Set this line in `.env` in the same folder, and keep the other lines of the file:
 
 ```
-FW_IMAGE=ghcr.io/biggreendelta/frankenweb:0.2.0
+FW_IMAGE=ghcr.io/biggreendelta/frankenweb:0.3.0
 ```
 
-Then, from `deploy/`:
+Then:
 
 ```
 mkdir -p local
@@ -70,16 +81,20 @@ This works for a fresh clone and for an install that already ran, where a plain 
 would keep the old core running. Load the bearer and the token as after an update.
 
 Each release also names its image by digest, which never changes. To move to another
-version, check out its tag, change that line, and run the same commands.
+version, get its compose file, change that line, and run the same commands.
 
 ### Build the image yourself
 
-From the root of the repository:
+This is the one case that needs the repository:
 
 ```
+git clone https://github.com/BigGreenDelta/frankenweb.git
+cd frankenweb
 podman build -t localhost/frankenweb:dev -f deploy/Containerfile .
 ```
 
+The clone's `deploy/` is now your Frankenweb folder: its `compose.yaml` matches what you
+built. If you already run Frankenweb from another folder, move its `.env` and `local/` there.
 Set this line in `deploy/.env`, and keep the other lines of the file:
 
 ```
@@ -101,13 +116,13 @@ To publish an image and run it by digest, see [Release image](deploy-pc-build.md
 
 ## Local overrides
 
-Put one user's overrides in `deploy/local/` (`engines.local.toml`,
-`engines.local.lock`, `compose.override.yaml`); that folder is gitignored.
+Put your own overrides in `local/` in the Frankenweb folder (`engines.local.toml`,
+`engines.local.lock`, `compose.override.yaml`). In a clone, git ignores that folder.
 `chains.local.toml` goes there too: it changes the reading order, site rules, cache
 times, pacing and the spending budget from [chains.toml](../chains.toml).
 
 Compose does not load `local/compose.override.yaml` by itself. Name both files, from
-`deploy/`, in every `compose` command:
+the Frankenweb folder, in every `compose` command:
 
 ```
 podman compose -f compose.yaml -f local/compose.override.yaml up -d
