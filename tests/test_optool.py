@@ -1,12 +1,15 @@
 """The 1Password CLI is downloaded by the launcher, checked, and only when it is wanted."""
 
+import contextlib
 import hashlib
 import io
 import logging
 import os
 import threading
+import time
 import urllib.error
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -116,6 +119,38 @@ def test_an_endless_download_stops(server, tmp_path, monkeypatch):
     monkeypatch.setattr(optool, "MAX_ZIP", 10)
     with pytest.raises(ValueError, match="larger than expected"):
         optool.ensure(tmp_path)
+
+
+def test_a_trickling_download_stops_in_time(monkeypatch, tmp_path):
+    """The limit for the whole download holds while a server sends a little at a time."""
+    done = threading.Event()
+
+    class Trickle(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Length", str(1 << 20))
+            self.end_headers()
+            end = time.monotonic() + 10
+            with contextlib.suppress(ConnectionError):
+                while time.monotonic() < end and not done.wait(0.05):
+                    self.wfile.write(b"x")
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Trickle) as web:
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        monkeypatch.setenv("no_proxy", "127.0.0.1")
+        monkeypatch.setattr(optool, "URL", f"http://127.0.0.1:{web.server_port}/op.zip")
+        monkeypatch.setattr(optool, "DOWNLOAD_S", 0.3)
+        start = time.monotonic()
+        try:
+            with pytest.raises(TimeoutError, match="took too long"):
+                optool.ensure(tmp_path)
+            assert time.monotonic() - start < 5
+        finally:
+            done.set()
+            web.shutdown()
 
 
 def test_a_linked_folder_is_refused(server, tmp_path):
