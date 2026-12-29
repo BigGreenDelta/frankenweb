@@ -29,12 +29,12 @@ From `deploy/`:
 git pull
 podman compose pull
 podman compose run --rm engines-sync fw engines sync --locked --activate
-podman compose up -d
+podman compose up -d --force-recreate
 ```
 
-The third line builds the engines of the new version and makes them live. Without it the
-router keeps running its old core: a plain `up` never replaces a set that is live. Load the
-[client bearer](access.md) again afterwards.
+The third line builds the engines of the new version and makes them live, and the last one
+restarts the router with them. `pull` and a plain `up` are not enough: the new image would
+keep running the old core. Load the [client bearer](access.md) again afterwards.
 
 ### Stay on one version
 

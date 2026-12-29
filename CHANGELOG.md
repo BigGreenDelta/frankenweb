@@ -3,6 +3,18 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.2.2
+
+### Changed
+
+- `deploy/compose.yaml` starts the newest published image by default, so the
+  [quick start](README.md#quick-start) no longer builds anything. If you run your own build
+  without `FW_IMAGE`, set `FW_IMAGE=localhost/frankenweb:dev` now.
+  ([#187](https://github.com/BigGreenDelta/frankenweb/pull/187))
+- [Updating](docs/running.md#update) has a step that is easy to miss: after a new image, the
+  engines of that version must be made live, or the old core keeps running.
+  ([#187](https://github.com/BigGreenDelta/frankenweb/pull/187))
+
 ## 0.2.1
 
 ### Fixed
