@@ -20,6 +20,8 @@ from typing import Literal
 
 import pytest
 
+from frankenweb import optool
+
 pytestmark = pytest.mark.container
 
 IMAGE = os.environ.get("FW_TEST_IMAGE", "localhost/frankenweb:dev")
@@ -29,6 +31,7 @@ MOUNTS = {
     "data": "/var/lib/frankenweb-data",
     "run": "/run/frankenweb",
 }
+LICENCES = "/usr/share/doc/frankenweb/licences"
 
 
 def runtime() -> str:
@@ -153,6 +156,75 @@ def stack():
         yield s
     finally:
         s.down()
+
+
+def test_the_image_has_no_1password_program():
+    """It may not be passed on, so it is not in the image under any name."""
+    find = (
+        '! command -v op && test -z "$(find / -xdev -type f'
+        " \\( -name op -o -name 'op.*' -o -name 'op_*' \\))\""
+    )
+    rt_run("run", "--rm", "--network", "none", IMAGE, "sh", "-c", find)
+    notices = rt_run("run", "--rm", "--network", "none", IMAGE, "ls", LICENCES).stdout.split()
+    assert notices == [b"mise.txt", b"uv.txt"]
+
+
+def test_op_is_downloaded_for_connect_and_only_root_can_change_it(stack: Stack) -> None:
+    folder = f"/var/lib/frankenweb/op/{optool.VERSION}"
+    assert f"1Password CLI {optool.VERSION}: downloaded and checked" in stack.logs()
+    drop = ["--clear-groups", "--bounding-set=-all", "--no-new-privs"]
+    for user in ("fw", "fwworker", "fwop"):
+        who = ["setpriv", f"--reuid={user}", f"--regid={user}", *drop]
+        for path in (f"{folder}/op", folder, "/var/lib/frankenweb/op", "/var/lib/frankenweb"):
+            assert stack.exec(*who, "test", "-w", path, check=False).returncode == 1, (user, path)
+    # The op user runs it; the core finds it on its own PATH.
+    run = ["env", "HOME=/home/fwop", f"{folder}/op", "--version"]
+    who = ["setpriv", "--reuid=fwop", "--regid=fwop", *drop]
+    assert stack.exec(*who, *run).stdout.decode().strip() == optool.VERSION
+    code = """
+import shutil
+from pathlib import Path
+for d in Path("/proc").glob("[0-9]*"):
+    try:
+        argv, env = ((d / f).read_bytes().split(b"\\0") for f in ("cmdline", "environ"))
+    except OSError:
+        continue
+    if b"frankenweb.core" in argv:
+        (path,) = [e[5:].decode() for e in env if e.startswith(b"PATH=")]
+        print(shutil.which("op", path=path))
+"""
+    found = stack.exec("/opt/fw/bin/python", "-c", code).stdout.decode().split()
+    assert found == [f"{folder}/op"]
+
+
+def test_a_start_without_1password_settings_needs_no_op(stack: Stack) -> None:
+    """The same synced store, no Connect and no network: the core comes up without op."""
+    name = f"{stack.tag}-plain"
+    probe = (
+        "import time\n"
+        "from frankenweb import control, paths\n"
+        "sock = paths.resolve().core_sock\n"
+        "for _ in range(90):\n"
+        "    try:\n"
+        "        code, body = control.core_request(sock, 'GET', '/health', timeout=2)\n"
+        "        if code == 200 and body.get('ok'):\n"
+        "            break\n"
+        "    except OSError:\n"
+        "        pass\n"
+        "    time.sleep(1)\n"
+        "else:\n"
+        "    raise SystemExit('the core never became healthy')\n"
+    )
+    store = f"{stack.volumes['store']}:{MOUNTS['store']}"
+    try:
+        rt_run("run", "-d", "--init", "--network", "none", "--name", name, "-v", store, IMAGE)
+        rt_run("exec", name, "/opt/fw/bin/python", "-c", probe)
+        status = json.loads(rt_run("exec", name, "fw", "secrets", "status", check=False).stdout)
+        assert status["connect"] == "off"
+        done = rt_run("logs", name)
+        assert b"1Password CLI" not in done.stdout + done.stderr
+    finally:
+        rt_run("rm", "-f", name, check=False)
 
 
 def test_docling_in_synced_generation(stack: Stack) -> None:

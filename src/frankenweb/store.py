@@ -6,6 +6,8 @@
     <store>/cas/sha256/ab/abcd...               raw artifacts (the core wheel)
     <store>/browsers/<key>/                     Playwright and Patchright revisions
                                                 (PLAYWRIGHT_BROWSERS_PATH; kinds/browsers)
+    <store>/op/<version>/op                     the 1Password CLI, only when Connect is
+                                                on (optool; the launcher fetches it)
     <store>/gen/<genid>/                        lock copy + resolved.json
     <store>/current, <store>/previous           one genid each, replaced atomically
 
@@ -36,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from . import lock as lock_mod
+from . import optool
 from .config import BROWSER_PACKAGES, Config
 from .kinds import browsers, cargo, github_release, pypi
 from .paths import Paths
@@ -87,6 +90,7 @@ STORE_DIRS = (
     "uv-cache",
     "cas",
     "build",
+    "op",
 )
 
 
@@ -612,6 +616,11 @@ def _gc(paths: Paths, keep: int) -> list[str]:
             ):
                 _remove(reg)
                 dropped.append(str(reg.relative_to(paths.store)))
+    old_ops = paths.store / "op"  # a check_dirs name, so never a link
+    for old in old_ops.iterdir() if old_ops.is_dir() else ():
+        if old.name != optool.VERSION:
+            _remove(old)
+            dropped.append(str(old.relative_to(paths.store)))
     for gdir in groups:
         for venv in gdir.iterdir():
             if venv.name.startswith(".") or not (plain_dir(venv) or venv.is_symlink()):
