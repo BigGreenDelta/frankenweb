@@ -17,6 +17,7 @@ from starlette.testclient import TestClient
 from frankenweb import cache, chains, core, routes, stats
 from frankenweb.engines.base import Captured, Cookies, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser
+from frankenweb.envelope import budget
 from frankenweb.envelope.types import Cursor
 from frankenweb.pacing import Pacer
 from frankenweb.paths import Paths
@@ -929,69 +930,113 @@ FULL = uk.URL_1D + uk.amazon.FULL_PAGE
 # The /clp layout has the product, but nothing our parser knows (#182).
 SHORT_CLP = '<span id="nav-link-accountList-nav-line-1">Hello, Pat</span><h1>Air duster</h1>'
 LONG_CLP = SHORT_CLP + "<p>A long description of the duster and how it works.</p>" * 60
+# A frame without the product, and variants without a price or rating.
+SHELL_CLP = LONG_CLP + '<div id="dp-container"></div>'
+VARIANTS_CLP = (
+    LONG_CLP
+    + """<script id="twister-js-init-dpx-data">var dataToReturn = {"dimensions":["color_name"],
+"variationValues":{"color_name":["Red","Blue"]},"variationDisplayLabels":{"color_name":"Colour"},
+"dimensionToAsinMap":{"0":"B0GC4RH7HT","1":"B000000002"},"currentAsin":"B0GC4RH7HT",
+"parentAsin":"B000000009"};</script>"""
+)
 
 
 class Landing(uk.Page):
     """Signed-in requests are answered from replies, logged-out ones with the product."""
 
-    def __init__(self, replies: dict[str, EngineReply]) -> None:
+    def __init__(self, replies: dict[str, EngineReply | Exception]) -> None:
         super().__init__()
-        self.replies = {uk.URL_1D: EngineReply("ok", 302, uk.URL_1D, redirect_to=CLP), **replies}
+        self.replies: dict[str, EngineReply | Exception] = {
+            uk.URL_1D: EngineReply("ok", 302, uk.URL_1D, redirect_to=CLP),
+            **replies,
+        }
 
     async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
         if opts.cookies and url in self.replies:
             self.calls.append(url)
             self.opts.append(opts)
-            return self.replies[url]
+            reply = self.replies[url]
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
         return await super().fetch(url, opts)
 
     def signed_in(self) -> list[str]:
-        return [u for u, o in zip(self.calls, self.opts, strict=True) if o.cookies]
+        """The pages asked for with cookies; variant price calls are left out."""
+        asked = zip(self.calls, self.opts, strict=True)
+        return [u for u, o in asked if o.cookies and "/ajax/" not in u]
 
 
 def _page(url: str, html: str) -> EngineReply:
     return EngineReply("ok", 200, url, "text/html", html=html)
 
 
-@pytest.mark.parametrize("html", [SHORT_CLP, LONG_CLP])
+def _cut(url: str) -> EngineReply:
+    return EngineReply("failed", 200, url, cut_document="pdf")
+
+
+def _gone(url: str) -> EngineReply:
+    return EngineReply("not_found", 404, url, "text/html", html="Gone")
+
+
+NO_FACTS = "/clp page: no product facts"
+# What a /clp page can answer without product facts, and the reason it gives.
+LANDINGS = {
+    "short": (_page(CLP, SHORT_CLP), "/clp page: not a product page"),
+    "long": (_page(CLP, LONG_CLP), NO_FACTS),
+    "shell": (_page(CLP, SHELL_CLP), "/clp page: a page frame without the product"),
+    "variants": (_page(CLP, VARIANTS_CLP), NO_FACTS),
+    "gone": (_gone(CLP), "/clp page: HTTP 404"),
+    "document": (_cut(CLP), "/clp page: document"),
+}
+# What the full page can answer without the product, and the reason it gives.
+FULL_PAGES: dict[str, tuple[EngineReply | Exception, str]] = {
+    "landing": (EngineReply("ok", 302, FULL, redirect_to=CLP), ""),
+    "other": (
+        EngineReply("ok", 302, FULL, redirect_to=OTHER + "?t=PRIVATE-MARKER"),
+        "unexpected product destination: /dp/B06XW46R2R",
+    ),
+    "down": (EngineReply("failed", 0, FULL), "HTTP 0"),
+    "error": (EngineReply("failed", 500, FULL), "HTTP 500"),
+    "gone": (_gone(FULL), "HTTP 404"),
+    "empty": (_page(FULL, "<p>Nothing</p>"), "not a product page"),
+    "shell": (_page(FULL, SHELL_CLP), "a page frame without the product"),
+    "document": (_cut(FULL), "document"),
+    "too large": (budget.LimitExceeded(), "route resource limit"),
+}
+
+
+@pytest.mark.parametrize("landing", LANDINGS)
 def test_signed_in_landing_page_without_facts_asks_for_the_full_page(
-    paths: Paths, html: str
+    paths: Paths, landing: str
 ) -> None:
-    http = Landing({CLP: _page(CLP, html), FULL: _page(FULL, GREETING)})
+    http = Landing({CLP: LANDINGS[landing][0], FULL: _page(FULL, GREETING)})
     browser = FakeBrowser("patchright-stealth")
     with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, _, _, _):
         env, result = asyncio.run(app.fetch(uk.URL_1D))
         assert result.status == "ok" and result.step == "route:amazon-variants"
         assert result.cache_variant == "session" and not browser.calls
-        assert http.calls[:3] == [uk.URL_1D, CLP, FULL]
-        assert all(o.cookies and not o.follow_redirects for o in http.opts[:3])
+        assert http.signed_in() == [uk.URL_1D, CLP, FULL]
+        assert not any(o.follow_redirects for o in http.opts)
         assert env["blocks"][0]["type"] == "product_facts"
         assert env["blocks"][0]["prices"] == "your own, logged in with your Amazon session."
 
 
-NO_FACTS = "no product facts on the /clp page"
-
-
-@pytest.mark.parametrize("html", [SHORT_CLP, LONG_CLP])
 @pytest.mark.parametrize(
-    ("landing", "full", "reason"),
+    ("landing", "full"),
     [
-        (200, EngineReply("ok", 302, FULL, redirect_to=CLP), f"{NO_FACTS}; full page: {NO_FACTS}"),
-        (
-            200,
-            EngineReply("ok", 302, FULL, redirect_to=OTHER + "?t=PRIVATE-MARKER"),
-            f"{NO_FACTS}; full page: unexpected product destination: /dp/B06XW46R2R",
-        ),
-        (200, EngineReply("failed", 0, FULL), f"{NO_FACTS}; full page: HTTP 0"),
-        (200, _page(FULL, "<p>Nothing</p>"), f"{NO_FACTS}; full page: not a product page"),
-        (404, EngineReply("failed", 500, FULL), "HTTP 404 on the /clp page; full page: HTTP 500"),
+        *(("long", full) for full in FULL_PAGES),
+        *((landing, "gone") for landing in LANDINGS if landing != "long"),
     ],
 )
 def test_signed_in_landing_page_without_facts_goes_on_to_http(
-    paths: Paths, html: str, landing: int, full: EngineReply, reason: str
+    paths: Paths, landing: str, full: str
 ) -> None:
-    clp = EngineReply("ok" if landing == 200 else "not_found", landing, CLP, html=html)
-    http = Landing({CLP: clp, FULL: full, OTHER: _page(OTHER, GREETING)})
+    """Whatever the full page gives, short of a login or CAPTCHA, http still reads (#182)."""
+    clp, why = LANDINGS[landing]
+    answer, full_why = FULL_PAGES[full]
+    reason = f"{why}; full page: {full_why or why}"
+    http = Landing({CLP: clp, FULL: answer, OTHER: _page(OTHER, GREETING)})
     browser = FakeBrowser("patchright-stealth")
     with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, _, _, _):
         env, result = asyncio.run(app.fetch(uk.URL_1D))
@@ -1004,15 +1049,26 @@ def test_signed_in_landing_page_without_facts_goes_on_to_http(
         assert http.signed_in().count(FULL) == 1
 
 
-def test_signed_in_login_wall_on_the_full_page_stops(paths: Paths) -> None:
-    wall = EngineReply("ok", 302, FULL, redirect_to="/ap/signin?openid.return_to=PRIVATE-MARKER")
-    http = Landing({CLP: _page(CLP, SHORT_CLP), FULL: wall})
+@pytest.mark.parametrize(
+    ("wall", "reason"),
+    [
+        (
+            EngineReply("ok", 302, FULL, redirect_to="/ap/signin?openid.return_to=PRIVATE-MARKER"),
+            uk.amazon.SESSION_BLOCKED,
+        ),
+        (_page(FULL, "<title>Robot Check</title>"), "Amazon access challenge"),
+    ],
+)
+def test_signed_in_wall_on_the_full_page_stops(
+    paths: Paths, wall: EngineReply, reason: str
+) -> None:
+    http = Landing({CLP: _page(CLP, LONG_CLP), FULL: wall})
     browser = FakeBrowser("patchright-stealth")
     with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, _, _, _):
         env, result = asyncio.run(app.fetch(uk.URL_1D))
         assert result.status == "blocked" and result.no_cache and not browser.calls
         assert http.calls == [uk.URL_1D, CLP, FULL]
-        assert result.attempts[0].reason == f"{NO_FACTS}; full page: {uk.amazon.SESSION_BLOCKED}"
+        assert result.attempts[0].reason == f"{NO_FACTS}; full page: {reason}"
         assert "PRIVATE-MARKER" not in json.dumps(env)
 
 
@@ -1026,17 +1082,19 @@ def test_signed_in_product_page_without_facts_goes_on_to_http(paths: Paths) -> N
         assert http.signed_in() == [uk.URL_1D]
 
 
-@pytest.mark.parametrize("html", [SHORT_CLP, LONG_CLP])
-def test_logged_out_landing_page_without_facts_is_not_a_product(html: str) -> None:
+@pytest.mark.parametrize("landing", ["short", "long", "shell", "variants"])
+def test_logged_out_landing_page_without_facts_is_not_a_product(landing: str) -> None:
+    clp, reason = LANDINGS[landing]
+
     class Followed(uk.Page):
         async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
             self.calls.append(url)
-            return _page(CLP, html)
+            return clp
 
     http = Followed()
     browser = FakeBrowser("patchright-stealth", reply=_page(uk.URL_1D, uk.PAGE_1D))
     res = asyncio.run(uk.runner(http, browser).run(uk.URL_1D))
-    assert (res.attempts[0].outcome, res.attempts[0].reason) == ("error", NO_FACTS)
+    assert (res.attempts[0].outcome, res.attempts[0].reason) == ("error", reason)
     assert res.status == "ok" and res.step == "stealth" and res.blocks
     assert http.calls[0] == uk.URL_1D and FULL not in http.calls
 

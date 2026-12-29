@@ -295,7 +295,8 @@ class RouteResult:
     # A short reason for tiers_tried and the stats: codes, counts, type names and at
     # most an address's origin and path. Never a query, user info, a cookie or page text.
     reason: str = ""
-    block: bool = False  # with status final: the result is blocked, not error
+    # A real sign-in wall or CAPTCHA. With status final: the result is blocked, not error.
+    block: bool = False
     # Steps the route already ran in effect (Amazon fetched the page with the http
     # engine): the chain skips them instead of asking the site again.
     tried: frozenset[str] = frozenset()

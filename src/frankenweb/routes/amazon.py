@@ -834,21 +834,23 @@ class AmazonRoute:
         return fetch
 
     async def run(self, ctx: RouteContext) -> RouteResult:
+        """The product page. When the read lands on /clp without product facts, a session
+        asks once for the full page. Only that product page or a real sign-in wall or
+        CAPTCHA (block) ends the read there; anything else leaves the page to http."""
         info = await session_for(ctx)
-        done = await self._read(ctx, info, ctx.url)
-        if isinstance(done, RouteResult):
+        done, landed = await self._read(ctx, info, ctx.url)
+        if not landed or done.status == "ok" or done.block:
             return done
-        reason = done
+        reason = done.reason
         if info.cookies:
-            # The landing page has another layout: ask once for the normal one.
-            url = f"https://www.amazon.co.uk/dp/{product_asin(ctx.url)}{FULL_PAGE}"
-            done = await self._read(ctx, info, url)
-            if isinstance(done, RouteResult):
-                if done.status == "ok":
-                    return done
-                reason = f"{reason}; full page: {done.reason}"
-                return replace(done, reason=reason, tried=frozenset())
-            reason = f"{reason}; full page: {done}"
+            done, _ = await self._read(
+                ctx, info, f"https://www.amazon.co.uk/dp/{product_asin(ctx.url)}{FULL_PAGE}"
+            )
+            if done.status == "ok":
+                return done
+            reason = f"{reason}; full page: {done.reason}"
+            if done.block:
+                return replace(done, reason=reason)
         return RouteResult(
             "failed",
             ctx.fetcher_id,
@@ -857,9 +859,34 @@ class AmazonRoute:
             tried=frozenset() if info.cookies else frozenset({"http"}),
         )
 
-    async def _read(self, ctx: RouteContext, info: SessionInfo, url: str) -> RouteResult | str:
-        """The product page at url, or why its /clp landing page gave no product."""
-        tried = frozenset({"http"})
+    async def _read(
+        self, ctx: RouteContext, info: SessionInfo, url: str
+    ) -> tuple[RouteResult, bool]:
+        """The result for url, and whether it came from the product's /clp page, which
+        is ok only with product facts."""
+        landed = False
+        try:
+            reply = await self._follow(ctx, info, url)
+            if isinstance(reply, RouteResult):
+                return reply, False
+            landed = _asked_page(ctx.url, reply.final_url) and not _same_product(
+                ctx.url, reply.final_url
+            )
+            done = await self._page(ctx, info, url, reply)
+        except budget.LimitExceeded:
+            if not landed and url == ctx.url:
+                raise
+            done = RouteResult("failed", ctx.fetcher_id, reason="route resource limit")
+        has_facts = any(isinstance(block, ProductFacts) for block in done.blocks)
+        if landed and not done.block and not (done.status == "ok" and has_facts):
+            why = done.reason or "no product facts"
+            done = RouteResult("failed", ctx.fetcher_id, reason=f"/clp page: {why}")
+        return done, landed
+
+    async def _follow(
+        self, ctx: RouteContext, info: SessionInfo, url: str
+    ) -> EngineReply | RouteResult:
+        """The page at the end of url's redirects, or the result that ends them early."""
         reply = await ctx.get(
             url, cookies=info.cookies, page=True, follow_redirects=not info.cookies
         )
@@ -886,6 +913,13 @@ class AmazonRoute:
                 return RouteResult("failed", ctx.fetcher_id, reason=wrong, no_cache=True)
             hops += 1
             reply = await ctx.get(target, cookies=info.cookies, page=True, follow_redirects=False)
+        return reply
+
+    async def _page(
+        self, ctx: RouteContext, info: SessionInfo, url: str, reply: EngineReply
+    ) -> RouteResult:
+        """What the answer to url says about the product."""
+        tried = frozenset({"http"})
         if reply.cut_document is not None:
             # The product URL is a document whose transfer ran out. Only this main
             # page fetch counts: a variant slot is another URL.
@@ -927,7 +961,9 @@ class AmazonRoute:
                     "final", ctx.fetcher_id, reason=reason, block=True, final_url=location
                 )
         if ctx.opts.stop_on_block and _challenge(reply):
-            return RouteResult("blocked", ctx.fetcher_id, reason="product blocked", tried=tried)
+            return RouteResult(
+                "blocked", ctx.fetcher_id, reason="product blocked", block=True, tried=tried
+            )
         if not _asked_page(ctx.url, reply.final_url):
             return RouteResult(
                 "failed",
@@ -943,9 +979,6 @@ class AmazonRoute:
             info = SessionInfo(None, True, "no active login for the product page")
         html = reply.html
         code = reply.http_status
-        landed = not _same_product(ctx.url, reply.final_url)
-        if landed and (reply.status != "ok" or code != 200 or not html):
-            return f"HTTP {code} on the /clp page"
         if reply.status == "not_found":
             return RouteResult(
                 "final", ctx.fetcher_id, reason=f"HTTP {code}", final_url=reply.final_url
@@ -958,7 +991,9 @@ class AmazonRoute:
                 "blocked", ctx.fetcher_id, reason="a page frame without the product", tried=tried
             )
         if judge.looks_blocked(html[: judge.CHALLENGE_SCAN], html):
-            return RouteResult("blocked", ctx.fetcher_id, reason="a challenge page", tried=tried)
+            return RouteResult(
+                "blocked", ctx.fetcher_id, reason="a challenge page", block=True, tried=tried
+            )
         greeting = page_login(html) if sent_session else None
         if sent_session:
             html = await asyncio.to_thread(scrub_session_page, html)
@@ -978,10 +1013,10 @@ class AmazonRoute:
         except PriceBlocked as exc:
             if info.cookies:
                 return session_blocked(ctx, ctx.fetcher_id, auth_rejected=exc.auth_rejected)
-            return RouteResult("blocked", ctx.fetcher_id, reason="prices blocked", tried=tried)
+            return RouteResult(
+                "blocked", ctx.fetcher_id, reason="prices blocked", block=True, tried=tried
+            )
         if out is None:
-            if landed:
-                return "no product facts on the /clp page"
             # An unavailable product may still have a useful description.
             if not judge.judge(reply, page_md, html, "http", ctx.thresholds).accepted:
                 return RouteResult(
