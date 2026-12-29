@@ -9,9 +9,10 @@ made: [docs/releasing.md](docs/releasing.md).
 
 - `deploy/compose.yaml` starts the newest published image by default, so you no longer have
   to build one. If you run your own build without `FW_IMAGE`, set
-  `FW_IMAGE=localhost/frankenweb:dev` in `deploy/.env` now. To update, use all the commands
-  under [Update](https://github.com/BigGreenDelta/frankenweb/blob/main/docs/running.md#update):
-  a new image alone keeps running the old core.
+  `FW_IMAGE=localhost/frankenweb:dev` in `deploy/.env` now. To update, follow
+  [Update](https://github.com/BigGreenDelta/frankenweb/blob/main/docs/running.md#update),
+  which also covers a fixed version and your own build: a new image alone keeps running the
+  old core.
   ([#187](https://github.com/BigGreenDelta/frankenweb/pull/187))
 
 ## 0.2.1

@@ -23,6 +23,11 @@ sees it.
 
 ### Update
 
+This is for the newest release on the `main` branch. With a fixed version, follow
+[Stay on one version](#stay-on-one-version) with the new number. With your own build, run
+`git pull` and then [build it again](#build-the-image-yourself). To go back to the newest
+release, run `git checkout main` and remove the `FW_IMAGE` line from `deploy/.env` first.
+
 From `deploy/`:
 
 ```
