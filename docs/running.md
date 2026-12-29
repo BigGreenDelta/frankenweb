@@ -1,14 +1,11 @@
 # Running the stack
 
 ```
-podman build -t localhost/frankenweb:dev -f deploy/Containerfile .
-cd deploy
+git clone https://github.com/BigGreenDelta/frankenweb.git
+cd frankenweb/deploy
 mkdir -p local
 podman compose up -d        # or docker compose
 ```
-
-Compose uses the image `localhost/frankenweb:dev` unless `FW_IMAGE` names another.
-To publish an image and run it by digest, see [Release image](deploy-pc-build.md).
 
 `engines-sync` fills the store for the lock in use, then `web` starts the launcher on
 port 9555, published on 127.0.0.1 only (`FW_BIND` widens it; do that only behind
@@ -19,33 +16,51 @@ The public port starts locked. Load a client bearer next: see [Client access](ac
 
 ## Use the published image
 
-From the first [release](https://github.com/BigGreenDelta/frankenweb/releases) (0.2.0) on,
-there is a ready image for Linux x64, so you can skip the build. Until that release exists,
-build it as above.
+Compose runs `ghcr.io/biggreendelta/frankenweb:latest`, the newest
+[release](https://github.com/BigGreenDelta/frankenweb/releases), for Linux x64. `FW_IMAGE`
+names another image. Put it in a `.env` file in `deploy/`, so that every `compose` command
+sees it.
 
-Take the compose file from the same version, and name the image in `FW_IMAGE`:
+### Update
 
-```
-git clone --branch v0.2.0 https://github.com/BigGreenDelta/frankenweb.git
-cd frankenweb/deploy
-mkdir -p local
-export FW_IMAGE=ghcr.io/biggreendelta/frankenweb:0.2.0
-podman compose up -d
-```
-
-`FW_IMAGE` must be set for every later `compose` command too. A `.env` file in `deploy/`
-with that line (without `export`) does it. Each release also names its image by digest,
-which never changes; `latest` is the newest release.
-
-To update, check out the new tag, set the new `FW_IMAGE`, build its engines and make them
-live, then restart:
+From `deploy/`:
 
 ```
+git pull
+podman compose pull
 podman compose run --rm engines-sync fw engines sync --locked --activate
 podman compose up -d
 ```
 
-Load the client bearer again after the restart.
+The third line builds the engines of the new version and makes them live. Without it the
+router keeps running its old core: a plain `up` never replaces a set that is live. Load the
+[client bearer](access.md) again afterwards.
+
+### Stay on one version
+
+Check out the tag of that version, so that the compose file matches, and name its image in
+`deploy/.env`:
+
+```
+git checkout v0.2.0
+echo FW_IMAGE=ghcr.io/biggreendelta/frankenweb:0.2.0 > .env
+podman compose up -d
+```
+
+Each release also names its image by digest, which never changes. To move to another
+version, check out its tag, change `.env`, then run the update commands without `git pull`.
+
+### Build the image yourself
+
+From the root of the repository:
+
+```
+podman build -t localhost/frankenweb:dev -f deploy/Containerfile .
+echo FW_IMAGE=localhost/frankenweb:dev > deploy/.env
+```
+
+Then start it as above. After a new build, run the update commands without the two pulls.
+To publish an image and run it by digest, see [Release image](deploy-pc-build.md).
 
 ## Local overrides
 
