@@ -83,7 +83,9 @@ def _rows(tree: HtmlElement, *, signed_in: bool = False) -> list[list[str]]:
                 price,
                 rating,
                 review_count,
-                product_facts.amazon_delivery(delivery) if signed_in else delivery,
+                product_facts.amazon_delivery(delivery)
+                if signed_in
+                else product_facts.delivery_text(delivery),
                 *(["Yes" if product_facts.amazon_prime(card) else ""] if signed_in else []),
                 "Yes" if sponsored else "",
             ]

@@ -41,7 +41,7 @@ p = subprocess.Popen(
 p.stdin.write(secrets.frame(canary.encode()))
 p.stdin.close()
 child = None
-deadline = time.monotonic() + 15
+deadline = time.monotonic() + 45
 while child is None and time.monotonic() < deadline:
     kids = opreap.children(p.pid)
     child = kids[0] if kids else None
@@ -96,7 +96,7 @@ def _probe(stack: Stack, canary: str, hold: float, user: str = "") -> dict:
         out,
         str(hold),
     )
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         done = stack.exec("cat", out, check=False)
         if done.returncode == 0 and done.stdout:

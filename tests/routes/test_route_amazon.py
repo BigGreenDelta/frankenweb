@@ -621,3 +621,75 @@ def test_full_twister_skips_variants_without_dimension_values() -> None:
     tw = amazon.twister(html)
     assert tw is not None
     assert [row.asin for row in tw.variants] == ["B000000001", "B000000002"]
+
+
+# A used-only box as recorded signed out, cut to the seller and delivery rows.
+USED_BOX = (
+    '<span id="productTitle">Widget</span>'
+    '<div id="corePrice_feature_div"><span class="a-offscreen">£48.39</span></div>'
+    '<div id="usedOnlyBuybox"><div id="usedbuyBox">'
+    '<div id="deliveryBlockMessage">FREE delivery <span>Thursday, 31 December</span> . '
+    "<span>Order within <span>1 hr 10 mins</span> .</span> <a>Details</a></div>"
+    "<div>Sold by {seller}</div></div></div>"
+)
+HELP_LINK = '<a id="sellerProfileTriggerId" data-is-ubb="true">Learn more about the seller</a>'
+
+
+@pytest.mark.parametrize(
+    "extra",
+    ["", '<div id="merchantInfoFeature_feature_div">{message}</div>'],
+)
+def test_help_link_is_never_the_seller(extra: str) -> None:
+    message = '<span class="offer-display-feature-text-message">Learn more about the seller</span>'
+    html = USED_BOX.format(seller=HELP_LINK) + extra.format(message=message)
+    facts = amazon.product_facts.facts(html, URL_1D, signed_in=True)
+    assert "Seller" not in facts and facts["Offer type"] == "used"
+    block = amazon.product_facts.block(facts)
+    assert block.seller == "" and block.price == Price(48.39, "GBP", "used")
+    assert "Learn more" not in amazon.product_facts.markdown(facts)
+
+
+def test_seller_name_after_a_help_link_is_found() -> None:
+    name = '<a data-is-ubb="true">Example Traders</a>'
+    html = USED_BOX.format(seller=HELP_LINK + name)
+    facts = amazon.product_facts.facts(html, URL_1D)
+    assert facts["Seller"] == "Example Traders"
+
+
+@pytest.mark.parametrize("signed_in", [False, True])
+def test_delivery_has_no_space_before_punctuation(signed_in: bool) -> None:
+    html = USED_BOX.format(seller="")
+    delivery = amazon.product_facts.facts(html, URL_1D, signed_in=signed_in)["Delivery"]
+    assert delivery == "FREE delivery Thursday, 31 December. Order within 1 hr 10 mins."
+    assert amazon.product_facts.delivery_text("Friday , 1 May . Over £ .50") == (
+        "Friday, 1 May. Over £ .50"
+    )
+
+
+@pytest.mark.parametrize(
+    ("markup", "seller", "offer_type"),
+    [
+        # A new offer from a third party.
+        (
+            '<div data-buying-option-type="NEW"><span class="apex-pricetopay-value">'
+            '<span>£9.99</span></span></div><a id="sellerProfileTriggerId">Example Traders</a>',
+            "Example Traders",
+            "new",
+        ),
+        # "Dispatches from / Sold by".
+        (
+            '<div id="corePrice_feature_div"><span class="a-offscreen">£9.99</span></div>'
+            '<div id="merchantInfoFeature_feature_div"><span>Sold by</span>'
+            '<span class="offer-display-feature-text-message">Amazon</span></div>',
+            "Amazon",
+            None,
+        ),
+        # No offer.
+        ('<span id="acrPopover" title="4.6 out of 5 stars"></span>', "", None),
+    ],
+)
+def test_other_offers_keep_their_seller(markup: str, seller: str, offer_type: str | None) -> None:
+    facts = amazon.product_facts.facts(f'<span id="productTitle">Widget</span>{markup}', URL_1D)
+    block = amazon.product_facts.block(facts)
+    assert block.seller == seller
+    assert (block.price.offer_type if block.price else None) == offer_type

@@ -3,6 +3,16 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.4.1
+
+### Fixed
+
+- An Amazon UK used offer no longer gives the text of a help link as its seller. The seller
+  stays empty when the page does not name one.
+  ([#191](https://github.com/BigGreenDelta/frankenweb/pull/191))
+- Amazon delivery texts no longer have a space before a full stop or comma.
+  ([#191](https://github.com/BigGreenDelta/frankenweb/pull/191))
+
 ## 0.4.0
 
 ### New

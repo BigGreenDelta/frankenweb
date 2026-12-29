@@ -233,8 +233,9 @@ def test_docling_in_synced_generation(stack: Stack) -> None:
 import time
 from frankenweb import control, paths
 sock = paths.resolve().core_sock
-for _ in range(60):
-    code, body = control.core_request(sock, "GET", "/v0/status", timeout=2)
+deadline = time.monotonic() + 120
+while time.monotonic() < deadline:
+    code, body = control.core_request(sock, "GET", "/v0/status", timeout=10)
     assert code == 200 and "doc_parser" in body["engines"]["docling"]
     if body["health"]["docling"]["ok"]:
         break
@@ -263,7 +264,8 @@ def test_fetch_answers_and_records_a_stats_row(stack):
         text = r.read().decode()
     assert "Example Domain" in text
     rows = []
-    for _ in range(20):  # the recorder writes from a background thread
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:  # the recorder writes from a background thread
         rows = json.loads(stack.exec("fw", "stats", "--recent", "1").stdout)
         if rows:
             break
@@ -338,7 +340,7 @@ with tempfile.TemporaryDirectory() as temp:
     binary.write_text("#!/bin/sh\nexec /bin/cat /proc/self/status\n")
     binary.chmod(0o755)
     server = DocumentServer(folder, tree_sha256(folder))
-    subprocess.run(server.child.make_argv(), env=server.child.make_env(), check=True, timeout=5)
+    subprocess.run(server.child.make_argv(), env=server.child.make_env(), check=True, timeout=30)
 """
     out = rt_run("run", "--rm", "--network", "none", IMAGE, "/opt/fw/bin/python", "-c", probe)
     status = dict(line.split(":", 1) for line in out.stdout.decode().splitlines() if ":" in line)

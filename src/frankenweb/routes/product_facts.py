@@ -40,6 +40,20 @@ def _first_text(tree: Any, xpaths: Iterable[str]) -> str:
     return ""
 
 
+# The text of a help link that can stand where a seller's name goes.
+_HELP_LINK = re.compile(r"(?:learn|find out) more\b", re.I)
+
+
+def _seller_name(tree: Any, xpaths: Iterable[str]) -> str:
+    """The first text at xpaths that is a seller's name, or "" when there is none."""
+    for xp in xpaths:
+        for node in tree.xpath(xp):
+            text = _clean(node.text_content())
+            if text and not _HELP_LINK.match(text):
+                return text
+    return ""
+
+
 def _amazon_offers(tree: Any, facts: dict[str, str]) -> None:
     renewed = bool(re.search(r"\(Renewed(?: Premium)?\)$", facts.get("Title", ""), re.IGNORECASE))
     used_price = _first_text(tree, ['//*[@id="usedBuySection"]//*[contains(@class,"offer-price")]'])
@@ -71,7 +85,7 @@ def _amazon_offers(tree: Any, facts: dict[str, str]) -> None:
         return
 
     seller = (
-        _first_text(
+        _seller_name(
             tree,
             [
                 '//*[@id="usedbuyBox"]//*[@id="sellerProfileTriggerId"]',
@@ -116,9 +130,14 @@ def amazon_prime(node: Any) -> bool:
     )
 
 
+def delivery_text(text: str) -> str:
+    """One line, with no space before a full stop or comma (markup leaves one)."""
+    return re.sub(r" ([.,])(?!\d)", r"\1", _clean(text))
+
+
 def amazon_delivery(text: str) -> str:
     """Keep the delivery estimate and any cut-off after the Details link."""
-    text = " ".join(text.split())
+    text = delivery_text(text)
     estimate = re.split(r"\s+Details\b", text, maxsplit=1, flags=re.I)[0]
     cutoff = _ORDER_CUTOFF.search(text)
     if cutoff and cutoff.start() >= len(estimate):
@@ -173,7 +192,7 @@ def _amazon(tree: Any, *, signed_in: bool = False) -> dict[str, str]:
     )
     if delivery:
         # The first line only: "FREE delivery <dates> ...", without the links.
-        facts["Delivery"] = re.split(r" Details\b", delivery, maxsplit=1)[0][:160]
+        facts["Delivery"] = re.split(r" Details\b", delivery_text(delivery), maxsplit=1)[0][:160]
     if signed_in:
         panels = tree.xpath(_AMAZON_DELIVERY)
         if panels:
@@ -181,7 +200,7 @@ def _amazon(tree: Any, *, signed_in: bool = False) -> dict[str, str]:
             text = " ".join(panel.itertext())
             if estimate := amazon_delivery(text):
                 facts["Delivery"] = estimate
-    seller = _first_text(
+    seller = _seller_name(
         tree,
         [
             '//*[@id="sellerProfileTriggerId" and '
