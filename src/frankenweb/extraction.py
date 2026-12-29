@@ -339,12 +339,25 @@ def assess_route(intent: Intent, found: RouteFacts) -> PageExtraction:
     return assess(page, replace(intent, kind=intent.kind or "unknown"), found)
 
 
+def _same_half(a: object, b: object) -> bool:
+    try:
+        return Decimal(str(a)) == Decimal(str(b))
+    except ArithmeticError:
+        return a == b
+
+
 def add_facts(report: PageExtraction, found: RouteFacts) -> PageExtraction:
     """Fill what a page left open with the facts a site reader found in it."""
     fields = dict(report.fields)
     for name, items in found.items():
         if (field := fields.get(name)) is None:
             continue
+        # An amount and its currency are one fact: never join two sources' halves.
+        other = {"price": "currency", "currency": "price"}.get(name)
+        if other and (half := report.fields.get(other)) and half.state != "missing":
+            mine = found.get(other)
+            if not mine or not _same_half(half.value, mine[0].value):
+                continue
         # Several headings leave the item open. The reader knows which one names it.
         named = name == "identity" and any(o.value == items[0].value for o in field.observations)
         headings = all(o.source.startswith("html:/") for o in field.observations)

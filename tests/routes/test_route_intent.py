@@ -325,8 +325,9 @@ LISTING = (REPO / "tests/fixtures/ebay/listing.html").read_text()
 EBAY = "https://www.ebay.com/itm/123456789012"
 
 
-def ld_json(price: str) -> str:
-    offer = {"@type": "Offer", "price": price, "priceCurrency": "USD"}
+def ld_json(price: str | None, currency: str | None = "USD") -> str:
+    given = {"price": price, "priceCurrency": currency}
+    offer = {"@type": "Offer"} | {key: value for key, value in given.items() if value}
     product = {"@type": "Product", "name": "Graphics card", "sku": "GC-1", "offers": offer}
     return f'<script type="application/ld+json">{json.dumps(product)}</script>'
 
@@ -395,6 +396,22 @@ def test_ebay_redirect_to_another_listing(signed_in: bool) -> None:
         assert result.status == "partial" and result.extraction
         assert result.extraction.gaps == ("identity", "variant", "price", "currency")
         assert read_ebay(url, html, None).status == "ok"
+
+
+@pytest.mark.parametrize(
+    ("price", "currency", "gap"),
+    [(None, "GBP", "price"), ("99.00", None, "currency")],
+)
+def test_half_an_offer_is_not_joined_with_the_reader(
+    price: str | None, currency: str | None, gap: str
+) -> None:
+    """The page shows US $129.95. Its half offer and the other half of the reader's
+    price would make a price that is not on the page."""
+    intent = Intent(None, ("identity", "price", "currency", "seller"))
+    html = LISTING + ld_json(price, currency)
+    result = read_ebay(EBAY, html, intent, signed_in=False)
+    assert result.status == "partial" and result.extraction
+    assert result.extraction.gaps == (gap,)
 
 
 ASIN = "B0GC4RH7HT"
