@@ -6,7 +6,8 @@ container after each launcher start.
 ## Load the bearer
 
 The public port starts locked, including `/health`. Pipe a high-entropy
-client bearer from a secret source into the running web container. From `deploy/`:
+client bearer from a secret source into the running web container. From the folder with
+`compose.yaml`:
 
 ```
 <client secret source> | podman compose exec -T web fw secrets load-mcp

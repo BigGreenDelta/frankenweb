@@ -35,7 +35,10 @@ top version has no tag yet and the tests passed, a second job:
 1. pushes that same image, not a second build, to `ghcr.io/biggreendelta/frankenweb` as
    the version and as `latest`;
 2. creates the tag and the GitHub Release `vX.Y.Z`, with the changelog text, the image
-   digest and the pull command.
+   digest and the pull command;
+3. attaches `deploy/compose.yaml` of that commit to the release as `compose.yaml`, unchanged.
+   The quick start downloads it from there. It is the same command as step 2: `gh` uploads
+   the file to a draft and publishes the release only after that.
 
 Otherwise nothing is published.
 
@@ -54,6 +57,7 @@ Otherwise nothing is published.
   A re-run cannot work when `main` has moved on and the failed run's commit changed
   workflow files: GitHub answers 403. The next merge that builds the image then publishes
   the version.
+  If a draft of that version was left behind, delete it.
 - **Lines were merged into a version that was released a moment before.** The `tests`
   job on `main` turns red. Move the lines to a new version.
 - **The image asks for a login.** GitHub makes a new package private. An owner makes it
