@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shutil
+import socket
 import sys
 import threading
 import time
@@ -184,7 +185,47 @@ def test_isolated_launch_and_exited_child(runtime: Paths, monkeypatch: pytest.Mo
     health = AsyncMock(return_value=Health(True))
     monkeypatch.setattr(documents.FirecrawlLocal, "health", health)
     assert not server._probe()
+    health.assert_not_awaited()
+    server.child.bound.set()
+    assert not server._probe()
     health.assert_awaited_once()
+
+
+def test_retry_after_another_listener_wins(runtime: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    directory = runtime.local / "probe"
+    directory.mkdir()
+    script = directory / cargo.LAUNCHER
+    script.write_text(
+        f"#!{sys.executable} -I\n"
+        "import socket, sys, time\n"
+        "port = int(sys.argv[-1])\n"
+        "s = socket.socket()\n"
+        "s.bind(('127.0.0.1', port))\n"
+        "s.listen()\n"
+        "print(f'firecrawl-local listening on http://127.0.0.1:{port}', file=sys.stderr)\n"
+        "time.sleep(60)\n"
+    )
+    script.chmod(0o700)
+    server = DocumentServer(directory, tree_sha256(directory))
+    server.child.backoff_s = (0,)
+    health = AsyncMock(return_value=Health(True))
+    monkeypatch.setattr(documents.FirecrawlLocal, "health", health)
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        candidate = documents._candidate_port
+        monkeypatch.setattr(
+            documents,
+            "_candidate_port",
+            lambda: candidate() if server.child.failed_starts else other.getsockname()[1],
+        )
+        try:
+            asyncio.run(server.start())
+            assert server._up()
+            assert server.child.failed_starts == 1
+            health.assert_awaited_once()
+        finally:
+            asyncio.run(server.stop())
 
 
 def test_timeout_and_stop(runtime: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
