@@ -473,6 +473,11 @@ def test_different_product_never_reaches_conversion_or_swatches(destination: str
         ("http://www.amazon.co.uk/dp/B0GC4RH7HT", "http://www.amazon.co.uk/dp/B0GC4RH7HT"),
         ("https://www.amazon.co.uk/" + "a" * 200, "/" + "a" * 119),
         ("https://www.amazon.co.uk?node=secret", "/"),
+        ("https://www.amazon.co.uk/gp/x/ref=y/123-4567890-1234567?q=1", "/gp/x/ref=y/<secret>"),
+        (
+            "https://www.amazon.co.uk/gp/" + "a" * 104 + "/123-4567890-1234567",
+            "/gp/" + "a" * 104 + "/<secret>",
+        ),
     ],
 )
 def test_unexpected_destination_reason_names_origin_and_path_only(

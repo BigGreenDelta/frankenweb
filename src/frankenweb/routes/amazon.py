@@ -116,12 +116,15 @@ def _product_hop(requested: str, target: str) -> bool:
 
 def _unexpected(url: str) -> str:
     """The failure reason for a refused address: its path, cut at 120 characters, and
-    its origin when that is not https://www.amazon.co.uk. Never a query or user info."""
+    its origin when that is not https://www.amazon.co.uk. Never a query, user info or
+    a session number (Amazon puts one in some paths; order numbers look the same)."""
     parts = urlparse(url)
     host = parts.netloc.rpartition("@")[2].lower()
     www = parts.scheme == "https" and host == "www.amazon.co.uk"
     origin = "" if www else f"{parts.scheme}://{host}"
-    return f"unexpected product destination: {origin}{parts.path[:120] or '/'}"
+    # Masked before the cut, or the cut could leave a part of the number.
+    path = re.sub(r"(?<!\d)\d{3}-\d{7}-\d{7}(?!\d)", "<secret>", parts.path)[:120] or "/"
+    return f"unexpected product destination: {origin}{path}"
 
 
 def _after(hops: int) -> str:
