@@ -72,6 +72,11 @@ _sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 _uniform: Callable[[float, float], float] = random.uniform
 _clock: Callable[[], float] = time.monotonic
 
+# The HTTP engine adds a Google Referer on its own. For some products Amazon UK
+# answers that with a redirect to a landing page (/clp/<ASIN>) instead of the
+# product, so requests for a product and its prices name Amazon's own front page.
+REFERER = {"Referer": "https://www.amazon.co.uk/"}
+
 # Whose prices a sheet shows.
 LOGGED_IN = "logged_in"
 LOGGED_OUT = "logged_out"
@@ -89,6 +94,12 @@ def product_asin(url: str) -> str | None:
 def uk_product(url: str) -> bool:
     """True for an amazon.co.uk product page."""
     return bool(product_asin(url) and _UK_HOST.search(urlparse(url).hostname or ""))
+
+
+def product_headers(url: str) -> dict[str, str]:
+    """The request headers for a plain HTTP read of url: only an amazon.co.uk
+    product page gets any."""
+    return dict(REFERER) if uk_product(url) else {}
 
 
 def _same_product(requested: str, final: str) -> bool:
@@ -835,6 +846,7 @@ class AmazonRoute:
                 cookies=scoped or None,
                 timeout_s=SLOT_TIMEOUT_S,
                 follow_redirects=False,
+                headers=dict(REFERER),
             )
             barrier = session_barrier(url, reply) if scoped else None
             if barrier or (ctx.opts.stop_on_block and _challenge(reply)):
@@ -847,7 +859,11 @@ class AmazonRoute:
         info = await session_for(ctx)
         tried = frozenset({"http"})
         reply = await ctx.get(
-            ctx.url, cookies=info.cookies, page=True, follow_redirects=not info.cookies
+            ctx.url,
+            cookies=info.cookies,
+            page=True,
+            follow_redirects=not info.cookies,
+            headers=dict(REFERER),
         )
         hops = 0
         while info.cookies:
@@ -865,7 +881,13 @@ class AmazonRoute:
                 reason = f"{_unexpected(target)}, {cause}"
                 return RouteResult("failed", ctx.fetcher_id, reason=reason, no_cache=True)
             hops += 1
-            reply = await ctx.get(target, cookies=info.cookies, page=True, follow_redirects=False)
+            reply = await ctx.get(
+                target,
+                cookies=info.cookies,
+                page=True,
+                follow_redirects=False,
+                headers=dict(REFERER),
+            )
         if reply.cut_document is not None:
             # The product URL is a document whose transfer ran out. Only this main
             # page fetch counts: a variant slot is another URL.

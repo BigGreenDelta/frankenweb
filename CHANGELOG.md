@@ -3,6 +3,15 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.3.2
+
+### Fixed
+
+- Some Amazon UK products are read again, with your own prices when you are signed in. The
+  plain request said it came from Google, and Amazon answered it with a landing page
+  instead of the product.
+  ([#190](https://github.com/BigGreenDelta/frankenweb/pull/190))
+
 ## 0.3.1
 
 ### Fixed
