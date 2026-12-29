@@ -91,11 +91,12 @@ version, get its compose file, change that line, and run the same commands.
 
 ### Build the image yourself
 
-This is the one case that needs the repository:
+This needs a clone of the repository. If you already have one, skip the first two lines and
+run the rest from its root:
 
 ```
-git clone https://github.com/BigGreenDelta/frankenweb.git
-cd frankenweb
+git clone https://github.com/BigGreenDelta/frankenweb.git frankenweb-src
+cd frankenweb-src
 podman build -t localhost/frankenweb:dev -f deploy/Containerfile .
 ```
 
