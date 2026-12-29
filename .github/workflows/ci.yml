@@ -127,3 +127,32 @@ jobs:
             exit 0
           fi
           uv run --frozen python scripts/check_engine_licences.py "$BASE"
+
+  quick-start:
+    name: README quick start
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2  # the merge commit and main
+      - name: run it word for word, with docker
+        shell: bash
+        run: |
+          section() { git show "$1:README.md" | sed -n '/^## Quick start/,/^## /p'; }
+          if git diff --quiet HEAD^1 HEAD -- deploy/compose.yaml &&
+            [ "$(section HEAD^1)" = "$(section HEAD)" ]; then echo "nothing changed"; exit 0; fi
+          # Every bash block but the one for Claude Code; the clone takes this checkout.
+          section HEAD | awk '/^```bash/{on=1; next} /^```/{on=0} on && /^claude /{exit} on' |
+            sed 's/podman/docker/g' > "$RUNNER_TEMP/quick-start.sh"
+          cat >> "$RUNNER_TEMP/quick-start.sh" <<'EOF'
+          curl -sS --fail-with-body http://127.0.0.1:9555/mcp -H "Authorization: Bearer $FW_TOKEN" \
+            -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' |
+            grep '"serverInfo"'
+          EOF
+          git config --global url."$GITHUB_WORKSPACE".insteadOf https://github.com/BigGreenDelta/frankenweb.git
+          cd "$RUNNER_TEMP"
+          PS4='+ $(date +%T) ' bash -exo pipefail quick-start.sh 2>&1 | tee quick-start.log
+          grep -q "Example Domain" quick-start.log

@@ -12,6 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/BigGreenDelta/frankenweb/actions/workflows/ci.yml"><img src="https://github.com/BigGreenDelta/frankenweb/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+  <a href="https://github.com/BigGreenDelta/frankenweb/releases/latest"><img src="https://img.shields.io/github/v/release/BigGreenDelta/frankenweb" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/BigGreenDelta/frankenweb" alt="Licence: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2FBigGreenDelta%2Ffrankenweb%2Fmain%2Fpyproject.toml" alt="Python version"></a>
 </p>
@@ -131,14 +132,13 @@ with a pause between them.
 You need Linux x64 and Podman or Docker with Compose. No containers?
 [Run it from source](docs/development.md#run-it-from-source).
 
-**1. Build it, start it, read a page.** With Docker, type `docker` for `podman`. The first start
-downloads the engines and two browsers, so give it a few minutes.
+**1. Start it, read a page.** With Docker, type `docker` for `podman`. The first start
+downloads the image, the engines and two browsers, about 3 GB on disk. That takes about a minute
+on a fast connection and a few on a slow one.
 
 ```bash
 git clone https://github.com/BigGreenDelta/frankenweb.git
-cd frankenweb
-podman build -t localhost/frankenweb:dev -f deploy/Containerfile .
-cd deploy
+cd frankenweb/deploy
 mkdir -p local
 podman compose up -d
 for i in {1..60}; do podman compose exec -T web fw fetch https://example.com/ && break; sleep 2; done
@@ -146,6 +146,10 @@ for i in {1..60}; do podman compose exec -T web fw fetch https://example.com/ &&
 
 `core not reachable` means it is still starting, so the last line tries again. If it ends without
 a page, look at `podman compose logs web`.
+
+This runs the newest [release](https://github.com/BigGreenDelta/frankenweb/releases). You can also
+[update it, stay on one version](docs/running.md#update) or
+[build the image yourself](docs/running.md#build-the-image-yourself).
 
 **2. Open the door for clients.** That fetch used a private socket. The network
 port stays locked until you give it a key. The router keeps only a hash of it in memory, so load
