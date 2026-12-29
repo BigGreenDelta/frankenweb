@@ -20,7 +20,7 @@ The Python core owns reading policy. Paths below start in
   supervised servers that listen on loopback only.
 - `store.py` identifies a generation by the effective lock, core wheel
   and local document build hash when enabled. Switching generations
-  restarts the core child. See [fw commands](../README.md#the-fw-command).
+  restarts the core child. See [fw commands](cli.md).
 
 ## Choosing a reader
 

@@ -1,7 +1,8 @@
 # frankenweb stack. Run from this directory:
 #   podman compose up -d        (or docker compose)
 # ./local holds one user's engines.local.toml and engines.local.lock (gitignored).
-# Optional ./local/compose.override.yaml adds his settings (SITE_SESSIONS, port).
+# Optional ./local/compose.override.yaml adds his settings (SITE_SESSIONS, port). It is
+# not loaded by itself: podman compose -f compose.yaml -f local/compose.override.yaml up -d
 #
 # The 1Password Connect token is never in this file (FW_OP_CONNECT_HOST, the
 # server URL, goes in the override). A loader pipes the token into

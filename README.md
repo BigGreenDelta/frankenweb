@@ -1,287 +1,208 @@
-# frankenweb
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
+    <img src="docs/assets/hero-light.svg" alt="frankenweb: a web page with a monster face, stitched from four coloured patches" width="820">
+  </picture>
+</p>
 
-Own web reading router for agents: a small core that borrows pinned engines from any source.
+<p align="center">
+  <b>A web reader for AI agents, stitched together from other people's best engines.</b><br>
+  It tries the cheap way first, checks what came back, and says so when something is missing.
+</p>
 
-## Run it
+<p align="center">
+  <a href="https://github.com/BigGreenDelta/frankenweb/actions/workflows/ci.yml"><img src="https://github.com/BigGreenDelta/frankenweb/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/BigGreenDelta/frankenweb" alt="Licence: MIT"></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2FBigGreenDelta%2Ffrankenweb%2Fmain%2Fpyproject.toml" alt="Python version"></a>
+</p>
 
-```
-cd deploy
-podman compose up -d        # or docker compose
-```
+## What it is
 
-`engines-sync` fills the store for the lock in use, then `web` starts the launcher on
-port 9555, published on 127.0.0.1 only (`FW_BIND` widens it; do that only behind
-something that authenticates callers, since `/v0/fetch` fetches any URL). Put one user's overrides in `deploy/local/` (`engines.local.toml`,
-`engines.local.lock`, `compose.override.yaml`); that folder is gitignored.
+Agents are bad at the web. They fetch a page, get a cookie banner, a login wall or an empty
+app shell, and then summarise it with great confidence.
 
-Docling reads PDFs and DOCX files on the CPU. Locked sync installs it with the
-core. [Firecrawl Local](engines/firecrawl-local/README.md#using-it-in-the-stack)
-is an optional free fallback and handles other Office formats. See
-[document conversion](docs/documents.md) for checks and limits.
+Frankenweb is an MCP server you run yourself that sits between your agent and the web. It
+routes each URL to a fetcher, a browser, a document parser or a reader written for that site,
+then checks whether the result is the real page. Your agent gets clean Markdown or JSON and a
+status it can trust: `ok`, `partial`, `blocked` or `error`.
 
-`settings` serves the settings and stats site on port 9561 (`FW_SETTINGS_PORT`),
-published on 127.0.0.1 only. It has no login yet, so widen it (`FW_SETTINGS_BIND`) only
-to the local network, behind a firewall rule for the local subnet, and list the origins
-browsers use for it in `FW_SETTINGS_ORIGINS` (for example `http://192.0.2.10:9561`). It
-runs as its own uid (`FW_SETTINGS_UID`, default 61561) and reads everything from the
-launcher's internal admin API, a unix socket in the `admin` volume that only that uid
-may connect to. The admin API has no TCP port.
+The name is accurate. The parts belong to other people. The stitches are ours.
 
-The public port starts locked, including `/health`. Pipe a high-entropy
-client bearer from a secret source into the running web container.
+## See it work
 
-```
-<client secret source> | podman compose exec -T web fw secrets load-mcp
-<client secret source> | podman compose exec -T web fw mcp-check --server http://127.0.0.1:9555/mcp
-```
+Your agent wants the files and print settings of a 3D model. Plain `curl` gets a 403
+and "Enable JavaScript and cookies to continue". Frankenweb has a reader for this site
+(real answers, December 2026, trimmed):
 
-The launcher retains a verifier in memory, sends it only to the live Core and
-keeps it on generation changes. A first load is pinned only after the Core
-acknowledges applying it. On a channel failure the public listener locks
-and the supervisor starts a new Core. Retry once the Core is ready. Restart
-the launcher to rotate the bearer. Load it again after a launcher restart.
-Activate a generation with bearer support before starting this launcher.
-An earlier Core will reject its command line. The private Core socket still
-provides a startup health check. Never publish the socket.
-
-Clients send the bearer on every request except `GET /v0/download`. That
-request uses the separate HTTP Basic credential in the link returned by
-`read_payload`. The credential expires after 10 minutes.
-
-Forward the original Authorization header through a trusted TLS proxy.
-Set `FW_MCP_ALLOWED_HOSTS` to any extra
-MCP Host values as a comma-separated list of exact names with ports where
-needed. Forwarded IP headers grant no access.
-
-Logged-in sessions are read from a 1Password Connect server, never through a
-service account. Set `FW_OP_CONNECT_HOST` on the `web` service to the server's
-`https://` URL (anything else turns Connect off) and pipe the Connect token into
-the launcher after a restart:
-
-```
-<your secret source> | podman exec -i frankenweb_web_1 fw secrets load
-podman exec frankenweb_web_1 fw secrets status --check
+```json
+{"urls": ["https://www.printables.com/model/3161-3d-benchy"], "format": "markdown"}
 ```
 
-`op read` and `op item get --format json` run op in Connect mode; the session
-inventory and `status --check` use the Connect REST API (`/v1/vaults`, then the
-vault's items). Every call has a 10-second limit, and a failed call fails at once
-with the reason: there is no other account to fall back to. A route that needs a
-session it cannot read (AliExpress) stops with that reason instead of loading the
-page logged out. Connect can lag a login saved moments ago by a few seconds.
-`fw secrets status` shows `connect` (`off`, `missing`, `loaded`); `--quiet` exits
-3 when locked and 4 when Connect is `off`.
+```markdown
+---
+title: "3D BENCHY"
+status: "ok"
+engine: {"id": "scrapling-http", "version": "0.5.1", "step": "route:printables", ...}
+tokens_est: 647
+cost: {"class": "free", "wall_s": 0.636, "credits": 0.0}
+warnings: []
+...
+---
 
-`fw secrets load` takes the Connect token alone and refuses a service account token.
+# 3D BENCHY
 
-Do not go back to #151 or older with `fw engines use`: those generations read
-secrets the old way and every logged-in read fails. Roll forward instead;
-current and previous are safe.
-
-The session inventory is read as soon as the token loads. A failed read is
-logged as `session inventory unavailable: <reason>` (an HTTP status or an error
-type, never a body) and retried after 30, 60 and 120 seconds, then every 5
-minutes until it works. A request for a site whose session is still unknown also
-reads it again, at most once a minute, so no manual `site_sessions refresh=true`
-is needed after Connect comes back. A good read logs
-`session inventory read: <n> saved sites`.
-
-## The web MCP server
-
-Connect via Streamable HTTP on `/mcp`.
-
-Set `FW_SETTINGS_URL` for the `web` service to advertise the settings page URL
-that desktop clients can reach, for example `http://192.0.2.10:9561`.
-Use an absolute HTTP(S) URL without credentials, a query, or a fragment.
-Leave it unset to omit the link. The URL is independent of the settings
-site's bind address and allowed origins.
-
-Try asking your desktop agent, "Open the frankenweb settings page in my browser."
-The link is in MCP server metadata and initialize instructions. Clients that
-only see tools can read it in the `crawl` description via `tools/list`.
-Clients without browser controls can show the link for you to open.
-
-Use `crawl`, `crawl_site`, `search`, `reddit_posts`, `reddit_thread`, `plate_search`
-and `read_payload` with a required `format` of `markdown`, `json` or both as a list. Remove
-`output_format`. Both views arrive as separate text blocks, Markdown first.
-The JSON schema is at `frankenweb://schema/envelope`. Multi-page batches use
-its Results definition. The other tools are `site_sessions`,
-`aliexpress_fetch_log`, `firecrawl_local_log` and `plate_ideas`. The log tools return
-counts by status. `plate_ideas` makes no web requests: it turns seed words into
-legal UK number plate spellings (platespeak such as 5=S, 0=O, 13=B, in each
-format's fixed spacing), flags whether each fits a car first registered on a
-given date, and gives the search term to run on plate dealer and DVLA searches.
-Read the web and login skills via MCP resources.
-
-Use `fields`, `sections` and `max_chars` to limit a page. Pass its
-`next_cursor` as `cursor` to continue. Keep the content options and use
-`crawl` with one URL for a page from a batch. `fresh` refreshes an initial
-page. A cursor always reads its original cache entry. On both crawl tools,
-`dedup_mode` defaults to `exact`. It removes repeated Markdown paragraphs
-of at least 40 characters after folding whitespace, preserving headings
-and code. Unlike the legacy router, which removed identical sections
-even when short, `exact` keeps both copies of a repeated 39-character
-paragraph. Use `off` to keep every paragraph. Both views use the same
-cached page. Keep the mode unchanged when following a cursor. A batch
-preserves repeated URLs. Site traversal visits each URL once and skips
-discovered attachments and known file types such as PDF and ZIP.
-
-On `crawl`, `crawl_site` and HTTP `POST /v0/fetch`, pass an `intent` object
-to require particular evidence. For example, use
-`{"kind":"resource","required":["files","likes","collects","downloads"]}`.
-The result reports the page type and each field's state and sources. Unresolved
-required fields produce a partial result when the reader has usable content.
-`max_chars` limits Markdown content after the front matter, including Blocks
-and extracted evidence. Use `next_cursor` to read the rest. In JSON, the same
-limit applies to the `markdown` field, and oversized extracted evidence can be
-read by fetching the cached page with a larger limit. `max_response_bytes` caps
-the combined UTF-8 output blocks for a single result.
-
-The reader checks the HTML and eligible responses from the current page load
-before trying recovery. An unresolved required field with a loading signal can
-advance from HTTP to one configured free local browser attempt. The browser
-checks its initial snapshot before waiting for matching content. The original
-read deadline and byte budget cover recovery. Recovery stops after that attempt,
-or sooner on a confirmed login or CAPTCHA, unavailable evidence or a limit.
-The result reports the unresolved fields and why recovery stopped. Optional
-gaps require no recovery. Attachment reads require explicit payload selection.
-
-There are no extraction hints enabled by default. A local `[[site]]` entry in
-`chains.local.toml` can name the primary file container for pages whose markup
-does not identify its file links to the shared reader:
-
-```toml
-[[site]]
-match = "catalog.example/items/*"
-files_container = "part-list"
+Rating: 4.94 (4248) | Likes: 23286 | Downloads: 624310 | Makes: 9203 | Comments: 9919
+...
+| File | Printer | Material | Layer height | Nozzle | Weight | ...
+| --- | --- | --- | --- | --- | --- | ...
+| BonkersBenchy_PLA_8m.bgcode | Prusa MK4S | PLA | 0.28 mm | 0.40 mm | 6 g | ...
 ```
 
-Use a unique HTML ID in the page's primary content. The hint applies when files
-are required and the shared readers have no file evidence. The container must
-hold actual named file records or explicitly declare that it is busy. A stale
-ID leaves shared extraction in place. Local site entries take precedence, so
-include the existing chain, browser, session or route options when replacing a rule.
+Now ask the Python docs for something they do not have, with
+`"intent": {"kind": "resource", "required": ["files", "downloads"]}`. You get the page, and
+the truth:
 
-When a read includes **Available on request**, pass its `result` and one item
-`id` to MCP `read_payload` or HTTP `POST /v0/read_payload`, with an explicit
-`format`. Use the same MCP session or stateless caller identity. Clients sharing
-a bearer can supply a distinct `X-FW-Payload-Scope` header on both requests.
-The list includes up to five entries and reports omissions. IDs expire within five
-minutes or the parent cache TTL, whichever comes first. The inventory lives in
-process memory and is available on cached reads in the scope that captured it.
+```yaml
+status: "partial"
+warnings: ["Recovery stopped: no eligible action for required evidence",
+           "Required evidence unresolved: files (missing), downloads (missing)"]
+```
 
-An observed payload reads locally. A metadata-only selection explains what is
-available. A linked selection may make one bounded, same-origin transfer through
-an eligible HTTP engine. The spending guard still applies. The transfer requires
-a public response and rejects redirects. PDFs with verified signatures can use
-an available local document parser. Unknown formats return metadata, and archive
-contents stay opaque. Payload responses include their origin and parser.
+## What it can do
 
-The catalog retains the existing argument types and defaults. The server
-applies limits before it schedules a job. Use nonempty text up to 4096
-characters, at most 100 URLs or filter entries, and these runtime limits.
+- **Read pages** as Markdown, JSON or both. Every answer names the engine that read it.
+- **Keep answers short.** Ask for one section, only the tables or the first 2,000
+  characters, then continue from a cursor. Repeated reads come from a cache.
+- **Read documents.** PDF and Word files are converted on your own CPU, with OCR for scans.
+- **Search** through your own SearXNG, follow a site's links, read Reddit threads.
+- **Use your logins, carefully.** You sign in yourself. Cookies live in 1Password and in
+  memory, never on the router's disk, and never go to a remote engine.
+- **Never surprise you with a bill.** No paid engine ships today. The guard for one does: no
+  budget means no spending, and going over it needs a yes from you, not from the agent.
+- **Swap parts safely.** Installed engines are pinned and locked. A new set is built beside
+  the live one, and `fw engines use previous` puts the old one back.
+- **Show its work.** A small settings and stats site lists engines, health, calls and costs.
 
-- Crawl timeouts and page counts must be positive. Page waits must be
-  0 to 30000 ms. Concurrency is clamped to 1 to 16 and site depth to 0 to 10.
-  Unrecognized deduplication modes use `exact`.
-- Search clamps the requested result count to 1 to 50. It can return fewer
-  when results are scarce.
-  `max_retries` counts total attempts, clamped to 1 to 10. Page numbers
-  below 1 use the first page. Values above 100 and safe search levels
-  outside 0 to 2 are rejected.
-- Reddit listings use 1 to 100 posts and fall back to `hot` and `week`
-  for unknown sort or time values. Thread requests use 1 to 25000 comments,
-  depth 1 to 50 and 1 to 20000 characters per comment.
-- Both log windows must be 1 to 90 days.
+### Sites with their own reader
 
-Clients supporting the Tasks extension on protocol 2026-07-28 can poll or
-cancel site crawls and large batches. Tasks expire after two hours or on
-Core restart. Private results require a current session. Older clients use
-inline calls with progress tokens. Only a client elicitation response can
-answer a spending question.
+These know where the facts are. If one fails, most fall back to the general route. It is a very
+specific list because it is one person's list. A new site takes a Python module and a rule in
+[chains.toml](chains.toml).
 
-Set the nonsecret `SEARXNG_URL` to the service base URL with JSON search
-enabled. Search uses that free remote service. You.com is unavailable.
-The optional searxncrawl worker runs in a separate environment when enabled.
-It can also fetch pages if selected in the local browser step.
-
-### Desktop sessions
-
-With Playwright Chromium, a memory-backed temporary filesystem and desktop
-1Password access, use `uv run site-login vaults` and
-`uv run site-login items --vault VAULT` to choose the destination. Run
-`uv run site-login --site SITE --vault VAULT --item ITEM` to sign in manually
-and create or update a concealed field. For automatic discovery, save to
-`web-sessions` with the site's default item title (such as `Amazon session`)
-and field `storage_state`. Leave `SITE_SESSIONS` unset or set it to `auto`.
-The router lists the vault after startup when the token is available. On
-failure it retries after 30, 60 and 120 seconds, then every five minutes
-until the inventory read succeeds.
-After saving a login, call `site_sessions` with `{"refresh": true, "site": "amazon"}`
-using the site you saved. An accepted refresh lists the vault and clears
-the in-memory sessions. It verifies the named site with one read if found.
-Omit `site` to list the vault without reading any cookies. Crawls keep a
-read session in memory until refresh, token change, or rejection by the site.
-Explicit refreshes are limited to one every 60 seconds. The tool reports
-`retry_after_s` when the cooldown applies. A plain status call makes no
-1Password requests. The MCP `storage_state` argument takes a session name only.
-
-For custom references, use `SITE_SESSIONS` with a comma-separated list of
-`site=op://...` pairs or set the reference in local chain configuration.
-
-For CPC and Farnell UK, set `FW_ELEMENT14_REF` to the secret reference for
-the element14 Product Search API key. The core reads the key through its
-existing secret pipe. Never put the key itself in the environment. Use
-`/search?st=fuse&page=2&pageSize=25` to request another page. The
-[API terms](https://partner.element14.com/terms) prohibit caching results.
-
-Use `/web:login ebay` for eBay UK and US. Save the login as `eBay session`
-in the `web-sessions` vault. In the capture browser, sign in on both sites
-before pressing Enter in the terminal.
-
-Use `/web:login makerworld` and save the login as `MakerWorld session` in
-`web-sessions`. Add the printed reference to the router's `chains.local.toml`
-as `[session.makerworld]` with its `ref` set to that value.
-
-`uv run crawl-capture --help` lists the export options. Select the site
-with `--site` or an HTTPS `--start-url`. Use `--output op://VAULT/ITEM/FIELD`
-or a dedicated pipe such as `--output fd:3`. Files are refused. Export keeps
-only live cookies within the site scope. CDP attachment requires a local
-browser endpoint and an explicit context choice if more than one is open.
-
-## The fw command
-
-| Command | What it does |
+| Site | What you get |
 |---|---|
-| `fw engines lock [--local]` | Resolve `engines.toml` (plus `engines.local.toml`) into the aggregate lock and the native locks. |
-| `fw engines sync --locked [--activate\|--no-activate]` | Build a generation in the store beside the live one. The first one goes live. Every venv build downloads its wheels fresh (no uv cache), so a sync that builds needs the network: a few hundred MB for the core group. |
-| `fw engines use <generation\|previous>` | Flip the live generation. Only the core child restarts; the token stays. |
-| `fw engines status`, `verify`, `gc` | Show, check and prune generations. |
-| `fw secrets load\|status\|lock` | Token into memory, session state, forget the token. |
-| `fw secrets load-mcp` | Supply the web client bearer on stdin. |
-| `fw mcp-check --server URL [--generation ID] [--search]` | Pipe the bearer on stdin. Verify missing and wrong bearer rejection, health, initialization, tool discovery and generation within 25 seconds. Add `--search` for a fresh free SearXNG result with no retries or page reads. Prints only the generation on success. |
-| `fw fetch URL [--format markdown json] [--max-chars N] [--server URL]` | One fetch through the private socket or, with `--server`, HTTPS or numeric loopback HTTP with bearer on stdin. |
-| `fw stats [--days N] [--recent N]` | Usage statistics: one row per call, domain only. Rows older than `FW_STATS_RETENTION_DAYS` (default 180) are pruned. |
+| **Amazon UK** | Product facts, every variant with its own price, search results |
+| **AliExpress** | Variants with price and stock, specs, text inside seller images, search. Needs [1Password Connect or one setting](docs/sessions.md); sale prices need a login |
+| **eBay** UK and US | Listings, variations, search and sold results. Needs an eBay API key; sold results need a login |
+| **CeX** | Search with grade, price and stock |
+| **CPC, Farnell UK** | Price breaks, stock, attributes. Needs an element14 API key |
+| **Reddit** | Threads with comments, listings, search. Live listings need a login, otherwise an archive answers |
+| **Printables, MakerWorld, Thingiverse** | Model details, files, search. Some downloads need a login, and Thingiverse needs an API token |
+| **Autotrader UK, Group 1** | Car specs, price, mileage. Autotrader adds running costs and the vehicle check |
+| **Hetzner** | Cloud and dedicated server tables with prices |
+| **DVLA and four plate dealers** | UK number plates in one table, with VAT and fees made comparable |
 
-## Development
+## How a read travels
 
+```mermaid
+flowchart TD
+    A([Agent asks<br/>for a URL]):::blue --> R[Site reader,<br/>if there is one]:::green
+    R -. no luck .-> H[Plain HTTP]:::amber
+    H -- PDF or Office --> D[Local document<br/>parser]:::amber
+    H -- empty or blocked --> B[Stealth browser]:::coral
+    B -. still blocked .-> V[VPN exit<br/>if you set one]:::coral
+    R & D & H & B & V --> O([Answer with<br/>an honest status]):::blue
+    classDef green fill:#7cc79a,stroke:#12181c,color:#12181c
+    classDef amber fill:#f2b84b,stroke:#12181c,color:#12181c
+    classDef coral fill:#ef8168,stroke:#12181c,color:#12181c
+    classDef blue fill:#86a6f2,stroke:#12181c,color:#12181c
 ```
-uv sync --locked
-uv run ruff check && uv run ruff format --check
-uv run ty check
-uv run pytest -n auto
+
+After every step a judge asks one question: is this the real page? A login wall with a
+polite `200 OK` is not. A short page that is really just short does not earn a browser, and
+a 404 ends the trip. Cached pages skip all of this, and requests to one host go one at a time
+with a pause between them.
+
+## Quick start
+
+You need Linux x64 and Podman or Docker with Compose. No containers?
+[Run it from source](docs/development.md#run-it-from-source).
+
+**1. Build it, start it, read a page.** With Docker, type `docker` for `podman`. The first start
+downloads the engines and two browsers, so give it a few minutes.
+
+```bash
+git clone https://github.com/BigGreenDelta/frankenweb.git
+cd frankenweb
+podman build -t localhost/frankenweb:dev -f deploy/Containerfile .
+cd deploy
+mkdir -p local
+podman compose up -d
+for i in {1..60}; do podman compose exec -T web fw fetch https://example.com/ && break; sleep 2; done
 ```
 
-CI runs the same on every push and pull request, plus a private-name check over
-the tree and every commit since main, and the copy detector.
+`core not reachable` means it is still starting, so the last line tries again. If it ends without
+a page, look at `podman compose logs web`.
 
-Checks that need a container runtime or a running deploy carry the pytest markers
-`container` and `host`. The default test job skips both. On relevant changes,
-the [image workflow](.github/workflows/image.yml) tests the router image and
-the [containers workflow](.github/workflows/containers.yml) tests engine images.
-Run the router image checks locally and add `--host` to check a running deployment.
+**2. Open the door for clients.** That fetch used a private socket. The network
+port stays locked until you give it a key. The router keeps only a hash of it in memory, so load
+it again after a restart.
 
+```bash
+export FW_TOKEN=$(openssl rand -hex 32)
+printf %s "$FW_TOKEN" | podman compose exec -T web fw secrets load-mcp
 ```
-scripts/host-check.sh --build                       # image: fetch, stats row, token canary
-<client secret source> | scripts/host-check.sh --host https://<host>
+
+**3. Connect an agent.** For Claude Code, in the same terminal:
+
+```bash
+claude mcp add --transport http frankenweb http://127.0.0.1:9555/mcp \
+  --header 'Authorization: Bearer ${FW_TOKEN}'
+claude
 ```
+
+Any other MCP client works too: Streamable HTTP at `http://127.0.0.1:9555/mcp`, with the
+same `Authorization` header. The settings site is at <http://127.0.0.1:9561>.
+
+## What it does not do
+
+- **It does not break bot walls or solve CAPTCHAs.** Its browser looks like a normal one, and
+  that is often enough. When a site still says no, you get `blocked`, not a clever trick.
+- **It is not a product.** It is a homelab project for one person and their agents: no user
+  accounts, no uptime promise, and defaults that follow the owner's habits.
+- **It is not a mirror.** It reads the pages you ask for and does not download whole sites.
+- **It does not belong on the open internet.** The settings site has no login. Keep both
+  ports private.
+
+## Documentation
+
+- **Run it:** [the stack](docs/running.md), [client access](docs/access.md),
+  [logins](docs/sessions.md), [the `fw` command](docs/cli.md)
+- **Use it:** [MCP tools](docs/tools.md), [intents and payloads](docs/intents-and-payloads.md),
+  [documents](docs/documents.md)
+- **Change it:** [development](docs/development.md), [design](docs/DESIGN.md),
+  [security](docs/SECURITY.md), [contributor rules](AGENTS.md)
+
+## The donors
+
+Frankenweb is mostly good taste in other people's work. Go and star theirs.
+
+| Engine | Its job here | Licence |
+|---|---|---|
+| [Scrapling](https://github.com/D4Vinci/Scrapling) | Plain HTTP reads | BSD-3-Clause |
+| [Patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright-python) | Stealth browser | Apache-2.0 |
+| [Playwright](https://github.com/microsoft/playwright-python) | Browser for some site readers | Apache-2.0 |
+| [Trafilatura](https://github.com/adbar/trafilatura) | Finds the main content | Apache-2.0 |
+| [html-to-markdown](https://github.com/xberg-io/html-to-markdown) | HTML to Markdown | MIT |
+| [Docling](https://github.com/docling-project/docling) | PDF and Word | MIT |
+| [RapidOCR](https://github.com/RapidAI/RapidOCR) | Text in images and scans | Apache-2.0 |
+| [SearXNG](https://github.com/searxng/searxng) | Search, on your own instance | AGPL-3.0 |
+| [Firecrawl Local](https://github.com/firecrawl/firecrawl) | Optional: other Office files | AGPL-3.0 |
+
+Wired in but off by default: [searxNcrawl](https://github.com/DasDigitaleMomentum/searxNcrawl)
+(MIT) and [Obscura](https://github.com/h4ckf0r0day/obscura) (Apache-2.0). AGPL engines only run
+as separate programs. Exact versions are in [engines.toml](engines.toml).
+
+## Licence
+
+[MIT](LICENSE) for the stitches. Each part keeps its own.
