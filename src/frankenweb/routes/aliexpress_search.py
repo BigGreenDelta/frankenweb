@@ -13,6 +13,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 from ..engines.base import BrowserOpts, Cookies, ResponseMatch, request_cookies
 from ..envelope.render import block_markdown
 from ..envelope.types import LinkItem, Links, Table
+from ..extraction import entries, facts
 from . import aliexpress as ae
 from .base import Need, RouteContext, RouteResult
 
@@ -335,4 +336,5 @@ class AliExpressSearchRoute:
             final_url=reply.final_url,
             no_cache=state in (ae.EXPIRED, ae.SESSION_ERROR),
             cache_variant="session" if logged_in else "",
+            evidence=facts(entries=entries((row[2], row[1]) for row in rows.values())),
         )

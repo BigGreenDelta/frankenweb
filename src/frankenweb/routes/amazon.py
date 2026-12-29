@@ -688,6 +688,8 @@ class Sheet:
     blocks: list[Block]
     warnings: list[str]
     login: str | None
+    title: str = ""
+    asin: str = ""  # the variant whose facts the page shows
 
 
 async def sheet(
@@ -754,7 +756,8 @@ async def sheet(
             block.prices = line.removeprefix("- **Prices and delivery:** ")
     head = product_facts.markdown(found, [line]) if found else product_facts.HEAD + line + "\n"
     md = head + ("\n" + table if table else "") + "\n" + page_markdown
-    return Sheet(md, blocks, warnings, login)
+    asin = (tw.current if tw else "") or (product_asin(url) or "" if found else "")
+    return Sheet(md, blocks, warnings, login, found.get("Title", ""), asin)
 
 
 def _challenge(reply: EngineReply) -> bool:
@@ -1003,6 +1006,7 @@ class AmazonRoute:
             # next fetch after a fresh login is not served from the cache.
             no_cache=logged_out,
             cache_variant="session" if out.login == LOGGED_IN else "",
+            evidence=extraction.facts(identity=out.title, variant=out.asin),
         )
 
     async def enrich(self, ctx: RouteContext, html: str, final_url: str) -> RouteResult | None:
@@ -1018,5 +1022,10 @@ class AmazonRoute:
         if out is None:
             return None
         return RouteResult(
-            "ok", ctx.fetcher_id, markdown=out.markdown, blocks=out.blocks, warnings=out.warnings
+            "ok",
+            ctx.fetcher_id,
+            markdown=out.markdown,
+            blocks=out.blocks,
+            warnings=out.warnings,
+            evidence=extraction.facts(identity=out.title, variant=out.asin),
         )

@@ -10,6 +10,7 @@ from urllib.parse import urlsplit, urlunsplit
 from ..engines.base import BrowserOpts, Captured, Page, ResponseMatch
 from ..envelope.render import block_markdown
 from ..envelope.types import LinkItem, Links, Price, ProductFacts, Table
+from ..extraction import entries, facts
 from .base import Need, RouteContext, RouteResult
 
 _HOST = "www.group1auto.co.uk"
@@ -141,6 +142,10 @@ def _search_result(
         "ok" if complete else "partial",
         engine,
         title=title,
+        evidence=facts(
+            entries=entries((row[0], row[-1]) for row in rows),
+            total=total if type(total) is int and total >= len(rows) else None,
+        ),
         markdown=markdown,
         blocks=[Links([LinkItem(row[0], row[-1]) for row in rows]), table] if rows else [],
         warnings=[] if complete else ["Some Group 1 cards or vehicle fields were missing"],
@@ -192,7 +197,7 @@ def _listing_result(stock: dict[str, Any], engine: str, url: str) -> RouteResult
     for category, values in specs.items():
         parts.extend((f"## {category}", "\n".join(f"- {k}: {v}" for k, v in values.items())))
     complete = bool(price and mileage and specs)
-    facts = ProductFacts(
+    product = ProductFacts(
         price=price,
         attributes=attrs or None,
         specifications=specs or None,
@@ -202,7 +207,8 @@ def _listing_result(stock: dict[str, Any], engine: str, url: str) -> RouteResult
         engine,
         title=title,
         markdown="\n\n".join(parts),
-        blocks=[facts],
+        blocks=[product],
+        evidence=facts(identity=title),
         warnings=[] if complete else ["Some Group 1 listing fields were missing"],
         final_url=url,
         no_cache=not complete,

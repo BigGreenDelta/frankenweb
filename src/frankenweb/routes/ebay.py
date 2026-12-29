@@ -10,14 +10,18 @@ from lxml.html import HtmlElement, fromstring
 
 from .. import judge
 from ..engines.base import BrowserOpts, request_cookies
+from ..extraction import RouteFacts, amount, facts
 from ..secrets import TokenHolder
 from .base import Need, RouteContext, RouteResult, SessionError
 from .ebay_api import EbayApi, marketplace, query, search_params
+from .product_facts import parse_price
 
 LOGIN_HINT = "Log in with /web:login ebay"
 _HOSTS = {"ebay.com", "www.ebay.com", "ebay.co.uk", "www.ebay.co.uk"}
 _ITEM_PATH = re.compile(r"/itm/(?:[^/]+/)?([0-9]{9,15})/?")
+_TITLE = "h1.x-item-title__mainTitle, .x-item-title h1"
 _CONDITION = "New|Pre-Owned|Used|Open box|Refurbished|For parts or not working"
+_PRICE = re.compile(r"(?:US \$|\$|£|€|USD |GBP |EUR )[0-9][0-9,]*(?:\.[0-9]+)?(?: ?(?:/ea|each))?")
 _SOLD_DATE = re.compile(r"^(?:sold|ended)\s+(.+\d)\s*$", re.I)
 
 
@@ -44,17 +48,35 @@ def _item_id(url: str) -> str:
     return match[1] if match else ""
 
 
-def _listing(page: HtmlElement, item_id: str) -> tuple[str, str] | None:
-    title = _first(page, "h1.x-item-title__mainTitle, .x-item-title h1")
-    if not title:
-        return None
-    details = (
-        ("Item ID", item_id),
+def _facts(html: str) -> RouteFacts:
+    """The item facts of a listing page that read_page has read."""
+    page = fromstring(html)
+    details = dict(_details(page))
+    text = details["Price"]
+    price = parse_price(text) if _PRICE.fullmatch(text) else None
+    return facts(
+        identity=_first(page, _TITLE),
+        price=amount(price) if price else None,
+        currency=price.currency if price else None,
+        seller=details["Seller"],
+        delivery=details["Shipping"],
+    )
+
+
+def _details(page: HtmlElement) -> tuple[tuple[str, str], ...]:
+    return (
         ("Price", _first(page, ".x-price-primary")),
         ("Condition", _first(page, ".x-item-condition-text")),
         ("Seller", _first(page, ".x-sellercard-atf__info__about-seller .ux-textspans--BOLD")),
         ("Shipping", _first(page, ".ux-labels-values--shipping .ux-labels-values__values-content")),
     )
+
+
+def _listing(page: HtmlElement, item_id: str) -> tuple[str, str] | None:
+    title = _first(page, _TITLE)
+    if not title:
+        return None
+    details = (("Item ID", item_id), *_details(page))
     lines = [f"- {label}: {_markdown(value)}" for label, value in details if value]
     return title, "\n".join([f"# {_markdown(title)}", "", *lines])
 
@@ -158,7 +180,8 @@ class EbayRoute:
         if self._api is None or not (item_id or search):
             return await self._read_session(ctx)
         variation = params.get("var", [""])[0]
-        if not re.fullmatch(r"[0-9]{1,20}", variation):
+        # eBay writes var=0 for a listing without a selected variation.
+        if not re.fullmatch(r"[0-9]{1,20}", variation) or not variation.strip("0"):
             variation = ""
         result = await self._api.run(ctx, item_id, search, variation)
         if result.status != "failed" or ctx.browser is None:
@@ -167,6 +190,15 @@ class EbayRoute:
         fallback.warnings[:0] = result.warnings
         fallback.no_cache |= result.no_cache
         return fallback
+
+    async def enrich(self, ctx: RouteContext, html: str, final_url: str) -> RouteResult | None:
+        """The item facts of a listing page another step returned, for intent only."""
+        item_id = _item_id(ctx.url)
+        if ctx.opts.intent is None or not item_id or item_id != _item_id(final_url):
+            return None
+        if await asyncio.to_thread(read_page, html, final_url) is None:
+            return None
+        return RouteResult("ok", evidence=await asyncio.to_thread(_facts, html))
 
     async def _read_session(self, ctx: RouteContext) -> RouteResult:
         if ctx.browser is None:
@@ -209,6 +241,11 @@ class EbayRoute:
             page = await asyncio.to_thread(read_page, reply.html, reply.final_url)
             if page:
                 title, markdown = page
+                evidence: RouteFacts = {}
+                item_id = _item_id(ctx.url)
+                same_page = item_id == _item_id(reply.final_url)
+                if ctx.opts.intent is not None and item_id and same_page:
+                    evidence = await asyncio.to_thread(_facts, reply.html)
                 return RouteResult(
                     "ok",
                     ctx.browser_id,
@@ -216,6 +253,8 @@ class EbayRoute:
                     markdown,
                     final_url=reply.final_url,
                     cache_variant="session",
-                    evidence_page=reply,
+                    evidence=evidence,
+                    # A page about something else proves nothing the caller asked for.
+                    evidence_page=reply if same_page or ctx.opts.intent is None else None,
                 )
         return RouteResult("failed", ctx.browser_id, reason="no eBay page details", no_cache=True)
