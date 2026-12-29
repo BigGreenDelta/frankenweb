@@ -221,31 +221,35 @@ class Managed:
     _stop: threading.Event = field(default_factory=threading.Event)
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _thread: threading.Thread | None = None
+    _control: threading.RLock = field(default_factory=threading.RLock)
 
     def start(self) -> None:
-        # A control command can start the core while run() still waits for op.
-        if self._thread is not None and self._thread.is_alive() and not self._stop.is_set():
-            return
-        self._stop.clear()
-        self.failed_starts = 0
-        self._thread = threading.Thread(target=self._loop, name=f"sup-{self.name}", daemon=True)
-        self._thread.start()
+        with self._control:
+            # A control command can start the core while run() still waits for op.
+            if self._thread is not None and self._thread.is_alive() and not self._stop.is_set():
+                return
+            self._stop.clear()
+            self.failed_starts = 0
+            self._thread = threading.Thread(target=self._loop, name=f"sup-{self.name}", daemon=True)
+            self._thread.start()
 
     def stop(self) -> None:
-        # The child's PDEATHSIG fires when the loop thread that started it exits, and
-        # the loop exits once _stop is set. The lock keeps it alive until kill_group has
-        # walked the child's tree: a child killed first orphans its setsid descendants.
-        with self._lock:
-            self._stop.set()
-            if self.proc is not None:
-                kill_group(self.proc)
-            self.state = "stopped"
-        if self._thread is not None:
-            self._thread.join(timeout=15)
+        with self._control:
+            # The child's PDEATHSIG fires when the loop thread that started it exits, and
+            # the loop exits once _stop is set. The lock keeps it alive until kill_group has
+            # walked the child's tree: a child killed first orphans its setsid descendants.
+            with self._lock:
+                self._stop.set()
+                if self.proc is not None:
+                    kill_group(self.proc)
+                self.state = "stopped"
+            if self._thread is not None:
+                self._thread.join(timeout=15)
 
     def restart(self) -> None:
-        self.stop()
-        self.start()
+        with self._control:
+            self.stop()
+            self.start()
 
     def kill(self, proc: subprocess.Popen, reason: str) -> None:
         """Kill a child from outside the loop (a wedged or broken channel). If it is the
