@@ -308,8 +308,9 @@ class RouteResult:
     # a document (EngineReply.cut_document). The core ends the request there: no
     # other step, no guard and no enrichment.
     cut_document: Literal["pdf", "office"] | None = None
-    # Optional evidence already validated against the route's primary page capture.
-    # The runner reconciles it with shared readers before publishing the result.
+    # Facts the route found about the item or listing it proved it read (extraction.facts).
+    # The runner counts them for intent, together with the ProductFacts block, and
+    # reconciles them with the shared readers when the route kept its page.
     evidence: dict[FieldName, list[Observation]] = field(default_factory=dict, repr=False)
     evidence_page: EngineReply | None = field(default=None, repr=False)
     attachment: Candidate | None = field(default=None, repr=False)

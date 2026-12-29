@@ -1599,13 +1599,18 @@ class Runner:
             )
         if done is not None and done.status in ("ok", "partial"):
             result = self._route_result(route, done, url, attempts)
+            evidence = (
+                extraction_mod.route_facts(route.name, done.blocks, done.evidence)
+                if opts.intent is not None
+                else done.evidence
+            )
             if done.evidence_page is not None:
                 remaining = timeout_s - (time.monotonic() - started)
                 job = bind(
                     _inspect_route,
                     done.evidence_page,
                     opts.intent or extraction_mod.Intent(),
-                    done.evidence,
+                    evidence,
                     not session,
                 )
                 try:
@@ -1632,13 +1637,7 @@ class Runner:
                     if opts.intent is not None:
                         _apply_evidence(result, opts)
             elif opts.intent is not None:
-                result.extraction = extraction_mod.assess(
-                    extraction_mod.Classification(
-                        "unknown", "low", ("Route evidence unavailable",)
-                    ),
-                    opts.intent,
-                    {},
-                )
+                result.extraction = extraction_mod.assess_route(opts.intent, evidence)
                 _apply_evidence(result, opts)
             return result
         if done is not None and done.status == "final":

@@ -195,9 +195,12 @@ def test_group_with_and_without_selected_variation(url: str) -> None:
         assert "- Price (first variation): GBP 5.00" in result.markdown
         assert "first of 2 variations" in result.markdown
         assert "## Item specifics (first variation)" in result.markdown
+        assert not result.evidence.keys() & {"price", "variant"}
     else:
         assert "- Price: GBP 5.00" in result.markdown
         assert "Price range" not in result.markdown and "first variation" not in result.markdown
+        assert result.evidence["price"][0].value == "5.00"
+        assert result.evidence["variant"][0].value == "12345"
     assert "USB-C dock." in result.markdown and "noise" not in result.markdown
     assert isinstance(images := result.blocks[-1], Images)
     assert len(images.items) == 3

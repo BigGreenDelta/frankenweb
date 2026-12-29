@@ -681,6 +681,7 @@ class Sheet:
     blocks: list[Block]
     warnings: list[str]
     login: str | None
+    title: str = ""
 
 
 async def sheet(
@@ -747,7 +748,7 @@ async def sheet(
             block.prices = line.removeprefix("- **Prices and delivery:** ")
     head = product_facts.markdown(found, [line]) if found else product_facts.HEAD + line + "\n"
     md = head + ("\n" + table if table else "") + "\n" + page_markdown
-    return Sheet(md, blocks, warnings, login)
+    return Sheet(md, blocks, warnings, login, found.get("Title", ""))
 
 
 def _challenge(reply: EngineReply) -> bool:
@@ -956,6 +957,7 @@ class AmazonRoute:
             # next fetch after a fresh login is not served from the cache.
             no_cache=logged_out,
             cache_variant="session" if out.login == LOGGED_IN else "",
+            evidence=extraction.facts(identity=out.title, variant=product_asin(ctx.url)),
         )
 
     async def enrich(self, ctx: RouteContext, html: str, final_url: str) -> RouteResult | None:

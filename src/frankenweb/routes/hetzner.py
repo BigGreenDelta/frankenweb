@@ -12,6 +12,7 @@ from lxml.html import HtmlElement
 from ..engines.base import BrowserOpts, Captured, Page, PageWait, ResponseMatch
 from ..envelope.render import block_markdown
 from ..envelope.types import Table
+from ..extraction import entries, facts
 from ..judge import looks_blocked
 from .base import Need, RouteContext, RouteResult
 
@@ -251,6 +252,7 @@ class HetznerPricingRoute:
             final_url=reply.final_url,
             warnings=warnings,
             no_cache=bool(warnings),
+            evidence=facts(entries=entries((row[0], "") for row in rows)),
         )
 
     async def _read_cloud(self, ctx: RouteContext, source: str) -> tuple[list[list[str]], bool]:

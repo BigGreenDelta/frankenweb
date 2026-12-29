@@ -21,7 +21,14 @@ from lxml.html import fromstring
 from ..engines.base import BrowserOpts, Captured, CaptureVerdict, EngineReply, ResponseMatch
 from ..envelope import budget
 from ..envelope.types import LinkItem, Links, PayloadItem, Table
-from ..extraction import FieldName, Observation, ResourceFile, resource_file
+from ..extraction import (
+    FieldName,
+    Observation,
+    ResourceFile,
+    entries,
+    facts,
+    resource_file,
+)
 from ..logs import REDACTOR
 from ..payloads import (
     MAX_DOWNLOAD_BYTES,
@@ -586,6 +593,12 @@ def _search_result(ctx: RouteContext, body: bytes, warnings: list[str]) -> Route
         blocks=[Table(title, ["Title", "Link", "Designer", "Likes", "Makes", "Date"], rows)]
         if rows
         else [],
+        evidence=facts(
+            entries=entries((row[0], row[1]) for row in rows)
+            if rows or not data["total"]
+            else None,
+            total=data["total"],
+        ),
     )
 
 
