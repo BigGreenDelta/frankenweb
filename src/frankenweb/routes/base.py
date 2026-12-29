@@ -292,8 +292,8 @@ class RouteResult:
     warnings: list[str] = field(default_factory=list)
     final_url: str = ""
     content_type: str = "text/markdown"
-    # A short reason for tiers_tried and the stats: codes, counts and type names
-    # only, never a URL, a cookie or page text.
+    # A short reason for tiers_tried and the stats: codes, counts, type names and at
+    # most an address's origin and path. Never a query, user info, a cookie or page text.
     reason: str = ""
     block: bool = False  # with status final: the result is blocked, not error
     # Steps the route already ran in effect (Amazon fetched the page with the http

@@ -924,6 +924,123 @@ def test_signed_in_redirect_loop_stops(paths: Paths) -> None:
         assert NEUTRAL not in http.calls[limit + 1 :]
 
 
+CLP = "https://www.amazon.co.uk/clp/B0GC4RH7HT"
+FULL = uk.URL_1D + uk.amazon.FULL_PAGE
+# The /clp layout has the product, but nothing our parser knows (#182).
+SHORT_CLP = '<span id="nav-link-accountList-nav-line-1">Hello, Pat</span><h1>Air duster</h1>'
+LONG_CLP = SHORT_CLP + "<p>A long description of the duster and how it works.</p>" * 60
+
+
+class Landing(uk.Page):
+    """Signed-in requests are answered from replies, logged-out ones with the product."""
+
+    def __init__(self, replies: dict[str, EngineReply]) -> None:
+        super().__init__()
+        self.replies = {uk.URL_1D: EngineReply("ok", 302, uk.URL_1D, redirect_to=CLP), **replies}
+
+    async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+        if opts.cookies and url in self.replies:
+            self.calls.append(url)
+            self.opts.append(opts)
+            return self.replies[url]
+        return await super().fetch(url, opts)
+
+    def signed_in(self) -> list[str]:
+        return [u for u, o in zip(self.calls, self.opts, strict=True) if o.cookies]
+
+
+def _page(url: str, html: str) -> EngineReply:
+    return EngineReply("ok", 200, url, "text/html", html=html)
+
+
+@pytest.mark.parametrize("html", [SHORT_CLP, LONG_CLP])
+def test_signed_in_landing_page_without_facts_asks_for_the_full_page(
+    paths: Paths, html: str
+) -> None:
+    http = Landing({CLP: _page(CLP, html), FULL: _page(FULL, GREETING)})
+    browser = FakeBrowser("patchright-stealth")
+    with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, _, _, _):
+        env, result = asyncio.run(app.fetch(uk.URL_1D))
+        assert result.status == "ok" and result.step == "route:amazon-variants"
+        assert result.cache_variant == "session" and not browser.calls
+        assert http.calls[:3] == [uk.URL_1D, CLP, FULL]
+        assert all(o.cookies and not o.follow_redirects for o in http.opts[:3])
+        assert env["blocks"][0]["type"] == "product_facts"
+        assert env["blocks"][0]["prices"] == "your own, logged in with your Amazon session."
+
+
+NO_FACTS = "no product facts on the /clp page"
+
+
+@pytest.mark.parametrize("html", [SHORT_CLP, LONG_CLP])
+@pytest.mark.parametrize(
+    ("landing", "full", "reason"),
+    [
+        (200, EngineReply("ok", 302, FULL, redirect_to=CLP), f"{NO_FACTS}; full page: {NO_FACTS}"),
+        (
+            200,
+            EngineReply("ok", 302, FULL, redirect_to=OTHER + "?t=PRIVATE-MARKER"),
+            f"{NO_FACTS}; full page: unexpected product destination: /dp/B06XW46R2R",
+        ),
+        (200, EngineReply("failed", 0, FULL), f"{NO_FACTS}; full page: HTTP 0"),
+        (200, _page(FULL, "<p>Nothing</p>"), f"{NO_FACTS}; full page: not a product page"),
+        (404, EngineReply("failed", 500, FULL), "HTTP 404 on the /clp page; full page: HTTP 500"),
+    ],
+)
+def test_signed_in_landing_page_without_facts_goes_on_to_http(
+    paths: Paths, html: str, landing: int, full: EngineReply, reason: str
+) -> None:
+    clp = EngineReply("ok" if landing == 200 else "not_found", landing, CLP, html=html)
+    http = Landing({CLP: clp, FULL: full, OTHER: _page(OTHER, GREETING)})
+    browser = FakeBrowser("patchright-stealth")
+    with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, _, _, _):
+        env, result = asyncio.run(app.fetch(uk.URL_1D))
+        assert (result.attempts[0].outcome, result.attempts[0].reason) == ("error", reason)
+        # The logged-out read still answers, with facts, and the full page was asked once.
+        assert result.status == "ok" and result.step == "http" and not browser.calls
+        assert env["blocks"][0]["type"] == "product_facts"
+        assert "your own" not in env["markdown"] and "PRIVATE-MARKER" not in json.dumps(env)
+        assert http.signed_in()[:3] == [uk.URL_1D, CLP, FULL]
+        assert http.signed_in().count(FULL) == 1
+
+
+def test_signed_in_login_wall_on_the_full_page_stops(paths: Paths) -> None:
+    wall = EngineReply("ok", 302, FULL, redirect_to="/ap/signin?openid.return_to=PRIVATE-MARKER")
+    http = Landing({CLP: _page(CLP, SHORT_CLP), FULL: wall})
+    browser = FakeBrowser("patchright-stealth")
+    with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, _, _, _):
+        env, result = asyncio.run(app.fetch(uk.URL_1D))
+        assert result.status == "blocked" and result.no_cache and not browser.calls
+        assert http.calls == [uk.URL_1D, CLP, FULL]
+        assert result.attempts[0].reason == f"{NO_FACTS}; full page: {uk.amazon.SESSION_BLOCKED}"
+        assert "PRIVATE-MARKER" not in json.dumps(env)
+
+
+def test_signed_in_product_page_without_facts_goes_on_to_http(paths: Paths) -> None:
+    http = Landing({uk.URL_1D: _page(uk.URL_1D, "<p>Nothing</p>")})
+    browser = FakeBrowser("patchright-stealth")
+    with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, _, _, _):
+        _, result = asyncio.run(app.fetch(uk.URL_1D))
+        assert result.attempts[0].reason == "not a product page"
+        assert result.status == "ok" and result.step == "http" and result.blocks
+        assert http.signed_in() == [uk.URL_1D]
+
+
+@pytest.mark.parametrize("html", [SHORT_CLP, LONG_CLP])
+def test_logged_out_landing_page_without_facts_is_not_a_product(html: str) -> None:
+    class Followed(uk.Page):
+        async def fetch(self, url: str, opts: FetchOpts) -> EngineReply:
+            self.calls.append(url)
+            return _page(CLP, html)
+
+    http = Followed()
+    browser = FakeBrowser("patchright-stealth", reply=_page(uk.URL_1D, uk.PAGE_1D))
+    res = asyncio.run(uk.runner(http, browser).run(uk.URL_1D))
+    assert (res.attempts[0].outcome, res.attempts[0].reason) == ("error", NO_FACTS)
+    assert res.status == "ok" and res.step == "stealth" and res.blocks
+    assert http.calls[0] == uk.URL_1D and FULL not in http.calls
+
+
 def test_logged_out_product_with_landing_query_reads(paths: Paths) -> None:
     final = uk.URL_1D + "?lv=shuf&channelId=415&plpRedirect=mhFallback"
 

@@ -1109,7 +1109,8 @@ class Attempt:
     engine: str  # "" when no engine ran
     outcome: judge.Outcome
     wall_s: float = 0.0
-    reason: str = ""  # built here from counts, codes and type names only: never a URL
+    # Built here from counts, codes, type names and at most an origin and path: never a query.
+    reason: str = ""
 
     cost_class: CostClass = "free"
     credits: float = 0.0

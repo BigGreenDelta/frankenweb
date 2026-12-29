@@ -32,7 +32,7 @@ import re
 import time
 import weakref
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any, Literal
 from urllib.parse import quote, urljoin, urlparse
@@ -56,6 +56,9 @@ _ASIN = re.compile(r"^[A-Z0-9]{10}$")
 _LANDING_PATH = re.compile(r"^/clp/([A-Z0-9]{10})(?:/|$)")
 # That takes two hops; a signed-in read may get a few more on the way (#182).
 MAX_PRODUCT_HOPS = 5
+# The query Amazon itself adds when it leaves /clp for the normal product page. Asked
+# for directly, /dp/<ASIN> with it answers without the /clp hop (checked 2026-12-29).
+FULL_PAGE = "?plpRedirect=mhFallback"
 SESSION_BLOCKED = "Amazon rejected the signed-in request"
 _GREETING = re.compile(r'id="nav-link-accountList-nav-line-1"[^>]*>\s*([^<]*)<')
 
@@ -829,13 +832,37 @@ class AmazonRoute:
 
     async def run(self, ctx: RouteContext) -> RouteResult:
         info = await session_for(ctx)
+        done = await self._read(ctx, info, ctx.url)
+        if isinstance(done, RouteResult):
+            return done
+        reason = done
+        if info.cookies:
+            # The landing page has another layout: ask once for the normal one.
+            url = f"https://www.amazon.co.uk/dp/{product_asin(ctx.url)}{FULL_PAGE}"
+            done = await self._read(ctx, info, url)
+            if isinstance(done, RouteResult):
+                if done.status == "ok":
+                    return done
+                reason = f"{reason}; full page: {done.reason}"
+                return replace(done, reason=reason, tried=frozenset())
+            reason = f"{reason}; full page: {done}"
+        return RouteResult(
+            "failed",
+            ctx.fetcher_id,
+            reason=reason,
+            no_cache=True,
+            tried=frozenset() if info.cookies else frozenset({"http"}),
+        )
+
+    async def _read(self, ctx: RouteContext, info: SessionInfo, url: str) -> RouteResult | str:
+        """The product page at url, or why its /clp landing page gave no product."""
         tried = frozenset({"http"})
         reply = await ctx.get(
-            ctx.url, cookies=info.cookies, page=True, follow_redirects=not info.cookies
+            url, cookies=info.cookies, page=True, follow_redirects=not info.cookies
         )
         hops = 0
         while info.cookies:
-            if barrier := session_barrier(reply.final_url or ctx.url, reply):
+            if barrier := session_barrier(reply.final_url or url, reply):
                 return session_blocked(
                     ctx, ctx.fetcher_id, auth_rejected=barrier == "login required"
                 )
@@ -847,7 +874,7 @@ class AmazonRoute:
                     break
                 wrong = _unexpected(reply.final_url)
             else:
-                target = urljoin(reply.final_url or ctx.url, reply.redirect_to)
+                target = urljoin(reply.final_url or url, reply.redirect_to)
                 if not _uk_https(target):
                     wrong = _unexpected(target)
                 elif hops >= MAX_PRODUCT_HOPS:
@@ -913,6 +940,9 @@ class AmazonRoute:
             info = SessionInfo(None, True, "no active login for the product page")
         html = reply.html
         code = reply.http_status
+        landed = not _same_product(ctx.url, reply.final_url)
+        if landed and (reply.status != "ok" or code != 200 or not html):
+            return f"HTTP {code} on the /clp page"
         if reply.status == "not_found":
             return RouteResult(
                 "final", ctx.fetcher_id, reason=f"HTTP {code}", final_url=reply.final_url
@@ -929,7 +959,7 @@ class AmazonRoute:
         greeting = page_login(html) if sent_session else None
         if sent_session:
             html = await asyncio.to_thread(scrub_session_page, html)
-        page = await ctx.convert(html, reply.final_url or ctx.url) if ctx.convert else None
+        page = await ctx.convert(html, reply.final_url or url) if ctx.convert else None
         page_md = page.markdown if page else ""
         try:
             out = await sheet(
@@ -947,10 +977,16 @@ class AmazonRoute:
                 return session_blocked(ctx, ctx.fetcher_id, auth_rejected=exc.auth_rejected)
             return RouteResult("blocked", ctx.fetcher_id, reason="prices blocked", tried=tried)
         if out is None:
+            if landed:
+                return "no product facts on the /clp page"
             # An unavailable product may still have a useful description.
             if not judge.judge(reply, page_md, html, "http", ctx.thresholds).accepted:
                 return RouteResult(
-                    "failed", ctx.fetcher_id, reason="not a product page", tried=tried
+                    "failed",
+                    ctx.fetcher_id,
+                    reason="not a product page",
+                    no_cache=sent_session,
+                    tried=frozenset() if sent_session else tried,
                 )
             out = Sheet(page_md, [], [], greeting if info.cookies else LOGGED_OUT)
         logged_out = info.configured and out.login != LOGGED_IN
@@ -961,7 +997,7 @@ class AmazonRoute:
             markdown=out.markdown,
             blocks=[*out.blocks, *page.blocks] if page else out.blocks,
             warnings=[*out.warnings, *page.warnings] if page else out.warnings,
-            final_url=reply.final_url or ctx.url,
+            final_url=reply.final_url or url,
             content_type=reply.content_type,
             # A logged-out sheet while a session is configured is not kept, so the
             # next fetch after a fresh login is not served from the cache.
