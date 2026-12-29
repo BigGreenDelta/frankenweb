@@ -106,12 +106,12 @@ specific list because it is one person's list. A new site takes a Python module 
 
 ```mermaid
 flowchart TD
-    A([Agent asks for a URL]):::blue --> R[Site reader<br/>if the site has one]:::green
+    A([Agent asks<br/>for a URL]):::blue --> R[Site reader,<br/>if there is one]:::green
     R -. no luck .-> H[Plain HTTP]:::amber
-    H -- PDF or Office --> D[Document parser<br/>on your CPU]:::amber
+    H -- PDF or Office --> D[Local document<br/>parser]:::amber
     H -- empty or blocked --> B[Stealth browser]:::coral
     B -. still blocked .-> V[VPN exit<br/>if you set one]:::coral
-    R & D & H & B & V --> O([Markdown or JSON<br/>with status and warnings]):::blue
+    R & D & H & B & V --> O([Answer with<br/>an honest status]):::blue
     classDef green fill:#7cc79a,stroke:#12181c,color:#12181c
     classDef amber fill:#f2b84b,stroke:#12181c,color:#12181c
     classDef coral fill:#ef8168,stroke:#12181c,color:#12181c
