@@ -52,6 +52,20 @@ Do not go back to #151 or older with `fw engines use`: those generations read
 secrets the old way and every logged-in read fails. Roll forward instead;
 current and previous are safe.
 
+### The 1Password program
+
+The image does not contain `op`, the 1Password command line program, because it is closed
+source. When `FW_OP_CONNECT_HOST` is set, the launcher downloads a pinned version from
+1Password on the first start (16 MB), checks it against a fixed SHA-256 and keeps it in the
+store volume. Later starts check that file and download nothing. Without that setting it is
+never downloaded.
+
+The router waits up to 20 seconds for it, then starts anyway and tries again every minute.
+Until it is there, saved logins cannot be read; the launcher log says
+`1Password CLI not ready` with the reason. The container needs to reach
+`cache.agilebits.com` for this. Only root can change the file, and it runs as a user of
+its own.
+
 ### The session inventory
 
 The session inventory is read as soon as the token loads. A failed read is

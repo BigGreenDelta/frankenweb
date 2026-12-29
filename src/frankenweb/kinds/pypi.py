@@ -189,6 +189,8 @@ def core_project_for_local(cfg: Config, base: Config, defaults: Path, local: Pat
         return defaults
     target.mkdir(parents=True, exist_ok=True)
     text = (defaults / "pyproject.toml").read_text()
+    # The version comes from a source file that this copy does not have.
+    text = re.sub(r'^dynamic = \["version"\].*$', 'version = "0"', text, flags=re.M)
     deps_block = re.search(r"^dependencies = \[\n(.*?)^\]", text, re.S | re.M)
     if not deps_block:
         raise RuntimeError("pyproject.toml has no dependencies block")

@@ -226,8 +226,11 @@ def test_the_real_op_runs_as_fwop_and_reaches_its_token_check(stack):
     the canary token: a setup problem (dirs, permissions) shows as a different error."""
     canary = f"cn_CANARY{secrets.token_hex(16)}"
     read = (
-        "import sys\n"
+        "import os, sys\n"
+        "from frankenweb import optool, paths\n"
         "from frankenweb.secrets import OpError, TokenHolder\n"
+        # The core's PATH, which the launcher ends with op's folder.
+        "os.environ['PATH'] += f':{optool.folder(paths.resolve().store)}'\n"
         "h = TokenHolder()\n"
         "h.set(sys.argv[1].encode())\n"
         "try:\n"
