@@ -32,11 +32,11 @@ Changes before this version are in the
 ### New
 
 - A ready image for everyone at `ghcr.io/biggreendelta/frankenweb`, so you no longer have
-  to build it. ([#0](https://github.com/BigGreenDelta/frankenweb/pull/0))
+  to build it. ([#184](https://github.com/BigGreenDelta/frankenweb/pull/184))
 
 ### Changed
 
 - The image no longer contains the 1Password program `op`. If you set
   `FW_OP_CONNECT_HOST`, the router downloads it once, on its first start, and checks it
   against a fixed checksum. Without 1Password it is never downloaded.
-  ([#0](https://github.com/BigGreenDelta/frankenweb/pull/0))
+  ([#184](https://github.com/BigGreenDelta/frankenweb/pull/184))
