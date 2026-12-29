@@ -456,9 +456,29 @@ def test_different_product_never_reaches_conversion_or_swatches(destination: str
     # The route fails, so the chain goes on with the next step (#127), not http again.
     assert http.calls == [URL_1D] and stealth.calls == [URL_1D]
     route = res.attempts[0]
-    assert (
-        route.step == "route:amazon-variants" and route.reason == "unexpected product destination"
-    )
+    assert route.step == "route:amazon-variants"
+    # A signed-out read's redirects are followed by the engine, so no hop count.
+    assert route.reason.startswith("unexpected product destination: ")
+    assert "hops" not in route.reason
+
+
+@pytest.mark.parametrize(
+    ("destination", "named"),
+    [
+        (
+            "https://user:pw@www.amazon.co.uk/b/ref=x?node=secret#frag",
+            "/b/ref=x",
+        ),
+        ("https://user:pw@www.example.com/a?t=secret", "https://www.example.com/a"),
+        ("http://www.amazon.co.uk/dp/B0GC4RH7HT", "http://www.amazon.co.uk/dp/B0GC4RH7HT"),
+        ("https://www.amazon.co.uk/" + "a" * 200, "/" + "a" * 119),
+        ("https://www.amazon.co.uk?node=secret", "/"),
+    ],
+)
+def test_unexpected_destination_reason_names_origin_and_path_only(
+    destination: str, named: str
+) -> None:
+    assert amazon._unexpected(destination) == f"unexpected product destination: {named}"
 
 
 @pytest.mark.parametrize("renewed", [False, True])

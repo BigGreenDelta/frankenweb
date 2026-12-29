@@ -5,6 +5,7 @@ import json
 import secrets
 from collections.abc import Generator
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 
 import pytest
 import test_route_aliexpress as ali
@@ -842,10 +843,33 @@ def test_signed_in_redirect_elsewhere_fails_to_the_chain(paths: Paths, foreign: 
         _, result = asyncio.run(app.fetch(uk.URL_1D))
         route = result.attempts[0]
         assert route.step == "route:amazon-variants" and route.outcome == "error"
-        assert route.reason == "unexpected product destination"
+        parts = urlsplit(foreign)
+        origin = "" if parts.netloc == "www.amazon.co.uk" else f"https://{parts.netloc}"
+        assert route.reason == (
+            f"unexpected product destination: {origin}{parts.path}, after 0 hops"
+        )
         # Not a final error: the chain went on to its own steps.
         assert len(result.attempts) > 1 and http.calls[0] == uk.URL_1D
         assert foreign not in http.calls
+
+
+def test_signed_in_page_ending_elsewhere_names_it_without_the_query(paths: Paths) -> None:
+    class Elsewhere(Hops):
+        async def fetch(self, url, opts):
+            reply = await super().fetch(url, opts)
+            if url == uk.URL_1D and not reply.redirect_to:
+                reply.final_url = "https://www.amazon.co.uk/b/list?node=secret-node"
+            return reply
+
+    http = Elsewhere({uk.URL_1D: ""})
+    with combined(
+        paths, uk.runner(http, FakeBrowser("patchright-stealth")), Reader(uk.COOKIES)
+    ) as (app, _, _, _):
+        env, result = asyncio.run(app.fetch(uk.URL_1D))
+        assert result.attempts[0].reason == (
+            "unexpected product destination: /b/list, after 0 hops"
+        )
+        assert "secret-node" not in f"{env['tiers_tried']} {env['warnings']}"
 
 
 def test_signed_in_redirect_loop_stops(paths: Paths) -> None:
@@ -854,7 +878,9 @@ def test_signed_in_redirect_loop_stops(paths: Paths) -> None:
     browser = FakeBrowser("patchright-stealth")
     with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, _, _, _):
         _, result = asyncio.run(app.fetch(uk.URL_1D))
-        assert result.attempts[0].reason == "unexpected product destination"
+        assert result.attempts[0].reason == (
+            "unexpected product destination: /dp/B0GC4RH7HT, hop limit after 3 hops"
+        )
         assert http.calls[: uk.amazon.MAX_PRODUCT_HOPS + 1] == [uk.URL_1D, loop] * 2
         assert http.calls[uk.amazon.MAX_PRODUCT_HOPS + 1 :].count(loop) == 0
 

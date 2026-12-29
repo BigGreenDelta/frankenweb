@@ -114,6 +114,20 @@ def _product_hop(requested: str, target: str) -> bool:
     )
 
 
+def _unexpected(url: str) -> str:
+    """The failure reason for a refused address: its path, cut at 120 characters, and
+    its origin when that is not https://www.amazon.co.uk. Never a query or user info."""
+    parts = urlparse(url)
+    host = parts.netloc.rpartition("@")[2].lower()
+    www = parts.scheme == "https" and host == "www.amazon.co.uk"
+    origin = "" if www else f"{parts.scheme}://{host}"
+    return f"unexpected product destination: {origin}{parts.path[:120] or '/'}"
+
+
+def _after(hops: int) -> str:
+    return f"after {hops} hop{'' if hops == 1 else 's'}"
+
+
 def product_shell(url: str, html: str) -> bool:
     """True when an Amazon product page came back without its product.
 
@@ -841,11 +855,12 @@ class AmazonRoute:
             if not reply.redirect_to:
                 break
             target = urljoin(reply.final_url or ctx.url, reply.redirect_to)
-            if hops >= MAX_PRODUCT_HOPS or not _product_hop(ctx.url, target):
+            allowed = _product_hop(ctx.url, target)
+            if hops >= MAX_PRODUCT_HOPS or not allowed:
                 # Not the product: the normal chain reads the page instead.
-                return RouteResult(
-                    "failed", ctx.fetcher_id, reason="unexpected product destination", no_cache=True
-                )
+                cause = f"hop limit {_after(hops)}" if allowed else _after(hops)
+                reason = f"{_unexpected(target)}, {cause}"
+                return RouteResult("failed", ctx.fetcher_id, reason=reason, no_cache=True)
             hops += 1
             reply = await ctx.get(target, cookies=info.cookies, page=True, follow_redirects=False)
         if reply.cut_document is not None:
@@ -891,10 +906,14 @@ class AmazonRoute:
         if ctx.opts.stop_on_block and _challenge(reply):
             return RouteResult("blocked", ctx.fetcher_id, reason="product blocked", tried=tried)
         if not _same_product(ctx.url, reply.final_url):
+            reason = _unexpected(reply.final_url)
+            # Without a session the engine follows the redirects itself, uncounted.
+            if info.cookies:
+                reason = f"{reason}, {_after(hops)}"
             return RouteResult(
                 "failed",
                 ctx.fetcher_id,
-                reason="unexpected product destination",
+                reason=reason,
                 no_cache=True,
                 tried=frozenset() if info.cookies else tried,
             )
