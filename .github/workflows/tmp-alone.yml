@@ -1,0 +1,80 @@
+name: TEMPORARY compose file alone
+on:
+  push:
+    branches: [AJIADb9/whiting]
+permissions:
+  contents: read
+jobs:
+  alone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: start from an empty folder, then read a page over MCP
+        shell: bash
+        run: |
+          set -euxo pipefail
+          work="$RUNNER_TEMP/alone"
+          mkdir "$work"
+          cat > "$RUNNER_TEMP/mcp.sh" <<'SH'
+          # usage: mcp.sh  (FW_TOKEN set): initialize, then read a page with the crawl tool
+          set -euo pipefail
+          h=(-H "Authorization: Bearer $FW_TOKEN" -H 'Content-Type: application/json'
+             -H 'Accept: application/json, text/event-stream')
+          url=http://127.0.0.1:9555/mcp
+          curl -sS --fail-with-body -D headers.txt "$url" "${h[@]}" -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' > init.txt
+          cat init.txt; echo
+          sid="$(tr -d '\r' < headers.txt | sed -n 's/^mcp-session-id: //Ip')"
+          [ -z "$sid" ] || h+=(-H "Mcp-Session-Id: $sid")
+          curl -sS --fail-with-body "$url" "${h[@]}" -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+          curl -sS --fail-with-body "$url" "${h[@]}" -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"crawl","arguments":{"urls":["https://example.com/"]}}}' > page.txt
+          head -c 3000 page.txt; echo
+          grep -q "Example Domain" page.txt
+          rm headers.txt init.txt page.txt
+          SH
+          # README quick start, the bash blocks up to the one for Claude Code.
+          sed -n '/^## Quick start/,/^## What it does not do/p' README.md |
+            awk '/^```bash/{on=1; next} /^```/{on=0} on && /^claude /{exit} on' |
+            sed -e 's/podman/docker/g' -e "s|^curl .*/compose\.yaml\$|cp '$GITHUB_WORKSPACE/deploy/compose.yaml' . \&\& ls -A|" > "$RUNNER_TEMP/start.sh"
+          cat "$RUNNER_TEMP/start.sh"
+          cd "$work"
+          source "$RUNNER_TEMP/start.sh" 2>&1 | tee ../start.log
+          grep -q "Example Domain" ../start.log
+          cd frankenweb
+          export FW_TOKEN=$(openssl rand -hex 32)
+          load() {
+            for i in {1..60}; do
+              printf %s "$FW_TOKEN" | docker compose exec -T web fw secrets load-mcp && return; sleep 2
+            done
+            return 1
+          }
+          load
+          bash "$RUNNER_TEMP/mcp.sh"
+          ls -A
+
+          : "update (docs/running.md), the download stands in for the release asset"
+          cp "$GITHUB_WORKSPACE/deploy/compose.yaml" .
+          docker compose pull
+          docker compose run --rm engines-sync fw engines sync --locked --activate
+          docker compose up -d --force-recreate
+          load
+          bash "$RUNNER_TEMP/mcp.sh"
+
+          : "override file"
+          printf 'services:\n  web:\n    environment:\n      SITE_SESSIONS: none\n' > local/compose.override.yaml
+          docker compose -f compose.yaml -f local/compose.override.yaml up -d
+          docker compose exec -T web printenv SITE_SESSIONS | grep -x none
+          load
+          bash "$RUNNER_TEMP/mcp.sh"
+          docker compose -f compose.yaml -f local/compose.override.yaml exec -T web fw secrets status || true
+          rm local/compose.override.yaml
+
+          : "stay on one version: a release without an attached file, taken from its tag"
+          curl -fLO https://raw.githubusercontent.com/BigGreenDelta/frankenweb/v0.2.1/deploy/compose.yaml
+          echo FW_IMAGE=ghcr.io/biggreendelta/frankenweb:0.2.1 >> .env
+          mkdir -p local
+          docker compose run --rm engines-sync fw engines sync --locked --activate
+          docker compose up -d --force-recreate
+          load
+          bash "$RUNNER_TEMP/mcp.sh"
+          docker compose images
