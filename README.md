@@ -101,7 +101,7 @@ specific list because it is one person's list. A new site takes a Python module 
 | **CPC, Farnell UK** | Price breaks, stock, attributes. Needs an element14 API key |
 | **Reddit** | Threads with comments, listings, search. Live listings need a login, otherwise an archive answers |
 | **Printables, MakerWorld, Thingiverse** | Model details, files, search. Some downloads need a login, and Thingiverse needs an API token |
-| **Autotrader UK, Group 1** | Car specs, price, mileage. Autotrader adds running costs and the vehicle check |
+| **Autotrader UK, Group 1** | Car specs, price, mileage. Autotrader adds how the price compares with the market, running costs and the vehicle check |
 | **Hetzner** | Cloud and dedicated server tables with prices |
 | **DVLA and four plate dealers** | UK number plates in one table, with VAT and fees made comparable |
 
