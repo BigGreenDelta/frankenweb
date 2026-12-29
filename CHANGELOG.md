@@ -3,6 +3,14 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.2.1
+
+### Fixed
+
+- When you ask for certain fields with `intent`, what a site's own reader found now counts.
+  Before, a Printables page with files, likes and downloads on it was reported as `partial`
+  with all of them missing. ([#181](https://github.com/BigGreenDelta/frankenweb/pull/181))
+
 ## 0.2.0
 
 The first public release, with a ready container image.

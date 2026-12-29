@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 from ..engines.base import Cookies, request_cookies
 from ..envelope.types import Block, ImageItem, Images, PayloadItem, Table
+from ..extraction import ResourceFile, RouteFacts, entries, facts, resource_file
 from ..payloads import (
     MAX_DOWNLOAD_BYTES,
     Candidate,
@@ -361,6 +362,34 @@ def _stats(model: dict[str, Any], gaps: set[str], *, search: bool = False) -> st
     return " | ".join(fields)
 
 
+def _model_files(model: dict[str, Any]) -> tuple[ResourceFile, ...] | None:
+    """Every file of the model, or None when the API left out a list or a file's name."""
+    files = []
+    for key in _FILE_TYPE:
+        rows = model.get(key)
+        if not isinstance(rows, list):
+            return None
+        for row in rows:
+            entry = row if isinstance(row, dict) else {}
+            file = resource_file("", entry.get("name"), "", entry.get("id"))
+            if file is None:
+                return None
+            files.append(file)
+    return tuple(files)
+
+
+def _model_facts(model: dict[str, Any]) -> RouteFacts:
+    files = _model_files(model)
+    return facts(
+        identity=model["name"],
+        files=files,
+        file_count=len(files) if files is not None else None,
+        likes=_count(model, "likesCount", set()),
+        downloads=_count(model, "downloadCount", set()),
+        rating=_measure(model.get("ratingAvg")) if model.get("ratingCount") else None,
+    )
+
+
 def _paging(params: dict[str, list[str]], maximum_limit: int = 100) -> dict[str, Any]:
     def number(key: str, default: int, maximum: int) -> int:
         match params.get(key):
@@ -415,6 +444,7 @@ def _listing(
     total: int | None,
     unit: str,
     gaps: set[str],
+    evidence: RouteFacts,
 ) -> RouteResult:
     if not lines and total is not None and (paging["offset"] or total):
         if paging["offset"] and paging["offset"] >= total:
@@ -429,7 +459,9 @@ def _listing(
         query = parse_qs(parts.query, keep_blank_values=True)
         query["page"] = [str(paging["offset"] // paging["limit"] + 2)]
         query["limit"] = [str(paging["limit"])]
-        lines.append(f"[Next page]({SITE}{parts.path}?{urlencode(query, doseq=True)})")
+        next_page = f"{SITE}{parts.path}?{urlencode(query, doseq=True)}"
+        lines.append(f"[Next page]({next_page})")
+        evidence = evidence | facts(next_page=next_page)
     return RouteResult(
         "ok",
         ctx.fetcher_id,
@@ -439,6 +471,7 @@ def _listing(
         + [f"Unsupported Printables parameter: {_label(key)}" for key in params],
         no_cache=bool(gaps),
         final_url=ctx.url,
+        evidence=evidence,
     )
 
 
@@ -456,6 +489,7 @@ async def _search(ctx: RouteContext) -> RouteResult:
     if not isinstance(result, dict):
         return _missing(ctx, "missing search results", gaps)
     lines = []
+    found = []
     items = result.get("items")
     if not isinstance(items, list):
         gaps.add("missing search rows")
@@ -477,6 +511,7 @@ async def _search(ctx: RouteContext) -> RouteResult:
         suffix = (
             f"-{slug}" if isinstance(slug, str) and re.fullmatch(r"[a-zA-Z0-9_-]+", slug) else ""
         )
+        found.append((item["name"], f"{SITE}/model/{model_id}{suffix}"))
         author = _name(item.get("user"), "publicUsername")
         date = _name(item, "datePublished")[:10]
         lines.append(
@@ -494,6 +529,12 @@ async def _search(ctx: RouteContext) -> RouteResult:
         total,
         "models",
         gaps,
+        facts(
+            entries=entries(found)
+            if found or total == 0 and not gaps & {"missing search rows", "invalid search row"}
+            else None,
+            total=total if total != 10000 else None,  # the API stops counting there
+        ),
     )
 
 
@@ -549,6 +590,7 @@ async def _comments(ctx: RouteContext, model_id: str) -> RouteResult:
         total,
         "comments",
         gaps,
+        facts(identity=model.get("name") if isinstance(model, dict) else None, total=total),
     )
 
 
@@ -604,4 +646,5 @@ class PrintablesRoute:
             warnings=_warnings(gaps),
             no_cache=bool(gaps),
             discovered=_files(ctx, model, match[1]),
+            evidence=_model_facts(model),
         )

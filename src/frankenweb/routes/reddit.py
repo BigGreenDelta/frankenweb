@@ -43,6 +43,7 @@ from lxml.etree import ParserError
 
 from ..engines.base import EngineReply
 from ..envelope.types import LinkItem, Links
+from ..extraction import ReplyRef, RouteFacts, entries, facts
 from ._html import to_markdown
 from .base import Need, RouteContext, RouteResult
 
@@ -188,6 +189,27 @@ def _title_hidden(post: dict) -> bool:
     return str(post.get("title") or "").startswith("[ Removed")
 
 
+def _thread_facts(post: dict, comments: list[Comment]) -> RouteFacts:
+    """The post and the comments shown. No comments is a fact only when Reddit counts none."""
+    root = f"t3_{post['id']}"
+    score = post.get("score")
+
+    def replies(under: list[Comment], parent: str) -> list[ReplyRef]:
+        return [
+            ref
+            for c in under
+            for ref in ([ReplyRef(c.id, parent)] if c.id else []) + replies(c.replies, c.id)
+        ]
+
+    shown = tuple(replies(comments, root))
+    return facts(
+        identity=None if _title_hidden(post) else post.get("title"),
+        root_post=root,
+        replies=shown if shown or post.get("num_comments") == 0 else None,
+        votes=score if type(score) is int else None,
+    )
+
+
 def _title(post: dict) -> str:
     """Archived title. When the archive caught the post while a moderator bot had it
     hidden ("[ Removed by moderator ]"), fall back to the URL slug if it still carries
@@ -220,6 +242,7 @@ class Comment:
     replies: list[Comment] = field(default_factory=list)
     more: int = 0  # collapsed replies not loaded
     deep: int = 0  # of those, replies below max_depth
+    id: str = ""  # Reddit's full name, "t1_..."
 
 
 def parse_tree(
@@ -263,6 +286,7 @@ def parse_tree(
                 replies=kids,
                 more=kid_more,
                 deep=kid_deep,
+                id=f"t1_{data['id']}" if isinstance(data.get("id"), str) else "",
             )
         )
 
@@ -309,6 +333,7 @@ class Thread:
     markdown: str
     links: list[LinkItem] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    evidence: RouteFacts = field(default_factory=dict)
 
 
 async def thread(
@@ -452,6 +477,7 @@ def parse_thread_page(
             created=_iso_ts(c.get("created")),
             depth=depth,
             is_submitter=who == author and who != "[deleted]",
+            id=thing,
         )
         by_id[thing] = comment
         (parent.replies if parent is not None else top).append(comment)
@@ -607,7 +633,7 @@ def render_thread(
     if top_more:
         noun = _plural(top_more, "comment", "comments")
         out.append(f"- _[{top_more} more {noun} not loaded; {more_note}]_")
-    return Thread(title, "\n".join(out), links, [])
+    return Thread(title, "\n".join(out), links, [], _thread_facts(post, comments))
 
 
 # ---------------------------------------------------------------- listings
@@ -1086,12 +1112,14 @@ class RedditRoute:
                     max_depth=self.max_depth,
                 )
                 title, md, links, warnings = t.title, t.markdown, t.links, t.warnings
+                evidence = t.evidence
             else:
                 sub, sort = ref.split("/")
                 lst = await posts(
                     get, sub, sort=sort, base=base, sleep=self.sleep, limit=self.limit
                 )
                 title, md, links, warnings = lst.title, lst.markdown, lst.links, lst.warnings
+                evidence = facts(entries=entries((link.text, link.href) for link in links))
         except RedditError as exc:
             return RouteResult("failed", ctx.fetcher_id, reason=str(exc))
         # A live-page failure note alone: the archive tree is still a whole answer.
@@ -1104,4 +1132,5 @@ class RedditRoute:
             blocks=[Links(links)] if links else [],
             warnings=warnings,
             final_url=ctx.url,
+            evidence=evidence,
         )

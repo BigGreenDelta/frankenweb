@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 from ..envelope.types import Block, Table
+from ..extraction import RouteFacts, entries, facts
 from ..logs import REDACTOR
 from ..secrets import OpError, SessionLocked, TokenHolder
 from .base import Need, RouteContext, RouteResult
@@ -151,6 +152,9 @@ def render(params: dict[str, str], result: Product, warnings: list[str]) -> Rout
     title = f"{shop} results for {_text(term)}"
     lines = [f"Source: {shop} via element14. Delivery cost is unavailable.", ""]
     blocks: list[Block] = []
+    evidence: RouteFacts = (
+        facts(entries=() if not total else None, total=total) if kind != "id" else {}
+    )
     if not items:
         lines.append(
             f"No results on this page. {total} results in total." if total else "No results."
@@ -160,14 +164,26 @@ def render(params: dict[str, str], result: Product, warnings: list[str]) -> Rout
             item = next(p for p in items if str(p["sku"]).casefold() == term.casefold())
             title = _text(item["displayName"])
             table = _details(item, lines)
+            prices = _items(item.get("prices"))
+            cost = prices[0].get("cost") if prices else None
+            # The first break is the price of the smallest order, in pounds before VAT.
+            cost = str(cost) if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", str(cost)) else None
+            evidence = facts(
+                identity=str(item["displayName"]),
+                variant=str(item["sku"]),
+                price=cost,
+                currency="GBP" if cost else None,
+            )
         else:
             lines.append(f"Showing {offset + 1} to {offset + len(items)} of {total} results.")
             rows = []
+            found = []
             for item in items:
                 url = (
                     _link(item.get("productURL"))
                     or f"https://{host}/dp/{quote(str(item['sku']), safe='')}"
                 )
+                found.append((str(item["displayName"]), url))
                 prices = _items(item.get("prices"))
                 rows.append(
                     [
@@ -179,6 +195,7 @@ def render(params: dict[str, str], result: Product, warnings: list[str]) -> Rout
                         f"[View](<{url}>)",
                     ]
                 )
+            evidence = facts(entries=entries(found), total=total)
             table = Table(
                 "Results",
                 ["Title", "Manufacturer part number", "Order code", "Price", "Stock", "Link"],
@@ -198,6 +215,7 @@ def render(params: dict[str, str], result: Product, warnings: list[str]) -> Rout
         blocks=blocks,
         warnings=warnings,
         no_cache=True,
+        evidence=evidence,
     )
 
 

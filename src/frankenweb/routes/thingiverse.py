@@ -21,7 +21,14 @@ from lxml.html import fromstring
 from ..engines.base import BrowserOpts, Captured, CaptureVerdict, EngineReply, ResponseMatch
 from ..envelope import budget
 from ..envelope.types import LinkItem, Links, PayloadItem, Table
-from ..extraction import FieldName, Observation, ResourceFile, resource_file
+from ..extraction import (
+    FieldName,
+    Observation,
+    ResourceFile,
+    entries,
+    facts,
+    resource_file,
+)
 from ..logs import REDACTOR
 from ..payloads import (
     MAX_DOWNLOAD_BYTES,
@@ -586,6 +593,12 @@ def _search_result(ctx: RouteContext, body: bytes, warnings: list[str]) -> Route
         blocks=[Table(title, ["Title", "Link", "Designer", "Likes", "Makes", "Date"], rows)]
         if rows
         else [],
+        evidence=facts(
+            entries=entries((row[0], row[1]) for row in rows)
+            if rows or not data["total"]
+            else None,
+            total=data["total"],
+        ),
     )
 
 
@@ -703,6 +716,7 @@ class ThingiverseRoute:
             else:
                 paths = (files_path,) if listing or zipped else (detail_path, files_path)
         values = []
+        cut = False  # the file list lacks rows
         with REDACTOR.protect([{"name": "Authorization", "value": token}]):
             for path in paths:
                 if problem := changed():
@@ -823,6 +837,7 @@ class ThingiverseRoute:
                         "final", engine, reason="Unreadable Thingiverse API response", no_cache=True
                     )
                 if verdict == "partial":
+                    cut = True
                     warnings.append("the file list has rows the route could not read")
                 values.append(value)
 
@@ -848,7 +863,10 @@ class ThingiverseRoute:
             row["public_url"] = safe_url(
                 SITE, str(row.get("public_url") or row.get("download_url") or "")
             ) or (f"{SITE}/download:{file_id}" if re.fullmatch(r"[0-9]+", file_id) else "")
-        if files is not None and thing.setdefault("file_count", len(files)) != len(files):
+        if files is not None and not cut:
+            thing.setdefault("file_count", len(files))
+        if files is not None and thing.get("file_count", len(files)) != len(files):
+            cut = True
             warnings.append("the file list does not match the published file count")
         if zipped:
             warnings.append(
@@ -863,7 +881,13 @@ class ThingiverseRoute:
             blocks=await asyncio.to_thread(thing_blocks, thing, files),
             warnings=warnings,
             final_url=ctx.url,
-            evidence=_evidence(thing if detail else None, files, ctx.url, detail_path, files_path),
+            evidence=_evidence(
+                thing if detail else None,
+                None if cut else files,
+                ctx.url,
+                detail_path,
+                files_path,
+            ),
         )
 
     @staticmethod

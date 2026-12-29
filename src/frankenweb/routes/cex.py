@@ -11,6 +11,7 @@ from lxml import html
 from ..engines.base import BrowserOpts, Page
 from ..envelope.render import block_markdown
 from ..envelope.types import Table
+from ..extraction import entries, facts
 from ..judge import looks_blocked
 from .base import Need, RouteContext, RouteResult
 
@@ -194,6 +195,7 @@ class CexSearchRoute:
                 blocks=[table],
                 final_url=reply.final_url,
                 warnings=warnings,
+                evidence=facts(entries=entries((row[0], row[4]) for row in rows)),
             )
         message = f"No CeX results match {query}" if empty else "CeX results did not load in time"
         return RouteResult(
@@ -204,6 +206,7 @@ class CexSearchRoute:
             final_url=reply.final_url,
             warnings=[] if empty else [message],
             no_cache=not empty,
+            evidence=facts(entries=() if empty else None),
         )
 
 

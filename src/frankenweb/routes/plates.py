@@ -27,6 +27,7 @@ from lxml.html import HtmlElement
 
 from ..envelope.render import block_markdown
 from ..envelope.types import Table
+from ..extraction import entries, facts
 from ..judge import looks_blocked
 from ..plates import SWAPS
 from .base import Need, RouteContext, RouteResult
@@ -360,6 +361,7 @@ class _PlateRoute:
             blocks=[table],
             warnings=warnings,
             final_url=reply.final_url or ctx.url,
+            evidence=facts(entries=entries((p.registration, p.link) for p in plates)),
         )
 
 
