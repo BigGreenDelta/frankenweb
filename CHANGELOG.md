@@ -3,6 +3,19 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.3.1
+
+### Fixed
+
+- A `fw engines use` or a restart during the first start, while the 1Password program was
+  still downloading, started the core twice.
+  ([#186](https://github.com/BigGreenDelta/frankenweb/pull/186))
+- Two `fw engines use` or restart commands at almost the same moment could leave the core
+  stopped or supervised twice.
+  ([#186](https://github.com/BigGreenDelta/frankenweb/pull/186))
+- A very slow download of the 1Password program could run far past its two-minute limit.
+  ([#186](https://github.com/BigGreenDelta/frankenweb/pull/186))
+
 ## 0.3.0
 
 ### Changed

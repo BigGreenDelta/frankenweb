@@ -104,6 +104,97 @@ def test_failing_child_goes_down_after_max_starts():
     m.stop()
 
 
+def test_a_second_start_does_not_start_the_child_again():
+    """A control command starts the core while run() still waits for op."""
+    starts = []
+    m = supervisor.Managed(
+        "once",
+        make_argv=lambda: [sys.executable, "-c", "import time; time.sleep(60)"],
+        make_env=lambda: supervisor.least_env(("PATH",)),
+        on_start=starts.append,
+    )
+    m.start()
+    try:
+        first = m._thread
+        m.start()
+        assert m._thread is first
+        assert _wait_for(lambda: starts)
+        m.start()
+        assert m._thread is first and len(starts) == 1
+        m.restart()  # a stopped one starts again
+        assert m._thread is not first
+        assert _wait_for(lambda: len(starts) == 2)
+    finally:
+        m.stop()
+
+
+def test_overlapping_restarts_leave_one_child_and_one_loop(monkeypatch):
+    """Two control commands restart the core while it is still shutting down."""
+
+    class SlowStartingLoop(threading.Thread):
+        def start(self) -> None:
+            if self.name.startswith("sup-"):
+                time.sleep(0.2)  # hold open the gap between creating a loop and starting it
+            super().start()
+
+    code = (
+        "import signal,sys,time\n"
+        "def term(*_):\n"
+        "    print('term', flush=True); time.sleep(1); sys.exit()\n"
+        "signal.signal(signal.SIGTERM, term)\n"
+        "print('ready', flush=True); time.sleep(60)"
+    )
+    starts: list[subprocess.Popen] = []
+    errors: list[Exception] = []
+    m = supervisor.Managed(
+        "overlap",
+        make_argv=lambda: [sys.executable, "-c", code],
+        make_env=lambda: supervisor.least_env(("PATH",)),
+        on_start=starts.append,
+        pipes=True,
+    )
+
+    def restart() -> None:
+        try:
+            m.restart()
+        except Exception as exc:  # noqa: BLE001 - the assert below shows it
+            errors.append(exc)
+
+    def loops() -> list[threading.Thread]:
+        return [t for t in threading.enumerate() if t.name == "sup-overlap"]
+
+    def live() -> list[subprocess.Popen]:
+        return [p for p in starts if p.poll() is None]
+
+    callers = [threading.Thread(target=restart) for _ in range(2)]
+    monkeypatch.setattr(threading, "Thread", SlowStartingLoop)
+    try:
+        m.start()
+        assert _wait_for(lambda: starts)
+        assert starts[0].stdout is not None
+        assert starts[0].stdout.readline() == b"ready\n"
+        callers[0].start()
+        assert starts[0].stdout.readline() == b"term\n"  # the first restart is stopping
+        callers[1].start()
+        for caller in callers:
+            caller.join(30)
+        assert not errors
+        assert _wait_for(live)
+        time.sleep(0.5)  # time for a surplus loop to show itself
+        assert len(live()) == 1
+        assert len(loops()) == 1
+    finally:
+        m.stop()
+        for thread in loops():
+            thread.join(5)
+        for proc in starts:
+            proc.kill()
+            proc.wait()
+            for pipe in (proc.stdin, proc.stdout):
+                if pipe is not None:
+                    pipe.close()
+
+
 def test_stop_interrupts_backoff_without_another_launch(monkeypatch):
     attempts = 0
     waiting = threading.Event()
