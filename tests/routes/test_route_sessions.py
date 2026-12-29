@@ -5,6 +5,7 @@ import json
 import secrets
 from collections.abc import Generator
 from contextlib import contextmanager
+from urllib.parse import urljoin
 
 import pytest
 import test_route_aliexpress as ali
@@ -827,36 +828,100 @@ def test_signed_in_product_follows_the_same_asin_landing_redirects(paths: Paths)
         assert env["blocks"][0]["prices"] == "your own, logged in with your Amazon session."
 
 
-@pytest.mark.parametrize(
-    "foreign",
-    [
-        "https://www.amazon.co.uk/clp/B06XW46R2R?lv=shuf",
-        "https://www.amazon.co.uk/b?node=1",
-        "https://www.example.com/dp/B0GC4RH7HT",
-    ],
-)
-def test_signed_in_redirect_elsewhere_fails_to_the_chain(paths: Paths, foreign: str) -> None:
-    http = Hops(_hops("B0GC4RH7HT", foreign))
+NEUTRAL = "https://www.amazon.co.uk/gp/gateway?token=PRIVATE-MARKER"
+OTHER = "https://www.amazon.co.uk/dp/B06XW46R2R"
+
+
+@pytest.mark.parametrize("landing", [False, True])
+def test_signed_in_product_follows_a_neutral_hop(paths: Paths, landing: bool) -> None:
+    """Only the end of the chain has to be the product (#182)."""
+    hops = _hops("B0GC4RH7HT", NEUTRAL)
+    clp, final = list(hops)[1:]
+    # The apex host is Amazon UK too, and the landing form may be the last page.
+    hops[NEUTRAL] = clp.replace("www.", "")
+    hops[clp.replace("www.", "")] = "" if landing else final
+    http = Hops(hops)
     browser = FakeBrowser("patchright-stealth")
     with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, _, _, _):
-        _, result = asyncio.run(app.fetch(uk.URL_1D))
+        env, result = asyncio.run(app.fetch(uk.URL_1D))
+        assert result.status == "ok" and result.step == "route:amazon-variants"
+        assert result.cache_variant == "session" and not browser.calls
+        chain = [uk.URL_1D, NEUTRAL, clp.replace("www.", ""), final][: 3 if landing else 4]
+        assert http.calls[: len(chain)] == chain
+        assert all(o.cookies and not o.follow_redirects for o in http.opts[: len(chain)])
+        assert env["blocks"][0]["prices"] == "your own, logged in with your Amazon session."
+
+
+@pytest.mark.parametrize(
+    ("hops", "refused"),
+    [
+        ({NEUTRAL: OTHER + "?t=PRIVATE-MARKER"}, "/dp/B06XW46R2R"),
+        ({NEUTRAL: "/clp/B06XW46R2R?t=PRIVATE-MARKER"}, "/clp/B06XW46R2R"),
+        ({NEUTRAL: ""}, "/gp/gateway"),
+    ],
+)
+def test_signed_in_redirect_that_ends_elsewhere_fails_to_the_chain(
+    paths: Paths, hops: dict[str, str], refused: str
+) -> None:
+    end = urljoin(NEUTRAL, hops[NEUTRAL])
+    http = Hops({uk.URL_1D: NEUTRAL, end: "", **hops})
+    browser = FakeBrowser("patchright-stealth")
+    with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, _, _, _):
+        env, result = asyncio.run(app.fetch(uk.URL_1D))
         route = result.attempts[0]
         assert route.step == "route:amazon-variants" and route.outcome == "error"
-        assert route.reason == "unexpected product destination"
+        assert route.reason == f"unexpected product destination: {refused}"
         # Not a final error: the chain went on to its own steps.
-        assert len(result.attempts) > 1 and http.calls[0] == uk.URL_1D
-        assert foreign not in http.calls
+        assert len(result.attempts) > 1 and end in http.calls
+        assert "PRIVATE-MARKER" not in json.dumps(env)
+
+
+@pytest.mark.parametrize("neutral", [False, True])
+@pytest.mark.parametrize(
+    "origin",
+    ["https://www.example.com", "http://www.amazon.co.uk", "https://www.amazon.co.uk.example.com"],
+)
+def test_signed_in_redirect_off_amazon_uk_is_never_requested(
+    paths: Paths, origin: str, neutral: bool
+) -> None:
+    foreign = origin + "/dp/B0GC4RH7HT"
+    location = foreign.replace("://", "://user:PRIVATE-MARKER@") + "?t=PRIVATE-MARKER"
+    http = Hops({uk.URL_1D: NEUTRAL, NEUTRAL: location} if neutral else {uk.URL_1D: location})
+    browser = FakeBrowser("patchright-stealth")
+    with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, _, _, _):
+        env, result = asyncio.run(app.fetch(uk.URL_1D))
+        assert result.attempts[0].reason == f"unexpected product destination: {foreign}"
+        assert len(result.attempts) > 1
+        # Neither the address nor its cookies: every request stayed on Amazon UK.
+        assert all(url.startswith("https://www.amazon.co.uk/") for url in http.calls)
+        assert "PRIVATE-MARKER" not in json.dumps(env)
+
+
+def test_signed_in_login_after_a_neutral_hop_stops(paths: Paths) -> None:
+    signin = "https://www.amazon.co.uk/ap/signin?openid.return_to=PRIVATE-MARKER"
+    http = Hops({uk.URL_1D: NEUTRAL, NEUTRAL: signin, signin: uk.URL_1D + "?th=1"})
+    browser = FakeBrowser("patchright-stealth")
+    with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, _, store, _):
+        env, result = asyncio.run(app.fetch(uk.URL_1D))
+        assert result.status == "blocked" and result.no_cache
+        assert http.calls == [uk.URL_1D, NEUTRAL] and not browser.calls
+        assert uk.amazon.SESSION_BLOCKED in json.dumps(env)
+        assert "PRIVATE-MARKER" not in json.dumps(env)
+        amazon = next(item for item in store.status() if item["site"] == "amazon")
+        assert amazon["status"] == "saved"
 
 
 def test_signed_in_redirect_loop_stops(paths: Paths) -> None:
-    loop = "https://www.amazon.co.uk/clp/B0GC4RH7HT"
-    http = Hops({uk.URL_1D: loop, loop: uk.URL_1D})
+    http = Hops({uk.URL_1D: NEUTRAL, NEUTRAL: uk.URL_1D})
     browser = FakeBrowser("patchright-stealth")
     with combined(paths, uk.runner(http, browser), Reader(uk.COOKIES)) as (app, _, _, _):
         _, result = asyncio.run(app.fetch(uk.URL_1D))
-        assert result.attempts[0].reason == "unexpected product destination"
-        assert http.calls[: uk.amazon.MAX_PRODUCT_HOPS + 1] == [uk.URL_1D, loop] * 2
-        assert http.calls[uk.amazon.MAX_PRODUCT_HOPS + 1 :].count(loop) == 0
+        limit = uk.amazon.MAX_PRODUCT_HOPS
+        assert result.attempts[0].reason == (
+            f"unexpected product destination: /dp/B0GC4RH7HT (after {limit} redirects)"
+        )
+        assert http.calls[: limit + 1] == ([uk.URL_1D, NEUTRAL] * limit)[: limit + 1]
+        assert NEUTRAL not in http.calls[limit + 1 :]
 
 
 def test_logged_out_product_with_landing_query_reads(paths: Paths) -> None:

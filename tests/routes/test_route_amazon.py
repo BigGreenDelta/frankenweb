@@ -456,9 +456,9 @@ def test_different_product_never_reaches_conversion_or_swatches(destination: str
     # The route fails, so the chain goes on with the next step (#127), not http again.
     assert http.calls == [URL_1D] and stealth.calls == [URL_1D]
     route = res.attempts[0]
-    assert (
-        route.step == "route:amazon-variants" and route.reason == "unexpected product destination"
-    )
+    shown = destination.removeprefix("https://www.amazon.co.uk")
+    assert route.step == "route:amazon-variants"
+    assert route.reason == f"unexpected product destination: {shown}"
 
 
 @pytest.mark.parametrize("renewed", [False, True])

@@ -54,7 +54,8 @@ _PRODUCT_PATH = re.compile(r"/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})")
 _ASIN = re.compile(r"^[A-Z0-9]{10}$")
 # Amazon UK may send /dp/<ASIN> through /clp/<ASIN> and back to /dp/<ASIN>?... (#127).
 _LANDING_PATH = re.compile(r"^/clp/([A-Z0-9]{10})(?:/|$)")
-MAX_PRODUCT_HOPS = 3
+# That takes two hops; a signed-in read may get a few more on the way (#182).
+MAX_PRODUCT_HOPS = 5
 SESSION_BLOCKED = "Amazon rejected the signed-in request"
 _GREETING = re.compile(r'id="nav-link-accountList-nav-line-1"[^>]*>\s*([^<]*)<')
 
@@ -91,27 +92,30 @@ def uk_product(url: str) -> bool:
     return bool(product_asin(url) and _UK_HOST.search(urlparse(url).hostname or ""))
 
 
+def _uk_https(url: str) -> bool:
+    """An address that may get the session's cookies: https on Amazon UK itself."""
+    parts = urlparse(url)
+    return parts.scheme == "https" and parts.netloc.lower() in ("amazon.co.uk", "www.amazon.co.uk")
+
+
 def _same_product(requested: str, final: str) -> bool:
-    parts = urlparse(final)
-    return (
-        parts.scheme == "https"
-        and parts.netloc.lower() in ("amazon.co.uk", "www.amazon.co.uk")
-        and product_asin(final) == product_asin(requested)
-    )
+    return _uk_https(final) and product_asin(final) == product_asin(requested)
 
 
-def _product_hop(requested: str, target: str) -> bool:
-    """A redirect a signed-in product fetch may follow: same host, same ASIN."""
-    if _same_product(requested, target):
+def _asked_page(requested: str, final: str) -> bool:
+    """The asked product's own page, or its /clp/<ASIN> landing form."""
+    if _same_product(requested, final):
         return True
-    parts = urlparse(target)
-    found = _LANDING_PATH.search(parts.path or "")
-    return (
-        parts.scheme == "https"
-        and parts.netloc.lower() in ("amazon.co.uk", "www.amazon.co.uk")
-        and found is not None
-        and found.group(1) == product_asin(requested)
-    )
+    found = _LANDING_PATH.search(urlparse(final).path)
+    return _uk_https(final) and found is not None and found.group(1) == product_asin(requested)
+
+
+def _unexpected(url: str) -> str:
+    """The failure reason for a wrong destination: its path (and its origin when that
+    is not Amazon UK), never the query."""
+    parts = urlparse(url)
+    origin = "" if _uk_https(url) else f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
+    return f"unexpected product destination: {origin}{parts.path or '/'}"[:300]
 
 
 def product_shell(url: str, html: str) -> bool:
@@ -835,14 +839,21 @@ class AmazonRoute:
                 return session_blocked(
                     ctx, ctx.fetcher_id, auth_rejected=barrier == "login required"
                 )
+            # A hop may be any Amazon UK address; only the end must be the product.
+            # Otherwise the normal chain reads the page instead.
+            wrong = ""
             if not reply.redirect_to:
-                break
-            target = urljoin(reply.final_url or ctx.url, reply.redirect_to)
-            if hops >= MAX_PRODUCT_HOPS or not _product_hop(ctx.url, target):
-                # Not the product: the normal chain reads the page instead.
-                return RouteResult(
-                    "failed", ctx.fetcher_id, reason="unexpected product destination", no_cache=True
-                )
+                if not hops or _asked_page(ctx.url, reply.final_url):
+                    break
+                wrong = _unexpected(reply.final_url)
+            else:
+                target = urljoin(reply.final_url or ctx.url, reply.redirect_to)
+                if not _uk_https(target):
+                    wrong = _unexpected(target)
+                elif hops >= MAX_PRODUCT_HOPS:
+                    wrong = f"{_unexpected(target)} (after {hops} redirects)"
+            if wrong:
+                return RouteResult("failed", ctx.fetcher_id, reason=wrong, no_cache=True)
             hops += 1
             reply = await ctx.get(target, cookies=info.cookies, page=True, follow_redirects=False)
         if reply.cut_document is not None:
@@ -887,11 +898,11 @@ class AmazonRoute:
                 )
         if ctx.opts.stop_on_block and _challenge(reply):
             return RouteResult("blocked", ctx.fetcher_id, reason="product blocked", tried=tried)
-        if not _same_product(ctx.url, reply.final_url):
+        if not _asked_page(ctx.url, reply.final_url):
             return RouteResult(
                 "failed",
                 ctx.fetcher_id,
-                reason="unexpected product destination",
+                reason=_unexpected(reply.final_url),
                 no_cache=True,
                 tried=frozenset() if info.cookies else tried,
             )
