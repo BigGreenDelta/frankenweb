@@ -62,17 +62,17 @@ your settings are lost until the next start that names both files.
 Get the compose file of that version, so that the two match. In the Frankenweb folder:
 
 ```
-curl -fLO https://github.com/BigGreenDelta/frankenweb/releases/download/v0.3.0/compose.yaml
+curl -fLO https://github.com/BigGreenDelta/frankenweb/releases/download/v0.4.0/compose.yaml
 ```
 
-Releases before 0.3.0 have no file attached. Take theirs from the tag, for example
+Releases before 0.4.0 have no file attached. Take theirs from the tag, for example
 `https://raw.githubusercontent.com/BigGreenDelta/frankenweb/v0.2.1/deploy/compose.yaml`.
-In a clone of the repository, run `git fetch --tags` and `git checkout v0.3.0` instead.
+In a clone of the repository, run `git fetch --tags` and `git checkout v0.4.0` instead.
 
 Set this line in `.env` in the same folder, and keep the other lines of the file:
 
 ```
-FW_IMAGE=ghcr.io/biggreendelta/frankenweb:0.3.0
+FW_IMAGE=ghcr.io/biggreendelta/frankenweb:0.4.0
 ```
 
 Then:
