@@ -156,3 +156,26 @@ jobs:
           cd "$RUNNER_TEMP"
           PS4='+ $(date +%T) ' bash -exo pipefail quick-start.sh 2>&1 | tee quick-start.log
           grep -q "Example Domain" quick-start.log
+      - name: TEMPORARY - prove the update commands of docs/running.md
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/frankenweb"
+          sed -i 's/^__version__ = .*/__version__ = "9.9.9"/' src/frankenweb/__init__.py
+          version() {
+            for i in {1..90}; do docker compose exec -T web fw fetch https://example.com/ >/dev/null 2>&1 && break; sleep 2; done
+            printf %s abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd | docker compose exec -T web fw secrets load-mcp
+            curl -sS http://127.0.0.1:9555/mcp -H "Authorization: Bearer abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd" \
+              -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+              -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' |
+              grep -o '"serverInfo":{[^}]*}'
+          }
+          docker build -q -t localhost/frankenweb:dev -f deploy/Containerfile .
+          echo FW_IMAGE=localhost/frankenweb:dev > deploy/.env
+          cd deploy
+          echo "== up only"; docker compose up -d; docker compose images; version
+          echo "== documented update"
+          time docker compose run --rm engines-sync fw engines sync --locked --activate
+          docker compose up -d; docker compose ps; version | tee v; grep 9.9.9 v
+      - name: TEMPORARY - logs
+        if: failure()
+        run: cd "$RUNNER_TEMP/frankenweb/deploy" && docker compose ps -a && docker compose logs --tail 80
