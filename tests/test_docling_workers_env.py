@@ -18,6 +18,7 @@ def launcher(tmp_path: Path) -> Launcher:
     found = Launcher.__new__(Launcher)
     found.paths = Paths(*([tmp_path] * 6))
     found._rfd = -1
+    found.fetch_op = False
     return found
 
 
