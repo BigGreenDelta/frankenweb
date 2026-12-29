@@ -16,9 +16,10 @@ import socket
 import stat
 import sys
 import threading
+import time
 from pathlib import Path
 
-from . import control, hardening, opreap, store
+from . import control, hardening, opreap, optool, store
 from .admin.api import SOCKET_NAME as ADMIN_SOCKET
 from .admin.api import AdminAPI
 from .corpus import proof
@@ -50,6 +51,10 @@ CHILD_ENV_PASS = (
 # Credentials never ride along with the FW_/UV_/MISE_ pass-through.
 SECRET_WORDS = ("PASSWORD", "TOKEN", "SECRET", "KEY", "AUTH", "CREDENTIAL", "BEARER")
 PR_SET_CHILD_SUBREAPER = 36
+# The first start with 1Password Connect downloads op. The core waits this long for it,
+# then starts without it; the download goes on and op works from then on.
+OP_WAIT_S = 20.0
+OP_RETRY_S = 60.0
 
 
 def secure_run_dir(run: Path) -> None:
@@ -93,6 +98,7 @@ class Launcher:
         self.admin_peer_uid = admin_peer_uid
         self.admin_api: AdminAPI | None = None
         self.subreaper = subreaper
+        self.fetch_op = optool.wanted(os.environ)
         self.host = host
         self.port = port
         self.child_argv = child_argv
@@ -209,6 +215,9 @@ class Launcher:
         extra["PYTHONPYCACHEPREFIX"] = str(prefix)
         extra["PYTHONDONTWRITEBYTECODE"] = "1"
         extra["PYTHONUNBUFFERED"] = "1"
+        if self.fetch_op:  # also when it is not there yet: op is looked up at each call
+            found = os.environ.get("PATH", os.defpath)
+            extra["PATH"] = f"{found}{os.pathsep}{optool.folder(self.paths.store)}"
         for k in ("FW_STORE", "FW_CACHE", "FW_DATA", "FW_RUN", "FW_LOCAL", "FW_DEFAULTS"):
             extra[k] = str(getattr(paths, k[3:].lower()))
         return least_env(DEFAULT_ENV_ALLOW, extra)
@@ -353,6 +362,36 @@ class Launcher:
                 return
             threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
 
+    # --- op ---------------------------------------------------------------------
+    def _install_op(self, stop: threading.Event, tried: threading.Event) -> None:
+        """Get op into the store, trying again until it works or the launcher stops."""
+        while not stop.is_set():
+            try:
+                fresh = optool.ensure(self.paths.store)
+                what = "downloaded and checked" if fresh else "found in the store"
+                LOG.info("1Password CLI %s: %s", optool.VERSION, what)
+                return
+            except Exception as exc:  # noqa: BLE001 - logins wait, everything else works
+                LOG.warning(
+                    "1Password CLI not ready, so saved logins cannot be read; next try in %d s: %s",
+                    OP_RETRY_S,
+                    f"{type(exc).__name__}: {exc}"[:300],
+                )
+            finally:
+                tried.set()
+            stop.wait(OP_RETRY_S)
+
+    def _start_op(self, stop: threading.Event) -> None:
+        if not self.fetch_op:
+            return
+        tried = threading.Event()
+        threading.Thread(
+            target=self._install_op, args=(stop, tried), name="op-install", daemon=True
+        ).start()
+        deadline = time.monotonic() + OP_WAIT_S
+        while not tried.wait(0.2) and not stop.is_set() and time.monotonic() < deadline:
+            pass
+
     # --- orphans ------------------------------------------------------------
     def reap_orphans(self) -> list[int]:
         """Kill and reap every child of ours that is not the core.
@@ -414,6 +453,7 @@ class Launcher:
             if stop.wait(2):
                 self._close(srv)
                 return
+        self._start_op(stop)
         self.core.start()
         stop.wait()
         self.core.stop()

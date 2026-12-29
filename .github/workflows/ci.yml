@@ -52,6 +52,9 @@ jobs:
           enable-cache: true
       - name: uv sync --locked
         run: uv sync --locked
+      - name: changelog
+        # Nothing may be added to a version that is already released.
+        run: uv run python scripts/release.py check
       - name: pytest
         # This job skips the container and host markers.
         run: uv run pytest -n auto -q
