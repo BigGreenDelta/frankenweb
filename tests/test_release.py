@@ -105,6 +105,7 @@ def test_notes_name_the_image_and_cover_every_open_version():
     one = release.notes(sections[:1], "ghcr.io/x/y", digest)
     assert one.startswith("### New\n\n- Reads more pages.")
     assert "podman pull ghcr.io/x/y:0.3.0\n" in one and f"ghcr.io/x/y@{digest}\n" in one
+    assert "Always the newest version:\n\n```\npodman pull ghcr.io/x/y:latest\n```\n" in one
     assert (
         "To run the whole stack, download the attached `compose.yaml` and follow the"
         f" [quick start]({release.REPO_URL}/blob/v0.3.0/README.md#quick-start).\n"
