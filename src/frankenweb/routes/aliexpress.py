@@ -51,6 +51,7 @@ from ..envelope.types import (
     VariantRow,
     Variants,
 )
+from ..extraction import facts
 from . import ocr as ocr_mod
 from ._html import image_sources, to_markdown
 from .base import Need, RouteContext, RouteResult, SessionError, SessionUnreadable
@@ -1354,4 +1355,8 @@ class AliExpressRoute:
             final_url=ctx.url,
             no_cache=no_cache,
             cache_variant="session" if logged_in else "",
+            evidence=facts(
+                identity=item["title"],
+                variant=item["variants"][0]["sku_id"] if len(item["variants"]) == 1 else None,
+            ),
         )

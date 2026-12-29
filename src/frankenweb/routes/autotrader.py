@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from ..engines.base import BrowserOpts
 from ..envelope.types import Block, ImageItem, Images, ProductFacts
+from ..extraction import facts
 from .base import Need, RouteContext, RouteResult
 from .product_facts import parse_html, parse_price
 
@@ -110,10 +111,10 @@ def _seller(state: dict[str, Any]) -> dict[str, str]:
     town = _text(_object(seller.get("location")).get("town"))
     name = _text(seller.get("name"))
     rating = _object(_object(seller.get("reviews")).get("rating")).get("value")
-    facts = {"Name": name, "Type": kind, "Location": town}
+    details = {"Name": name, "Type": kind, "Location": town}
     if isinstance(rating, int | float) and not isinstance(rating, bool) and 0 < rating <= 5:
-        facts["Seller rating"] = f"{rating}/5"
-    return {key: value for key, value in facts.items() if value}
+        details["Seller rating"] = f"{rating}/5"
+    return {key: value for key, value in details.items() if value}
 
 
 def _result(state: dict[str, Any], engine: str, url: str) -> RouteResult | None:
@@ -194,6 +195,7 @@ def _result(state: dict[str, Any], engine: str, url: str) -> RouteResult | None:
         warnings=[] if complete else ["Autotrader did not include the full spec and equipment"],
         final_url=url,
         no_cache=not complete,
+        evidence=facts(identity=title),
     )
 
 

@@ -12,6 +12,7 @@ from lxml.html import fromstring
 from ..engines.base import BrowserOpts, Cookies, EngineReply, ResponseMatch, request_cookies
 from ..envelope import budget
 from ..envelope.types import Block, PayloadItem
+from ..extraction import entries, facts
 from ..payloads import MAX_DOWNLOAD_BYTES, Candidate, media_type
 from .base import Need, ResponseTooLarge, RouteContext, RouteResult, SessionError
 
@@ -284,6 +285,13 @@ async def _model_page(ctx: RouteContext, model: str) -> RouteResult:
         warnings=warnings,
         final_url=reply.final_url,
         no_cache=bool(warnings),
+        evidence=facts(
+            identity=title,
+            licence=_text(design.get("license")),
+            likes=_count(design.get("likeCount")),
+            collects=_count(design.get("collectionCount")),
+            downloads=_count(design.get("downloadCount")),
+        ),
     )
 
 
@@ -298,20 +306,21 @@ _COUNTS = {
 }
 
 
-def _search_row(value: object) -> str:
+def _search_row(value: object) -> tuple[str, str, str] | None:
+    """(title, link, Markdown line)"""
     item = _object(value)
     model = _count(item.get("id"))
     title = _text(item.get("title"))
     if not model or not title:
-        return ""
+        return None
     creator = _object(item.get("designCreator"))
     designer = _text(creator.get("name")) or _text(creator.get("handle")) or "Unknown designer"
     counts = [
         f"{label} {n}" for key, label in _COUNTS.items() if (n := _count(item.get(key))) is not None
     ]
-    title = re.sub(r"([\\\[\]])", r"\\\1", title)
-    link = f"[{title}](https://makerworld.com/en/models/{model})"
-    return "- " + " | ".join([link, f"Designer {designer}", *counts])
+    url = f"https://makerworld.com/en/models/{model}"
+    link = "[" + re.sub(r"([\\\[\]])", r"\\\1", title) + f"]({url})"
+    return title, url, "- " + " | ".join([link, f"Designer {designer}", *counts])
 
 
 async def _search_page(ctx: RouteContext) -> RouteResult:
@@ -340,7 +349,12 @@ async def _search_page(ctx: RouteContext) -> RouteResult:
         if total != 0 or designs:
             return failed
         return RouteResult(
-            "ok", ctx.browser_id, title, "No matching models.", final_url=reply.final_url
+            "ok",
+            ctx.browser_id,
+            title,
+            "No matching models.",
+            final_url=reply.final_url,
+            evidence=facts(entries=(), total=0),
         )
     actual = _text(_object(props.get("searchInstead")).get("actualQuery"))
     if actual:
@@ -353,8 +367,9 @@ async def _search_page(ctx: RouteContext) -> RouteResult:
         "partial" if partial else "ok",
         ctx.browser_id,
         title,
-        heading + "\n\n" + "\n".join(rows),
+        heading + "\n\n" + "\n".join(line for _, _, line in rows),
         final_url=reply.final_url,
+        evidence=facts(entries=entries((name, url) for name, url, _ in rows), total=total),
         warnings=["Some search results did not load."] if partial else [],
         no_cache=partial,
     )
