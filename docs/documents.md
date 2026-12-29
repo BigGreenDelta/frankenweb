@@ -86,8 +86,8 @@ known. Raise it only after checking memory, CPU quota and PID headroom
 with representative PDF and OCR overlap, counting every active
 instance (a staged Core has its own pool and probe). The launcher
 passes `DOCLING_WORKERS` to the live and the staged Core. With Compose,
-set it in the `web` service `environment` of the gitignored
-`deploy/local/compose.override.yaml`, or in the shell that runs
+set it in the `web` service `environment` of
+[`local/compose.override.yaml`](running.md#local-overrides), or in the shell that runs
 `compose up` (`DOCLING_WORKERS=3`).
 
 An unreadable or incomplete conversion may use Firecrawl Local once.

@@ -3,6 +3,15 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.4.0
+
+### New
+
+- You no longer have to clone the repository: each release has `compose.yaml` attached.
+  Put it in a folder of its own and start it, as in the
+  [quick start](https://github.com/BigGreenDelta/frankenweb/blob/main/README.md#quick-start).
+  ([#189](https://github.com/BigGreenDelta/frankenweb/pull/189))
+
 ## 0.3.2
 
 ### Fixed

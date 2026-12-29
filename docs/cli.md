@@ -1,7 +1,7 @@
 # The `fw` command
 
 In the stack, run it inside the container: `podman compose exec -T web fw ...`
-from `deploy/`.
+from the folder with `compose.yaml`.
 
 | Command | What it does |
 |---|---|

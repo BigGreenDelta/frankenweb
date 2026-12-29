@@ -137,8 +137,9 @@ downloads the image, the engines and two browsers, about 3 GB on disk. That take
 on a fast connection and a few on a slow one.
 
 ```bash
-git clone https://github.com/BigGreenDelta/frankenweb.git
-cd frankenweb/deploy
+mkdir -p frankenweb
+cd frankenweb
+curl -fLO https://github.com/BigGreenDelta/frankenweb/releases/latest/download/compose.yaml
 mkdir -p local
 podman compose up -d
 for i in {1..60}; do podman compose exec -T web fw fetch https://example.com/ && break; sleep 2; done
@@ -147,8 +148,9 @@ for i in {1..60}; do podman compose exec -T web fw fetch https://example.com/ &&
 `core not reachable` means it is still starting, so the last line tries again. If it ends without
 a page, look at `podman compose logs web`.
 
-This runs the newest [release](https://github.com/BigGreenDelta/frankenweb/releases). You can also
-[update it, stay on one version](docs/running.md#update) or
+This runs the newest [release](https://github.com/BigGreenDelta/frankenweb/releases), and
+`compose.yaml` is the only file it needs. Run later `compose` commands in that folder. You can
+also [update it, stay on one version](docs/running.md#update) or
 [build the image yourself](docs/running.md#build-the-image-yourself).
 
 **2. Open the door for clients.** That fetch used a private socket. The network

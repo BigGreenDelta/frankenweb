@@ -143,16 +143,18 @@ jobs:
           section() { git show "$1:README.md" | sed -n '/^## Quick start/,/^## /p'; }
           if git diff --quiet HEAD^1 HEAD -- deploy/compose.yaml &&
             [ "$(section HEAD^1)" = "$(section HEAD)" ]; then echo "nothing changed"; exit 0; fi
-          # Every bash block but the one for Claude Code; the clone takes this checkout.
+          # Every bash block but the one for Claude Code. The download takes this checkout's
+          # compose file, alone in an empty folder.
           section HEAD | awk '/^```bash/{on=1; next} /^```/{on=0} on && /^claude /{exit} on' |
-            sed 's/podman/docker/g' > "$RUNNER_TEMP/quick-start.sh"
+            sed -e 's/podman/docker/g' \
+              -e "s|^curl .*/compose\.yaml\$|cp '$GITHUB_WORKSPACE/deploy/compose.yaml' .|" \
+              > "$RUNNER_TEMP/quick-start.sh"
           cat >> "$RUNNER_TEMP/quick-start.sh" <<'EOF'
           curl -sS --fail-with-body http://127.0.0.1:9555/mcp -H "Authorization: Bearer $FW_TOKEN" \
             -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
             -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' |
             grep '"serverInfo"'
           EOF
-          git config --global url."$GITHUB_WORKSPACE".insteadOf https://github.com/BigGreenDelta/frankenweb.git
           cd "$RUNNER_TEMP"
           PS4='+ $(date +%T) ' bash -exo pipefail quick-start.sh 2>&1 | tee quick-start.log
           grep -q "Example Domain" quick-start.log

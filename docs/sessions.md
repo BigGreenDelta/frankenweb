@@ -8,7 +8,7 @@ The [API keys](#per-site) for eBay, Thingiverse, CPC and Farnell UK are read fro
 1Password too.
 
 AliExpress pages are refused while the router cannot tell whether a login is saved.
-Without 1Password, turn saved logins off in `deploy/local/compose.override.yaml` to
+Without 1Password, turn saved logins off in `local/compose.override.yaml` to
 read those pages logged out, then start the stack
 [with that file](running.md#local-overrides):
 
@@ -30,11 +30,11 @@ services:
 Logged-in sessions are read from a 1Password Connect server, never through a
 service account. Set `FW_OP_CONNECT_HOST` on the `web` service to the server's
 `https://` URL (anything else turns Connect off) and pipe the Connect token into
-the launcher after a restart:
+the launcher after a restart, from the folder with `compose.yaml`:
 
 ```
-<your secret source> | podman exec -i frankenweb_web_1 fw secrets load
-podman exec frankenweb_web_1 fw secrets status --check
+<your secret source> | podman compose exec -T web fw secrets load
+podman compose exec -T web fw secrets status --check
 ```
 
 `fw secrets load` takes the Connect token alone and refuses a service account token.
