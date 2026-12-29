@@ -15,6 +15,8 @@ What it can do today:
 
 - Read pages as Markdown or JSON, with a plain HTTP fetch first and a stealth browser
   when that is not enough.
+- Try a page that is blocked or fails to load once more through the proxy of your VPN, if
+  you give it one.
 - Read PDF and Word files on your own CPU, with OCR for scans.
 - Read some sites with their own reader, among them Amazon UK, AliExpress, eBay, Reddit,
   Printables, MakerWorld and Thingiverse. Some of these need a login or an API key.
