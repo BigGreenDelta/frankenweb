@@ -37,4 +37,4 @@ and the [reading guide](../src/frankenweb/mcp/skills/web/SKILL.md).
 - Leave multi-user account management and continuous availability out
   of scope. This is a personal tool.
 
-See the [tool guide](../README.md#the-web-mcp-server) for usage.
+See the [tool guide](tools.md) for usage.
