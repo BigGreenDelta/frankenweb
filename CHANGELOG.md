@@ -5,13 +5,21 @@ made: [docs/releasing.md](docs/releasing.md).
 
 ## 0.3.0
 
+### New
+
+- You no longer have to clone the repository: each release has `compose.yaml` attached.
+  Put it in a folder of its own and start it, as in the
+  [quick start](https://github.com/BigGreenDelta/frankenweb/blob/main/README.md#quick-start).
+  ([#189](https://github.com/BigGreenDelta/frankenweb/pull/189))
+
 ### Changed
 
 - `deploy/compose.yaml` starts the newest published image by default, so you no longer have
   to build one. If you run your own build without `FW_IMAGE`, set
-  `FW_IMAGE=localhost/frankenweb:dev` in `deploy/.env` now. To update, use all the commands
-  under [Update](https://github.com/BigGreenDelta/frankenweb/blob/main/docs/running.md#update):
-  a new image alone keeps running the old core.
+  `FW_IMAGE=localhost/frankenweb:dev` in `deploy/.env` now. To update, follow
+  [Update](https://github.com/BigGreenDelta/frankenweb/blob/main/docs/running.md#update),
+  which also covers a fixed version and your own build: a new image alone keeps running the
+  old core.
   ([#187](https://github.com/BigGreenDelta/frankenweb/pull/187))
 
 ## 0.2.1

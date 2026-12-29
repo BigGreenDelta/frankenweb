@@ -28,6 +28,12 @@ names another image. Put it in a `.env` file in the Frankenweb folder, so that e
 
 ### Update
 
+This is for the newest release. With a fixed version, follow
+[Stay on one version](#stay-on-one-version) with the new number. With your own build, run
+`git pull` and then [build it again](#build-the-image-yourself). To go back to the newest
+release, remove the `FW_IMAGE` line from `.env` first, and in a clone that is on a version tag
+also run `git checkout main`.
+
 In the Frankenweb folder:
 
 ```
@@ -39,9 +45,9 @@ podman compose up -d --force-recreate
 
 The first line replaces `compose.yaml` with the newest one, so keep your own settings in
 the override file, not in it. If you run it from a clone of the repository, use `git pull` as
-the first line. The third line builds the engines of the new version and makes them live, and the last one
-restarts the router with them. `pull` and a plain `up` are not enough: the new image would
-keep running the old core.
+the first line. The third line builds the engines of the new version and makes them live, and
+the last one restarts the router with them. `pull` and a plain `up` are not enough: the new
+image would keep running the old core.
 
 The router keeps the [client bearer](access.md) and the
 [1Password Connect token](sessions.md#connect-the-router-to-1password) in memory only, so
@@ -61,7 +67,7 @@ curl -fLO https://github.com/BigGreenDelta/frankenweb/releases/download/v0.3.0/c
 
 Releases before 0.3.0 have no file attached. Take theirs from the tag, for example
 `https://raw.githubusercontent.com/BigGreenDelta/frankenweb/v0.2.1/deploy/compose.yaml`.
-In a clone of the repository, check out the tag instead.
+In a clone of the repository, run `git fetch --tags` and `git checkout v0.3.0` instead.
 
 Set this line in `.env` in the same folder, and keep the other lines of the file:
 
