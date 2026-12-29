@@ -3,6 +3,16 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.2.1
+
+### Fixed
+
+- A `fw engines use` or a restart during the first start, while the 1Password program was
+  still downloading, started the core twice.
+  ([#NN](https://github.com/BigGreenDelta/frankenweb/pull/NN))
+- A very slow download of the 1Password program could run far past its two-minute limit.
+  ([#NN](https://github.com/BigGreenDelta/frankenweb/pull/NN))
+
 ## 0.2.0
 
 The first public release, with a ready container image.

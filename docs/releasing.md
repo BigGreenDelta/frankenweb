@@ -51,6 +51,9 @@ Otherwise nothing is published.
 - **The publish job failed.** Run the failed job again within 7 days, or merge the next
   change: the version still has no tag, so the next run publishes it. Re-run only the
   newest run on `main`. An older one would publish older code under that number.
+  A re-run cannot work when `main` has moved on and the failed run's commit changed
+  workflow files: GitHub answers 403. The next merge that builds the image then publishes
+  the version.
 - **Lines were merged into a version that was released a moment before.** The `tests`
   job on `main` turns red. Move the lines to a new version.
 - **The image asks for a login.** GitHub makes a new package private. An owner makes it

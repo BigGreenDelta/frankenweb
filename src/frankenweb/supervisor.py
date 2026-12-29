@@ -223,6 +223,9 @@ class Managed:
     _thread: threading.Thread | None = None
 
     def start(self) -> None:
+        # A control command can start the core while run() still waits for op.
+        if self._thread is not None and self._thread.is_alive() and not self._stop.is_set():
+            return
         self._stop.clear()
         self.failed_starts = 0
         self._thread = threading.Thread(target=self._loop, name=f"sup-{self.name}", daemon=True)

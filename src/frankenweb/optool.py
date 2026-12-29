@@ -91,7 +91,7 @@ def _download() -> bytes:
     deadline = time.monotonic() + DOWNLOAD_S
     data = bytearray()
     with urllib.request.urlopen(URL, timeout=TIMEOUT_S) as reply:  # noqa: S310 - fixed https URL
-        while chunk := reply.read(1 << 20):
+        while chunk := reply.read1(1 << 20):
             data += chunk
             if len(data) > MAX_ZIP:
                 raise ValueError("the op archive is larger than expected")

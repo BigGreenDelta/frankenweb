@@ -104,6 +104,30 @@ def test_failing_child_goes_down_after_max_starts():
     m.stop()
 
 
+def test_a_second_start_does_not_start_the_child_again():
+    """A control command starts the core while run() still waits for op."""
+    starts = []
+    m = supervisor.Managed(
+        "once",
+        make_argv=lambda: [sys.executable, "-c", "import time; time.sleep(60)"],
+        make_env=lambda: supervisor.least_env(("PATH",)),
+        on_start=starts.append,
+    )
+    m.start()
+    try:
+        first = m._thread
+        m.start()
+        assert m._thread is first
+        assert _wait_for(lambda: starts)
+        m.start()
+        assert m._thread is first and len(starts) == 1
+        m.restart()  # a stopped one starts again
+        assert m._thread is not first
+        assert _wait_for(lambda: len(starts) == 2)
+    finally:
+        m.stop()
+
+
 def test_stop_interrupts_backoff_without_another_launch(monkeypatch):
     attempts = 0
     waiting = threading.Event()
