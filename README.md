@@ -133,7 +133,8 @@ You need Linux x64 and Podman or Docker with Compose. No containers?
 [Run it from source](docs/development.md#run-it-from-source).
 
 **1. Start it, read a page.** With Docker, type `docker` for `podman`. The first start
-downloads the engines and two browsers, so give it a few minutes.
+downloads the image, the engines and two browsers, about 3 GB on disk. That takes about a minute
+on a fast connection and a few on a slow one.
 
 ```bash
 git clone https://github.com/BigGreenDelta/frankenweb.git
