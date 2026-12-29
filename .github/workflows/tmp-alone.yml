@@ -1,7 +1,7 @@
 name: TEMPORARY compose file alone
 on:
   push:
-    branches: [AJIADb9/whiting]
+    branches: [AJIADb9/attach-compose-to-release]
 permissions:
   contents: read
 jobs:
