@@ -1,6 +1,9 @@
+import tomllib
+from pathlib import Path
+
 import pytest
 
-from frankenweb import lock
+from frankenweb import config, lock
 from frankenweb.kinds import github_release, pypi
 
 
@@ -75,3 +78,14 @@ def test_local_lock_needs_local_file(paths):
     lock.make(paths, local=False)
     with pytest.raises(lock.LockError, match="no engines.local.toml"):
         lock.make(paths, local=True)
+
+
+def test_local_core_project_needs_no_version_file(paths):
+    """The repo's version sits in src/, which <local>/groups/core does not have."""
+    root = Path(__file__).parent.parent
+    base = config.load(paths, use_local=False)
+    (paths.local / "engines.local.toml").write_text('[engines.http]\nversion = "==0.5.0"\n')
+    target = pypi.core_project_for_local(config.load(paths), base, root, paths.local)
+    project = tomllib.loads((target / "pyproject.toml").read_text())["project"]
+    assert project["version"] == "0" and "dynamic" not in project
+    assert "scrapling[fetchers]==0.5.0" in project["dependencies"]

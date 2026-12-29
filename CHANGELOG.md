@@ -1,0 +1,42 @@
+# Changelog
+
+What changed for people who run Frankenweb, newest version first. How versions are
+made: [docs/releasing.md](docs/releasing.md).
+
+## 0.2.0
+
+The first public release, with a ready container image.
+
+Frankenweb is an MCP server you run yourself. It sits between your AI agent and the web,
+picks a way to read each page, checks that the result is the real page, and says so when
+something is missing.
+
+What it can do today:
+
+- Read pages as Markdown or JSON, with a plain HTTP fetch first and a stealth browser
+  when that is not enough.
+- Read PDF and Word files on your own CPU, with OCR for scans.
+- Read some sites with their own reader, among them Amazon UK, AliExpress, eBay, Reddit,
+  Printables, MakerWorld and Thingiverse. Some of these need a login or an API key.
+- Search through your own SearXNG, follow the links of a site, and read long pages in
+  parts.
+- Use your saved logins from 1Password without writing them to its disk.
+- Show engines, health, calls and costs on a small settings site.
+
+It runs on Linux x64 with Podman or Docker. It is a homelab project for one person and
+their agents, so keep its ports private.
+
+Changes before this version are in the
+[commit history](https://github.com/BigGreenDelta/frankenweb/commits/main).
+
+### New
+
+- A ready image for everyone at `ghcr.io/biggreendelta/frankenweb`, so you no longer have
+  to build it. ([#0](https://github.com/BigGreenDelta/frankenweb/pull/0))
+
+### Changed
+
+- The image no longer contains the 1Password program `op`. If you set
+  `FW_OP_CONNECT_HOST`, the router downloads it once, on its first start, and checks it
+  against a fixed checksum. Without 1Password it is never downloaded.
+  ([#0](https://github.com/BigGreenDelta/frankenweb/pull/0))
