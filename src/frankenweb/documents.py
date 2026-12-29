@@ -4,6 +4,7 @@ import asyncio
 import os
 import socket
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -17,16 +18,40 @@ from .workers.client import drop_argv
 START_TIMEOUT_S = 5.0
 
 
+def _candidate_port() -> int:
+    # The CLI requires a number. Only the child's bind confirms ownership.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
 class _QuietServer(supervisor.Managed):
     def _launch(self) -> subprocess.Popen:
         # Server diagnostics can contain URLs. Never inherit the core's streams.
-        return supervisor.spawn(
-            self.make_argv(),
+        argv = self.make_argv()
+        proc = supervisor.spawn(
+            argv,
             self.make_env(),
             cwd="/",
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
         )
+        # The pinned server reports the configured address (even for port zero)
+        # only after bind succeeds. Keep draining diagnostics without logging them.
+        self.bound = threading.Event()
+        port = argv[argv.index("--port") + 1]
+        marker = f"firecrawl-local listening on http://127.0.0.1:{port}\n".encode()
+        assert proc.stderr is not None
+        stream, bound = proc.stderr, self.bound
+
+        def drain() -> None:
+            with stream:
+                while line := stream.readline(4096):
+                    if line == marker:
+                        bound.set()
+
+        threading.Thread(target=drain, daemon=True).start()
+        return proc
 
 
 class DocumentServer:
@@ -49,9 +74,7 @@ class DocumentServer:
             raise OSError("document engine changed since sync")
         drop, _ = drop_argv()
         # Changing uid clears PDEATHSIG. Have setpriv restore it after the drop.
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
+        port = _candidate_port()
         self._context = EngineContext(self.id, self.version, {"run": {"port": port}})
         context = self._context
         self.client = FirecrawlLocal(
@@ -69,6 +92,8 @@ class DocumentServer:
     def _probe(self) -> bool:
         # The supervisor thread gets a separate adapter, never a lock or cached
         # probe shared with the event loop. A dead child cannot pass readiness.
+        if not self.child.bound.is_set():
+            return False
         ok = asyncio.run(FirecrawlLocal(self._context).health()).ok
         proc = self.child.proc
         return ok and proc is not None and proc.poll() is None

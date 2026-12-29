@@ -169,14 +169,13 @@ def test_the_site_listens_on_loopback_by_default(paths):
 
 
 def test_a_bad_origin_fails_startup_before_binding(monkeypatch):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    def unexpected_bind(*args: object) -> None:
+        pytest.fail("invalid origins must be rejected before binding")
+
+    monkeypatch.setattr(srv.ThreadingHTTPServer, "server_bind", unexpected_bind)
     admin = srv.AdminClient("/nonexistent/admin.sock")
     with pytest.raises(srv.ConfigError):
-        srv.SettingsSite(admin, "127.0.0.1", port, ("http://x.example:9560/path",))
-    with socket.socket() as s:  # nothing bound the port
-        s.bind(("127.0.0.1", port))
+        srv.SettingsSite(admin, "127.0.0.1", 0, ("http://x.example:9560/path",))
 
 
 @pytest.mark.parametrize(
