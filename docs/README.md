@@ -9,7 +9,7 @@ Start with the [README](../README.md) for what Frankenweb is and a quick start.
 | [Running the stack](running.md) | Compose services, ports, local overrides, the settings site, search. |
 | [Client access](access.md) | The client bearer, readiness check, TLS proxy, download links. |
 | [Logged-in sessions](sessions.md) | 1Password Connect, saving a login from the desktop, per-site notes, API keys. |
-| [The `fw` command](cli.md) | Every command with what it does. |
+| [The `fw` command](cli.md) | The commands and what they do. |
 | [Release image](deploy-pc-build.md) | Build and publish an image by digest. |
 
 ## Using it

@@ -13,7 +13,8 @@ the tree and every commit since main, and the copy detector. Read the
 
 ## Run it from source
 
-No container needed on Linux x64. The first sync downloads the engines and two
+You need Linux x64, [uv](https://docs.astral.sh/uv/) and a clone of this repository, but
+no container. The first sync downloads the engines and two
 browsers into `~/.local/share/frankenweb`:
 
 ```
