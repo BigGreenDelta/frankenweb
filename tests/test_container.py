@@ -209,7 +209,7 @@ def test_a_start_without_1password_settings_needs_no_op(stack: Stack) -> None:
         "        code, body = control.core_request(sock, 'GET', '/health', timeout=2)\n"
         "        if code == 200 and body.get('ok'):\n"
         "            break\n"
-        "    except OSError:\n"
+        "    except control.Unreachable, OSError:\n"
         "        pass\n"
         "    time.sleep(1)\n"
         "else:\n"
