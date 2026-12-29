@@ -2,7 +2,22 @@
 
 Some pages are only complete for a signed-in visitor. You sign in once on your
 desktop, the login is saved in 1Password, and the router reads it from there into
-memory. It is optional: without it, everything that needs no login works as usual.
+memory. It is optional, with two exceptions.
+
+The [API keys](#per-site) for eBay, Thingiverse, CPC and Farnell UK are read from
+1Password too.
+
+AliExpress pages are refused while the router cannot tell whether a login is saved.
+Without 1Password, turn saved logins off in `deploy/local/compose.override.yaml` to
+read those pages logged out, then start the stack
+[with that file](running.md#local-overrides):
+
+```yaml
+services:
+  web:
+    environment:
+      SITE_SESSIONS: none
+```
 
 - [Connect the router to 1Password](#connect-the-router-to-1password)
 - [Save a login from your desktop](#save-a-login-from-your-desktop)
@@ -88,6 +103,14 @@ before pressing Enter in the terminal.
 **MakerWorld.** Use `/web:login makerworld` and save the login as `MakerWorld session` in
 `web-sessions`. Add the printed reference to the router's `chains.local.toml`
 as `[session.makerworld]` with its `ref` set to that value.
+
+**eBay API key.** Listings, variations and search use the eBay Browse API. Create an
+API Credential item titled `eBay API (frankenweb)` in the `web-sessions` vault, with
+the App ID (Client ID) of a production keyset in `username` and its Cert ID (Client
+Secret) in `credential`. Sold results use the saved login instead.
+
+**Thingiverse token.** Save an API token from your Thingiverse app in the `credential`
+field of an item titled `Thingiverse API` in the `web-sessions` vault.
 
 **CPC and Farnell UK** use an API key, not a login. Set `FW_ELEMENT14_REF` to the secret
 reference for the element14 Product Search API key. The core reads the key through its

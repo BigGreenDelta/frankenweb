@@ -24,6 +24,13 @@ Put one user's overrides in `deploy/local/` (`engines.local.toml`,
 `chains.local.toml` goes there too: it changes the reading order, site rules, cache
 times, pacing and the spending budget from [chains.toml](../chains.toml).
 
+Compose does not load `local/compose.override.yaml` by itself. Name both files, from
+`deploy/`, every time you run `up`:
+
+```
+podman compose -f compose.yaml -f local/compose.override.yaml up -d
+```
+
 ## Engines
 
 Docling reads PDFs and DOCX files on the CPU. Locked sync installs it with the

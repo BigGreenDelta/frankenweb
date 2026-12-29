@@ -92,12 +92,12 @@ specific list because it is one person's list. A new site takes a Python module 
 | Site | What you get |
 |---|---|
 | **Amazon UK** | Product facts, every variant with its own price, search results |
-| **AliExpress** | Variants with price and stock, specs, text inside seller images, search. Sale prices need a login |
-| **eBay** UK and US | Listings, variations, search and sold results |
+| **AliExpress** | Variants with price and stock, specs, text inside seller images, search. Needs [1Password Connect or one setting](docs/sessions.md); sale prices need a login |
+| **eBay** UK and US | Listings, variations, search and sold results. Needs an eBay API key; sold results need a login |
 | **CeX** | Search with grade, price and stock |
 | **CPC, Farnell UK** | Price breaks, stock, attributes. Needs an element14 API key |
 | **Reddit** | Threads with comments, listings, search. Live listings need a login, otherwise an archive answers |
-| **Printables, MakerWorld, Thingiverse** | Model details, files, search. Some downloads need a login |
+| **Printables, MakerWorld, Thingiverse** | Model details, files, search. Some downloads need a login, and Thingiverse needs an API token |
 | **Autotrader UK, Group 1** | Car specs, price, mileage. Autotrader adds running costs and the vehicle check |
 | **Hetzner** | Cloud and dedicated server tables with prices |
 | **DVLA and four plate dealers** | UK number plates in one table, with VAT and fees made comparable |
@@ -138,8 +138,11 @@ podman build -t localhost/frankenweb:dev -f deploy/Containerfile .
 cd deploy
 mkdir -p local
 podman compose up -d
-podman compose exec -T web fw fetch https://example.com/
+for i in {1..60}; do podman compose exec -T web fw fetch https://example.com/ && break; sleep 2; done
 ```
+
+`core not reachable` means it is still starting, so the last line tries again. If it ends without
+a page, look at `podman compose logs web`.
 
 **2. Open the door for clients.** That fetch used a private socket. The network
 port stays locked until you give it a key. The router keeps only a hash of it in memory, so load
