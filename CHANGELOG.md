@@ -7,12 +7,11 @@ made: [docs/releasing.md](docs/releasing.md).
 
 ### Changed
 
-- `deploy/compose.yaml` starts the newest published image by default, so the
-  [quick start](README.md#quick-start) no longer builds anything. If you run your own build
-  without `FW_IMAGE`, set `FW_IMAGE=localhost/frankenweb:dev` now.
-  ([#187](https://github.com/BigGreenDelta/frankenweb/pull/187))
-- [Updating](docs/running.md#update) has a step that is easy to miss: after a new image, the
-  engines of that version must be made live, or the old core keeps running.
+- `deploy/compose.yaml` starts the newest published image by default, so you no longer have
+  to build one. If you run your own build without `FW_IMAGE`, set
+  `FW_IMAGE=localhost/frankenweb:dev` now. To update, use all the commands under
+  [Update](https://github.com/BigGreenDelta/frankenweb/blob/main/docs/running.md#update): a
+  new image alone keeps running the old core.
   ([#187](https://github.com/BigGreenDelta/frankenweb/pull/187))
 
 ## 0.2.1
