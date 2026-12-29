@@ -1468,9 +1468,16 @@ class Runner:
             )
             return await eng.run_page(url, browser_opts)
         if isinstance(eng, Fetcher):
+            from .routes.amazon import product_headers
+
             want = frozenset({"raw"}) if step.name == "docs" else frozenset({"html"})
             fetch_opts = FetchOpts(
-                timeout_s=timeout_s, proxy=proxy, wait=wait, want=want, cookies=jar
+                timeout_s=timeout_s,
+                proxy=proxy,
+                wait=wait,
+                want=want,
+                cookies=jar,
+                headers=product_headers(url),
             )
             return await eng.fetch(url, fetch_opts)
         raise TypeError(f"{type(eng).__name__} cannot play the {step.name} step")
