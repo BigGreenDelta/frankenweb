@@ -3,13 +3,18 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
-## 0.2.1
+## 0.2.2
 
 ### Fixed
 
 - Amazon UK: with a saved login, some products were still read logged out, so the price and
   delivery date were not your own. They are now read with your login.
   ([#183](https://github.com/BigGreenDelta/frankenweb/pull/183))
+
+## 0.2.1
+
+### Fixed
+
 - When you ask for certain fields with `intent`, what a site's own reader found now counts.
   Before, a Printables page with files, likes and downloads on it was reported as `partial`
   with all of them missing. ([#181](https://github.com/BigGreenDelta/frankenweb/pull/181))
