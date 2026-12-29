@@ -38,9 +38,9 @@ jobs:
             sed -e 's/podman/docker/g' -e "s|^curl .*/compose\.yaml\$|cp '$GITHUB_WORKSPACE/deploy/compose.yaml' . \&\& ls -A|" > "$RUNNER_TEMP/start.sh"
           cat "$RUNNER_TEMP/start.sh"
           cd "$work"
-          source "$RUNNER_TEMP/start.sh" 2>&1 | tee ../start.log
+          source "$RUNNER_TEMP/start.sh" > >(tee ../start.log) 2>&1  # no pipe: FW_TOKEN stays
+          sleep 2
           grep -q "Example Domain" ../start.log
-          cd frankenweb
           # The quick start loaded FW_TOKEN; it can change only with a restart.
           load() {
             for i in {1..60}; do
