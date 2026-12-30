@@ -116,6 +116,7 @@ def _search_page(html: str, *, signed_in: bool = False) -> tuple[str, list[list[
     tree = product_facts.parse_html(html)
     if tree is None:
         return "", []
+    product_facts.drop_code(tree)
     caption = ""
     for heading in tree.xpath(
         '//*[contains(concat(" ", normalize-space(@class), " "), " s-breadcrumb ")]'

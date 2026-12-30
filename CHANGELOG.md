@@ -8,6 +8,28 @@ made: [docs/releasing.md](docs/releasing.md).
 ### Fixed
 
 - Amazon UK search rows give the full product title. Many had the brand alone, such as "Dyson".
+  ([#201](https://github.com/BigGreenDelta/frankenweb/pull/201))
+- A list of reviews with a "Subscribe to read" badge on each link is read again, not
+  `blocked` as "membership required".
+  ([#201](https://github.com/BigGreenDelta/frankenweb/pull/201))
+
+## 0.5.2
+
+### Fixed
+
+- An Amazon product page with no offer of its own no longer puts script text in the
+  availability field. It says there is no price, and that offers from other sellers exist
+  when the page shows that button. Script, style and template text never becomes a product
+  fact. ([#198](https://github.com/BigGreenDelta/frankenweb/pull/198))
+- A shown membership notice with next to nothing else on the page is now `blocked` with
+  "membership required", not a short `ok` page. The router does not get around it.
+  ([#198](https://github.com/BigGreenDelta/frankenweb/pull/198))
+- An RTINGS review page read without running its script holds only the menu. It is now
+  `partial` with a warning that the review was not read, not `ok`.
+  ([#198](https://github.com/BigGreenDelta/frankenweb/pull/198))
+- A Gumtree section address that is not there says "Page not found" again, or goes to the
+  other steps, instead of "Gumtree search page unavailable".
+  ([#198](https://github.com/BigGreenDelta/frankenweb/pull/198))
 
 ## 0.5.1
 

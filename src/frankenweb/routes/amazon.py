@@ -259,7 +259,9 @@ def _swatch_twister(html: str, current: str) -> Twister | None:
     inline = (
         {
             node.get("data-asin"): _slot_tree_price(node)
-            for node in tree.xpath('//*[starts-with(@id,"inline-twister-row-")]//li[@data-asin]')
+            for node in product_facts.drop_code(tree).xpath(
+                '//*[starts-with(@id,"inline-twister-row-")]//li[@data-asin]'
+            )
         }
         if tree is not None
         else {}
@@ -376,7 +378,7 @@ def _slot_price(div: str) -> tuple[str, str]:
     tree = product_facts.parse_html(div)
     if tree is None:
         return "", ""
-    return _slot_tree_price(tree)
+    return _slot_tree_price(product_facts.drop_code(tree))
 
 
 def _slot_tree_price(tree: Any) -> tuple[str, str]:
