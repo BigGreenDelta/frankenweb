@@ -877,15 +877,27 @@ def _read_page(
 
             product = report.product if report else {}
             if table := product_facts.price_table(
-                reply.html, reply.final_url, product_page=bool(product)
+                reply.html, reply.final_url, md, product_page=bool(product)
             ):
                 blocks.append(table)
             else:
                 unloaded = product_facts.unloaded_list(reply.html)
             facts = product_facts.ld_product(product)
             price = report.fields.get("price") if report else None
-            # The page itself can contradict the price in its metadata.
-            doubtful = price is not None and price.state in ("conflicting", "unavailable")
+            variant = report.fields.get("variant") if report else None
+            # The page itself can contradict the price in its metadata, or not say which
+            # variant it is for. A lowest price is no price field: its note says so.
+            doubtful = (
+                (price is not None and price.state in ("conflicting", "unavailable"))
+                or (variant is not None and variant.state == "conflicting")
+                or bool(
+                    facts
+                    and facts.price
+                    and not facts.prices
+                    and price
+                    and price.state != "present"
+                )
+            )
             if (
                 facts
                 and not (facts.price and doubtful)

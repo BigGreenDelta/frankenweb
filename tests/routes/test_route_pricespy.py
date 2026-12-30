@@ -105,10 +105,10 @@ def test_every_offer_is_a_row_with_its_shop_resolved() -> None:
         ],
         ["Other Shop", "£30.00 (members)", "", "", "New", "Out of stock", "$5 lamp", link],
     ]
-    # The used item is cheaper, and the price block says that it does not count it.
-    assert facts["price"] == {"amount": 30.0, "currency": "GBP", "condition": "New"}
-    assert (facts["seller"], facts["availability"]) == ("Other Shop", "Out of stock")
-    assert facts["prices"] == "lowest price of a new item"
+    # A used item and a price for members are lower, and the block says what it counts.
+    assert facts["price"] == {"amount": 1250.0, "currency": "GBP", "condition": "New"}
+    assert (facts["seller"], facts["availability"]) == ("Sample Shop", "In stock")
+    assert facts["prices"] == "lowest price of a new item, without the offers for members"
     assert "lights a made-up room" in envelope["markdown"]
     assert "Only this shop is visible" not in envelope["markdown"]
 
@@ -117,6 +117,57 @@ def test_only_used_offers_say_so() -> None:
     envelope = fetch(page([offer(10, condition="Used")]))
     assert envelope["blocks"][0]["price"]["condition"] == "Used"
     assert envelope["blocks"][0]["prices"] == "lowest price, no shop lists a new item"
+
+
+MEMBERS = {"isPaidMembership": True}
+
+
+@pytest.mark.parametrize(
+    ("offers", "amount", "note"),
+    [
+        (
+            [offer(8, **MEMBERS), offer(10)],
+            10,
+            "lowest price of a new item, without the offers for members",
+        ),
+        ([offer(8, **MEMBERS)], 8, "lowest price of a new item, for members only"),
+        (
+            [offer(8, **MEMBERS), offer(10, condition="Used")],
+            10,
+            "lowest price, not of a new item, without the offers for members",
+        ),
+        ([offer(0), offer(10)], 10, "lowest price of a new item"),
+        ([offer(0), offer(10, condition="Used")], 10, "lowest price, not of a new item"),
+        ([offer(-5), offer(10)], 10, "lowest price of a new item"),
+        ([offer(float("nan")), offer(10)], 10, "lowest price of a new item"),
+        ([offer(float("inf")), offer(10)], 10, "lowest price of a new item"),
+        ([offer(10**400), offer(10)], 10, "lowest price of a new item"),
+        ([offer(0)], None, ""),
+        ([offer(float("nan"))], None, ""),
+    ],
+)
+def test_the_headline_is_a_price_that_anybody_can_pay(
+    offers: list[dict[str, object]], amount: float | None, note: str
+) -> None:
+    envelope = fetch(page(offers))
+    assert envelope["engine"]["step"] == "route:pricespy"
+    *facts, table = envelope["blocks"]
+    assert len(table["rows"]) == len(offers)  # the row stays in the table
+    assert [(f["price"]["amount"], f["prices"]) for f in facts] == (
+        [] if amount is None else [(amount, note)]
+    )
+    assert "lists no offers" not in envelope["markdown"]
+
+
+def test_a_number_that_is_no_price_is_not_shown() -> None:
+    envelope = fetch(page([offer(-5, **MEMBERS), offer(float("nan")), offer(0)]))
+    assert [row[1] for row in envelope["blocks"][0]["rows"]] == ["", "", "£0.00"]
+
+
+def test_half_an_emoji_in_a_shop_name_keeps_the_offers() -> None:
+    envelope = fetch(page([offer(10, shop={"name": "Sample \ud83d"})]))
+    assert envelope["engine"]["step"] == "route:pricespy"
+    assert envelope["blocks"][1]["rows"][0][0] == "Sample ?"
 
 
 def test_a_product_without_offers_is_not_an_error() -> None:

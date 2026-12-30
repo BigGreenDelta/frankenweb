@@ -23,6 +23,9 @@ made: [docs/releasing.md](docs/releasing.md).
   is missing, not a good result without prices. Dyson UK pages are read with a plain request
   only, and a refused read is reported as blocked.
   ([#199](https://github.com/BigGreenDelta/frankenweb/pull/199))
+- Half an emoji, or a number that is not a number, in a page's data no longer makes the read
+  fail with an internal error, on any site.
+  ([#199](https://github.com/BigGreenDelta/frankenweb/pull/199))
 
 ## 0.5.1
 

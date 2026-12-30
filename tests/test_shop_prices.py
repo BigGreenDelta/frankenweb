@@ -2,15 +2,20 @@
 
 import asyncio
 import json
+from pathlib import Path
 
 import pytest
+from starlette.testclient import TestClient
 
 from frankenweb import chains, core
 from frankenweb.engines.base import EngineContext, EngineReply
 from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.engines.html_to_markdown import Converter
 from frankenweb.engines.trafilatura import MainContent
+from frankenweb.envelope.types import Price, ProductFacts, Table, VariantRow, Variants
+from frankenweb.extraction import facts
 from frankenweb.paths import resolve
+from frankenweb.routes.base import Need, RouteContext, RouteResult
 
 SHOP = "https://shop.example/lamp"
 DYSON = "https://www.dyson.co.uk/vacuum-cleaners/made-up/all"
@@ -34,7 +39,7 @@ def product(name: str = "Made-up lamp", **offer: object) -> dict[str, object]:
     return {"@type": "Product", "name": name, "offers": offers}
 
 
-def fetch(html: str, url: str, status: int = 200) -> tuple[dict, FakeBrowser]:
+def shop_router(html: str, url: str, status: int = 200) -> tuple[core.Core, FakeBrowser]:
     paths = resolve()
     reply = EngineReply("ok" if status == 200 else "blocked", status, url, "text/html", html=html)
     source = FakeFetcher("scrapling-http", reply=reply)
@@ -53,6 +58,11 @@ def fetch(html: str, url: str, status: int = 200) -> tuple[dict, FakeBrowser]:
             browser.id: chains.Slot(browser, "free"),
         },
     )
+    return router, browser
+
+
+def fetch(html: str, url: str, status: int = 200) -> tuple[dict, FakeBrowser]:
+    router, browser = shop_router(html, url, status)
     envelope, _ = asyncio.run(router.fetch(url, timeout_s=5))
     return envelope, browser
 
@@ -97,6 +107,117 @@ def test_a_price_that_is_not_a_plain_amount_is_left_out(price: object) -> None:
 def test_another_products_metadata_is_not_the_pages_price() -> None:
     envelope, _ = fetch(page(ld(product("A different chair", price="5")), TEXT), SHOP)
     assert not blocks(envelope, "product_facts")
+
+
+@pytest.mark.parametrize(
+    ("page_sku", "product_sku", "offer_sku"), [("B", "A", None), ("B", None, "A"), ("", "P", "C")]
+)
+def test_a_price_of_an_uncertain_variant_is_left_out(
+    page_sku: str, product_sku: str | None, offer_sku: str | None
+) -> None:
+    data = {**product(price="25", sku=offer_sku), "sku": product_sku}
+    meta = f'<meta itemprop="sku" content="{page_sku}">' if page_sku else ""
+    envelope, _ = fetch(page(meta, ld(data), TEXT), SHOP)
+    assert envelope["extraction"]["fields"]["price"]["state"] == "missing"
+    assert not blocks(envelope, "product_facts")
+
+
+def test_an_odd_variant_price_does_not_lose_the_page() -> None:
+    data = {**product(price="25"), "hasVariant": [product("v", price="1.299.00")]}
+    envelope, _ = fetch(page(ld(data), TEXT), SHOP)
+    (facts,) = blocks(envelope, "product_facts")
+    assert facts["price"]["amount"] == 25
+
+
+@pytest.mark.parametrize(
+    ("condition", "shown"),
+    [("UsedCondition", "Used"), ("RefurbishedCondition", "Refurbished"), ("NewCondition", None)],
+)
+def test_an_item_that_is_not_new_says_so(condition: str, shown: str | None) -> None:
+    data = product(price="25", itemCondition=f"https://schema.org/{condition}")
+    envelope, _ = fetch(page(ld(data), TEXT), SHOP)
+    (facts,) = blocks(envelope, "product_facts")
+    assert facts["price"].get("condition") == shown
+    listed = {"@type": "ItemList", "itemListElement": [data]}
+    envelope, _ = fetch(page(ld(listed), TEXT, heading="Lamps"), SHOP)
+    (table,) = blocks(envelope, "table")
+    assert table["rows"][0][1] == ("25.00 GBP" if shown is None else f"25.00 GBP ({shown})")
+
+
+HALF = "\ud83d"  # the first half of an emoji: json.dumps writes it as an escape
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"@type": "ItemList", "itemListElement": [product(f"{HALF} | x", price=5)]},
+        product(price=5, availability=f"https://schema.org/InStock{HALF}"),
+        {**product(price=5), "sku": f"77{HALF}"},
+    ],
+)
+def test_half_an_emoji_in_the_metadata_does_not_lose_the_page(data: object) -> None:
+    router, _ = shop_router(page(ld(data), TEXT), SHOP)
+    with TestClient(core.make_app(router, admin=True)) as client:
+        for form in ("json", "markdown"):
+            response = client.post("/v0/fetch", json={"url": SHOP, "format": form})
+            assert response.status_code == 200
+            assert "made-up room" in response.json()["blocks"][0]
+
+
+def test_no_route_can_put_half_an_emoji_or_a_number_without_a_value_in_the_answer() -> None:
+    url = "https://pricespy.co.uk/product.php?p=1234567"
+
+    class Route:
+        name = "pricespy"
+        needs: frozenset[Need] = frozenset({"fetcher"})
+
+        def target(self, url: str) -> str | None:
+            return url
+
+        async def run(self, ctx: RouteContext) -> RouteResult:
+            bad = Price(float("nan"), "GBP")
+            return RouteResult(
+                "ok",
+                ctx.fetcher_id,
+                title=HALF,
+                markdown=f"A made-up lamp {HALF}",
+                blocks=[
+                    ProductFacts(bad, float("inf"), HALF),
+                    Variants(["Size"], [VariantRow({"Size": HALF}, price=bad)]),
+                    Table(HALF, ["Shop"], [[HALF]]),
+                ],
+                warnings=[HALF],
+                evidence=facts(identity=HALF),
+            )
+
+    router, _ = shop_router("", url)
+    router.routes = {"pricespy": Route()}
+    asked = {"url": url, "intent": {"kind": "product"}}
+    with TestClient(core.make_app(router, admin=True)) as client:
+        assert client.post("/v0/fetch", json={**asked, "format": "markdown"}).status_code == 200
+        response = client.post("/v0/fetch", json={**asked, "format": "json"})
+    assert response.status_code == 200
+    envelope = json.loads(response.json()["blocks"][0])
+    assert envelope["markdown"] == "A made-up lamp ?"
+    product_facts, variants, table = envelope["blocks"]
+    assert product_facts["price"] is None and product_facts["rating"] is None
+    assert variants["rows"][0]["price"] is None
+    assert table["rows"] == [["?"]]
+    fields = envelope["extraction"]["fields"]
+    assert fields["price"]["state"] == fields["rating"]["state"] == "missing"
+
+
+@pytest.mark.parametrize(("price", "given"), [("2.39", False), ("9.99", True)])
+def test_a_list_that_the_text_already_prices_is_not_given_twice(price: str, given: bool) -> None:
+    grid = Path(__file__).parent / "fixtures" / "extraction" / "scandi-category.html"
+    listed = [
+        product("Leksands Original - Rye Crispbread 200g", price=price),
+        product("Wasa Husman - Traditional Rye Crispbread 260g", price=2.59),
+    ]
+    data = {"@type": "ItemList", "itemListElement": listed}
+    envelope, _ = fetch(grid.read_text().replace("</body>", f"{ld(data)}</body>"), SHOP)
+    assert "£2.39" in envelope["markdown"]
+    assert bool(blocks(envelope, "table")) == given
 
 
 def test_a_priced_item_list_becomes_a_table() -> None:

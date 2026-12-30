@@ -7,6 +7,7 @@ written before is a reference to it: "$90:props:children:0:props:offerRows:0:sho
 
 import asyncio
 import json
+import math
 import re
 from dataclasses import asdict, dataclass, replace
 from urllib.parse import parse_qs, urlsplit
@@ -32,6 +33,7 @@ _COLUMNS = ["Shop", "Price", "Was", "Delivery", "Condition", "Stock", "Offer", "
 class _Offer:
     price: Price
     condition: str
+    members: bool
     row: list[str]
 
 
@@ -71,7 +73,7 @@ def _resolved(value: object, rows: list[object]) -> object:
 
 
 def _text(value: object) -> str:
-    return " ".join(value.split()) if isinstance(value, str) else ""
+    return product_facts._clean(value) if isinstance(value, str) else ""
 
 
 def _price(value: object) -> Price | None:
@@ -80,11 +82,15 @@ def _price(value: object) -> Price | None:
     amount, currency = value.get("amount"), _text(value.get("currency"))
     if not isinstance(amount, int | float) or isinstance(amount, bool) or not currency:
         return None
-    return Price(float(amount), currency)
+    try:
+        return Price(float(amount), currency)
+    except OverflowError:
+        return Price(math.inf, currency)
 
 
 def _money(price: Price | None) -> str:
-    if price is None:
+    """The price as shown; "" for a number that is no price (below 0, NaN, infinity)."""
+    if price is None or not 0 <= price.amount < math.inf:
         return ""
     return (
         f"£{price.amount:,.2f}"
@@ -94,12 +100,25 @@ def _money(price: Price | None) -> str:
 
 
 def _best(offers: list[_Offer]) -> ProductFacts | None:
-    """The lowest price of a new item, or of any item when no shop sells it new."""
-    if not offers:
+    """The lowest price anybody can pay for a new item. Without one: for any item, and
+    only then a price for members. The note says which."""
+    priced = [offer for offer in offers if 0 < offer.price.amount < math.inf]
+    public = [offer for offer in priced if not offer.members]
+    usable = public or priced
+    if not usable:
         return None
-    new = [offer for offer in offers if offer.condition == "New"]
-    best = min(new or offers, key=lambda offer: offer.price.amount)
-    note = "lowest price of a new item" if new else "lowest price, no shop lists a new item"
+    new = [offer for offer in usable if offer.condition == "New"]
+    best = min(new or usable, key=lambda offer: offer.price.amount)
+    if new:
+        note = "lowest price of a new item"
+    elif any(offer.condition == "New" for offer in offers):
+        note = "lowest price, not of a new item"
+    else:
+        note = "lowest price, no shop lists a new item"
+    if not public:
+        note += ", for members only"
+    elif len(public) < len(priced):
+        note += ", without the offers for members"
     return ProductFacts(
         replace(best.price, condition=best.condition or None),
         availability=best.row[_COLUMNS.index("Stock")],
@@ -141,15 +160,16 @@ def _offers(source: str) -> list[_Offer] | None:
         if not shop or price is None:
             return None
         was = _price(read(offer, "originalPrice"))
-        shown = _money(price)
+        shown, members = _money(price), read(offer, "isPaidMembership") is True
         condition, grade = (_text(read(offer, key)) for key in ("condition", "conditionGrade"))
         table.append(
             _Offer(
                 price,
                 condition,
+                members,
                 [
                     shop,
-                    f"{shown} (members)" if read(offer, "isPaidMembership") is True else shown,
+                    f"{shown} (members)" if shown and members else shown,
                     "" if was == price else _money(was),
                     _money(_price(read(offer, "shipping", "nodes", 0, "price"))),
                     f"{condition}, {grade}" if grade not in ("", "Unknown") else condition,
@@ -197,9 +217,10 @@ class PriceSpyRoute:
         name, rest = await asyncio.to_thread(_page, source)
         blocks: list[Block] = []
         lines = [f"# {name}"] if name else []
-        if best := _best(offers):
+        if offers:
             table = Table(f"Shop offers ({len(offers)})", _COLUMNS, [offer.row for offer in offers])
-            blocks = [best, table]
+            best = _best(offers)
+            blocks = [best, table] if best else [table]
             lines.append(block_markdown(asdict(table)))
         else:
             lines.append("PriceSpy lists no offers for this product.")

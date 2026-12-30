@@ -1,6 +1,7 @@
 """Page evidence from one response, before the main-content selector runs."""
 
 import json
+import math
 import re
 import unicodedata
 from collections import Counter
@@ -315,13 +316,17 @@ def route_facts(name: str, blocks: Iterable[Block], evidence: RouteFacts) -> Rou
     """A route's evidence and its typed product facts, with the route as the source."""
     found: RouteFacts = {}
     if product := next((block for block in blocks if isinstance(block, ProductFacts)), None):
-        price = product.price
+        price, rating = product.price, product.rating
+        if price and not math.isfinite(price.amount):
+            price = None
+        if rating is not None and not math.isfinite(rating):
+            rating = None
         found = facts(
             price=amount(price) if price else None,
             currency=price.currency if price else None,
             seller=product.seller,
             delivery=product.delivery,
-            rating=str(product.rating) if product.rating is not None else None,
+            rating=str(rating) if rating is not None else None,
         )
     return {
         field: [replace(item, source=f"route:{name} {item.source}".rstrip()) for item in items]
