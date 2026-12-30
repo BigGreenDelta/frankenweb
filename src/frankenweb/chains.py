@@ -1218,6 +1218,11 @@ _UNRESOLVED = "Required evidence unresolved: "
 
 def _apply_evidence(result: ChainResult, opts: RequestOpts) -> None:
     report = result.extraction
+    if result.status in {"ok", "partial"} and report and report.unread:
+        # A warning only: it asks no further step to load the page.
+        result.status = "partial"
+        if report.unread not in result.warnings:
+            result.warnings.append(report.unread)
     if (
         result.status not in {"ok", "partial"}
         or not report

@@ -6,6 +6,7 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Iterator
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from decimal import Decimal
@@ -196,6 +197,8 @@ class PageExtraction:
     item: str = ""
     # The JSON-LD Product the page is about, for the reader of its price and stock.
     product: dict[str, Any] = dataclass_field(default_factory=dict, repr=False)
+    # Why the text of this reply is not the whole page, whatever the caller asked for.
+    unread: str = ""
 
     @property
     def gaps(self) -> tuple[FieldName, ...]:
@@ -669,6 +672,43 @@ def _barrier(content: HtmlElement, heading: str, substantive: bool, readable: bo
     return ""
 
 
+# A page that says, in schema.org words, that part of it is not free.
+_NOT_FREE = re.compile(r'"isAccessibleForFree"\s*:\s*"?false\b', re.I)
+_MEMBERSHIP_NOTICE = re.compile(
+    r"\b(?:become a (?:member|subscriber)|subscribe to (?:read|continue|view))\b", re.I
+)
+
+
+def _membership_notice(content: HtmlElement) -> bool:
+    """A shown membership notice with next to nothing else on the page."""
+    shown = deepcopy(content)
+    for node in shown.xpath(
+        ".//header | .//*[@role='banner']"
+        " | .//*[contains(concat(' ', normalize-space(@class), ' '), ' is-hidden ')]"
+        " | .//*[contains(translate(@style, ' ', ''), 'display:none')]"
+    ):
+        node.drop_tree()
+    if not _MEMBERSHIP_NOTICE.search(_text(shown)):
+        return False
+    for link in shown.xpath(".//a"):
+        link.drop_tree()
+    return len(_text(shown)) < 400
+
+
+# RTINGS sends a review with an empty box that its script fills with the article.
+_RTINGS_REVIEW = re.compile(r"/[^/]+/reviews/[^/]+/[^/]+/?")
+_UNREAD_REVIEW = "Incomplete page: the review is filled in by script and was not read"
+
+
+def _unfilled_review(content: HtmlElement, base: str) -> bool:
+    """An RTINGS review page whose article box is still empty."""
+    address = urlsplit(base)
+    if address.hostname not in {"rtings.com", "www.rtings.com"}:
+        return False
+    boxes = content.xpath(".//*[@data-vue='ProductVuePage']")
+    return bool(_RTINGS_REVIEW.fullmatch(address.path) and boxes) and not _text(boxes[0])
+
+
 def _entries(content: HtmlElement, base: str) -> tuple[Entry, ...]:
     entries = {}
     for link in content.xpath(".//li/a[@href] | .//article//h2/a[@href]")[:_MAX_RECORDS]:
@@ -1069,6 +1109,11 @@ def inspect_html(
         ".//noscript | .//*[@hidden or @aria-hidden='true']"
     ):
         node.drop_tree()
+    # Read before the script elements are dropped below.
+    not_free = any(
+        _NOT_FREE.search(script.text or "")
+        for script in tree.xpath("//script[@type='application/ld+json']")[:_MAX_RECORDS]
+    )
     meta_titles = tree.xpath("//head/meta[@property='og:title']/@content")[:_MAX_RECORDS]
     meta_urls = tree.xpath("//head/meta[@property='og:url']/@content")[:2]
     site_names = tree.xpath("//head/meta[@property='og:site_name']/@content")[:2]
@@ -1148,6 +1193,9 @@ def inspect_html(
     entries = _entries(content, base)
     if reason := _barrier(content, heading, substantive, substantive or bool(files or entries)):
         return access_barrier(reason, _source(content))
+    if not_free and not substantive and _membership_notice(content):
+        return access_barrier("membership required", _source(content))
+    unread = _UNREAD_REVIEW if not substantive and _unfilled_review(content, base) else ""
 
     observations = _metrics(content)
     for name, values in (primary or {}).items():
@@ -1393,4 +1441,4 @@ def inspect_html(
         identity=identity,
         heading=heading_evidence,
     )
-    return replace(report, product=metadata) if kind == "product" else report
+    return replace(report, unread=unread, product=metadata if kind == "product" else {})
