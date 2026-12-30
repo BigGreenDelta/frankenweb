@@ -814,7 +814,7 @@ _TITLE_BREAK = re.compile(r"(\s*[|·•]\s*|:\s+|\s+[-\u2013\u2014]\s+)")
 _HEADING_DASH = re.compile(r"(?<=\w)(?:\s+-\s+|\s*[\u2013\u2014]\s*)(?=\w)")
 _YEAR_RANGE = re.compile(r"(?<![\w.])([0-9]{4})\s*[-\u2013\u2014]\s*([0-9]{4})(?![\w.])")
 _FILE_SIZE_NOTE = re.compile(r"\s+\((?:[a-z]{1,8},\s*)?\d+(?:[.,]\d+)?\s*[kmgt]?i?b\)$")
-_HIDDEN_CLASSES = {"sr-only", "visually-hidden", "is-hidden"}
+_HIDDEN_CLASSES = {"sr-only", "visually-hidden"}
 
 
 def _title_words(value: str) -> list[str]:
@@ -1196,7 +1196,7 @@ def inspect_html(
     if reason := _barrier(content, heading, substantive, substantive or bool(files or entries)):
         return access_barrier(reason, _source(content))
     boxes = content.xpath(".//*[@data-vue='ProductVuePage']") if is_rtings_review(base) else []
-    if boxes and not _body(boxes[0]) and _membership_notice(boxes[0]):
+    if boxes and _membership_notice(boxes[0]):
         return access_barrier("membership required", _source(boxes[0]))
     if not_free and not substantive and _membership_notice(content):
         return access_barrier("membership required", _source(content))

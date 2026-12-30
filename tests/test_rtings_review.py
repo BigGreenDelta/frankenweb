@@ -286,8 +286,16 @@ def test_missing_table_data_is_partial(paths: Paths, missing: str) -> None:
     assert any(reason in warning for warning in env.warnings)
 
 
-def test_discussion_cannot_hide_a_membership_wall(paths: Paths) -> None:
-    env, _ = read(paths, page(LEFT, ""))
+LONG_NOTICE = (
+    '<div class="insider_notice"><p>You have used all of the free pages that come with a guest '
+    "visit this month. Join the club to go on.</p>"
+    '<a href="/join">Become a member</a></div>'
+)
+
+
+@pytest.mark.parametrize("notice", [LEFT, LONG_NOTICE], ids=["short", "long"])
+def test_discussion_cannot_hide_a_membership_wall(paths: Paths, notice: str) -> None:
+    env, _ = read(paths, page(notice, ""))
     assert env.status == "blocked" and "membership required" in env.warnings
 
 

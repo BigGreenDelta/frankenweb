@@ -172,6 +172,7 @@ def read_review(html: str, url: str) -> Review | None:
         _text(node)
         for node in page.xpath("//*[@data-node='insider_status_text']")
         if extraction.visible(node)
+        and not node.xpath("ancestor-or-self::*[contains(concat(' ', @class, ' '), ' is-hidden ')]")
     ]
     head = f"<head><title>{escape(_text(box, 'e-page_title'))}</title></head>"
     return Review(
