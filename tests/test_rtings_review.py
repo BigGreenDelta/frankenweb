@@ -134,7 +134,7 @@ def shown(line: str, attributes: str = "") -> str:
     )
 
 
-LEFT = shown("You have 1/3 free reviews left")
+LEFT = shown("Kettle club: 17 free reviews left")
 FULL = (
     HERO
     + '<div class="product_vue_page-toc"><ol><li>Intro</li></ol></div>'
@@ -171,7 +171,7 @@ def test_review_reads_in_page_order_without_page_furniture(
 ) -> None:
     env, _ = read(paths, page(FULL), intent)
     assert env.status == "ok" and env.title == "Example One Kettle Review"
-    assert env.warnings == ["RTINGS: You have 1/3 free reviews left"]
+    assert env.warnings == ["RTINGS: Kettle club: 17 free reviews left"]
     assert (
         env.markdown
         == """\
@@ -276,6 +276,21 @@ def test_half_filled_review_is_partial_and_loads_nothing_more(
     assert "## Popular" not in env.markdown and "## Test Results\n\n## " not in env.markdown
 
 
+@pytest.mark.parametrize(
+    "missing", ["product_vue_page-content", "test_group", "test_value-label", "scorecard-row-name"]
+)
+def test_missing_table_data_is_partial(paths: Paths, missing: str) -> None:
+    env, _ = read(paths, page(FULL.replace(missing, "changed")))
+    assert env.status == "partial"
+    reason = "scores" if missing == "scorecard-row-name" else "test results"
+    assert any(reason in warning for warning in env.warnings)
+
+
+def test_discussion_cannot_hide_a_membership_wall(paths: Paths) -> None:
+    env, _ = read(paths, page(LEFT, ""))
+    assert env.status == "blocked" and "membership required" in env.warnings
+
+
 def test_notice_in_place_of_the_review_is_blocked(paths: Paths) -> None:
     html = page("", LEFT).replace("<p>A visitor says", "<p hidden>A visitor says")
     env, result = read(paths, html)
@@ -288,11 +303,12 @@ def test_notice_in_place_of_the_review_is_blocked(paths: Paths) -> None:
     "notice",
     [
         "",
-        shown("You have 1/3 free reviews left", 'style="display: none"'),
-        shown("You have 1/3 free reviews left").replace("insider_notice", "x is-hidden"),
+        shown("Kettle club: 17 free reviews left", 'style="display: none"'),
+        shown("Kettle club: 17 free reviews left").replace("insider_notice", "x is-hidden"),
+        shown("Kettle club: 17 free reviews left", "hidden"),
         shown("Welcome back"),
     ],
-    ids=["none", "undisplayed", "hidden", "other-text"],
+    ids=["none", "undisplayed", "hidden", "hidden-attribute", "other-text"],
 )
 def test_free_reviews_are_named_only_when_the_page_shows_them(notice: str) -> None:
     review = read_review(page(FULL, notice), URL)
@@ -303,6 +319,7 @@ def test_free_reviews_are_named_only_when_the_page_shows_them(notice: str) -> No
     "url",
     [
         "https://www.rtings.com/kettle",
+        "https://www.rtings.com/vacuum/reviews/best/cordless",
         "https://www.rtings.com/kettle/reviews/best/cheap/extra",
         "https://example.test/kettle/reviews/example/one",
     ],
