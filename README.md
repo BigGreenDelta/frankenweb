@@ -99,6 +99,7 @@ specific list because it is one person's list. A new site takes a Python module 
 | **AliExpress** | Variants with price and stock, specs, text inside seller images, search. Needs [1Password Connect or one setting](docs/sessions.md); sale prices need a login |
 | **eBay** UK and US | Listings, variations, search and sold results. Needs an eBay API key; sold results need a login |
 | **CeX** | Search with grade, price and stock |
+| **Gumtree** | Search results with price, place, age and link. Use the path form, `gumtree.com/uk/srpsearch+dyson+v8` |
 | **CPC, Farnell UK** | Price breaks, stock, attributes. Needs an element14 API key |
 | **Reddit** | Threads with comments, listings, search. Live listings need a login, otherwise an archive answers |
 | **Printables, MakerWorld, Thingiverse** | Model details, files, search. Some downloads need a login, and Thingiverse needs an API token |

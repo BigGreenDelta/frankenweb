@@ -89,7 +89,8 @@ register(
     "crawl",
     "Read URLs in order. Try ?action=raw on MediaWiki, the public PMC S3 "
     "collection for open articles and E-utilities for PubMed metadata. "
-    "If a result says a login expired, tell the user to run /web:login <site>.",
+    "If a result says a login expired, tell the user to run /web:login <site>. "
+    "Search Gumtree by path, /uk/srpsearch+two+words, not /search?q=.",
     dict(
         **READ,
         **FETCH,

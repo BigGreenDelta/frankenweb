@@ -25,6 +25,7 @@ from .dvla import DvlaAuctionRoute, DvlaPlatesRoute
 from .ebay import EbayRoute
 from .element14 import Element14Route
 from .group1 import Group1Route
+from .gumtree import GumtreeSearchRoute
 from .hetzner import HetznerPricingRoute
 from .makerworld import MakerWorldRoute
 from .plates import AbsoluteRegRoute, CarRegRoute, NationalNumbersRoute, Plates4LessRoute
@@ -44,6 +45,7 @@ ROUTES: dict[str, type[Route]] = {
     EbayRoute.name: EbayRoute,
     Element14Route.name: Element14Route,
     Group1Route.name: Group1Route,
+    GumtreeSearchRoute.name: GumtreeSearchRoute,
     CexApiRoute.name: CexApiRoute,
     CexSearchRoute.name: CexSearchRoute,
     HetznerPricingRoute.name: HetznerPricingRoute,

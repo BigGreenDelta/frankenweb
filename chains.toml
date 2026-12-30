@@ -368,6 +368,16 @@ query = "from=hj"
 route = "drive-honest-john"
 browser = "patchright-stealth"
 
+# Gumtree result lists, read from the page state with one plain GET. Other Gumtree
+# pages (an ad, /p/...) are not the route's target and go to the chain.
+[[site]]
+match = "www.gumtree.com/*"
+route = "gumtree-search"
+
+[[site]]
+match = "gumtree.com/*"
+route = "gumtree-search"
+
 # AliExpress item pages are read by the route only (chain = []): any other step
 # would return the logged-out page, whose sale prices are new-shopper prices, with
 # no line saying whose prices they are. Hosts are spelled out (bare and sub-domain)
