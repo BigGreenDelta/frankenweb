@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shutil
@@ -6,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from frankenweb import lock, store
+from frankenweb import lock, store, util
 from frankenweb.kinds import cargo, github_release, pypi
 from frankenweb.paths import Paths
-from frankenweb.util import tree_sha256
+from frankenweb.util import tree_hashes, tree_sha256
 
 INSTALLS: list[bool] = []
 
@@ -824,3 +825,119 @@ def test_clean_removes_a_tmp_that_is_a_file(paths):
     (paths.store / "tmp").write_text("not a dir")
     store.gc(paths)
     assert not (paths.store / "tmp").exists()
+
+
+def _reference_tree_sha256(root: Path, skip: frozenset[str] = frozenset()) -> str:
+    """The hash one file at a time: what the stores in use have recorded."""
+    h = hashlib.sha256()
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if d not in skip or Path(dirpath, d).is_symlink())
+        rel_dir = Path(dirpath).relative_to(root)
+        for name in sorted(filenames + [d for d in dirnames if Path(dirpath, d).is_symlink()]):
+            if rel_dir == Path(".") and name in (".fw-tree", ".fw-complete"):
+                continue
+            p = Path(dirpath, name)
+            rel = (rel_dir / name).as_posix()
+            if p.is_symlink():
+                h.update(f"L {rel} {os.readlink(p)}\n".encode())
+            elif p.is_file():
+                mode = "x" if os.access(p, os.X_OK) else "-"
+                digest = hashlib.sha256(p.read_bytes()).hexdigest()
+                h.update(f"F {rel} {mode} {digest}\n".encode())
+    return h.hexdigest()
+
+
+def _mixed_tree(root: Path) -> Path:
+    """Nested folders, links, exec bits, markers, skipped names, and small and big files."""
+    for d in ("a/b/c", "a.b", "a/__pycache__", "__pycache__", "empty", "z"):
+        (root / d).mkdir(parents=True)
+    (root / "a" / "big").write_bytes(b"x" * (3 << 20))
+    (root / "a" / "nothing").touch()
+    for i in range(200):
+        (root / "a" / "b" / f"f{i}").write_text(str(i))
+    (root / "a" / "b" / "c" / "ünï file").write_text("deep")
+    (root / "a.b" / "x").write_text("sorts beside a/")
+    (root / "a" / "tool").write_text("#!/bin/sh\n")
+    (root / "a" / "tool").chmod(0o755)
+    (root / ".fw-tree").write_text("marker")
+    (root / ".fw-complete").write_text("")
+    (root / "a" / ".fw-tree").write_text("not at the root, so it counts")
+    (root / "__pycache__" / "m.pyc").write_bytes(b"0")
+    (root / "a" / "__pycache__" / "n.pyc").write_bytes(b"1")
+    (root / "to-file").symlink_to("a/tool")
+    (root / "to-dir").symlink_to("a/b")
+    (root / "broken").symlink_to("nowhere")
+    (root / "z" / "__pycache__").symlink_to("../a")  # a skipped name counts as a link
+    os.mkfifo(root / "z" / "fifo")  # neither file nor link: left out
+    return root
+
+
+@pytest.mark.parametrize("cpus", [1, None, 32])
+@pytest.mark.parametrize("skip", [frozenset[str](), frozenset({"__pycache__"})])
+def test_tree_hash_is_the_single_threaded_one(tmp_path, monkeypatch, cpus, skip):
+    root = _mixed_tree(tmp_path / "tree")
+    monkeypatch.setattr(os, "process_cpu_count", lambda: cpus)
+    want = _reference_tree_sha256(root, skip)
+    assert tree_sha256(root, skip) == want
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "f").write_text("1")
+    empty = tmp_path / "none"
+    empty.mkdir()
+    assert tree_hashes([other, empty, root], skip) == [
+        _reference_tree_sha256(other, skip),
+        _reference_tree_sha256(empty, skip),
+        want,
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda r: (r / "a" / "b" / "f7").write_text("8"),
+        lambda r: (r / "a" / "b" / "f7").unlink(),
+        lambda r: (r / "a" / "tool").chmod(0o644),
+        lambda r: (r / "a" / ".fw-tree").write_text("other"),
+        lambda r: ((r / "broken").unlink(), (r / "broken").symlink_to("elsewhere")),
+        lambda r: (r / "a" / "b" / "f7").rename(r / "a" / "b" / "f7x"),
+    ],
+)
+def test_tree_hash_sees_every_kind_of_change(tmp_path, change):
+    root = _mixed_tree(tmp_path / "tree")
+    before = tree_sha256(root)
+    change(root)
+    assert tree_sha256(root) != before
+
+
+def test_tree_hash_raises_when_a_file_cannot_be_read(tmp_path, monkeypatch):
+    root = _mixed_tree(tmp_path / "tree")
+    real = util.sha256_file
+
+    def vanished(path):
+        if str(path).endswith("f7"):
+            raise FileNotFoundError(path)
+        return real(path)
+
+    monkeypatch.setattr(util, "sha256_file", vanished)
+    with pytest.raises(FileNotFoundError):
+        tree_sha256(root)
+    monkeypatch.undo()
+    if os.getuid() != 0:
+        (root / "a" / "b" / "f7").chmod(0)
+        with pytest.raises(PermissionError):
+            tree_sha256(root)
+
+
+def test_use_without_the_file_check_still_needs_a_readable_generation(paths, make_gen):
+    make_gen("aaaa1111")
+    make_gen("aaaa2222")
+    with pytest.raises(store.StoreError, match="no previous"):
+        store.use(paths, "previous", check_files=False)
+    for target, want in (("bbbb", "matches 0"), ("aaaa", "matches 2"), ("", "not a generation")):
+        with pytest.raises(store.StoreError, match=want):
+            store.use(paths, target, check_files=False)
+    (paths.gen_dir / "aaaa1111" / "resolved.json").write_text("{")
+    with pytest.raises(store.StoreError, match=r"resolved\.json unreadable"):
+        store.use(paths, "aaaa1", check_files=False)
+    assert store.read_pointer(paths, "current") is None
+    assert store.use(paths, "aaaa2", check_files=False) == "aaaa2222"
