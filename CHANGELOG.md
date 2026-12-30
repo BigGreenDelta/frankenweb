@@ -12,12 +12,12 @@ made: [docs/releasing.md](docs/releasing.md).
   about the free reviews left becomes a warning. This is the reader only: Frankenweb does not
   open these pages in a browser yet, so by default the answer is still `partial`, "the review
   is filled in by script and was not read".
-  ([#PRNUM](https://github.com/BigGreenDelta/frankenweb/pull/PRNUM))
+  ([#204](https://github.com/BigGreenDelta/frankenweb/pull/204))
 
 ### Fixed
 
 - An RTINGS page with visitors' comments but an empty review is `partial` too, not `ok`.
-  ([#PRNUM](https://github.com/BigGreenDelta/frankenweb/pull/PRNUM))
+  ([#204](https://github.com/BigGreenDelta/frankenweb/pull/204))
 
 ## 0.6.0
 
