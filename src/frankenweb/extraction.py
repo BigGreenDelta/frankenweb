@@ -661,6 +661,21 @@ def _barrier(content: HtmlElement, heading: str, substantive: bool, readable: bo
     return ""
 
 
+# A page that says, in schema.org words, that part of it is not free.
+_NOT_FREE = re.compile(r'"isAccessibleForFree"\s*:\s*"?false\b', re.I)
+_MEMBERSHIP_NOTICE = re.compile(
+    r"\b(?:become a (?:member|subscriber)|subscribe to (?:read|continue|view))\b", re.I
+)
+# With this much visible text the article may be there, whatever its markup.
+_NOTICE_PAGE_CHARS = 4000
+
+
+def _membership_notice(content: HtmlElement) -> bool:
+    """A membership notice in place of the article: no prose and little text at all."""
+    text = _text(content)
+    return len(text) < _NOTICE_PAGE_CHARS and bool(_MEMBERSHIP_NOTICE.search(text))
+
+
 def _entries(content: HtmlElement, base: str) -> tuple[Entry, ...]:
     entries = {}
     for link in content.xpath(".//li/a[@href] | .//article//h2/a[@href]")[:_MAX_RECORDS]:
@@ -1061,6 +1076,11 @@ def inspect_html(
         ".//noscript | .//*[@hidden or @aria-hidden='true']"
     ):
         node.drop_tree()
+    # Read before the script elements are dropped below.
+    not_free = any(
+        _NOT_FREE.search(script.text or "")
+        for script in tree.xpath("//script[@type='application/ld+json']")[:_MAX_RECORDS]
+    )
     meta_titles = tree.xpath("//head/meta[@property='og:title']/@content")[:_MAX_RECORDS]
     meta_urls = tree.xpath("//head/meta[@property='og:url']/@content")[:2]
     site_names = tree.xpath("//head/meta[@property='og:site_name']/@content")[:2]
@@ -1140,6 +1160,8 @@ def inspect_html(
     entries = _entries(content, base)
     if reason := _barrier(content, heading, substantive, substantive or bool(files or entries)):
         return access_barrier(reason, _source(content))
+    if not_free and not substantive and _membership_notice(content):
+        return access_barrier("membership required", _source(content))
 
     observations = _metrics(content)
     for name, values in (primary or {}).items():
