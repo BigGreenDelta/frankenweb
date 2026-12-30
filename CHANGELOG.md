@@ -3,6 +3,12 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.6.1
+
+### Fixed
+
+- Amazon UK search rows give the full product title. Many had the brand alone, such as "Dyson".
+
 ## 0.5.1
 
 ### Fixed

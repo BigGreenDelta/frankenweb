@@ -22,6 +22,8 @@ _COUNT = re.compile(
     re.IGNORECASE,
 )
 _REVIEWS = re.compile(r"\(?([\d,]+)\)?(?: ratings?)?", re.IGNORECASE)
+# The hidden label of an ad's title link starts with this.
+_AD_PREFIX = re.compile(r"Sponsored Ad\s*[-\u2013\u2014]\s*", re.IGNORECASE)
 _COLUMNS = ["Title", "Link", "Price", "Rating", "Reviews", "Delivery", "Sponsored"]
 
 
@@ -36,6 +38,23 @@ def _target(url: str) -> str | None:
     return urlunsplit(("https", "www.amazon.co.uk", parts.path, parts.query, ""))
 
 
+def _title(card: HtmlElement) -> str:
+    """The product's title, with the brand in front when the card shows it apart."""
+    headings = card.xpath(".//h2")
+    # The title is the heading that links to the product. A card can show the
+    # brand as a heading of its own just before it.
+    at = next((i for i, heading in enumerate(headings) if heading.xpath("ancestor::a|.//a")), None)
+    if at is None:
+        return product_facts._first_text(card, [".//h2", ".//h2/@aria-label"])
+    title = product_facts._first_text(headings[at], [".", "@aria-label"])
+    if ad := _AD_PREFIX.match(title):
+        title = title[ad.end() :]
+    brand = product_facts._first_text(headings[at - 1], ["."]) if at else ""
+    if not title or not brand or re.match(rf"{re.escape(brand)}(?!\w)", title, re.IGNORECASE):
+        return title
+    return f"{brand} {title}"
+
+
 def _rows(tree: HtmlElement, *, signed_in: bool = False) -> list[list[str]]:
     rows = []
     for card in tree.xpath(
@@ -43,7 +62,7 @@ def _rows(tree: HtmlElement, *, signed_in: bool = False) -> list[list[str]]:
         '//*[@data-component-type="s-search-result"][@data-asin]'
     ):
         asin = card.get("data-asin") or ""
-        title = product_facts._first_text(card, [".//h2", ".//h2/@aria-label"])
+        title = _title(card)
         if not amazon._ASIN.fullmatch(asin) or not title:
             continue
         price = product_facts._first_text(
