@@ -14,6 +14,18 @@ made: [docs/releasing.md](docs/releasing.md).
 - A membership notice that stands in place of an article (seen on RTINGS review pages) is
   now `blocked` with "membership required", not a short `ok` page. The router does not get
   around it. ([#PR](https://github.com/BigGreenDelta/frankenweb/pull/PR))
+- A Gumtree section address that is not there says "Page not found" again, or goes to the
+  other steps, instead of "Gumtree search page unavailable".
+  ([#PR](https://github.com/BigGreenDelta/frankenweb/pull/PR))
+
+## 0.5.1
+
+### Fixed
+
+- Gumtree: a UK-wide category list such as `for-sale/home-garden` reads as a table, a job shows
+  its pay, a car priced without VAT says so, and a broken character or number on a page no
+  longer makes the read fail.
+  ([#195](https://github.com/BigGreenDelta/frankenweb/pull/195))
 
 ## 0.5.0
 
