@@ -85,6 +85,20 @@ def test_captured_sponsored_title_and_delivery() -> None:
     ]
 
 
+def test_search_rows_put_the_brand_heading_before_the_title() -> None:
+    envelope, _ = fetch((FIXTURES / "brand-heading.html").read_text(encoding="utf-8"))
+    links, table = envelope["blocks"]
+    titles = [
+        "Acme A1 Cordless Vacuum, 40 min",
+        "Acme B2 Stick Vacuum",
+        "ACME C3 Handheld Vacuum",
+        "Spare Brush Head for Sample Vacuums",
+    ]
+    assert [row[0] for row in table["rows"]] == titles
+    assert [item["text"] for item in links["items"]] == titles
+    assert [row[-1] for row in table["rows"]] == ["", "Yes", "", "Yes"]
+
+
 def test_search_route_skips_list_price_and_brand_rail() -> None:
     html = """
     <h1 class="s-breadcrumb"><span>17-32 of 92 results</span> for sample query</h1>

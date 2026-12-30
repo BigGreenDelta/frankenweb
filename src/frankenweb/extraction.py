@@ -690,7 +690,11 @@ def _membership_notice(content: HtmlElement) -> bool:
         " | .//*[contains(translate(@style, ' ', ''), 'display:none')]"
     ):
         node.drop_tree()
-    if not _MEMBERSHIP_NOTICE.search(_text(shown)):
+    # A "Subscribe to read" badge on each link of a list is not a wall.
+    searched = deepcopy(shown)
+    for node in searched.xpath(".//li[.//a]"):
+        node.drop_tree()
+    if not _MEMBERSHIP_NOTICE.search(_text(searched)):
         return False
     for link in shown.xpath(".//a"):
         link.drop_tree()
@@ -1185,6 +1189,8 @@ def inspect_html(
             candidates = [candidate for candidate in candidates if candidate[0] in supported]
         elif len(candidates) > 1:
             kind, metadata = "unknown", {}
+    if kind != "product":
+        ratings = replace(ratings, customers=None)
     headings = [Observation(label, _source(node)) for node, _, label in candidates]
     heading = candidates[0][2] if len(candidates) == 1 else ""
     structured = [("json-ld:primary", metadata)] if metadata else []
@@ -1461,5 +1467,5 @@ def inspect_html(
         report,
         unread=unread,
         product=metadata if kind == "product" else {},
-        ratings=ratings if kind == "product" else replace(ratings, customers=None),
+        ratings=ratings,
     )
