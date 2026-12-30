@@ -26,6 +26,7 @@ import hmac
 import importlib
 import json
 import logging
+import math
 import os
 import re
 import secrets as secrets_mod
@@ -48,7 +49,8 @@ from .corpus import proof
 from .engines.base import EngineContext, PageWait, roles_of
 from .envelope import cursor as cursor_mod
 from .envelope.render import InputError, RenderOpts, parse_options, render, restore_cursor, to_json
-from .envelope.types import Cost, EngineRef, Envelope, PayloadProvenance, Table
+from .envelope.tokens import utf8
+from .envelope.types import Cost, EngineRef, Envelope, PayloadProvenance, Price, Table
 from .kinds import browsers, cargo
 from .mcp.access import FD, AccessKey
 from .pacing import Pacer
@@ -92,11 +94,15 @@ def _ebay_api_answer(step: str, variant: str, status: str) -> bool:
 def _clean_block(
     value: Any, clean: Callable[[str], str], cookie_mask: logs.CookieMask | None = None
 ) -> Any:
-    """Redact nested route data while preserving the block types."""
+    """Redact nested route data while preserving the block types. A number that JSON
+    cannot hold (NaN, infinity) is no value, and a price with one is no price."""
     if isinstance(clean, logs.CookieMask):
         cookie_mask = clean
     if isinstance(value, str):
         return clean(value)
+    number = value.amount if isinstance(value, Price) else value
+    if isinstance(number, float) and not math.isfinite(number):
+        return None
     if isinstance(value, list):
         return [_clean_block(v, clean, cookie_mask) for v in value]
     if isinstance(value, dict):
@@ -535,7 +541,7 @@ class Core:
             res.discovered = replace(res.discovered, private_targets=frozenset())
 
             def public(text: str) -> str:
-                return payloads.strip_private_links(clean(text), base, private)
+                return payloads.strip_private_links(clean(utf8(text)), base, private)
 
             url = payloads.public_location(clean(url))
             res.final_url = payloads.public_location(clean(res.final_url))

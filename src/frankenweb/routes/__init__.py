@@ -29,6 +29,7 @@ from .gumtree import GumtreeSearchRoute
 from .hetzner import HetznerPricingRoute
 from .makerworld import MakerWorldRoute
 from .plates import AbsoluteRegRoute, CarRegRoute, NationalNumbersRoute, Plates4LessRoute
+from .pricespy import PriceSpyRoute
 from .printables import PrintablesRoute
 from .reddit import RedditRoute
 from .thingiverse import ThingiverseRoute
@@ -46,6 +47,7 @@ ROUTES: dict[str, type[Route]] = {
     Element14Route.name: Element14Route,
     Group1Route.name: Group1Route,
     GumtreeSearchRoute.name: GumtreeSearchRoute,
+    PriceSpyRoute.name: PriceSpyRoute,
     CexApiRoute.name: CexApiRoute,
     CexSearchRoute.name: CexSearchRoute,
     HetznerPricingRoute.name: HetznerPricingRoute,

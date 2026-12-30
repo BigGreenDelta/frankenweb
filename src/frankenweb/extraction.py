@@ -1,12 +1,14 @@
 """Page evidence from one response, before the main-content selector runs."""
 
 import json
+import math
 import re
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 from decimal import Decimal
 from typing import Any, Literal, cast
 from urllib.parse import parse_qs, urlsplit
@@ -193,6 +195,8 @@ class PageExtraction:
     fields: dict[FieldName, Evidence]
     ready: tuple[FieldName, str] | None = None
     item: str = ""
+    # The JSON-LD Product the page is about, for the reader of its price and stock.
+    product: dict[str, Any] = dataclass_field(default_factory=dict, repr=False)
     # Why the text of this reply is not the whole page, whatever the caller asked for.
     unread: str = ""
 
@@ -315,13 +319,17 @@ def route_facts(name: str, blocks: Iterable[Block], evidence: RouteFacts) -> Rou
     """A route's evidence and its typed product facts, with the route as the source."""
     found: RouteFacts = {}
     if product := next((block for block in blocks if isinstance(block, ProductFacts)), None):
-        price = product.price
+        price, rating = product.price, product.rating
+        if price and not math.isfinite(price.amount):
+            price = None
+        if rating is not None and not math.isfinite(rating):
+            rating = None
         found = facts(
             price=amount(price) if price else None,
             currency=price.currency if price else None,
             seller=product.seller,
             delivery=product.delivery,
-            rating=str(product.rating) if product.rating is not None else None,
+            rating=str(rating) if rating is not None else None,
         )
     return {
         field: [replace(item, source=f"route:{name} {item.source}".rstrip()) for item in items]
@@ -1323,15 +1331,16 @@ def inspect_html(
             add("replies", (), "html:empty replies")
 
     if kind == "product":
-        sku = _string(metadata.get("sku"))
+        raw_offers = metadata.get("offers")
+        offers = raw_offers if isinstance(raw_offers, list) else [raw_offers]
+        only = offers[0] if len(offers) == 1 and isinstance(offers[0], dict) else {}
+        sku = _string(metadata.get("sku")) or _string(only.get("sku"))
         if sku:
             add("variant", sku, "json-ld:sku")
         for node in content.xpath(".//meta[@itemprop='sku']")[:_MAX_RECORDS]:
             if selected := _string(node.get("content")):
                 add("variant", selected, _source(node))
         variant = reconcile(tuple(observations.get("variant", ())))
-        raw_offers = metadata.get("offers")
-        offers = raw_offers if isinstance(raw_offers, list) else [raw_offers]
         individual = [
             offer
             for offer in offers[:_MAX_RECORDS]
@@ -1348,6 +1357,10 @@ def inspect_html(
         )
         if discontinued:
             add("price", None, "html:product discontinued")
+        elif only.get("price") is None and str(only.get("availability")).endswith("/Discontinued"):
+            add("price", None, "json-ld:offers.availability")
+            if re.fullmatch(r"[A-Z]{3}", currency := _string(only.get("priceCurrency"))):
+                add("currency", currency, "json-ld:offers.priceCurrency")
         elif variant.state != "conflicting" and individual and len(individual) == len(offers):
             selected_offers = [
                 offer
@@ -1432,4 +1445,4 @@ def inspect_html(
         identity=identity,
         heading=heading_evidence,
     )
-    return replace(report, unread=unread)
+    return replace(report, unread=unread, product=metadata if kind == "product" else {})

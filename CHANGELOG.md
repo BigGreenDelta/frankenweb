@@ -13,6 +13,30 @@ made: [docs/releasing.md](docs/releasing.md).
   `blocked` as "membership required".
   ([#201](https://github.com/BigGreenDelta/frankenweb/pull/201))
 
+## 0.6.0
+
+### New
+
+- A PriceSpy UK product page reads as a table of every shop's offer, with price, delivery,
+  condition, stock and link, not two shops out of thirteen.
+  ([#199](https://github.com/BigGreenDelta/frankenweb/pull/199))
+- A shop page that states its product's price and stock in its metadata now gives both, on any
+  site. John Lewis product pages are one example. A discontinued product says so.
+  ([#199](https://github.com/BigGreenDelta/frankenweb/pull/199))
+- A list page that keeps its products and prices in its metadata now gives them as a table.
+  Dyson UK model lists also show the old price and the sold-out models.
+  ([#199](https://github.com/BigGreenDelta/frankenweb/pull/199))
+
+### Fixed
+
+- A Dyson UK page whose product list is loaded later is partial, with a warning that the list
+  is missing, not a good result without prices. Dyson UK pages are read with a plain request
+  only, and a refused read is reported as blocked.
+  ([#199](https://github.com/BigGreenDelta/frankenweb/pull/199))
+- Half an emoji, or a number that is not a number, in a page's data no longer makes the read
+  fail with an internal error, on any site.
+  ([#199](https://github.com/BigGreenDelta/frankenweb/pull/199))
+
 ## 0.5.2
 
 ### Fixed

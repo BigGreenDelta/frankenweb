@@ -378,6 +378,33 @@ route = "gumtree-search"
 match = "gumtree.com/*"
 route = "gumtree-search"
 
+# PriceSpy product pages: every shop's offer, from the state the page carries.
+[[site]]
+match = "pricespy.co.uk/product.php"
+route = "pricespy"
+
+[[site]]
+match = "pricespy.co.uk/*--p[0-9]*"
+route = "pricespy"
+
+[[site]]
+match = "www.pricespy.co.uk/product.php"
+route = "pricespy"
+
+[[site]]
+match = "www.pricespy.co.uk/*--p[0-9]*"
+route = "pricespy"
+
+# Dyson UK serves its lists to a plain request and refuses headless browsers. A block
+# stays a block here: no browser and no VPN exit after it.
+[[site]]
+match = "www.dyson.co.uk/*"
+chain = ["http"]
+
+[[site]]
+match = "dyson.co.uk/*"
+chain = ["http"]
+
 # AliExpress item pages are read by the route only (chain = []): any other step
 # would return the logged-out page, whose sale prices are new-shopper prices, with
 # no line saying whose prices they are. Hosts are spelled out (bare and sub-domain)
