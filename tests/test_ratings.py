@@ -171,7 +171,7 @@ def test_zero_on_a_scale_that_includes_zero_is_a_score() -> None:
 
 @pytest.mark.parametrize(
     ("value", "best"),
-    [(0, 5), (6, 5), ("great", 5), ("", 5), (None, 5), (-1, 5), (True, 5), ("90%", 100)],
+    [(6, 5), ("great", 5), ("", 5), (None, 5), (-1, 5), (True, 5), ("90%", 100)],
 )
 def test_a_broken_value_is_dropped(value: object, best: object) -> None:
     broken = {"@type": "Rating", "ratingValue": value, "bestRating": best}
@@ -228,9 +228,44 @@ def test_unrelated_text_cannot_change_the_default_scale() -> None:
     assert (facts["rating"], facts["rating_scale"], facts["rating_count"]) == (4, 5, 34)
 
 
-def test_an_average_of_no_ratings_is_dropped() -> None:
-    (facts,) = blocks(shop({"ratingValue": 5, "bestRating": 5, "reviewCount": 0}), "product_facts")
-    assert facts["rating"] is None and "rating_scale" not in facts
+def test_an_average_of_no_ratings_is_shown_as_stated() -> None:
+    envelope = shop({"ratingValue": 5, "bestRating": 5, "reviewCount": 0})
+    (facts,) = blocks(envelope, "product_facts")
+    assert (facts["rating"], facts["rating_count"]) == (5, 0)
+    assert "the average of 0 customer ratings" in envelope["markdown"]
+
+
+@pytest.mark.parametrize("best", [None, "", 0])
+def test_an_empty_scale_is_the_default_scale(best: object) -> None:
+    (facts,) = blocks(shop({"ratingValue": 4.4, "bestRating": best}), "product_facts")
+    assert (facts["rating"], facts["rating_scale"]) == (4.4, 5)
+
+
+def test_a_product_named_twice_is_one_product() -> None:
+    average = {"ratingValue": 4.4, "ratingCount": 10}
+    same = {"@type": "Product", "name": "Made-up lamp"}
+    again = (
+        '<div itemscope itemtype="https://schema.org/Product">'
+        '<span itemprop="name">Made-up lamp</span><div itemprop="aggregateRating" itemscope>'
+        '<span itemprop="ratingValue">4.4</span><meta itemprop="ratingCount" content="10">'
+        "</div></div>"
+    )
+    envelope = shop(average, again, review={**review()["review"], "itemReviewed": same})
+    (facts,) = blocks(envelope, "product_facts")
+    assert facts["rating"] == 4.4
+    assert envelope["markdown"].count("customer ratings") == 1
+
+
+def test_a_score_names_its_item_by_reference_or_says_it_has_no_name() -> None:
+    lamps = [{"@type": "Product", "name": f"Lamp {n}", "@id": f"#{n}"} for n in (2, 3)]
+    rated = [
+        {"@type": "Review", "itemReviewed": {"@id": f"#{n}"}, "reviewRating": {"ratingValue": n}}
+        for n in (2, 3, 4)
+    ]
+    text = magazine({"@graph": [*lamps, *rated]})["markdown"]
+    assert "**Review score:** Lamp 2, 2 out of 5" in text
+    assert "**Review score:** Lamp 3, 3 out of 5" in text
+    assert "**Review score:** unnamed item, 4 out of 5" in text
 
 
 def test_a_shop_shows_both_the_average_and_the_individual_review() -> None:

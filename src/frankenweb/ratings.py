@@ -21,7 +21,7 @@ class Rating:
 
     def line(self, name: str, average: bool) -> str:
         title = "Rating" if average else "Review score"
-        subject = f"{name}, " if name else ""
+        subject = f"{name or 'unnamed item'}, "
         score = f"{str(self.value).removesuffix('.0')} out of {str(self.scale).removesuffix('.0')}"
         credit = f", by {self.by}" if self.by else ""
         if average:
@@ -54,10 +54,8 @@ def _number(value: object) -> float | None:
 
 def _rating(data: dict[str, Any], by: str, source: str) -> Rating | None:
     value = _number(data.get("ratingValue"))
-    scale = _number(data.get("bestRating", 5))
+    scale = _number(data.get("bestRating") or 5)
     if value is None or not scale or value > scale:
-        return None
-    if value == 0 and _number(data.get("worstRating")) != 0:
         return None
     counts = [
         int(text.replace(",", ""))
@@ -65,9 +63,7 @@ def _rating(data: dict[str, Any], by: str, source: str) -> Rating | None:
         if isinstance(raw := data.get(key), str | int)
         and _COUNT.fullmatch(text := str(raw).strip())
     ]
-    if counts and not any(counts):
-        return None
-    return Rating(value, scale, next(filter(None, counts), None), by, source)
+    return Rating(value, scale, next(filter(None, counts), 0 if counts else None), by, source)
 
 
 def read_ratings(nodes: list[dict[str, Any]], microdata: list[dict[str, Any]]) -> Ratings:
@@ -75,7 +71,12 @@ def read_ratings(nodes: list[dict[str, Any]], microdata: list[dict[str, Any]]) -
     lines: list[str] = []
     reviews: list[Rating] = []
     averages: list[Rating] = []
-    products = 0
+    products: set[str] = set()
+    ids = {node["@id"]: node for node in nodes if isinstance(node.get("@id"), str)}
+
+    def full(node: dict[str, Any]) -> dict[str, Any]:
+        return {**ids.get(str(node.get("@id")), {}), **node}
+
     for records, source in ((nodes, "json-ld"), (microdata, "microdata")):
         stack: list[tuple[Any, str, Any, str]] = [(records, "", None, "")]
         while stack:
@@ -87,19 +88,28 @@ def read_ratings(nodes: list[dict[str, Any]], microdata: list[dict[str, Any]]) -
                 continue
             kinds = schema_type(node)
             if "Product" in kinds:
-                products += 1
+                products.add(_name(full(node)) or f"#{len(products)}")
                 subject = node
-            elif "aggregateRating" in node or "review" in node:
+            elif (
+                "aggregateRating" in node
+                or "review" in node
+                or (subject is None and "reviewRating" in node)
+            ):
                 subject = node
             subject = node.get("itemReviewed", subject)
             if isinstance(subject, list) and len(subject) == 1:
                 subject = subject[0]
+            if isinstance(subject, dict):
+                subject = full(subject)
             by = _name(node.get("publisher")) or _name(node.get("author")) or by
             if "ratingValue" in node:
                 average = key == "aggregateRating" or "AggregateRating" in kinds
                 field = "aggregateRating" if average else "review.reviewRating"
                 if score := _rating(node, by, f"{source}:{field}"):
-                    lines.append(score.line(_name(subject) or _name(node), average))
+                    line = score.line(_name(subject), average)
+                    if average and line in lines:
+                        continue
+                    lines.append(line)
                     if isinstance(subject, dict) and "Product" in schema_type(subject):
                         (averages if average else reviews).append(score)
             stack.extend(
@@ -108,7 +118,7 @@ def read_ratings(nodes: list[dict[str, Any]], microdata: list[dict[str, Any]]) -
                 if isinstance(item, dict | list)
             )
     return Ratings(
-        reviews[0] if products == 1 and len(reviews) == 1 else None,
-        averages[0] if products == 1 and len(averages) == 1 else None,
+        reviews[0] if len(products) == 1 and len(reviews) == 1 else None,
+        averages[0] if len(products) == 1 and len(averages) == 1 else None,
         "\n\n".join(lines),
     )
