@@ -19,7 +19,8 @@ from dataclasses import replace
 from typing import Any
 from urllib.parse import urlparse
 
-from ..envelope.types import OfferType, Price, ProductFacts, price_label
+from ..envelope.types import OfferType, Price, ProductFacts, Table, price_label
+from ..envelope.urls import resolve
 
 _AMAZON_HOST = re.compile(r"(^|\.)amazon\.[a-z.]+$")
 _AMAZON_PRODUCT_PATH = re.compile(r"/(dp|gp/product|gp/aw/d)/[A-Z0-9]{10}")
@@ -472,3 +473,118 @@ def offer_price(found: dict[str, str], prefix: str = "") -> Price | None:
         condition_note=found.get(prefix + "Condition note"),
         seller=found.get("Other Seller") if prefix else None,
     )
+
+
+# ---------------------------------------------------- products of an ordinary page
+
+_LD_AMOUNT = re.compile(r"\d{1,15}(?:\.\d{1,6})?")
+_CURRENCY = re.compile(r"[A-Z]{3}")
+
+
+def stock_label(value: object) -> str:
+    """ "https://schema.org/OutOfStock" or "OutOfStock" as "Out of stock"."""
+    name = value.rsplit("/", 1)[-1] if isinstance(value, str) else ""
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name).capitalize()
+
+
+def _ld_price(offer: dict[str, Any], key: str) -> Price | None:
+    """A plain positive amount with its currency. Shops write 0 for "no price"."""
+    amount, currency = str(offer.get(key)), str(offer.get("priceCurrency"))
+    if not _LD_AMOUNT.fullmatch(amount) or not _CURRENCY.fullmatch(currency):
+        return None
+    return Price(float(amount), currency) if float(amount) else None
+
+
+def _single_offer(product: dict[str, Any]) -> dict[str, Any]:
+    """The product's only offer, or {}: several offers do not have one price."""
+    offers = product.get("offers")
+    if isinstance(offers, list) and len(offers) == 1:
+        offers = offers[0]
+    return offers if isinstance(offers, dict) else {}
+
+
+def ld_product(product: dict[str, Any]) -> ProductFacts | None:
+    """Price and stock from the JSON-LD Product a page is about, or None without them."""
+    offer = _single_offer(product)
+    price, note = _ld_price(offer, "price"), ""
+    if price is None and (price := _ld_price(offer, "lowPrice")):
+        note = "the lowest price the page states for its offers"
+    stock = stock_label(offer.get("availability"))
+    if price is None and not stock:
+        return None
+    return ProductFacts(
+        price, parse_rating(_ld_facts(product).get("Rating", "")), stock, prices=note
+    )
+
+
+def _model_cards(tree: Any, base: str) -> list[list[str]]:
+    """The models on a Dyson list page. Its JSON-LD leaves out the sold-out ones and
+    the old prices."""
+    rows = []
+    for card in tree.find_class("js-trade-up-item"):
+        name = _first_text(card, ['.//*[contains(@class, "js-trade-up-item-name")]'])
+        price = _first_text(card, [".//@data-product-price"])
+        if not name or not price:
+            continue
+        stock = _first_text(card, ['.//*[contains(@class, "trade-up-item__stock-message")]'])
+        if not stock and card.find_class("js-add-to-basket-button"):
+            stock = "In stock"
+        href = _first_text(card, ['.//a[contains(@class, "trade-up-item__button")]/@href'])
+        was = _first_text(card, [".//@data-was-price"]).removeprefix("Was ")
+        rows.append([name, price, was, stock.rstrip("."), resolve(base, href)])
+    return rows
+
+
+def _ld_list(tree: Any, base: str) -> list[list[str]]:
+    """The priced products of the page's only JSON-LD ItemList."""
+    lists = [
+        data["itemListElement"]
+        for script in tree.xpath('//script[@type="application/ld+json"]')
+        for data in _ld_blobs(script.text_content() or "")
+        if isinstance(data, dict)
+        and data.get("@type") == "ItemList"
+        and isinstance(data.get("itemListElement"), list)
+    ]
+    rows = []
+    for entry in lists[0] if len(lists) == 1 else []:
+        item = entry.get("item", entry) if isinstance(entry, dict) else None
+        if not isinstance(item, dict) or item.get("@type") != "Product":
+            continue
+        name, offer = _clean(str(item.get("name") or "")), _single_offer(item)
+        price = _ld_price(offer, "price")
+        low = None if price else _ld_price(offer, "lowPrice")
+        if not name or not (shown := price or low):
+            continue
+        text = f"{'from ' if low else ''}{shown.amount:.2f} {shown.currency}"
+        link = item.get("url") or entry.get("url") or offer.get("url")
+        href = resolve(base, link) if isinstance(link, str) else ""
+        rows.append([name, text, "", stock_label(offer.get("availability")), href])
+    return rows
+
+
+def price_table(html: str, base: str, *, product_page: bool = False) -> Table | None:
+    """The products a list page prices in its markup, for text that lost the prices.
+
+    product_page: a JSON-LD list there names other products, so it is not read.
+    """
+    if "js-trade-up-item" not in html and "ItemList" not in html:
+        return None
+    tree = parse_html(html)
+    if tree is None:
+        return None
+    rows = _model_cards(tree, base) or ([] if product_page else _ld_list(tree, base))
+    rows = [list(row) for row in dict.fromkeys(map(tuple, rows))]
+    if not rows:
+        return None
+    return Table("Products and prices", ["Product", "Price", "Was", "Stock", "Link"], rows)
+
+
+def unloaded_list(html: str) -> str:
+    """Why a Dyson list page came without its list: a later request fills it in."""
+    if "data-product-search-url" not in html:
+        return ""
+    tree = parse_html(html)
+    results = tree.find_class("js-product-listing-results") if tree is not None else []
+    if not results or any(len(node) or _clean(node.text) for node in results):
+        return ""
+    return "the product list, with its models and prices, is loaded later and is missing here"

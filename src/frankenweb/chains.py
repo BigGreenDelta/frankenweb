@@ -88,7 +88,7 @@ from .envelope import blocks as blocks_mod
 from .envelope import budget, normalise
 from .envelope import convert as convert_mod
 from .envelope.convert import page_title as page_title  # re-exported (S2.1 interface)
-from .envelope.types import Block, CostClass, Cursor, Status
+from .envelope.types import Block, CostClass, Cursor, ProductFacts, Status
 from .hosts import canonical_host
 from .paths import Paths
 from .sessions import Session
@@ -871,12 +871,35 @@ def _read_page(
             reply, main, converter, warnings, keep_duplicates=keep_duplicates
         )
         budget.check_size(md)
+        unloaded = ""
+        if reply.html and _is_html(reply.content_type):
+            from .routes import product_facts
+
+            product = report.product if report else {}
+            if table := product_facts.price_table(
+                reply.html, reply.final_url, product_page=bool(product)
+            ):
+                blocks.append(table)
+            else:
+                unloaded = product_facts.unloaded_list(reply.html)
+            facts = product_facts.ld_product(product)
+            price = report.fields.get("price") if report else None
+            # The page itself can contradict the price in its metadata.
+            doubtful = price is not None and price.state in ("conflicting", "unavailable")
+            if (
+                facts
+                and not (facts.price and doubtful)
+                and not any(isinstance(block, ProductFacts) for block in blocks)
+            ):
+                blocks.append(facts)
         readable_article = bool(
             report and report.page.kind == "article" and report.page.confidence == "high"
         )
         verdict = judge.judge(
             reply, md, html, shape, thresholds, ignore_login_prompt=readable_article
         )
+        if unloaded and verdict.kind in ("ok", "thin", "shell") and not verdict.redirect:
+            verdict = judge.Verdict("shell", unloaded)
         recovered_shell = None
         if (
             shape == "rendered"
