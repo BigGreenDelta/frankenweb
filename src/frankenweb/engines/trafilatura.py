@@ -9,13 +9,48 @@ from lxml.html import HtmlElement
 
 from .base import EngineContext, Health
 
-_BUTTON = re.compile(r"<button\b", re.IGNORECASE)
 _VALUE_BUTTONS = (
     "(//p[preceding-sibling::*[1][self::p and normalize-space()"
     " and string-length(normalize-space()) <= 40]]"
     " | //dd[preceding-sibling::*[1][self::dt or self::dd]])"
     "/button[not(ancestor-or-self::*[self::nav or self::form or @hidden or @aria-hidden='true'])]"
 )
+_TEXT_ROWS = (
+    "//div[count(*[normalize-space()]) >= 2]"
+    "[not(ancestor-or-self::*[self::nav or self::form or self::table or self::li"
+    " or @role='banner' or @role='menu' or @hidden or @aria-hidden='true'])]"
+    "[not(.//*[@hidden or @aria-hidden='true'][normalize-space()])]"
+)
+
+
+def _keep_text_rows(root: HtmlElement) -> None:
+    """Trafilatura skips div text once it finds enough prose. Treat a row of
+    plain fields as one paragraph, with spaces between fields.
+    """
+    for row in root.xpath(_TEXT_ROWS):
+        fields = row.xpath("./*[normalize-space()]")
+        if all(
+            field.tag in {"div", "span"}
+            and not field.xpath(
+                ".//*[not(self::span or self::b or self::strong) and normalize-space()]"
+            )
+            for field in fields
+        ):
+            row.tag = "p"
+            for field in fields[:-1]:
+                field.tail = " " + (field.tail or "")
+
+
+def _keeps_text(old: str, new: str) -> bool:
+    """Whether all text of `old` is in `new`, in the same order. Spaces do not count."""
+    text = "".join(re.sub(r"<[^>]+>", "", new).split())
+    at = 0
+    for part in re.split(r"<[^>]+>", old):
+        part = "".join(part.split())
+        if (found := text.find(part, at)) < 0:
+            return False
+        at = found + len(part)
+    return True
 
 
 def _keep_button_values(root: HtmlElement) -> None:
@@ -60,13 +95,22 @@ class MainContent:
         """
         import trafilatura
 
-        source = html
-        if _BUTTON.search(html) and (root := trafilatura.load_html(html)) is not None:
-            _keep_button_values(root)
-            source = root
+        root = trafilatura.load_html(html)
+        if root is None:
+            return ""
+        _keep_button_values(root)
+        plain = self._extract(root)
+        _keep_text_rows(root)
+        rows = self._extract(root)
+        # More paragraphs can make trafilatura settle for a smaller part of the page.
+        return rows if _keeps_text(plain, rows) else plain
+
+    def _extract(self, root: HtmlElement) -> str:
+        import trafilatura
+
         return (
             trafilatura.extract(
-                source,
+                root,
                 output_format="html",
                 include_links=True,
                 include_tables=True,

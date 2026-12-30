@@ -110,6 +110,62 @@ def test_lone_buttons_after_prose_are_dropped(label: str) -> None:
     assert label not in md
 
 
+def test_long_article_keeps_text_rows_with_empty_icons() -> None:
+    prose = "We tested each pair of shoes on the same trail in wet and dry weather. " * 12
+    html = f"""
+    <html><body><article>
+      <nav><div><div>Menu</div><div>Shop</div><div></div></div></nav>
+      <div role="banner"><div>Join now</div><div>Save today</div><div></div></div>
+      <div><span hidden>Old result</span><span>Archived</span><div></div></div>
+      <h1>Trail shoes</h1><p>{prose}</p>
+      <div><div><span>8.6</span></div><div>Comfort</div><div><div></div></div></div>
+      <div><span>Weight<div></div></span><span>855 g</span></div>
+      <p>The soles gripped well.</p>
+    </article></body></html>
+    """
+    md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert "8.6 Comfort\n\nWeight 855 g\n\nThe soles gripped well." in md
+    assert "Menu" not in md and "Join now" not in md and "Old result" not in md
+
+
+_PROSE = "We test every shoe on the same trail and we buy all of them ourselves. "
+_INTRO = f"<article><h1>Trail shoes</h1><p>{_PROSE * 13}</p>"
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            "<article><h1>Trail shoes</h1>"
+            + "<div><div>8.6</div><div>Comfort on long trail days</div><div></div></div>" * 9
+            + f"</article><section><h2>Full test</h2><p>{_PROSE * 4}</p>"
+            + f"<div>Sold in sizes 36 to 48</div><p>{_PROSE * 9}</p></section>",
+            "Sold in sizes 36 to 48",
+        ),
+        (
+            f"{_INTRO}<table><tr><th>Shoe</th><th>Score</th></tr><tr><td>Trail</td>"
+            "<td><div><div>8.6</div><div>Comfort</div><i></i></div></td></tr></table></article>",
+            "| Trail | 8.6 Comfort |",
+        ),
+        (
+            f'{_INTRO}<ul><li><div><a href="/v15"></a><div>Dyson V15</div>'
+            "<div>649.99</div><i></i></div></li><li>x</li></ul></article>",
+            "- x",
+        ),
+        (
+            f"{_INTRO}<div><span>Price</span><span><b>£209.00</b></span></div></article>",
+            "Price £209.00",
+        ),
+        (f"{_INTRO}<div><div>Weight</div><div>855 g</div></div></article>", "Weight 855 g"),
+    ],
+    ids=["split-article", "table", "list", "price", "spec"],
+)
+def test_text_rows_preserve_the_rest_of_the_page(body: str, expected: str) -> None:
+    md = convert.html_to_markdown(f"<html><body>{body}</body></html>", URL, MAIN, CONV).markdown
+    assert md.count(_PROSE.strip()) == 13
+    assert expected in md
+
+
 def test_definition_values_keep_button_text_and_anchor_targets() -> None:
     html = """
     <main><h2>Specifications</h2>
