@@ -3,6 +3,16 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.6.1
+
+### Fixed
+
+- Amazon UK search rows give the full product title. Many had the brand alone, such as "Dyson".
+  ([#201](https://github.com/BigGreenDelta/frankenweb/pull/201))
+- A list of reviews with a "Subscribe to read" badge on each link is read again, not
+  `blocked` as "membership required".
+  ([#201](https://github.com/BigGreenDelta/frankenweb/pull/201))
+
 ## 0.6.0
 
 ### New
