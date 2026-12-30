@@ -995,7 +995,7 @@ def _read_page(
                 page, intent, {}, ("body", "main p, article p, #app p, #root p")
             )
             verdict = judge.Verdict("shell", page.reasons[0])
-        if report and (scores := report.ratings.markdown()):
+        if report and (scores := report.ratings.markdown):
             md = _below_title(md, scores)
             if recovered_shell:
                 recovered_shell = replace(

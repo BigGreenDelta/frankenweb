@@ -557,7 +557,7 @@ def with_ratings(facts: ProductFacts | None, found: ratings.Ratings) -> ProductF
             facts or ProductFacts(),
             review_rating=review.value,
             review_rating_scale=review.scale,
-            reviewer=review.by,
+            reviewer=review.by or None,
         )
     if customers:
         facts = replace(

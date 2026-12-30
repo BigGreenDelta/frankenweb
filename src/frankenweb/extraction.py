@@ -29,7 +29,7 @@ from .envelope.types import (
 )
 from .envelope.urls import resolve
 from .jsonld import schema_type
-from .ratings import Ratings, read_rating, review_score
+from .ratings import Ratings, read_ratings
 
 type PageKind = Literal[
     "resource", "product", "discussion", "article", "listing", "access_barrier", "unknown"
@@ -451,6 +451,37 @@ def _text(node: HtmlElement) -> str:
 
 def _string(value: Any) -> str:
     return value.strip()[:_MAX_TEXT] if isinstance(value, str) else ""
+
+
+def _rating_microdata(tree: HtmlElement, site: str) -> list[dict[str, Any]]:
+    """Read each rating in its own product scope or featured product title block."""
+    scopes = tree.xpath(
+        "//*[@itemscope and (@itemtype='https://schema.org/Product' or "
+        "@itemtype='http://schema.org/Product')] | //*[@class='featured_product_title_wrapper']"
+    )
+    products: dict[HtmlElement, dict[str, Any]] = {scope: {"@type": "Product"} for scope in scopes}
+    if not products:
+        return []
+    for node in tree.xpath(
+        "//*[@itemprop='name' or @class='featured__title' or "
+        "@itemprop='reviewRating' or @itemprop='aggregateRating']"
+    ):
+        scope = next((parent for parent in node.iterancestors() if parent in products), None)
+        if scope is None:
+            continue
+        product = products[scope]
+        key = node.get("itemprop")
+        if key in ("reviewRating", "aggregateRating"):
+            data = {
+                field.get("itemprop"): field.get("content") or _text(field)
+                for field in node.xpath(".//*[@itemprop]")
+            }
+            product.setdefault(key, []).append(data)
+        elif node.get("class") == "featured__title":
+            product.update(name=_text(node), publisher=site)
+        elif node.xpath("ancestor::*[@itemscope][1]") == [scope]:
+            product["name"] = node.get("content") or _text(node)
+    return list(products.values())
 
 
 def _source(node: HtmlElement) -> str:
@@ -1165,11 +1196,7 @@ def inspect_html(
             kind, metadata = "unknown", {}
     headings = [Observation(label, _source(node)) for node, _, label in candidates]
     heading = candidates[0][2] if len(candidates) == 1 else ""
-    article = "article" in tree.xpath("//head/meta[@property='og:type']/@content")
-    ratings = Ratings(
-        review_score(nodes, base, heading, article=article),
-        read_rating(metadata.get("aggregateRating")) if kind == "product" else None,
-    )
+    ratings = read_ratings(nodes, _rating_microdata(tree, site))
     structured = [("json-ld:primary", metadata)] if metadata else []
     if len(headings) < 2:
         for script in tree.xpath("//script[@type='application/json']")[:8]:
@@ -1202,11 +1229,8 @@ def inspect_html(
         observations.setdefault(name, []).append(Observation(value, source))
 
     # A route's own rating stands. The customers' average goes before a reviewer's score.
-    if not observations.get("rating"):
-        if ratings.customers:
-            add("rating", str(ratings.customers.value), "json-ld:aggregateRating")
-        elif ratings.review:
-            add("rating", str(ratings.review.value), "json-ld:review.reviewRating")
+    if not observations.get("rating") and (score := ratings.customers or ratings.review):
+        add("rating", str(score.value), score.source)
     if headings:
         for name in ("identity", "heading"):
             observations.setdefault(name, [])[0:0] = headings

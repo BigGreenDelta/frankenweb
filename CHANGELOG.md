@@ -7,12 +7,12 @@ made: [docs/releasing.md](docs/releasing.md).
 
 ### New
 
-- A review article with one magazine score in its structured data now shows the score,
-  scale and magazine under the title and in `product_facts`. Product lists get no score
-  of their own. A site navigation menu does not hide an article's score.
+- Reviews and buying guides now show each score from the page's structured data
+  on its own line, with the product, scale and publisher when given.
   ([#205](https://github.com/BigGreenDelta/frankenweb/pull/205))
-- A shop page gives its customers' average rating with the scale and the number of ratings,
-  as at Currys and John Lewis. A missing scale defaults to 5 under schema.org.
+- Customer averages include the number of ratings when given. On single-product
+  pages, `product_facts` also gives the review score and customer average separately.
+  A missing scale defaults to 5 under schema.org.
   ([#205](https://github.com/BigGreenDelta/frankenweb/pull/205))
 
 ## 0.7.0

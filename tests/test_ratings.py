@@ -41,7 +41,7 @@ def scores(envelope: dict) -> tuple[object, object, object] | None:
 
 
 def test_a_magazine_score_is_under_the_title_and_in_the_facts() -> None:
-    line = "**Review score:** 4.5 out of 5, by Made-up Magazine\n\n"
+    line = "**Review score:** Lamp 2, 4.5 out of 5, by Made-up Magazine\n\n"
     envelope = magazine(review())
     assert scores(envelope) == (4.5, 5, "Made-up Magazine")
     assert envelope["markdown"].startswith(f"{line}A made-up lamp")
@@ -49,6 +49,7 @@ def test_a_magazine_score_is_under_the_title_and_in_the_facts() -> None:
         "<head>", f"<head>{ARTICLE}"
     )
     titled, _ = fetch(html, MAGAZINE)
+    line = line.replace("Lamp 2", "Made-up lamp")
     assert titled["markdown"].startswith(f"# Made-up lamp\n\n{line}A made-up lamp")
     assert render.to_json(render.from_json(envelope, complete=True)) == envelope
 
@@ -75,22 +76,97 @@ def test_the_score_of_the_reviewed_product_is_read(data: object) -> None:
     assert scores(magazine(data)) == (4.5, 5, "Made-up Magazine")
 
 
-@pytest.mark.parametrize(
-    "data",
-    [
-        [review(name="Lamp 2 Pro", url=MAGAZINE)],
-        [review(name="Lamp 20")],
-        [review(url="https://magazine.example/reviews/another-lamp")],
-        [{"@type": "ItemList", "itemListElement": [{"@type": "ListItem", "item": review()}]}],
-        # A list of the best lamps, with one address and even the same score for all.
-        [review(name=f"Lamp {n}", url=f"{MAGAZINE}#{n}") for n in (1, 2)],
-        [review(name=f"Lamp {n}", url=MAGAZINE) for n in (1, 2)],
-        # Two scores for one product.
-        [review(), review({**SCORE, "ratingValue": 2})],
-    ],
-)
-def test_another_products_score_is_not_the_pages(data: list[object]) -> None:
-    assert scores(magazine(*data)) is None
+def test_a_best_list_gives_each_product_its_own_scores_in_order() -> None:
+    first = review(name="Desk lamp", url=MAGAZINE + "#desk")
+    second = review({"ratingValue": 8, "bestRating": 10}, name="Floor lamp", by="Lamp Monthly")
+    second["aggregateRating"] = {"ratingValue": 4, "ratingCount": 36}
+    items = [{"@type": "ListItem", "item": item} for item in (first, second)]
+    data = {"mainEntity": {"@type": "ItemList", "itemListElement": items}}
+    envelope = magazine(data, heading="The best lamps")
+    assert envelope["markdown"].startswith(
+        "**Review score:** Desk lamp, 4.5 out of 5, by Made-up Magazine\n\n"
+        "**Review score:** Floor lamp, 8 out of 10, by Lamp Monthly\n\n"
+        "**Rating:** Floor lamp, 4 out of 5, the average of 36 customer ratings\n\n"
+    )
+    assert not blocks(envelope, "product_facts")
+    assert not envelope["extraction"]["fields"].get("rating", {}).get("value")
+
+
+def test_an_unrated_product_still_counts_as_a_product() -> None:
+    envelope = magazine(review(), product("Lamp 3"), heading="Lamp 2 vs Lamp 3")
+    assert "Lamp 2, 4.5 out of 5" in envelope["markdown"]
+    assert not blocks(envelope, "product_facts")
+
+
+def test_a_shop_rating_belongs_to_the_shop() -> None:
+    shop = {"@type": "Organization", "name": "Lamp shop", "aggregateRating": SCORE}
+    envelope = magazine(product(), shop)
+    assert "Lamp shop, 4.5 out of 5" in envelope["markdown"]
+    assert not blocks(envelope, "product_facts")
+
+
+def test_an_explicit_item_reviewed_names_the_product() -> None:
+    lamp = review()
+    lamp["review"]["itemReviewed"] = product("Lamp 3")
+    envelope = magazine(lamp)
+    assert "Lamp 3, 4.5 out of 5" in envelope["markdown"]
+    assert "Lamp 2, 4.5" not in envelope["markdown"]
+    assert not blocks(envelope, "product_facts")
+
+
+def test_multiple_reviews_are_all_shown_without_selecting_one() -> None:
+    lamp = review()
+    lamp["review"] = [lamp["review"], review({"ratingValue": 2}, by="Lamp Weekly")["review"]]
+    envelope = magazine(lamp)
+    assert "Lamp 2, 4.5 out of 5, by Made-up Magazine" in envelope["markdown"]
+    assert "Lamp 2, 2 out of 5, by Lamp Weekly" in envelope["markdown"]
+    assert not blocks(envelope, "product_facts")
+
+
+def test_a_list_with_scores_in_the_product_title_blocks() -> None:
+    cards = "".join(
+        f'<div class="featured_product_title_wrapper"><div class="featured__title">{name}</div>'
+        f'<span itemprop="reviewRating"><meta itemprop="ratingValue" content="{score}">'
+        '<meta itemprop="bestRating" content="100.0"></span></div>'
+        for name, score in (("Desk lamp", 100), ("Floor lamp", 90))
+    )
+    html = page(cards, TEXT, heading="Best lamps").replace(
+        "<head>", '<head><meta property="og:site_name" content="Lamp Weekly">'
+    )
+    envelope, _ = fetch(html, MAGAZINE)
+    assert "Desk lamp, 100 out of 100, by Lamp Weekly" in envelope["markdown"]
+    assert "Floor lamp, 90 out of 100, by Lamp Weekly" in envelope["markdown"]
+    assert not blocks(envelope, "product_facts")
+
+
+def test_a_nested_products_microdata_is_read_once_under_its_own_name() -> None:
+    data = """
+    <div itemscope itemtype="https://schema.org/Product">
+      <span itemprop="name">Desk lamp</span>
+      <div itemscope itemtype="https://schema.org/Product">
+        <meta itemprop="name" content="Light bulb">
+        <div itemprop="aggregateRating" itemscope>
+          <span itemprop="ratingValue">4.8</span><meta itemprop="ratingCount" content="7">
+        </div>
+      </div>
+    </div>"""
+    envelope = magazine(extra=data)
+    assert envelope["markdown"].count("**Rating:**") == 1
+    assert "Light bulb, 4.8 out of 5, the average of 7 customer ratings" in envelope["markdown"]
+    assert not blocks(envelope, "product_facts")
+
+
+def test_broken_records_do_not_lose_other_scores_or_the_page() -> None:
+    bad = '<script type="application/ld+json">{</script>'
+    data = [None, [], {"@type": [{}]}, {"ratingValue": {}}, SCORE]
+    envelope = magazine(review(data, by=""), extra=bad)
+    assert "**Review score:** Lamp 2, 4.5 out of 5\n" in envelope["markdown"]
+    (facts,) = blocks(envelope, "product_facts")
+    assert facts["review_rating"] == 4.5 and "reviewer" not in facts
+
+
+def test_zero_on_a_scale_that_includes_zero_is_a_score() -> None:
+    assert scores(magazine(review({**SCORE, "ratingValue": 0}))) == (0, 5, "Made-up Magazine")
 
 
 @pytest.mark.parametrize(
@@ -105,30 +181,19 @@ def test_a_broken_value_is_dropped(value: object, best: object) -> None:
     assert not blocks(envelope, "product_facts") and "Rating" not in envelope["markdown"]
 
 
-def test_navigation_does_not_hide_the_articles_own_review() -> None:
-    menu = {"@type": "ItemList", "itemListElement": [{"@type": "SiteNavigationElement"}]}
-    lamp = review(url=MAGAZINE)
-    heading = "I tested this lamp and it has the best dimmer"
-    lamp["review"]["headline"] = heading
-    assert scores(magazine(menu, lamp, heading=heading)) == (4.5, 5, "Made-up Magazine")
-
-
-def test_a_single_score_on_a_list_or_for_a_different_subject_is_ignored() -> None:
-    lamp = review(url=MAGAZINE)
-    assert scores(magazine(lamp, {"@type": "ItemList"})) is None
-    assert scores(magazine(review(url=MAGAZINE + "#lamp3"), heading="Lamp 2 vs Lamp 3")) is None
-    lamp["review"]["itemReviewed"] = {"@type": "Product", "name": "Lamp 3"}
-    assert scores(magazine(lamp)) is None
-
-
-def test_the_word_top_in_a_headline_does_not_make_it_a_list() -> None:
-    envelope = magazine(review(), heading="Lamp 2 review: a top performer")
+def test_headings_urls_and_lists_do_not_filter_scores() -> None:
+    lamp = review(name="Desk lamp", url="https://magazine.example/other")
+    envelope = magazine(lamp, {"@type": "ItemList"}, heading="Best lamps vs torches")
     assert scores(envelope) == (4.5, 5, "Made-up Magazine")
+    assert "Desk lamp, 4.5 out of 5" in envelope["markdown"]
 
 
-def test_a_counted_average_is_not_a_review_score() -> None:
+def test_a_counted_average_is_shown_as_an_average() -> None:
     average = {"@type": "AggregateRating", "ratingValue": 4, "ratingCount": 80}
-    assert scores(magazine(review(average))) is None
+    envelope = magazine(review(average))
+    assert "Lamp 2, 4 out of 5, the average of 80 customer ratings" in envelope["markdown"]
+    (facts,) = blocks(envelope, "product_facts")
+    assert facts["rating"] == 4 and "review_rating" not in facts
 
 
 def test_drawn_stars_cannot_rescue_a_score_above_the_default_scale() -> None:
@@ -147,7 +212,7 @@ def test_a_shop_gives_its_customers_average_with_scale_and_count() -> None:
     (facts,) = blocks(envelope, "product_facts")
     assert (facts["rating"], facts["rating_scale"], facts["rating_count"]) == (4.6, 5, 1138)
     assert "review_rating" not in facts and facts["price"]["amount"] == 25
-    line = "**Rating:** 4.6 out of 5, the average of 1138 customer ratings"
+    line = "**Rating:** Made-up lamp, 4.6 out of 5, the average of 1138 customer ratings"
     assert envelope["markdown"].startswith(f"# Made-up lamp\n\n{line}\n\n")
     assert envelope["extraction"]["fields"]["rating"]["value"] == "4.6"
 
@@ -168,23 +233,14 @@ def test_an_average_of_no_ratings_is_dropped() -> None:
     assert facts["rating"] is None and "rating_scale" not in facts
 
 
-def test_a_customers_review_is_not_the_shops_score() -> None:
-    average = {"ratingValue": 4.5, "bestRating": 5, "ratingCount": 2}
-    for by in ("", "A Review Service"):
-        written = review(by=by)["review"]
-        for more in (written, [written], [written, written]):
-            (facts,) = blocks(shop(average, review=more), "product_facts")
-            assert facts["rating"] == 4.5 and "review_rating" not in facts
-
-
-def test_a_shop_marked_as_an_article_cannot_supply_a_magazine_score() -> None:
-    lamp = {**review(), **product("Lamp 2", price=5)}
-    lamp["aggregateRating"] = {"ratingValue": 4, "ratingCount": 80}
-    html = page(ld(lamp), TEXT, heading="Lamp 2").replace("<head>", f"<head>{ARTICLE}")
-    envelope, _ = fetch(html, SHOP)
+def test_a_shop_shows_both_the_average_and_the_individual_review() -> None:
+    average = {"ratingValue": 4, "ratingCount": 80}
+    envelope = shop(average, review=review()["review"])
     (facts,) = blocks(envelope, "product_facts")
-    assert facts["rating"] == 4 and "review_rating" not in facts
-    assert "Review score" not in envelope["markdown"]
+    assert facts["rating"] == 4 and facts["review_rating"] == 4.5
+    assert "Made-up lamp, 4 out of 5, the average of 80 customer ratings" in envelope["markdown"]
+    assert "Made-up lamp, 4.5 out of 5, by Made-up Magazine" in envelope["markdown"]
+    assert envelope["extraction"]["fields"]["rating"]["value"] == "4.0"
 
 
 def test_a_rating_stays_when_the_price_is_uncertain() -> None:
