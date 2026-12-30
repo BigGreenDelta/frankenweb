@@ -293,8 +293,9 @@ LONG_NOTICE = (
 )
 
 
-def test_review_box_with_only_a_notice_keeps_the_page_text(paths: Paths) -> None:
-    env, _ = read(paths, page(LONG_NOTICE, ""))
+@pytest.mark.parametrize("above", ["", HERO], ids=["only-notice", "title-and-notice"])
+def test_review_box_with_a_notice_for_tests_keeps_the_page_text(paths: Paths, above: str) -> None:
+    env, _ = read(paths, page(above + LONG_NOTICE, ""))
     assert "You have used all of the free pages" in env.markdown
     assert "Become a member" in env.markdown
     assert "A visitor says" in env.markdown

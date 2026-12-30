@@ -174,9 +174,13 @@ def read_review(html: str, url: str) -> Review | None:
         if extraction.visible(node)
         and not node.xpath("ancestor-or-self::*[contains(concat(' ', @class, ' '), ' is-hidden ')]")
     ]
+    free_left = next((line for line in left if _FREE_LEFT.search(line)), "")
+    # Without test results there is no review to pick out: give the whole page.
+    if unread == _NO_TESTS and not box.find_class("product_vue_page-loading_container"):
+        return Review(html, unread, free_left)
     head = f"<head><title>{escape(_text(box, 'e-page_title'))}</title></head>"
     return Review(
         f"<html>{head}<body><article>{''.join(out)}</article></body></html>",
         unread,
-        next((line for line in left if _FREE_LEFT.search(line)), ""),
+        free_left,
     )
