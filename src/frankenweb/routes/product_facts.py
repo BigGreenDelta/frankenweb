@@ -19,6 +19,8 @@ from dataclasses import replace
 from typing import Any
 from urllib.parse import urlparse
 
+from lxml import etree
+
 from ..envelope.types import OfferType, Price, ProductFacts, price_label
 
 _AMAZON_HOST = re.compile(r"(^|\.)amazon\.[a-z.]+$")
@@ -29,6 +31,13 @@ HEAD = "## Product facts (from page markup)\n\n"
 
 def _clean(text: str | None) -> str:
     return _SPACES.sub(" ", text or "").strip()
+
+
+def drop_code(tree: Any) -> Any:
+    """tree without script, style and template elements: nobody is shown their text,
+    so it must never become a product fact."""
+    etree.strip_elements(tree, "script", "style", "template", with_tail=False)
+    return tree
 
 
 def _first_text(tree: Any, xpaths: Iterable[str]) -> str:
@@ -113,6 +122,20 @@ def _amazon_offers(tree: Any, facts: dict[str, str]) -> None:
         facts[prefix + "Condition"] = f"Renewed, {grade}" if renewed and not prefix else grade
     if note:
         facts[prefix + "Condition note"] = note.removeprefix("Comment:").strip()
+
+
+def _amazon_no_price(tree: Any, facts: dict[str, str]) -> None:
+    """Say there is no price on a page that shows no offer of its own."""
+    if "Price" in facts or "Other Price" in facts:
+        return
+    other_sellers = _first_text(tree, ['//*[@id="buybox-see-all-buying-choices"]'])
+    if other_sellers and "Availability" not in facts:
+        facts["Availability"] = (
+            f'No featured offer. The page shows "{other_sellers}": '
+            "other sellers' offers, not loaded."
+        )
+    if other_sellers or "unavailable" in facts.get("Availability", "").lower():
+        facts["Price"] = "no price shown"
 
 
 _AMAZON_DELIVERY = '//*[@id="mir-layout-DELIVERY_BLOCK" or @id="deliveryBlockMessage"]'
@@ -211,6 +234,7 @@ def _amazon(tree: Any, *, signed_in: bool = False) -> dict[str, str]:
     if seller:
         facts["Seller"] = seller[:120]
     _amazon_offers(tree, facts)
+    _amazon_no_price(tree, facts)
     bought = _first_text(tree, ['//*[@id="social-proofing-faceout-title-tk_bought"]'])
     if bought:
         facts["Recent sales"] = bought
@@ -346,7 +370,7 @@ def detail_price(html: str) -> ProductFacts | None:
     tree = parse_html(html)
     if tree is None:
         return None
-    panels = tree.find_class("product_main")
+    panels = drop_code(tree).find_class("product_main")
     if len(panels) != 1 or len(panels[0].xpath("./h1[normalize-space()]")) != 1:
         return None
     prices = panels[0].find_class("price_color")
@@ -366,10 +390,11 @@ def facts(html: str, url: str, *, signed_in: bool = False) -> dict[str, str]:
         return {}
     parsed = urlparse(url)
     found: dict[str, str] = {}
+    linked = _json_ld(tree)  # reads script tags, so before they are dropped
     if _AMAZON_HOST.search(parsed.hostname or "") and _AMAZON_PRODUCT_PATH.search(parsed.path):
-        found = _amazon(tree, signed_in=signed_in)
+        found = _amazon(drop_code(tree), signed_in=signed_in)
     if not found.get("Rating") or not found.get("Price"):
-        for key, value in _json_ld(tree).items():
+        for key, value in linked.items():
             found.setdefault(key, value)
     if not any(k in found for k in ("Rating", "Price")):
         return {}

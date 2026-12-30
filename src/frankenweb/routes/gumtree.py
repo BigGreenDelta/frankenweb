@@ -170,8 +170,10 @@ class GumtreeSearchRoute:
             or reply.http_status != 200
             or urlsplit(reply.final_url).netloc.lower() not in _HOSTS
         ):
+            # A section address may be no search at all: the chain says what it is.
+            kind = "failed" if _may_be_category(_segments(ctx.url)) else "final"
             return RouteResult(
-                "final", engine, reason="Gumtree search page unavailable", no_cache=True
+                kind, engine, reason="Gumtree search page unavailable", no_cache=True
             )
         source = ctx.mask(reply.html) if ctx.mask else reply.html
         results_page = await asyncio.to_thread(_results_page, source)

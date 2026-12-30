@@ -2,6 +2,7 @@
 
 import json
 from html import escape
+from typing import Literal
 from urllib.parse import quote
 
 import pytest
@@ -65,13 +66,16 @@ def page(
     )
 
 
-def fetch(html: str, url: str = URL, status: int = 200) -> tuple[dict, FakeFetcher]:
+def fetch(
+    html: str, url: str = URL, status: int = 200, final: str = ""
+) -> tuple[dict, FakeFetcher]:
     paths = resolve()
+    kind: Literal["ok", "blocked", "not_found"] = (
+        "ok" if status == 200 else "not_found" if status == 404 else "blocked"
+    )
     fetcher = FakeFetcher(
         "scrapling-http",
-        reply=EngineReply(
-            "ok" if status == 200 else "blocked", status, url, "text/html", html=html
-        ),
+        reply=EngineReply(kind, status, final or url, "text/html", html=html),
     )
     router = core.Core(
         paths,
@@ -160,6 +164,23 @@ def test_a_section_page_that_is_not_a_list_goes_to_the_chain() -> None:
     envelope, fetcher = fetch("<html><body><h1>Made-up guide</h1></body></html>", url)
     assert fetcher.calls == [url, url]
     assert "http:" in " ".join(envelope["tiers_tried"])
+
+
+def test_a_section_address_that_is_not_there_is_not_found() -> None:
+    url = "https://www.gumtree.com/jobs/gone"
+    envelope, fetcher = fetch("<html><body><h1>Gone</h1></body></html>", url, status=404)
+    assert fetcher.calls == [url, url]
+    assert "Page not found (HTTP 404)" in envelope["warnings"]
+
+
+def test_a_place_address_that_redirects_is_a_table() -> None:
+    url = "https://www.gumtree.com/for-sale/kitchen-appliances/sampleford/lamp"
+    final = "https://www.gumtree.com/for-sale/kitchen-appliances/uk/sampleford/srpsearch+lamp"
+    envelope, fetcher = fetch(page([ad(1)], 1), url, final=final)
+    assert fetcher.calls == [url]
+    assert envelope["engine"]["step"] == "route:gumtree-search"
+    assert envelope["status"] == "ok"
+    assert len(envelope["blocks"][1]["rows"]) == 1
 
 
 def test_no_results_does_not_list_ads_from_further_away() -> None:
