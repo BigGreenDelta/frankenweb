@@ -10,13 +10,13 @@ made: [docs/releasing.md](docs/releasing.md).
 - An Amazon product page with no offer of its own no longer puts script text in the
   availability field. It says there is no price, and that offers from other sellers exist
   when the page shows that button. Script, style and template text never becomes a product
-  fact. ([#PR](https://github.com/BigGreenDelta/frankenweb/pull/PR))
+  fact. ([#198](https://github.com/BigGreenDelta/frankenweb/pull/198))
 - A membership notice that stands in place of an article (seen on RTINGS review pages) is
   now `blocked` with "membership required", not a short `ok` page. The router does not get
-  around it. ([#PR](https://github.com/BigGreenDelta/frankenweb/pull/PR))
+  around it. ([#198](https://github.com/BigGreenDelta/frankenweb/pull/198))
 - A Gumtree section address that is not there says "Page not found" again, or goes to the
   other steps, instead of "Gumtree search page unavailable".
-  ([#PR](https://github.com/BigGreenDelta/frankenweb/pull/PR))
+  ([#198](https://github.com/BigGreenDelta/frankenweb/pull/198))
 
 ## 0.5.1
 
