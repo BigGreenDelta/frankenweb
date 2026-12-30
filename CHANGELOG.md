@@ -3,6 +3,13 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.7.1
+
+### Changed
+
+- Pages with a subscription notice now return the page text, including the notice.
+  ([#206](https://github.com/BigGreenDelta/frankenweb/pull/206))
+
 ## 0.7.0
 
 ### New
