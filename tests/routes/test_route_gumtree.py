@@ -129,6 +129,39 @@ def test_a_price_without_an_amount_stays_clear(price: str, shown: str, expected:
     assert "Next page" not in envelope["markdown"]
 
 
+def test_a_job_shows_its_pay() -> None:
+    pay = [{"key": "salary_text", "value": "\u00a315 - \u00a316 per hour"}]
+    envelope, _ = fetch(page([ad(1, "", attributes=pay)], 1, shown="Please contact"))
+    assert envelope["blocks"][1]["rows"][0][2] == "\u00a315 - \u00a316 per hour"
+
+
+def test_a_price_without_vat_says_so() -> None:
+    vat = [{"key": "vat", "value": "No VAT"}]
+    envelope, _ = fetch(page([ad(1, attributes=vat)], 1))
+    assert envelope["blocks"][1]["rows"][0][2] == "\u00a310.00 (No VAT)"
+
+
+def test_a_lone_surrogate_in_a_title_is_replaced() -> None:
+    html = page([ad(1, title="Lamp \ud800")], 1).replace("\ud800", "")
+    envelope, _ = fetch(html)
+    assert envelope["status"] == "ok"
+    assert envelope["blocks"][1]["rows"][0][0] == "Lamp ?"
+
+
+def test_a_uk_wide_category_is_a_table() -> None:
+    url = "https://www.gumtree.com/for-sale/home-garden"
+    envelope, _ = fetch(page([ad(1)], 1), url)
+    assert envelope["engine"]["step"] == "route:gumtree-search"
+    assert len(envelope["blocks"][1]["rows"]) == 1
+
+
+def test_a_section_page_that_is_not_a_list_goes_to_the_chain() -> None:
+    url = "https://www.gumtree.com/for-sale/home-garden"
+    envelope, fetcher = fetch("<html><body><h1>Made-up guide</h1></body></html>", url)
+    assert fetcher.calls == [url, url]
+    assert "http:" in " ".join(envelope["tiers_tried"])
+
+
 def test_no_results_does_not_list_ads_from_further_away() -> None:
     envelope, _ = fetch(page([], 0, nearby=3))
     assert envelope["status"] == "ok"
@@ -144,6 +177,9 @@ def test_no_results_does_not_list_ads_from_further_away() -> None:
         page([], 98),
         "<html><body><h1>98 ads</h1><p>" + "A cut-off description. " * 40 + "</p></body></html>",
         '<html><body><script>window.clientData = "%7B%7D";</script></body></html>',
+        page([], 0).replace(
+            quote('"searchResultAbundance": 0'), quote('"searchResultAbundance": 1e999')
+        ),
     ],
 )
 def test_a_page_whose_ads_cannot_be_found_is_not_ok(html: str) -> None:
@@ -164,6 +200,10 @@ def test_a_refused_page_is_blocked() -> None:
         "https://gumtree.com/for-sale/kitchen-appliances/uk/made+up+lamp",
         "https://www.gumtree.com/for-sale/uk/sampleford/srpsearch+lamp",
         URL,
+        "https://www.gumtree.com/for-sale/uk",
+        "https://www.gumtree.com/for-sale/home-garden",
+        "https://www.gumtree.com/cars-vans-motorbikes/cars/uk",
+        "https://www.gumtree.com/jobs/uk",
     ],
 )
 def test_search_addresses_are_the_route_target(url: str) -> None:
@@ -176,7 +216,8 @@ def test_search_addresses_are_the_route_target(url: str) -> None:
     [
         "https://www.gumtree.com/",
         "https://www.gumtree.com/p/lamps/made-up-lamp-1/1",
-        "https://www.gumtree.com/for-sale/uk",
+        "https://www.gumtree.com/for-sale",
+        "https://www.gumtree.com/info/safety",
         "https://example.com/uk/srpsearch+lamp",
     ],
 )

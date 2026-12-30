@@ -3,6 +3,15 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.5.1
+
+### Fixed
+
+- Gumtree: a UK-wide category list such as `for-sale/home-garden` reads as a table, a job shows
+  its pay, a car priced without VAT says so, and a broken character or number on a page no
+  longer makes the read fail.
+  ([#195](https://github.com/BigGreenDelta/frankenweb/pull/195))
+
 ## 0.5.0
 
 ### New
