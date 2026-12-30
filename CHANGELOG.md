@@ -3,6 +3,22 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.7.0
+
+### New
+
+- An RTINGS review page that a browser has filled in now reads as the review: scores, test
+  results as tables, and the text, without menus, prices and sign-up boxes. The page's own line
+  about the free reviews left becomes a warning. This is the reader only: Frankenweb does not
+  open these pages in a browser yet, so by default the answer is still `partial`, "the review
+  is filled in by script and was not read".
+  ([#PRNUM](https://github.com/BigGreenDelta/frankenweb/pull/PRNUM))
+
+### Fixed
+
+- An RTINGS page with visitors' comments but an empty review is `partial` too, not `ok`.
+  ([#PRNUM](https://github.com/BigGreenDelta/frankenweb/pull/PRNUM))
+
 ## 0.6.0
 
 ### New

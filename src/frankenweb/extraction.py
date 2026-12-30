@@ -700,13 +700,19 @@ _RTINGS_REVIEW = re.compile(r"/[^/]+/reviews/[^/]+/[^/]+/?")
 _UNREAD_REVIEW = "Incomplete page: the review is filled in by script and was not read"
 
 
+def is_rtings_review(url: str) -> bool:
+    parts = urlsplit(url)
+    return parts.hostname in {"rtings.com", "www.rtings.com"} and bool(
+        _RTINGS_REVIEW.fullmatch(parts.path)
+    )
+
+
 def _unfilled_review(content: HtmlElement, base: str) -> bool:
     """An RTINGS review page whose article box is still empty."""
-    address = urlsplit(base)
-    if address.hostname not in {"rtings.com", "www.rtings.com"}:
+    if not is_rtings_review(base):
         return False
     boxes = content.xpath(".//*[@data-vue='ProductVuePage']")
-    return bool(_RTINGS_REVIEW.fullmatch(address.path) and boxes) and not _text(boxes[0])
+    return bool(boxes) and not _text(boxes[0])
 
 
 def _entries(content: HtmlElement, base: str) -> tuple[Entry, ...]:
@@ -1195,7 +1201,8 @@ def inspect_html(
         return access_barrier(reason, _source(content))
     if not_free and not substantive and _membership_notice(content):
         return access_barrier("membership required", _source(content))
-    unread = _UNREAD_REVIEW if not substantive and _unfilled_review(content, base) else ""
+    # Visitors' comments under an empty box are no review, so prose elsewhere does not count.
+    unread = _UNREAD_REVIEW if _unfilled_review(content, base) else ""
 
     observations = _metrics(content)
     for name, values in (primary or {}).items():

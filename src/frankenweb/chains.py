@@ -817,6 +817,20 @@ def _read_page(
                     budget.check_size(md)
                     verdict = judge.Verdict("ok", "read eBay page details")
                     return title, md, [], warnings, verdict, report, discovery, None
+                from .routes.rtings import read_review
+
+                if converter is not None and (review := read_review(reply.html, reply.final_url)):
+                    page = replace(reply, html=review.html, captured=[])
+                    title, md, _, blocks = convert_blocks(page, None, converter, warnings)
+                    budget.check_size(md)
+                    if review.free_left:
+                        warnings.append(f"RTINGS: {review.free_left}")
+                    report = replace(
+                        extraction_mod.inspect_html(review.html, reply.final_url, intent),
+                        unread=review.unread,
+                    )
+                    verdict = judge.Verdict("ok", "read RTINGS review")
+                    return title, md, blocks, warnings, verdict, report, discovery, None
                 if converter is not None and (
                     search := convert_mod.toyota_product_search(
                         reply.html, reply.final_url, converter
