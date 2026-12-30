@@ -7,7 +7,8 @@ made: [docs/releasing.md](docs/releasing.md).
 
 ### Fixed
 
-- The general reader keeps scores and measurements beside empty icons on long pages.
+- The general reader keeps short text in rows, including scores, prices and specs,
+  with or without icons.
   ([#207](https://github.com/BigGreenDelta/frankenweb/pull/207))
 
 ## 0.8.0
