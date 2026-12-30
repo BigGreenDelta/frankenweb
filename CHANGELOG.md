@@ -15,6 +15,13 @@ made: [docs/releasing.md](docs/releasing.md).
   A missing scale defaults to 5 under schema.org.
   ([#205](https://github.com/BigGreenDelta/frankenweb/pull/205))
 
+## 0.7.1
+
+### Changed
+
+- Pages with a subscription notice now return the page text, including the notice.
+  ([#206](https://github.com/BigGreenDelta/frankenweb/pull/206))
+
 ## 0.7.0
 
 ### New
