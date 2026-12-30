@@ -240,7 +240,7 @@ def _ld_blobs(text: str) -> Iterable[Any]:
     while pos < len(text):
         try:
             value, end = decoder.raw_decode(text, pos)
-        except ValueError:
+        except ValueError, RecursionError:
             return
         yield value
         pos = end

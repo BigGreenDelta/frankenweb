@@ -119,6 +119,12 @@ def test_a_priced_item_list_becomes_a_table() -> None:
     assert not blocks(envelope, "table")
 
 
+def test_metadata_nested_too_deep_does_not_lose_the_page() -> None:
+    deep = f'<script type="application/ld+json">{{"ItemList": {"[" * 100_000}</script>'
+    envelope, _ = fetch(page(deep, TEXT), SHOP)
+    assert envelope["status"] == "ok" and "made-up room" in envelope["markdown"]
+
+
 def card(name: str, price: str, *, was: str = "", stock: str = "") -> str:
     old = f'<div data-was-price="Was {was}">Was {was}</div>' if was else ""
     message = f'<div class="trade-up-item__stock-message">{stock}</div>' if stock else ""
