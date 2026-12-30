@@ -20,8 +20,7 @@ def review(
     score: object = SCORE, name: str = "Lamp 2", *, by: str = "Made-up Magazine", **more: object
 ) -> dict[str, Any]:
     publisher = {"publisher": {"@type": "Organization", "name": by}} if by else {}
-    author = {"@type": "Person", "name": "A. Writer"}
-    written = {"@type": "Review", "author": author, "reviewRating": score, **publisher}
+    written = {"@type": "Review", "reviewRating": score, **publisher}
     return {"@type": "Product", "name": name, "review": written, **more}
 
 
@@ -46,7 +45,9 @@ def test_a_magazine_score_is_under_the_title_and_in_the_facts() -> None:
     envelope = magazine(review())
     assert scores(envelope) == (4.5, 5, "Made-up Magazine")
     assert envelope["markdown"].startswith(f"{line}A made-up lamp")
-    html = page(ld(review(url=MAGAZINE)), TEXT).replace("<head>", f"<head>{ARTICLE}")
+    html = page(ld(review(name="Made-up lamp", url=MAGAZINE)), TEXT).replace(
+        "<head>", f"<head>{ARTICLE}"
+    )
     titled, _ = fetch(html, MAGAZINE)
     assert titled["markdown"].startswith(f"# Made-up lamp\n\n{line}A made-up lamp")
     assert render.to_json(render.from_json(envelope, complete=True)) == envelope
@@ -65,8 +66,7 @@ def test_an_asked_for_rating_is_found_in_a_review() -> None:
 @pytest.mark.parametrize(
     "data",
     [
-        # The name differs from the heading, but the address is the page's own.
-        review(name="Lamp_2_as_somebody", url=MAGAZINE),
+        review(url=MAGAZINE),
         {"@graph": [{"@type": "NewsArticle", "headline": "x"}, review(name="Lamp 2 Review")]},
         {**review()["review"], "itemReviewed": {"@type": "Product", "name": "Lamp 2"}},
     ],
@@ -78,7 +78,7 @@ def test_the_score_of_the_reviewed_product_is_read(data: object) -> None:
 @pytest.mark.parametrize(
     "data",
     [
-        [review(name="Lamp 2 Pro")],
+        [review(name="Lamp 2 Pro", url=MAGAZINE)],
         [review(name="Lamp 20")],
         [review(url="https://magazine.example/reviews/another-lamp")],
         [{"@type": "ItemList", "itemListElement": [{"@type": "ListItem", "item": review()}]}],
@@ -105,28 +105,22 @@ def test_a_broken_value_is_dropped(value: object, best: object) -> None:
     assert not blocks(envelope, "product_facts") and "Rating" not in envelope["markdown"]
 
 
-def stars(*filled: bool, label: str = "Our rating") -> str:
-    drawn = "".join(f'<svg><path class="{"full" if f else "line"}"></path></svg>' for f in filled)
-    return f"<div><span>{label}</span><div>{drawn}</div></div>"
+def test_a_single_score_on_a_list_or_for_a_different_subject_is_ignored() -> None:
+    lamp = review(url=MAGAZINE)
+    assert scores(magazine(lamp, {"@type": "ItemList"})) is None
+    assert scores(magazine(review(url=MAGAZINE + "#lamp3"), heading="Lamp 2 vs Lamp 3")) is None
+    lamp["review"]["itemReviewed"] = {"@type": "Product", "name": "Lamp 3"}
+    assert scores(magazine(lamp)) is None
 
 
-@pytest.mark.parametrize(
-    ("drawn", "scale"),
-    [
-        (stars(True, True, True, True, False), 5),
-        (stars(True, True, True, False, False), None),  # not this score
-        (stars(True, True, True, True), None),  # the filled stars alone
-        (stars(True, True, True, True, False, label="Lamp 3"), None),
-        ("", None),
-    ],
-)
-def test_a_scale_the_metadata_leaves_out_comes_from_the_drawn_stars(
-    drawn: str, scale: int | None
-) -> None:
-    envelope = magazine(review({"@type": "Rating", "ratingValue": 4}), extra=drawn)
-    assert scores(envelope) == (4, scale, "Made-up Magazine")
-    shown = "4 out of 5" if scale else "4 (the page does not state the scale)"
-    assert f"**Review score:** {shown}, by" in envelope["markdown"]
+def test_a_counted_average_is_not_a_review_score() -> None:
+    average = {"@type": "AggregateRating", "ratingValue": 4, "ratingCount": 80}
+    assert scores(magazine(review(average))) is None
+
+
+def test_drawn_stars_cannot_rescue_a_score_above_the_default_scale() -> None:
+    stars = "<div><span>Our rating</span>" + "<svg></svg>" * 5 + "</div>"
+    assert scores(magazine(review({"@type": "Rating", "ratingValue": 5.6}), extra=stars)) is None
 
 
 def shop(average: Mapping[str, object], *parts: str, **more: object) -> dict:
@@ -145,20 +139,10 @@ def test_a_shop_gives_its_customers_average_with_scale_and_count() -> None:
     assert envelope["extraction"]["fields"]["rating"]["value"] == "4.6"
 
 
-@pytest.mark.parametrize(
-    ("label", "scale"),
-    [
-        ('<a title="4.4 out of 5 stars" href="#r">(34)</a>', 5),
-        ("<p>4.40/5</p>", 5),
-        ("<p>4.1 out of 5</p>", None),
-        ("<p>4.4 out of 5</p><p>4.4 out of 10</p>", None),
-        ("", None),
-    ],
-)
-def test_a_missing_scale_is_not_guessed(label: str, scale: int | None) -> None:
-    envelope = shop({"ratingValue": 4.4, "reviewCount": 34}, label)
+def test_unrelated_text_cannot_change_the_default_scale() -> None:
+    envelope = shop({"ratingValue": 4, "reviewCount": 34}, "<p>Available on 4/12</p>")
     (facts,) = blocks(envelope, "product_facts")
-    assert (facts["rating"], facts.get("rating_scale"), facts["rating_count"]) == (4.4, scale, 34)
+    assert (facts["rating"], facts["rating_scale"], facts["rating_count"]) == (4, 5, 34)
 
 
 def test_an_average_of_no_ratings_is_dropped() -> None:
@@ -173,8 +157,15 @@ def test_a_customers_review_is_not_the_shops_score() -> None:
         for more in (written, [written], [written, written]):
             (facts,) = blocks(shop(average, review=more), "product_facts")
             assert facts["rating"] == 4.5 and "review_rating" not in facts
-    # A shop system can call its product pages articles.
-    envelope = magazine({**review(by=""), **product("Lamp 2", price=5)})
+
+
+def test_a_shop_marked_as_an_article_cannot_supply_a_magazine_score() -> None:
+    lamp = {**review(), **product("Lamp 2", price=5)}
+    lamp["aggregateRating"] = {"ratingValue": 4, "ratingCount": 80}
+    html = page(ld(lamp), TEXT, heading="Lamp 2").replace("<head>", f"<head>{ARTICLE}")
+    envelope, _ = fetch(html, SHOP)
+    (facts,) = blocks(envelope, "product_facts")
+    assert facts["rating"] == 4 and "review_rating" not in facts
     assert "Review score" not in envelope["markdown"]
 
 

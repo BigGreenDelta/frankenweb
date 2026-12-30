@@ -97,7 +97,7 @@ class ProductFacts:
     other_price: Price | None = None
     attributes: dict[str, str] | None = None
     specifications: dict[str, dict[str, str]] | None = None
-    rating_scale: float | None = None  # the best possible rating, when the page states it
+    rating_scale: float | None = None  # the best possible rating on this scale
     rating_count: int | None = None
     review_rating: float | None = None  # the score of the reviewer who wrote the page
     review_rating_scale: float | None = None

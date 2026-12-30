@@ -304,12 +304,14 @@ def _ld_facts(product: dict) -> dict[str, str]:
     facts: dict[str, str] = {}
     if product.get("name"):
         facts["Title"] = _clean(str(product["name"]))
-    if rating := ratings.read(product.get("aggregateRating")):
-        facts["Rating"] = f"{rating.value:g}"
-        if rating.scale is not None:
-            facts["Rating"] += f" out of {rating.scale:g}"
-        if rating.count is not None:
-            facts["Rating"] += f" ({rating.count} ratings)"
+    rating = product.get("aggregateRating") or {}
+    if isinstance(rating, dict) and rating.get("ratingValue") is not None:
+        best = rating.get("bestRating") or 5
+        text = f"{rating['ratingValue']} out of {best}"
+        n = rating.get("reviewCount") or rating.get("ratingCount")
+        if n is not None:
+            text += f" ({n} ratings)"
+        facts["Rating"] = text
     price, avail = _offer(product.get("offers"))
     if price:
         facts["Price"] = price

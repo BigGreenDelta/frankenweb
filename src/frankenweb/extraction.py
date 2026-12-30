@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 from lxml import etree
 from lxml.html import HtmlElement, HTMLParser, fromstring
 
+from . import jsonld
 from .engines.base import Captured
 from .envelope.types import (
     Block,
@@ -27,7 +28,8 @@ from .envelope.types import (
     ProductFacts,
 )
 from .envelope.urls import resolve
-from .ratings import Ratings, page_ratings
+from .jsonld import schema_type
+from .ratings import Ratings, read_rating, review_score
 
 type PageKind = Literal[
     "resource", "product", "discussion", "article", "listing", "access_barrier", "unknown"
@@ -480,12 +482,6 @@ def resource_file(base: str, name: Any, href: Any, file_id: Any) -> ResourceFile
     return ResourceFile(label, target, identifier) if label and (target or identifier) else None
 
 
-def _schema_type(node: dict[str, Any]) -> set[str]:
-    raw = node.get("@type", [])
-    values = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
-    return {name.rsplit("/", 1)[-1] for name in values if isinstance(name, str)}
-
-
 _SCHEMA_KINDS: dict[str, PageKind] = {
     "Article": "article",
     "NewsArticle": "article",
@@ -500,53 +496,40 @@ _SCHEMA_KINDS: dict[str, PageKind] = {
 
 
 def _metadata(
-    tree: HtmlElement, base: str, headings: tuple[str, ...], site: str
+    nodes: list[dict[str, Any]], base: str, headings: tuple[str, ...], site: str
 ) -> tuple[PageKind, dict[str, Any], list[str]]:
     """Select only a single primary JSON-LD record, never sidebar recommendations."""
     candidates: list[tuple[PageKind, dict[str, Any]]] = []
     bound_names: list[str] = []
-    for script in tree.xpath("//script[@type='application/ld+json']")[:_MAX_RECORDS]:
-        try:
-            doc = json.loads(script.text or "")
-        except ValueError, RecursionError:
+    for node in nodes:
+        entity = node.get("mainEntity")
+        if isinstance(entity, dict) and schema_type(entity):
+            node = entity
+        kinds = {_SCHEMA_KINDS[t] for t in schema_type(node) if t in _SCHEMA_KINDS}
+        if len(kinds) != 1:
             continue
-        records = doc if isinstance(doc, list) else [doc]
-        for record in records[:_MAX_RECORDS]:
-            if not isinstance(record, dict):
-                continue
-            graph = record.get("@graph")
-            nodes = graph if isinstance(graph, list) else [record]
-            for node in nodes[:_MAX_RECORDS]:
-                if not isinstance(node, dict):
-                    continue
-                entity = node.get("mainEntity")
-                if isinstance(entity, dict) and _schema_type(entity):
-                    node = entity
-                kinds = {_SCHEMA_KINDS[t] for t in _schema_type(node) if t in _SCHEMA_KINDS}
-                if len(kinds) != 1:
-                    continue
-                name = _string(node.get("headline")) or _string(node.get("name"))
-                target = _string(node.get("url"))
-                if target and resolve(base, target) != base:
-                    continue
-                if target and name and name not in bound_names:
-                    bound_names.append(name)
-                kind = kinds.pop()
-                if (target and not headings) or (
-                    name
-                    and any(
-                        _title_matches(
-                            heading,
-                            name,
-                            site if target else "",
-                            False,
-                            product=kind == "product" or not target,
-                            exact_subject=True,
-                        )
-                        for heading in headings
-                    )
-                ):
-                    candidates.append((kind, node))
+        name = _string(node.get("headline")) or _string(node.get("name"))
+        target = _string(node.get("url"))
+        if target and resolve(base, target) != base:
+            continue
+        if target and name and name not in bound_names:
+            bound_names.append(name)
+        kind = kinds.pop()
+        if (target and not headings) or (
+            name
+            and any(
+                _title_matches(
+                    heading,
+                    name,
+                    site if target else "",
+                    False,
+                    product=kind == "product" or not target,
+                    exact_subject=True,
+                )
+                for heading in headings
+            )
+        ):
+            candidates.append((kind, node))
     kind, record = candidates[0] if len(candidates) == 1 else ("unknown", {})
     return kind, record, bound_names
 
@@ -631,7 +614,7 @@ def _structured_fields(
                 add(field, count, f"{source}/{key}")
         if licence := _string(record.get("license")):
             add("licence", licence, f"{source}/license")
-        dataset = source == "json-ld:primary" and "Dataset" in _schema_type(record)
+        dataset = source == "json-ld:primary" and "Dataset" in schema_type(record)
         key = "distribution" if dataset else "files"
         files = record.get(key)
         if dataset and isinstance(files, dict):
@@ -642,7 +625,7 @@ def _structured_fields(
         for raw in files:
             if not isinstance(raw, dict):
                 break
-            if dataset and "DataDownload" not in _schema_type(raw):
+            if dataset and "DataDownload" not in schema_type(raw):
                 break
             record_file = resource_file(
                 base, raw.get("name"), raw.get("contentUrl" if dataset else "url"), raw.get("id")
@@ -1132,16 +1115,9 @@ def inspect_html(
     tables = _labelled_file_tables(content)
     files = _files(content, tables, base)
     candidates = _heading_candidates(content, bound_titles, site, bool(files))
+    nodes = list(jsonld.nodes(tree, _MAX_RECORDS))
     kind, metadata, bound_names = _metadata(
-        tree, base, tuple(label for _, _, label in candidates), site
-    )
-    ratings = page_ratings(
-        tree,
-        content,
-        base,
-        (*(label for _, _, label in candidates), *bound_titles),
-        site,
-        metadata if kind == "product" else {},
+        nodes, base, tuple(label for _, _, label in candidates), site
     )
     product = kind == "product" or intent.kind == "product"
     alternate_headings: tuple[Observation, ...] = ()
@@ -1189,10 +1165,13 @@ def inspect_html(
             candidates = [candidate for candidate in candidates if candidate[0] in supported]
         elif len(candidates) > 1:
             kind, metadata = "unknown", {}
-    if kind != "product":
-        ratings = replace(ratings, customers=None)
     headings = [Observation(label, _source(node)) for node, _, label in candidates]
     heading = candidates[0][2] if len(candidates) == 1 else ""
+    article = "article" in tree.xpath("//head/meta[@property='og:type']/@content")
+    ratings = Ratings(
+        review_score(nodes, base, heading, article=article),
+        read_rating(metadata.get("aggregateRating")) if kind == "product" else None,
+    )
     structured = [("json-ld:primary", metadata)] if metadata else []
     if len(headings) < 2:
         for script in tree.xpath("//script[@type='application/json']")[:8]:
@@ -1363,7 +1342,7 @@ def inspect_html(
             offer
             for offer in offers[:_MAX_RECORDS]
             if isinstance(offer, dict)
-            and "Offer" in (types := _schema_type(offer))
+            and "Offer" in (types := schema_type(offer))
             and "AggregateOffer" not in types
         ]
         discontinued = urlsplit(base).hostname in {

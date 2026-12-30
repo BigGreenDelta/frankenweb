@@ -900,13 +900,11 @@ def _read_page(
             )
             if facts and facts.price and doubtful:
                 facts = None
-            if shown := next((block for block in blocks if isinstance(block, ProductFacts)), None):
-                blocks.remove(shown)
-                facts = shown
-            if report:
-                facts = product_facts.with_ratings(facts, report.ratings)
-            if facts:
-                blocks.append(facts)
+            if not any(isinstance(block, ProductFacts) for block in blocks):
+                if report:
+                    facts = product_facts.with_ratings(facts, report.ratings)
+                if facts:
+                    blocks.append(facts)
         readable_article = bool(
             report and report.page.kind == "article" and report.page.confidence == "high"
         )

@@ -574,6 +574,20 @@ def test_new_price_keeps_its_label_with_renewed_markup_elsewhere(renewed_markup:
     assert "**Price:** £49.99 (New)" in amazon.product_facts.markdown(facts)
 
 
+def test_sheet_keeps_the_json_ld_rating_without_an_explicit_scale() -> None:
+    html = (
+        '<script type="application/ld+json">{"@type":"Product","name":"Lamp",'
+        '"aggregateRating":{"ratingValue":4.6,"ratingCount":55}}</script>'
+    )
+
+    async def unexpected(*args: object) -> EngineReply:
+        pytest.fail("No variants to fetch")
+
+    result = asyncio.run(amazon.sheet(html, URL_1D, "", unexpected, None))
+    assert result is not None and "4.6 out of 5 (55 ratings)" in result.markdown
+    assert isinstance(result.blocks[0], ProductFacts) and result.blocks[0].rating == 4.6
+
+
 def test_recorded_unlabelled_offer_and_variants_without_full_twister() -> None:
     html = (Path(__file__).parent / "fixtures" / "amazon-air-duster-new.html").read_text()
 
