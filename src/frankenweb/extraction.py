@@ -688,7 +688,11 @@ def _membership_notice(content: HtmlElement) -> bool:
         " | .//*[contains(translate(@style, ' ', ''), 'display:none')]"
     ):
         node.drop_tree()
-    if not _MEMBERSHIP_NOTICE.search(_text(shown)):
+    # A "Subscribe to read" badge on each link of a list is not a wall.
+    searched = deepcopy(shown)
+    for node in searched.xpath(".//li[.//a]"):
+        node.drop_tree()
+    if not _MEMBERSHIP_NOTICE.search(_text(searched)):
         return False
     for link in shown.xpath(".//a"):
         link.drop_tree()

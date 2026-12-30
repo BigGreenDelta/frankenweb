@@ -81,6 +81,10 @@ NOTICE = (
 HEADER = '<header><a href="/join">Become a member</a></header>'
 ROWS = "".join(f"<tr><th>Test {n}</th><td>{n} points</td></tr>" for n in range(20))
 LINKS = "".join(f'<li><a href="/reviews/{n}">Example model {n} review</a></li>' for n in range(20))
+BADGED = "".join(
+    f'<li><a href="/reviews/{n}">Example model {n} review <span>Subscribe to read</span></a></li>'
+    for n in range(20)
+)
 PROSE = "<p>" + "The motor held its suction through the whole carpet test run. " * 3 + "</p>"
 
 
@@ -113,6 +117,7 @@ def test_membership_notice_instead_of_the_article_blocks(paths: Paths) -> None:
         (PAYWALLED, f"{NOTICE}<ul>{LINKS}</ul><div>{'Measured result. ' * 30}</div>"),
         (PAYWALLED, f"{HEADER}<table>{ROWS}</table>"),
         (PAYWALLED, f"{HEADER}<ul>{LINKS}</ul>"),
+        (PAYWALLED, f"<ul>{BADGED}</ul>"),
     ],
     ids=[
         "full-article",
@@ -125,6 +130,7 @@ def test_membership_notice_instead_of_the_article_blocks(paths: Paths) -> None:
         "list-and-text",
         "table",
         "list",
+        "list-with-badges",
     ],
 )
 def test_membership_mention_alone_is_not_a_wall(head: str, body: str) -> None:
