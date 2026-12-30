@@ -91,8 +91,11 @@ def cmd_use(paths: Paths, args) -> int:
             return 1
         print(f"live generation {reply['generation']} (core restarted)")
     except control.Unreachable:
-        genid = store.use(paths, args.target)
-        print(f"live generation {genid} (no launcher running; pointer only)")
+        genid = store.use(paths, args.target, check_files=False)
+        print(
+            f"live generation {genid} (no launcher running; pointer only, the files are"
+            " checked when it starts)"
+        )
     return 0
 
 

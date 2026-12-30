@@ -197,10 +197,12 @@ def set_current(paths: Paths, genid: str) -> None:
     atomic_write(paths.store / "current", genid + "\n")
 
 
-def use(paths: Paths, target: str) -> str:
+def use(paths: Paths, target: str, *, check_files: bool = True) -> str:
     """Flip the live generation to a genid, a unique genid prefix, or 'previous'.
 
-    The target is verified first: a generation whose trees changed is refused."""
+    The target is verified first: a generation whose trees changed is refused.
+    `check_files=False` is for a flip with no launcher running: only resolved.json is
+    read, because the launcher verifies the live generation before it starts the core."""
     with locked(paths):
         if target == "previous":
             prev = read_pointer(paths, "previous")
@@ -212,9 +214,17 @@ def use(paths: Paths, target: str) -> str:
         matches = [g.name for g in generations(paths) if g.name.startswith(target)]
         if len(matches) != 1:
             raise StoreError(f"{target!r} matches {len(matches)} generations")
-        problems = verify(paths, matches[0])
-        if problems:
-            raise StoreError(f"generation {matches[0]} failed verify: {'; '.join(problems)}")
+        if check_files:
+            problems = verify(paths, matches[0])
+            if problems:
+                raise StoreError(f"generation {matches[0]} failed verify: {'; '.join(problems)}")
+        else:
+            try:
+                resolved(paths, matches[0])
+            except (OSError, ValueError) as exc:
+                raise StoreError(
+                    f"generation {matches[0]}: resolved.json unreadable: {type(exc).__name__}"
+                ) from exc
         set_current(paths, matches[0])
         return matches[0]
 
