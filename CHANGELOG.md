@@ -3,6 +3,18 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.5.2
+
+### Fixed
+
+- An Amazon product page with no offer of its own no longer puts script text in the
+  availability field. It says there is no price, and that offers from other sellers exist
+  when the page shows that button. Script, style and template text never becomes a product
+  fact. ([#PR](https://github.com/BigGreenDelta/frankenweb/pull/PR))
+- A membership notice that stands in place of an article (seen on RTINGS review pages) is
+  now `blocked` with "membership required", not a short `ok` page. The router does not get
+  around it. ([#PR](https://github.com/BigGreenDelta/frankenweb/pull/PR))
+
 ## 0.5.0
 
 ### New
