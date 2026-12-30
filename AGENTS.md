@@ -4,6 +4,13 @@ Rules for anyone, human or agent, who changes this repo.
 
 ## Ground rules
 
+The router gives the page as it is. It does not decide what matters to the
+reader or hide text based on a guess about its meaning. It reports a problem
+only when it is a fact, such as a timeout, a server error or text cut at the
+limit. It never reports a guess that something may be missing.
+Add a check, status or warning only when the owner asked for it. Reviewers
+must reject a pull request that adds any others.
+
 - Read [Product](docs/PRODUCT.md) before deciding what belongs in the router.
 - Read [Design](docs/DESIGN.md) before changing tools, engines, routing, output or settings.
 - Read [Security](docs/SECURITY.md) before changing access, sessions, storage, spending or deployment.

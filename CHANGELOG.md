@@ -3,6 +3,18 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.8.0
+
+### New
+
+- Reviews and buying guides now show each score from the page's structured data
+  on its own line, with the product, scale and publisher when given.
+  ([#205](https://github.com/BigGreenDelta/frankenweb/pull/205))
+- Customer averages include the number of ratings when given. On single-product
+  pages, `product_facts` also gives the review score and customer average separately.
+  A missing scale defaults to 5 under schema.org.
+  ([#205](https://github.com/BigGreenDelta/frankenweb/pull/205))
+
 ## 0.7.1
 
 ### Changed

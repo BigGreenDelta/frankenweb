@@ -88,7 +88,7 @@ class Price:
 @dataclass
 class ProductFacts:
     price: Price | None = None
-    rating: float | None = None
+    rating: float | None = None  # the average of the ratings that customers gave
     availability: str = ""
     seller: str = ""
     delivery: str = ""
@@ -97,11 +97,25 @@ class ProductFacts:
     other_price: Price | None = None
     attributes: dict[str, str] | None = None
     specifications: dict[str, dict[str, str]] | None = None
+    rating_scale: float | None = None  # the best possible rating on this scale
+    rating_count: int | None = None
+    review_rating: float | None = None  # the score of the reviewer who wrote the page
+    review_rating_scale: float | None = None
+    reviewer: str | None = None
 
 
 OPTIONAL_OFFER_FIELDS = {
     Price: ("offer_type", "condition", "condition_note", "seller"),
-    ProductFacts: ("other_price", "attributes", "specifications"),
+    ProductFacts: (
+        "other_price",
+        "attributes",
+        "specifications",
+        "rating_scale",
+        "rating_count",
+        "review_rating",
+        "review_rating_scale",
+        "reviewer",
+    ),
 }
 
 

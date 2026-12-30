@@ -915,12 +915,13 @@ def _read_page(
                     and price.state != "present"
                 )
             )
-            if (
-                facts
-                and not (facts.price and doubtful)
-                and not any(isinstance(block, ProductFacts) for block in blocks)
-            ):
-                blocks.append(facts)
+            if facts and facts.price and doubtful:
+                facts = None
+            if not any(isinstance(block, ProductFacts) for block in blocks):
+                if report:
+                    facts = product_facts.with_ratings(facts, report.ratings)
+                if facts:
+                    blocks.append(facts)
         readable_article = bool(
             report and report.page.kind == "article" and report.page.confidence == "high"
         )
@@ -997,6 +998,12 @@ def _read_page(
                 page, intent, {}, ("body", "main p, article p, #app p, #root p")
             )
             verdict = judge.Verdict("shell", page.reasons[0])
+        if report and (scores := report.ratings.markdown):
+            md = _below_title(md, scores)
+            if recovered_shell:
+                recovered_shell = replace(
+                    recovered_shell, markdown=_below_title(recovered_shell.markdown, scores)
+                )
         return title, md, blocks, warnings, verdict, report, discovery, recovered_shell
     except budget.LimitExceeded, MemoryError:
         raise
@@ -1004,6 +1011,12 @@ def _read_page(
         # Only frame names and type may cross the boundary for diagnostics.
         frames = " ".join(frame.name for frame in traceback.extract_tb(exc.__traceback__))
         raise _ConversionError(f"{type(exc).__name__} {frames}") from None
+
+
+def _below_title(md: str, lines: str) -> str:
+    """md with lines above its text, but under the page title when md starts with it."""
+    title, _, rest = md.partition("\n") if md.startswith("# ") else ("", "", md)
+    return "\n\n".join(part for part in (title, lines, rest.lstrip("\n")) if part)
 
 
 def _inspect_route(
