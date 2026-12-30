@@ -9,6 +9,15 @@ FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 LINK = re.compile(r"!?\[([^\[\]\n]*)\]\((?:[^()\n]++|\([^()\n]*\))*+\)")
 
 
+def utf8(text: str) -> str:
+    """text without lone surrogates: half an emoji in a page's JSON has no UTF-8 form."""
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "replace").decode()
+    return text
+
+
 def heading_text(match: re.Match[str]) -> str:
     # Strip each separated closing hash run, preserving attached hashes like C#.
     text = (match.group(2) or "").rstrip()

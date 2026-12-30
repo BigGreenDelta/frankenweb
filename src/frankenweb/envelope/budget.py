@@ -31,7 +31,7 @@ class LimitExceeded(Exception):
 
 
 def check_size(text: str) -> None:
-    if len(text) > MAX_BYTES or len(text.encode()) > MAX_BYTES:
+    if len(text) > MAX_BYTES or len(text.encode("utf-8", "replace")) > MAX_BYTES:
         raise LimitExceeded
 
 
