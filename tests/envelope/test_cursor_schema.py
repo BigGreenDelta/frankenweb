@@ -197,9 +197,17 @@ def test_block_schemas_stand_alone():
             if block["type"] == kind:
                 v.validate(block)
         assert s["properties"]["type"] == {"const": kind}
-        optional = (
-            {"other_price", "attributes", "specifications"} if kind == "product_facts" else set()
-        )
+        optional = {
+            "other_price",
+            "attributes",
+            "specifications",
+            "rating_scale",
+            "rating_count",
+            "review_rating",
+            "review_rating_scale",
+            "reviewer",
+        }
+        optional = optional if kind == "product_facts" else set()
         assert set(s["required"]) == set(s["properties"]) - optional
 
 

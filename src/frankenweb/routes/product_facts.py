@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 from lxml import etree
 
+from .. import ratings
 from ..envelope.tokens import utf8
 from ..envelope.types import OfferType, Price, ProductFacts, Table, price_label
 from ..envelope.urls import resolve
@@ -545,9 +546,27 @@ def ld_product(product: dict[str, Any]) -> ProductFacts | None:
     stock = stock_label(offer.get("availability"))
     if price is None and not stock:
         return None
-    return ProductFacts(
-        price, parse_rating(_ld_facts(product).get("Rating", "")), stock, prices=note
-    )
+    return ProductFacts(price, availability=stock, prices=note)
+
+
+def with_ratings(facts: ProductFacts | None, found: ratings.Ratings) -> ProductFacts | None:
+    """facts with the page's scores; a new block when the page gave only scores."""
+    review, customers = found.review, found.customers
+    if review:
+        facts = replace(
+            facts or ProductFacts(),
+            review_rating=review.value,
+            review_rating_scale=review.scale,
+            reviewer=review.by or None,
+        )
+    if customers:
+        facts = replace(
+            facts or ProductFacts(),
+            rating=customers.value,
+            rating_scale=customers.scale,
+            rating_count=customers.count,
+        )
+    return facts
 
 
 def _model_cards(tree: Any, base: str) -> list[list[str]]:
