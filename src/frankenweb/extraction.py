@@ -5,6 +5,7 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Iterator
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any, Literal, cast
@@ -192,6 +193,8 @@ class PageExtraction:
     fields: dict[FieldName, Evidence]
     ready: tuple[FieldName, str] | None = None
     item: str = ""
+    # Why the text of this reply is not the whole page, whatever the caller asked for.
+    unread: str = ""
 
     @property
     def gaps(self) -> tuple[FieldName, ...]:
@@ -666,14 +669,36 @@ _NOT_FREE = re.compile(r'"isAccessibleForFree"\s*:\s*"?false\b', re.I)
 _MEMBERSHIP_NOTICE = re.compile(
     r"\b(?:become a (?:member|subscriber)|subscribe to (?:read|continue|view))\b", re.I
 )
-# With this much visible text the article may be there, whatever its markup.
-_NOTICE_PAGE_CHARS = 4000
 
 
 def _membership_notice(content: HtmlElement) -> bool:
-    """A membership notice in place of the article: no prose and little text at all."""
-    text = _text(content)
-    return len(text) < _NOTICE_PAGE_CHARS and bool(_MEMBERSHIP_NOTICE.search(text))
+    """A shown membership notice with next to nothing else on the page."""
+    shown = deepcopy(content)
+    for node in shown.xpath(
+        ".//header | .//*[@role='banner']"
+        " | .//*[contains(concat(' ', normalize-space(@class), ' '), ' is-hidden ')]"
+        " | .//*[contains(translate(@style, ' ', ''), 'display:none')]"
+    ):
+        node.drop_tree()
+    if not _MEMBERSHIP_NOTICE.search(_text(shown)):
+        return False
+    for link in shown.xpath(".//a"):
+        link.drop_tree()
+    return len(_text(shown)) < 400
+
+
+# RTINGS sends a review with an empty box that its script fills with the article.
+_RTINGS_REVIEW = re.compile(r"/[^/]+/reviews/[^/]+/[^/]+/?")
+_UNREAD_REVIEW = "Incomplete page: the review is filled in by script and was not read"
+
+
+def _unfilled_review(content: HtmlElement, base: str) -> bool:
+    """An RTINGS review page whose article box is still empty."""
+    address = urlsplit(base)
+    if address.hostname not in {"rtings.com", "www.rtings.com"}:
+        return False
+    boxes = content.xpath(".//*[@data-vue='ProductVuePage']")
+    return bool(_RTINGS_REVIEW.fullmatch(address.path) and boxes) and not _text(boxes[0])
 
 
 def _entries(content: HtmlElement, base: str) -> tuple[Entry, ...]:
@@ -1162,6 +1187,7 @@ def inspect_html(
         return access_barrier(reason, _source(content))
     if not_free and not substantive and _membership_notice(content):
         return access_barrier("membership required", _source(content))
+    unread = _UNREAD_REVIEW if not substantive and _unfilled_review(content, base) else ""
 
     observations = _metrics(content)
     for name, values in (primary or {}).items():
@@ -1393,7 +1419,7 @@ def inspect_html(
         identity = Evidence(
             identity.state, (*identity.observations, *alternate_headings), identity.value
         )
-    return assess(
+    report = assess(
         page,
         intent,
         observations,
@@ -1402,3 +1428,4 @@ def inspect_html(
         identity=identity,
         heading=heading_evidence,
     )
+    return replace(report, unread=unread)

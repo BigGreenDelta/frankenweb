@@ -5,10 +5,12 @@ import asyncio
 import pytest
 from test_extraction import _core
 
+from frankenweb import chains
+from frankenweb.chains import RequestOpts
 from frankenweb.engines.base import EngineReply
 from frankenweb.engines.fakes import FakeFetcher
 from frankenweb.extraction import Intent, inspect_html
-from frankenweb.paths import Paths
+from frankenweb.paths import Paths, resolve
 from frankenweb.routes import product_facts
 
 AMAZON = "https://www.amazon.co.uk/dp/B000000000"
@@ -76,6 +78,9 @@ NOTICE = (
     "<div>Supported by you via membership.</div>"
     "<div>To access unlimited full product reviews, <span>Become a member</span></div>"
 )
+HEADER = '<header><a href="/join">Become a member</a></header>'
+ROWS = "".join(f"<tr><th>Test {n}</th><td>{n} points</td></tr>" for n in range(20))
+LINKS = "".join(f'<li><a href="/reviews/{n}">Example model {n} review</a></li>' for n in range(20))
 PROSE = "<p>" + "The motor held its suction through the whole carpet test run. " * 3 + "</p>"
 
 
@@ -102,9 +107,68 @@ def test_membership_notice_instead_of_the_article_blocks(paths: Paths) -> None:
         ("", NOTICE),
         (PAYWALLED, "<div>Short note without a notice.</div>"),
         (PAYWALLED, NOTICE + "<div>" + "Measured result. " * 300 + "</div>"),
+        (PAYWALLED, f'<div class="notice is-hidden">{NOTICE}</div><div>Menu</div>'),
+        (PAYWALLED, f'<div style="display: none">{NOTICE}</div><div>Menu</div>'),
+        (PAYWALLED, HEADER + "<div>" + "Measured result. " * 120 + "</div>"),
+        (PAYWALLED, f"{NOTICE}<ul>{LINKS}</ul><div>{'Measured result. ' * 30}</div>"),
+        (PAYWALLED, f"{HEADER}<table>{ROWS}</table>"),
+        (PAYWALLED, f"{HEADER}<ul>{LINKS}</ul>"),
     ],
-    ids=["full-article", "not-declared", "no-notice", "long-text"],
+    ids=[
+        "full-article",
+        "not-declared",
+        "no-notice",
+        "long-text",
+        "hidden-notice",
+        "undisplayed-notice",
+        "divs-and-header-link",
+        "list-and-text",
+        "table",
+        "list",
+    ],
 )
 def test_membership_mention_alone_is_not_a_wall(head: str, body: str) -> None:
     report = inspect_html(page(head, body), AMAZON, Intent())
     assert report.page.kind != "access_barrier"
+
+
+RTINGS = "https://www.rtings.com/vacuum/reviews/example/one"
+MENU = (
+    '<div class="menu">' + '<a href="/vacuum/tools/table">Compare results</a> ' * 30 + "</div>"
+    f'<div class="insider_notice is-hidden">{NOTICE}</div>'
+)
+
+
+def review(box: str) -> str:
+    return page(PAYWALLED, f'{MENU}<div data-vue="ProductVuePage" data-props="{{}}">{box}</div>')
+
+
+@pytest.mark.parametrize("intent", [None, Intent("article")], ids=["plain", "article"])
+def test_unfilled_review_is_partial_and_loads_nothing_more(
+    paths: Paths, intent: Intent | None
+) -> None:
+    reply = EngineReply("ok", 200, RTINGS, "text/html", html=review("\n  "))
+    http = FakeFetcher("scrapling-http", reply=reply)
+    stealth = FakeFetcher("patchright-stealth", reply=reply)
+    core, _ = _core(paths, http, stealth)
+    core.chains = chains.load(resolve(), use_local=False, env={})
+    env, _ = asyncio.run(core.fetch_envelope(RTINGS, opts=RequestOpts(intent=intent)))
+    assert env.status == "partial" and env.markdown
+    assert any("filled in by script" in warning for warning in env.warnings)
+    assert http.calls == [RTINGS] and not stealth.calls
+
+
+@pytest.mark.parametrize(
+    ("url", "box"),
+    [
+        (RTINGS, PROSE),
+        (RTINGS, "<div>Measured result.</div>"),
+        ("https://www.rtings.com/vacuum", ""),
+        ("https://www.rtings.com/vacuum/tools/table", ""),
+        ("https://www.rtings.com/vacuum/reviews", ""),
+        ("https://example.test/vacuum/reviews/example/one", ""),
+    ],
+    ids=["filled", "filled-in-divs", "silo", "table-tool", "review-list", "other-site"],
+)
+def test_other_pages_are_not_called_unread(url: str, box: str) -> None:
+    assert not inspect_html(review(box), url, Intent()).unread
