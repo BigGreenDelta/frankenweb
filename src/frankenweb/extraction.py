@@ -27,6 +27,7 @@ from .envelope.types import (
     ProductFacts,
 )
 from .envelope.urls import resolve
+from .ratings import Ratings, page_ratings
 
 type PageKind = Literal[
     "resource", "product", "discussion", "article", "listing", "access_barrier", "unknown"
@@ -197,6 +198,7 @@ class PageExtraction:
     item: str = ""
     # The JSON-LD Product the page is about, for the reader of its price and stock.
     product: dict[str, Any] = dataclass_field(default_factory=dict, repr=False)
+    ratings: Ratings = Ratings()
     # Why the text of this reply is not the whole page, whatever the caller asked for.
     unread: str = ""
 
@@ -1129,6 +1131,14 @@ def inspect_html(
     kind, metadata, bound_names = _metadata(
         tree, base, tuple(label for _, _, label in candidates), site
     )
+    ratings = page_ratings(
+        tree,
+        content,
+        base,
+        (*(label for _, _, label in candidates), *bound_titles),
+        site,
+        metadata if kind == "product" else {},
+    )
     product = kind == "product" or intent.kind == "product"
     alternate_headings: tuple[Observation, ...] = ()
     if len(candidates) > 1:
@@ -1204,6 +1214,12 @@ def inspect_html(
     def add(name: FieldName, value: Value | None, source: str) -> None:
         observations.setdefault(name, []).append(Observation(value, source))
 
+    # A route's own rating stands. The customers' average goes before a reviewer's score.
+    if not observations.get("rating"):
+        if ratings.customers:
+            add("rating", str(ratings.customers.value), "json-ld:aggregateRating")
+        elif ratings.review:
+            add("rating", str(ratings.review.value), "json-ld:review.reviewRating")
     if headings:
         for name in ("identity", "heading"):
             observations.setdefault(name, [])[0:0] = headings
@@ -1441,4 +1457,9 @@ def inspect_html(
         identity=identity,
         heading=heading_evidence,
     )
-    return replace(report, unread=unread, product=metadata if kind == "product" else {})
+    return replace(
+        report,
+        unread=unread,
+        product=metadata if kind == "product" else {},
+        ratings=ratings if kind == "product" else replace(ratings, customers=None),
+    )

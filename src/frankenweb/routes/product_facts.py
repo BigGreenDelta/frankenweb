@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 from lxml import etree
 
+from .. import ratings
 from ..envelope.tokens import utf8
 from ..envelope.types import OfferType, Price, ProductFacts, Table, price_label
 from ..envelope.urls import resolve
@@ -303,14 +304,12 @@ def _ld_facts(product: dict) -> dict[str, str]:
     facts: dict[str, str] = {}
     if product.get("name"):
         facts["Title"] = _clean(str(product["name"]))
-    rating = product.get("aggregateRating") or {}
-    if isinstance(rating, dict) and rating.get("ratingValue") is not None:
-        best = rating.get("bestRating") or 5
-        text = f"{rating['ratingValue']} out of {best}"
-        n = rating.get("reviewCount") or rating.get("ratingCount")
-        if n is not None:
-            text += f" ({n} ratings)"
-        facts["Rating"] = text
+    if rating := ratings.read(product.get("aggregateRating")):
+        facts["Rating"] = f"{rating.value:g}"
+        if rating.scale is not None:
+            facts["Rating"] += f" out of {rating.scale:g}"
+        if rating.count is not None:
+            facts["Rating"] += f" ({rating.count} ratings)"
     price, avail = _offer(product.get("offers"))
     if price:
         facts["Price"] = price
@@ -545,9 +544,27 @@ def ld_product(product: dict[str, Any]) -> ProductFacts | None:
     stock = stock_label(offer.get("availability"))
     if price is None and not stock:
         return None
-    return ProductFacts(
-        price, parse_rating(_ld_facts(product).get("Rating", "")), stock, prices=note
-    )
+    return ProductFacts(price, availability=stock, prices=note)
+
+
+def with_ratings(facts: ProductFacts | None, found: ratings.Ratings) -> ProductFacts | None:
+    """facts with the page's scores; a new block when the page gave only scores."""
+    review, customers = found.review, found.customers
+    if review:
+        facts = replace(
+            facts or ProductFacts(),
+            review_rating=review.value,
+            review_rating_scale=review.scale,
+            reviewer=review.by,
+        )
+    if customers:
+        facts = replace(
+            facts or ProductFacts(),
+            rating=customers.value,
+            rating_scale=customers.scale,
+            rating_count=customers.count,
+        )
+    return facts
 
 
 def _model_cards(tree: Any, base: str) -> list[list[str]]:

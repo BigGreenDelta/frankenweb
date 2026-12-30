@@ -3,6 +3,18 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.7.0
+
+### New
+
+- A magazine review whose score is only drawn as stars now gives it, under the title and in
+  `product_facts`: the score, its scale and the magazine. A list of several products gets no
+  score of its own.
+  ([#PR](https://github.com/BigGreenDelta/frankenweb/pull/PR))
+- A shop page gives its customers' average rating with the scale and the number of ratings,
+  as at Currys and John Lewis. A scale that the page does not state is not guessed.
+  ([#PR](https://github.com/BigGreenDelta/frankenweb/pull/PR))
+
 ## 0.6.0
 
 ### New
