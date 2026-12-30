@@ -3,7 +3,9 @@
 import hashlib
 import os
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from itertools import chain, islice
 from pathlib import Path
 
 MARKERS = (".fw-tree", ".fw-complete")
@@ -13,9 +15,9 @@ class ToolError(RuntimeError):
     pass
 
 
-def sha256_file(path: Path) -> str:
+def sha256_file(path: Path | str) -> str:
     h = hashlib.sha256()
-    with path.open("rb") as f:
+    with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
@@ -25,28 +27,54 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _tree_entries(root: Path, skip: frozenset[str]) -> Iterator[tuple[str, str]]:
+    """Path and relative path of every file and symlink that counts, in hash order."""
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        # A skipped name is left out only as a real directory: a symlink by that name
+        # is still hashed (it could point anywhere).
+        links = {d for d in dirnames if os.path.islink(os.path.join(dirpath, d))}
+        dirnames[:] = sorted(d for d in dirnames if d not in skip or d in links)
+        rel_dir = Path(dirpath).relative_to(root).as_posix()
+        for name in sorted([*filenames, *links]):
+            if rel_dir != ".":
+                yield os.path.join(dirpath, name), f"{rel_dir}/{name}"
+            elif name not in MARKERS:
+                yield os.path.join(dirpath, name), name
+
+
+def _tree_line(entry: tuple[str, str]) -> bytes:
+    path, rel = entry
+    if os.path.islink(path):
+        return f"L {rel} {os.readlink(path)}\n".encode()
+    if os.path.isfile(path):
+        mode = "x" if os.access(path, os.X_OK) else "-"
+        return f"F {rel} {mode} {sha256_file(path)}\n".encode()
+    return b""
+
+
+def tree_hashes(roots: Sequence[Path], skip: frozenset[str] = frozenset()) -> list[str]:
+    """`tree_sha256` of each root, all in one pool of a thread per CPU we may use.
+
+    Reading and hashing release the GIL. Lines join in walk order, whichever thread
+    finishes first, so the hashes do not depend on the number of threads."""
+    trees = [list(_tree_entries(root, skip)) for root in roots]
+    out = []
+    with ThreadPoolExecutor(os.process_cpu_count() or 1) as pool:
+        lines = pool.map(_tree_line, chain.from_iterable(trees))
+        for tree in trees:
+            h = hashlib.sha256()
+            for line in islice(lines, len(tree)):
+                h.update(line)
+            out.append(h.hexdigest())
+    return out
+
+
 def tree_sha256(root: Path, skip: frozenset[str] = frozenset()) -> str:
     """Hash of a directory tree: relative paths, file bytes, symlink targets, exec bits.
 
     Bytecode caches count: a planted .pyc changes the hash. `skip` names directories
     to leave out (the interpreter's own __pycache__, which the core never reads)."""
-    h = hashlib.sha256()
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        # A skipped name is left out only as a real directory: a symlink by that name
-        # is still hashed (it could point anywhere).
-        dirnames[:] = sorted(d for d in dirnames if d not in skip or Path(dirpath, d).is_symlink())
-        rel_dir = Path(dirpath).relative_to(root)
-        for name in sorted(filenames + [d for d in dirnames if Path(dirpath, d).is_symlink()]):
-            if rel_dir == Path(".") and name in MARKERS:
-                continue
-            p = Path(dirpath, name)
-            rel = (rel_dir / name).as_posix()
-            if p.is_symlink():
-                h.update(f"L {rel} {os.readlink(p)}\n".encode())
-            elif p.is_file():
-                mode = "x" if os.access(p, os.X_OK) else "-"
-                h.update(f"F {rel} {mode} {sha256_file(p)}\n".encode())
-    return h.hexdigest()
+    return tree_hashes([root], skip)[0]
 
 
 def run(

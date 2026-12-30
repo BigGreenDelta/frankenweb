@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import BROWSER_PACKAGES, EngineSpec
-from ..util import ToolError, run, sha256_bytes, tree_sha256
+from ..util import ToolError, run, sha256_bytes, tree_hashes
 
 # Every revision is the build for this platform; the chromium archives are the
 # same for any glibc Linux. Pinned so a lock made on one distro matches a sync
@@ -72,14 +72,14 @@ def install_env(registry: Path, tmpdir: Path | None = None) -> dict[str, str]:
 
 def folder_hashes(registry: Path) -> dict[str, str]:
     """Tree hash of every revision folder; links and stray files are refused."""
-    out = {}
+    folders = []
     for entry in sorted(registry.iterdir()):
         if entry.name in INSTALL_LEFTOVERS:
             continue
         if entry.is_symlink() or not entry.is_dir():
             raise BrowserError(f"{entry.name} in {registry} is not a plain directory")
-        out[entry.name] = tree_sha256(entry)
-    return out
+        folders.append(entry)
+    return dict(zip([f.name for f in folders], tree_hashes(folders), strict=True))
 
 
 def _clean_leftovers(registry: Path) -> None:

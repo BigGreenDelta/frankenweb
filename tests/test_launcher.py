@@ -167,6 +167,60 @@ def test_core_never_starts_from_a_changed_generation(paths, make_gen):
         launcher._argv()
 
 
+def test_pointer_only_use_leaves_the_file_check_to_the_launcher(
+    paths, make_gen, monkeypatch, capsys
+):
+    """With no launcher running, use hashes nothing; the launcher then refuses the change."""
+    from frankenweb import cli, store, util
+
+    launcher, venv = _live_gen_with_venv(paths, make_gen)
+    (paths.store / "current").unlink()
+    (venv / "bin" / "planted.py").write_text("x")
+    for k in ("defaults", "local", "store", "cache", "data", "run"):
+        monkeypatch.setenv(f"FW_{k.upper()}", str(getattr(paths, k)))
+
+    def hashed(*_a, **_k):
+        raise AssertionError("a pointer-only switch must not hash")
+
+    with monkeypatch.context() as m:
+        m.setattr(store, "verify", hashed)
+        m.setattr(util, "sha256_file", hashed)
+        assert cli.main(["engines", "use", "g1"]) == 0
+    assert "the files are checked when it starts" in capsys.readouterr().out
+    assert store.read_pointer(paths, "current") == "g1"
+    with pytest.raises(OSError, match="failed verify"):
+        launcher._argv()
+
+
+def test_use_through_the_launcher_refuses_a_changed_generation_before_the_restart(
+    paths, make_gen, monkeypatch
+):
+    import json
+    import socket
+
+    from frankenweb import store
+
+    launcher, venv = _live_gen_with_venv(paths, make_gen)
+    make_gen("g2", {**store.resolved(paths, "g1"), "genid": "g2"})
+    restarts = []
+    monkeypatch.setattr(launcher.core, "restart", lambda: restarts.append(1))
+
+    def use(target: str) -> dict:
+        a, b = socket.socketpair()
+        with a, b:
+            b.sendall(json.dumps({"cmd": "use", "target": target}).encode() + b"\n")
+            launcher.handle(a)
+            return json.loads(b.recv(4096))
+
+    (venv / "bin" / "planted.py").write_text("x")
+    reply = use("g2")
+    assert not reply["ok"] and "failed verify" in reply["error"]
+    assert restarts == [] and store.read_pointer(paths, "current") == "g1"
+    (venv / "bin" / "planted.py").unlink()
+    assert use("g2") == {"ok": True, "generation": "g2"}
+    assert restarts == [1]
+
+
 def test_a_live_generation_that_fails_verify_shows_in_status_and_log(paths, make_gen, caplog):
     """D1: sync exits 0 and leaves it live; the launcher's log and status surface it."""
     import socket

@@ -3,6 +3,17 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.4.2
+
+### Fixed
+
+- Checking the engine files, at every start and every `fw engines use`, uses all CPU cores
+  and takes about half the time.
+  ([#192](https://github.com/BigGreenDelta/frankenweb/pull/192))
+- `fw engines use` with the router stopped no longer checks the engine files itself. The
+  router checks them when it starts, as before, so an update is offline for less time.
+  ([#192](https://github.com/BigGreenDelta/frankenweb/pull/192))
+
 ## 0.4.1
 
 ### Fixed
