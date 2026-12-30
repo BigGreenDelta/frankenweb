@@ -293,18 +293,11 @@ LONG_NOTICE = (
 )
 
 
-@pytest.mark.parametrize("notice", [LEFT, LONG_NOTICE], ids=["short", "long"])
-def test_discussion_cannot_hide_a_membership_wall(paths: Paths, notice: str) -> None:
-    env, _ = read(paths, page(notice, ""))
-    assert env.status == "blocked" and "membership required" in env.warnings
-
-
-def test_notice_in_place_of_the_review_is_blocked(paths: Paths) -> None:
-    html = page("", LEFT).replace("<p>A visitor says", "<p hidden>A visitor says")
-    env, result = read(paths, html)
-    assert env.status == "blocked" and not env.markdown
-    assert "membership required" in env.warnings
-    assert result.extraction is not None and result.extraction.page.kind == "access_barrier"
+def test_review_box_with_only_a_notice_keeps_the_page_text(paths: Paths) -> None:
+    env, _ = read(paths, page(LONG_NOTICE, ""))
+    assert "You have used all of the free pages" in env.markdown
+    assert "Become a member" in env.markdown
+    assert "A visitor says" in env.markdown
 
 
 @pytest.mark.parametrize(

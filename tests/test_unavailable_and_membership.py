@@ -78,13 +78,6 @@ NOTICE = (
     "<div>Supported by you via membership.</div>"
     "<div>To access unlimited full product reviews, <span>Become a member</span></div>"
 )
-HEADER = '<header><a href="/join">Become a member</a></header>'
-ROWS = "".join(f"<tr><th>Test {n}</th><td>{n} points</td></tr>" for n in range(20))
-LINKS = "".join(f'<li><a href="/reviews/{n}">Example model {n} review</a></li>' for n in range(20))
-BADGED = "".join(
-    f'<li><a href="/reviews/{n}">Example model {n} review <span>Subscribe to read</span></a></li>'
-    for n in range(20)
-)
 PROSE = "<p>" + "The motor held its suction through the whole carpet test run. " * 3 + "</p>"
 
 
@@ -92,50 +85,15 @@ def page(head: str, body: str) -> str:
     return f"<html><head><title>Example review</title>{head}</head><body>{body}</body></html>"
 
 
-def test_membership_notice_instead_of_the_article_blocks(paths: Paths) -> None:
+def test_page_keeps_subscription_notice(paths: Paths) -> None:
     url = "https://example.test/reviews/one"
-    reply = EngineReply("ok", 200, url, "text/html", html=page(PAYWALLED, NOTICE))
-    source, backup = FakeFetcher("http", reply=reply), FakeFetcher("backup", reply=reply)
-    core, _ = _core(paths, source, backup)
-    env, result = asyncio.run(core.fetch_envelope(url))
-    assert env.status == "blocked" and not env.markdown and not backup.calls
-    assert any("membership required" in warning for warning in env.warnings)
-    assert result.extraction is not None
-    assert result.extraction.fields["barrier"].value == "membership required"
-
-
-@pytest.mark.parametrize(
-    ("head", "body"),
-    [
-        (PAYWALLED, NOTICE + PROSE),
-        ("", NOTICE),
-        (PAYWALLED, "<div>Short note without a notice.</div>"),
-        (PAYWALLED, NOTICE + "<div>" + "Measured result. " * 300 + "</div>"),
-        (PAYWALLED, f'<div class="notice is-hidden">{NOTICE}</div><div>Menu</div>'),
-        (PAYWALLED, f'<div style="display: none">{NOTICE}</div><div>Menu</div>'),
-        (PAYWALLED, HEADER + "<div>" + "Measured result. " * 120 + "</div>"),
-        (PAYWALLED, f"{NOTICE}<ul>{LINKS}</ul><div>{'Measured result. ' * 30}</div>"),
-        (PAYWALLED, f"{HEADER}<table>{ROWS}</table>"),
-        (PAYWALLED, f"{HEADER}<ul>{LINKS}</ul>"),
-        (PAYWALLED, f"<ul>{BADGED}</ul>"),
-    ],
-    ids=[
-        "full-article",
-        "not-declared",
-        "no-notice",
-        "long-text",
-        "hidden-notice",
-        "undisplayed-notice",
-        "divs-and-header-link",
-        "list-and-text",
-        "table",
-        "list",
-        "list-with-badges",
-    ],
-)
-def test_membership_mention_alone_is_not_a_wall(head: str, body: str) -> None:
-    report = inspect_html(page(head, body), AMAZON, Intent())
-    assert report.page.kind != "access_barrier"
+    html = page(PAYWALLED, "<h1>Vacuum review</h1>" + NOTICE)
+    reply = EngineReply("ok", 200, url, "text/html", html=html)
+    core, _ = _core(paths, FakeFetcher("http", reply=reply))
+    env, _ = asyncio.run(core.fetch_envelope(url))
+    assert "Vacuum review" in env.markdown
+    assert "To access unlimited full product reviews" in env.markdown
+    assert "Become a member" in env.markdown
 
 
 RTINGS = "https://www.rtings.com/vacuum/reviews/example/one"
