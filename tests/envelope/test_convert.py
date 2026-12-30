@@ -110,6 +110,24 @@ def test_lone_buttons_after_prose_are_dropped(label: str) -> None:
     assert label not in md
 
 
+def test_long_article_keeps_text_rows_with_empty_icons() -> None:
+    prose = "We tested each pair of shoes on the same trail in wet and dry weather. " * 12
+    html = f"""
+    <html><body><article>
+      <nav><div><div>Menu</div><div>Shop</div><div></div></div></nav>
+      <div role="banner"><div>Join now</div><div>Save today</div><div></div></div>
+      <div><span hidden>Old result</span><span>Archived</span><div></div></div>
+      <h1>Trail shoes</h1><p>{prose}</p>
+      <div><div><span>8.6</span></div><div>Comfort</div><div><div></div></div></div>
+      <div><span>Weight<div></div></span><span>855 g</span></div>
+      <p>The soles gripped well.</p>
+    </article></body></html>
+    """
+    md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert "8.6 Comfort\n\nWeight 855 g\n\nThe soles gripped well." in md
+    assert "Menu" not in md and "Join now" not in md and "Old result" not in md
+
+
 def test_definition_values_keep_button_text_and_anchor_targets() -> None:
     html = """
     <main><h2>Specifications</h2>

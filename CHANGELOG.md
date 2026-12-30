@@ -3,6 +3,13 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.8.1
+
+### Fixed
+
+- The general reader keeps scores and measurements beside empty icons on long pages.
+  ([#207](https://github.com/BigGreenDelta/frankenweb/pull/207))
+
 ## 0.7.0
 
 ### New
