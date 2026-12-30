@@ -3,6 +3,15 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.5.0
+
+### New
+
+- A Gumtree search page now reads as a table of all its ads, with price, place, age, link and
+  a mark on featured ads, plus the number of ads and the next page. A page whose ads cannot
+  be found is an error, not a good result with one cut-off ad.
+  ([#194](https://github.com/BigGreenDelta/frankenweb/pull/194))
+
 ## 0.4.2
 
 ### Fixed
