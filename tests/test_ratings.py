@@ -105,6 +105,14 @@ def test_a_broken_value_is_dropped(value: object, best: object) -> None:
     assert not blocks(envelope, "product_facts") and "Rating" not in envelope["markdown"]
 
 
+def test_navigation_does_not_hide_the_articles_own_review() -> None:
+    menu = {"@type": "ItemList", "itemListElement": [{"@type": "SiteNavigationElement"}]}
+    lamp = review(url=MAGAZINE)
+    heading = "I tested this lamp and it has the best dimmer"
+    lamp["review"]["headline"] = heading
+    assert scores(magazine(menu, lamp, heading=heading)) == (4.5, 5, "Made-up Magazine")
+
+
 def test_a_single_score_on_a_list_or_for_a_different_subject_is_ignored() -> None:
     lamp = review(url=MAGAZINE)
     assert scores(magazine(lamp, {"@type": "ItemList"})) is None

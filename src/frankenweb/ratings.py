@@ -10,7 +10,7 @@ from .jsonld import schema_type
 
 _NUMBER = re.compile(r"\d{1,6}(?:\.\d{1,6})?")
 _COUNT = re.compile(r"\d{1,12}|\d{1,3}(?:,\d{3}){1,3}")
-_LIST = re.compile(r"\b(?:vs|versus|best|top|roundup|comparison|list)\b", re.I)
+_LIST = re.compile(r"^(?:the )?best\b|\b(?:vs|versus|top|roundup|comparison|list)\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -77,6 +77,10 @@ def review_score(
     for record in nodes:
         for node in (record, _only(record.get("mainEntity"))):
             kinds = schema_type(node)
+            items = node.get("itemListElement")
+            if "ItemList" in kinds and isinstance(items, list) and items:
+                if all(schema_type(_only(item)) == {"SiteNavigationElement"} for item in items):
+                    kinds.discard("ItemList")
             if "ItemList" in kinds or "offers" in node or "aggregateRating" in node:
                 return None
             if kinds & {"Article", "NewsArticle", "BlogPosting"}:
@@ -106,7 +110,8 @@ def review_score(
     name = product.get("name")
     title = heading.casefold().partition(":")[0].removesuffix(" review")
     titles = (heading.casefold(), title, title + " review")
-    if not isinstance(name, str) or name.casefold() not in titles:
+    own_headline = product.get("url") == base and review.get("headline") == heading
+    if not isinstance(name, str) or (name.casefold() not in titles and not own_headline):
         return None
     publisher = _only(review.get("publisher"))
     by = publisher.get("name")
