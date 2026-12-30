@@ -685,17 +685,15 @@ def _membership_notice(content: HtmlElement) -> bool:
 
 
 # RTINGS sends a review with an empty box that its script fills with the article.
-_RTINGS_REVIEW = re.compile(r"/[^/]+/reviews/[^/]+/[^/]+/?")
+_RTINGS_REVIEW = re.compile(r"/[^/]+/reviews/(?!best/)[^/]+/[^/]+/?")
 _UNREAD_REVIEW = "Incomplete page: the review is filled in by script and was not read"
 
 
-def _unfilled_review(content: HtmlElement, base: str) -> bool:
-    """An RTINGS review page whose article box is still empty."""
-    address = urlsplit(base)
-    if address.hostname not in {"rtings.com", "www.rtings.com"}:
-        return False
-    boxes = content.xpath(".//*[@data-vue='ProductVuePage']")
-    return bool(_RTINGS_REVIEW.fullmatch(address.path) and boxes) and not _text(boxes[0])
+def is_rtings_review(url: str) -> bool:
+    parts = urlsplit(url)
+    return parts.hostname in {"rtings.com", "www.rtings.com"} and bool(
+        _RTINGS_REVIEW.fullmatch(parts.path)
+    )
 
 
 def _entries(content: HtmlElement, base: str) -> tuple[Entry, ...]:
@@ -801,7 +799,7 @@ _TITLE_BREAK = re.compile(r"(\s*[|·•]\s*|:\s+|\s+[-\u2013\u2014]\s+)")
 _HEADING_DASH = re.compile(r"(?<=\w)(?:\s+-\s+|\s*[\u2013\u2014]\s*)(?=\w)")
 _YEAR_RANGE = re.compile(r"(?<![\w.])([0-9]{4})\s*[-\u2013\u2014]\s*([0-9]{4})(?![\w.])")
 _FILE_SIZE_NOTE = re.compile(r"\s+\((?:[a-z]{1,8},\s*)?\d+(?:[.,]\d+)?\s*[kmgt]?i?b\)$")
-_HIDDEN_HEADING_CLASSES = {"sr-only", "visually-hidden"}
+_HIDDEN_CLASSES = {"sr-only", "visually-hidden"}
 
 
 def _title_words(value: str) -> list[str]:
@@ -963,14 +961,14 @@ def _title_matches(
     return False
 
 
-def _visible_heading(node: HtmlElement) -> bool:
+def visible(node: HtmlElement) -> bool:
     for element in (node, *node.iterancestors()):
         style = re.sub(r"\s+", "", element.get("style", "")).casefold()
         if (
             "hidden" in element.attrib
             or element.get("aria-hidden") == "true"
             or _HIDDEN_STYLE.search(style)
-            or _HIDDEN_HEADING_CLASSES.intersection(element.get("class", "").split())
+            or _HIDDEN_CLASSES.intersection(element.get("class", "").split())
         ):
             return False
     return True
@@ -982,11 +980,11 @@ def _heading_candidates(
     candidates: list[tuple[HtmlElement, HtmlElement, str]] = []
     page_headers: list[tuple[HtmlElement, HtmlElement, str]] = []
     for node in content.xpath(".//h1[not(ancestor::*[@role='banner'])]")[:_MAX_RECORDS]:
-        if not _visible_heading(node):
+        if not visible(node):
             continue
         # Keep the tails of hidden descendants while reading the visible label.
         for child in node.xpath(".//*"):
-            if child.getparent() is not None and not _visible_heading(child):
+            if child.getparent() is not None and not visible(child):
                 child.drop_tree()
         label = _string(_text(node))
         if not label:
@@ -1188,9 +1186,13 @@ def inspect_html(
     entries = _entries(content, base)
     if reason := _barrier(content, heading, substantive, substantive or bool(files or entries)):
         return access_barrier(reason, _source(content))
+    boxes = content.xpath(".//*[@data-vue='ProductVuePage']") if is_rtings_review(base) else []
+    if boxes and _membership_notice(boxes[0]):
+        return access_barrier("membership required", _source(boxes[0]))
     if not_free and not substantive and _membership_notice(content):
         return access_barrier("membership required", _source(content))
-    unread = _UNREAD_REVIEW if not substantive and _unfilled_review(content, base) else ""
+    # Visitors' comments under an empty box are no review, so prose elsewhere does not count.
+    unread = _UNREAD_REVIEW if boxes and not _text(boxes[0]) else ""
 
     observations = _metrics(content)
     for name, values in (primary or {}).items():

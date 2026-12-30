@@ -8,9 +8,9 @@ from .envelope.tokens import utf8
 from .envelope.urls import resolve
 from .jsonld import schema_type
 
-_NUMBER = re.compile(r"\d{1,6}(?:\.\d{1,6})?")
+_NUMBER = re.compile(r"\d{1,6}(?:\.\d{1,20})?")
 _COUNT = re.compile(r"\d{1,12}|\d{1,3}(?:,\d{3}){1,3}")
-_LIST = re.compile(r"^(?:the )?best\b|\b(?:vs|versus|top|roundup|comparison|list)\b", re.I)
+_LIST = re.compile(r"^(?:the )?(?:best|top)\b|\b(?:vs|versus|roundup|comparison)\b", re.I)
 
 
 @dataclass(frozen=True)

@@ -121,6 +121,11 @@ def test_a_single_score_on_a_list_or_for_a_different_subject_is_ignored() -> Non
     assert scores(magazine(lamp)) is None
 
 
+def test_the_word_top_in_a_headline_does_not_make_it_a_list() -> None:
+    envelope = magazine(review(), heading="Lamp 2 review: a top performer")
+    assert scores(envelope) == (4.5, 5, "Made-up Magazine")
+
+
 def test_a_counted_average_is_not_a_review_score() -> None:
     average = {"@type": "AggregateRating", "ratingValue": 4, "ratingCount": 80}
     assert scores(magazine(review(average))) is None
@@ -145,6 +150,11 @@ def test_a_shop_gives_its_customers_average_with_scale_and_count() -> None:
     line = "**Rating:** 4.6 out of 5, the average of 1138 customer ratings"
     assert envelope["markdown"].startswith(f"# Made-up lamp\n\n{line}\n\n")
     assert envelope["extraction"]["fields"]["rating"]["value"] == "4.6"
+
+
+def test_an_average_without_rounding_is_read() -> None:
+    (facts,) = blocks(shop({"ratingValue": 4.833333333333333, "ratingCount": 12}), "product_facts")
+    assert facts["rating"] == 4.833333333333333
 
 
 def test_unrelated_text_cannot_change_the_default_scale() -> None:
