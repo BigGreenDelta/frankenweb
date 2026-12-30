@@ -10,6 +10,13 @@ made: [docs/releasing.md](docs/releasing.md).
 - The general reader keeps scores and measurements beside empty icons on long pages.
   ([#207](https://github.com/BigGreenDelta/frankenweb/pull/207))
 
+## 0.7.1
+
+### Changed
+
+- Pages with a subscription notice now return the page text, including the notice.
+  ([#206](https://github.com/BigGreenDelta/frankenweb/pull/206))
+
 ## 0.7.0
 
 ### New

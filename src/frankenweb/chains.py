@@ -831,6 +831,9 @@ def _read_page(
                     )
                     verdict = judge.Verdict("ok", "read RTINGS review")
                     return title, md, blocks, warnings, verdict, report, discovery, None
+                if extraction_mod.is_rtings_review(reply.final_url):
+                    # Keep the whole page when there is no filled-in review to select.
+                    main = None
                 if converter is not None and (
                     search := convert_mod.toyota_product_search(
                         reply.html, reply.final_url, converter
