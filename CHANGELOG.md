@@ -3,6 +3,14 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.8.3
+
+### Fixed
+
+- Youla listings keep their price, description, condition, seller, location and
+  publication date while the page loads.
+  ([#213](https://github.com/BigGreenDelta/frankenweb/pull/213))
+
 ## 0.8.1
 
 ### Fixed

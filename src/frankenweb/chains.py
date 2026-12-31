@@ -998,6 +998,12 @@ def _read_page(
                 page, intent, {}, ("body", "main p, article p, #app p, #root p")
             )
             verdict = judge.Verdict("shell", page.reasons[0])
+        if verdict.kind in ("ok", "thin", "shell") and "__YOULA_STATE__" in html:
+            from .routes.youla import listing_details
+
+            if details := listing_details(html, reply.final_url, md):
+                md = _below_title(md, details)
+                budget.check_size(md)
         if report and (scores := report.ratings.markdown):
             md = _below_title(md, scores)
             if recovered_shell:

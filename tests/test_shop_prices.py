@@ -295,3 +295,71 @@ def test_a_dyson_block_stays_blocked() -> None:
     envelope, browser = fetch("<h1>Sorry, you have been blocked</h1>", DYSON, status=403)
     assert envelope["status"] == "blocked"
     assert browser.calls == []
+
+
+def _youla_page(route: str = "product", published: bool = True) -> str:
+    state = {
+        "data": {"currentRouteName": route, "routeParams": {"productId": "123"}},
+        "entities": {
+            "products": [
+                {"id": "456", "name": "Unrelated lamp"},
+                {
+                    "id": "123",
+                    "url": "/city/lamp-123",
+                    "isPublished": published,
+                    "name": "Green lamp",
+                    "description": "Working <bulb> included",
+                    "price": 12345,
+                    "owner": {"name": "Lamp shop", "settings": "not public"},
+                    "location": {"description": "Example town", "address": "private location"},
+                    "datePublished": {"timestamp": 86300, "offset": 3600},
+                    "attributes": [{"slug": "sostojanie_general", "rawValue": "Used"}],
+                },
+            ]
+        },
+    }
+    return (
+        f"<script>window.__YOULA_STATE__ = {json.dumps(state)}; window.more = 1;</script>"
+        '<div id="app"></div>'
+    )
+
+
+def test_youla_listing_is_in_the_script_while_only_a_banner_has_rendered() -> None:
+    url = "https://youla.ru/city/lamp-123"
+    shell = _youla_page()
+    router, browser = shop_router(shell, url)
+    banner = "<p>Watch a film tonight. " + "Choose a film. " * 50 + "</p>"
+    browser.reply = EngineReply("ok", 200, url, "text/html", html=page(shell, banner))
+    result, _ = asyncio.run(router.fetch(url, timeout_s=5))
+    assert browser.calls == [url]
+    text = result["markdown"]
+    for part in (
+        "Green lamp",
+        "123.45 RUB",
+        "Working &lt;bulb&gt; included",
+        "Used",
+        "Lamp shop",
+        "Example town",
+        "1970-01-02",
+        "Watch a film tonight",
+    ):
+        assert part in text
+    assert all(part not in text for part in ("Unrelated lamp", "not public", "private location"))
+
+
+def test_youla_keeps_search_results_and_ignores_other_or_invalid_listing_data() -> None:
+    from frankenweb.routes.youla import listing_details
+
+    url = "https://youla.ru/city/lamp-123"
+    search = "https://youla.ru/city?q=lamp"
+    assert (
+        fetch(page(_youla_page("search"), TEXT), search)[0]["markdown"]
+        == fetch(page(TEXT), search)[0]["markdown"]
+    )
+    assert not listing_details(_youla_page(), search, "")
+    assert not listing_details(_youla_page("search"), url, "")
+    assert not listing_details(_youla_page(published=False), url, "")
+    assert not listing_details(_youla_page(), url.replace("youla.ru", "example.org"), "")
+    assert not listing_details(_youla_page().replace('"123"', '"789"'), url, "")
+    assert not listing_details("<script>window.__YOULA_STATE__ = {</script>", url, "")
+    assert "Lamp shop" not in listing_details(_youla_page(), url, "Seller: Lamp shop")
