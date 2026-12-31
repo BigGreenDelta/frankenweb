@@ -355,6 +355,32 @@ def show_document(page: Page, status: int) -> None:
         ready()
 
 
+@pytest.mark.parametrize(
+    ("status", "disposition"), [(204, ""), (205, ""), (200, "attachment"), (200, "Attachment")]
+)
+def test_reload_keeps_article_when_navigation_does_not_commit(
+    monkeypatch: pytest.MonkeyPatch, status: int, disposition: str
+) -> None:
+    api = Api({"status": 401})
+
+    async def load(page: Page, state: str, timeout: float) -> None:
+        if not page.waits:
+            show_document(page, 200)
+            api.plan["client_redirect"] = URL
+        else:
+            response = Response(URL, status)
+            response.headers["content-disposition"] = disposition
+            response.request = SimpleNamespace(resource_type="document", frame=page.main_frame)
+            for handler in page.handlers:
+                handler(response)
+        page.waits.append(("load", state))
+
+    monkeypatch.setattr(Page, "wait_for_load_state", load)
+    reply = run(engine(api), BrowserOpts(public_payloads=True, timeout_s=0.3))
+    assert (reply.status, reply.http_status) == ("ok", 200)
+    assert "Redirected page" in reply.html
+
+
 def test_reload_during_snapshot_keeps_denial_status(monkeypatch: pytest.MonkeyPatch) -> None:
     api = Api({"status": 401})
     monkeypatch.setattr(_browser, "POLL_S", 0)
