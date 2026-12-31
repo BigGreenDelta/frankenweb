@@ -72,9 +72,13 @@ class Page:
         self.url = ""
         self.main_frame = object()
         self.handlers: list = []
+        self.ready: list = []
         self.waits: list = []
 
     def on(self, event: str, cb) -> None:
+        if event == "domcontentloaded":
+            self.ready.append(cb)
+            return
         assert event == "response"
         self.handlers.append(cb)
 
@@ -298,6 +302,41 @@ def test_shell_redirect_requires_navigation_hint(hint: str, waits: bool) -> None
     reply = run(engine(api), BrowserOpts(redirect_probe=judge.may_wait_for_redirect))
     assert reply.status == "ok"
     assert (("redirect", None) in api.browser.contexts[0].page.waits) is waits
+
+
+@pytest.mark.parametrize(
+    ("delay", "status", "expected"),
+    [(0, 200, 200), (0.01, 200, 200), (0.01, 401, 401), (None, 200, 401)],
+)
+def test_public_page_reloads_itself(
+    monkeypatch: pytest.MonkeyPatch, delay: float | None, status: int, expected: int
+) -> None:
+    monkeypatch.setattr(_browser, "LOAD_SETTLE_S", 0.1)
+    api = Api({"status": 401, "navigation_hint": '<script src="/start.js"></script>'})
+
+    async def settle(page: Page, state: str, timeout: float) -> None:
+        def reload_page() -> None:
+            response = Response(URL, status, "text/html")
+            response.request = SimpleNamespace(resource_type="document", frame=page.main_frame)
+            for handler in page.handlers:
+                handler(response)
+            api.plan["client_redirect"] = URL
+            for ready in page.ready:
+                ready()
+
+        if delay == 0:
+            reload_page()
+        elif delay is not None:
+            asyncio.get_running_loop().call_later(delay, reload_page)
+        else:
+            for handler in page.handlers:
+                handler(Response(URL))
+
+    monkeypatch.setattr(Page, "wait_for_load_state", settle)
+    reply = run(engine(api), BrowserOpts(public_payloads=True))
+    assert reply.http_status == expected
+    assert reply.status == ("ok" if expected == 200 else "blocked")
+    assert ("Redirected page" in reply.html) is (delay is not None)
 
 
 def test_passive_public_payload_capture() -> None:
