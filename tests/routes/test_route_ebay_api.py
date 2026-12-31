@@ -210,6 +210,28 @@ def test_group_with_and_without_selected_variation(url: str) -> None:
     )
 
 
+@pytest.mark.parametrize("status", [400, 404])
+def test_missing_item_and_group_stop_before_browser(status: int) -> None:
+    def reply(url: str) -> EngineReply:
+        if url in (DETAIL, GROUP):
+            return api_reply(
+                url,
+                {"errors": [{"message": "private diagnostic"}]},
+                404 if url == GROUP else status,
+            )
+        return replay(url)
+
+    http = FakeFetcher("http", reply=reply)
+    browser = FakeBrowser("browser")
+    route = routes.load(Keys())["ebay"]
+    result = asyncio.run(
+        route.run(context(ITEM, fetcher=http, fetcher_id=http.id, browser=browser))
+    )
+    assert http.calls == [OAUTH_ENDPOINT, DETAIL, GROUP]
+    assert result.status == "final" and not result.block and not browser.calls
+    assert result.reason == "Item unavailable through the eBay Browse API (HTTP 404)"
+
+
 @pytest.mark.parametrize("failure", ["locked", "rejected", "api error", "malformed", ""])
 def test_core_falls_back_with_warning_or_caches_the_api_result(paths: Paths, failure: str) -> None:
     def reply(url: str) -> EngineReply:

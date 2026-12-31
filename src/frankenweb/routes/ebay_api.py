@@ -625,6 +625,13 @@ class EbayApi:
             group_reply, group = await self._browse(
                 ctx, app, token, "/item/get_items_by_item_group", {"item_group_id": group_id}
             )
+            if group_reply.http_status == 404 and reply.http_status in (400, 404):
+                return RouteResult(
+                    "final",
+                    ctx.fetcher_id,
+                    reason="Item unavailable through the eBay Browse API (HTTP 404)",
+                    no_cache=True,
+                )
             self._check_reply(group_reply, group)
             items = _objects(group.get("items"))
             if not items:

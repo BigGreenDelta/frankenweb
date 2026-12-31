@@ -9,6 +9,8 @@ made: [docs/releasing.md](docs/releasing.md).
 
 - Empty searches name the engines SearXNG says failed.
   ([#209](https://github.com/BigGreenDelta/frankenweb/pull/209))
+- An unavailable eBay item no longer looks like an access block.
+  ([#209](https://github.com/BigGreenDelta/frankenweb/pull/209))
 
 ## 0.8.1
 
