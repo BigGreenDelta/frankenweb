@@ -148,6 +148,14 @@ def test_empty_permalinks_do_not_hide_headings(heading: str) -> None:
     assert "#wet" not in md
 
 
+def test_linked_headings_survive_empty_permalinks() -> None:
+    html = f"""{_INTRO}<div><h2><a href="https://e.com/x">Alpha</a></h2>
+    <a href="#a"><svg></svg></a></div>
+    <p>Alpha text follows here for the reader.</p></article>"""
+    md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert "## [Alpha](https://e.com/x)\n\nAlpha text follows here for the reader." in md
+
+
 def test_inline_code_stays_in_sentences_and_preformatted_code_stays_fenced() -> None:
     html = f"""
     {_INTRO}

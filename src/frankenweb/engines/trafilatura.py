@@ -33,7 +33,17 @@ def _keep_headings(root: HtmlElement) -> None:
     ):
         neighbors = link.getparent(), link.getprevious(), link.getnext()
         if any(node is not None and node.tag in _HEADINGS for node in neighbors):
+            box = link.getparent()
             link.drop_tree()
+            # A wrapper left with only a linked heading is still pruned as navigation.
+            if (
+                box.tag == "div"
+                and len(box) == 1
+                and box[0].tag in _HEADINGS
+                and not (box.text or "").strip()
+                and not (box[0].tail or "").strip()
+            ):
+                box.drop_tag()
 
 
 def _separate(part: HtmlElement) -> None:
