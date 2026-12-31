@@ -113,9 +113,9 @@ The usage record lists the attempted engines.
   only the matching native lines, leaving intervening notes intact.
   Shared labels and units repeat across their rows or columns. An
   uncertain header leaves all rows in the body under empty headings.
-  Rotated pages stay in plain text. This optional step has up
-  to five seconds within the document deadline. If it fails, the original
-  text remains available.
+  Rotated pages stay in plain text. This optional step has up to five
+  seconds within the document deadline. On timeout, completed pages keep
+  their tables and unfinished pages keep their original text.
 - A short page can be valid. Empty and page-number-only pages need
   recovery. With `ocr=true`, RapidOCR reads those pages using CPU models
   shipped in the pinned wheel. Without OCR, a missing page prevents a

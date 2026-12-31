@@ -149,16 +149,20 @@ def test_ruled_pdf_in_place_with_empty_min_and_shared_unit() -> None:
     assert len(markdown_tables(markdown)) == 1
 
 
+def extracted(raw: bytes) -> dict[int, list[_pdf_tables.Table]]:
+    return dict(_pdf_tables._extract(raw))
+
+
 def test_shared_label_and_joined_value_column() -> None:
     # With a shared header, retain the ruled body columns.
     drawing = RULES.replace("260 650 m 260 680", "260 590 m 260 650")
     values = VALUES.replace("(MIN) Tj 100 0 Td (MAX) Tj 100", "(Limits) Tj 200")
     raw = outlined_pdf([[]], [], drawing=drawing + values)
-    assert "| Item | Limits | Limits | Unit |" in _pdf_tables._extract(raw)[1][0][2]
+    assert "| Item | Limits | Limits | Unit |" in extracted(raw)[1][0][2]
     drawing = RULES.replace("620 m 360", "620 m 160").replace("260 650", "260 590")
     values = VALUES.replace("200 0 Td (+18)", "100 0 Td (-7) Tj 100 0 Td (+18)")
     raw = outlined_pdf([[]], [], drawing=drawing + values)
-    assert "| Alpha | -7 | +18 | mA |" in _pdf_tables._extract(raw)[1][0][2]
+    assert "| Alpha | -7 | +18 | mA |" in extracted(raw)[1][0][2]
 
 
 @pytest.mark.parametrize(
@@ -173,7 +177,7 @@ def test_shared_label_and_joined_value_column() -> None:
     ],
 )
 def test_unruled_or_ambiguous_pdf_stays_text(drawing: str) -> None:
-    assert not _pdf_tables._extract(outlined_pdf([[]], [], drawing=drawing))
+    assert not extracted(outlined_pdf([[]], [], drawing=drawing))
 
 
 @pytest.mark.parametrize(
@@ -193,19 +197,19 @@ def test_unruled_or_ambiguous_pdf_stays_text(drawing: str) -> None:
     ids=["split-word", "empty-row-band", "stacked-prices", "raised-exponent-after-gap"],
 )
 def test_ambiguous_cell_stays_text(drawing: str) -> None:
-    assert not _pdf_tables._extract(outlined_pdf([[]], [], drawing=drawing))
+    assert not extracted(outlined_pdf([[]], [], drawing=drawing))
 
 
 def test_white_background_does_not_split_a_wrapped_cell() -> None:
     values = VALUES.replace("70 630 Td (Alpha)", "70 636 Td (Alpha) Tj 0 -13 Td (wraps)")
     raw = outlined_pdf([[]], [], drawing=RULES + "1 g 60 634 300 16 re f 0 g\n" + values)
-    assert "| Alpha wraps |  | +18 | mA |" in _pdf_tables._extract(raw)[1][0][2]
+    assert "| Alpha wraps |  | +18 | mA |" in extracted(raw)[1][0][2]
 
 
 def test_uncertain_header_keeps_first_row_as_data() -> None:
     drawing = RULES + VALUES.replace("F2", "F1").replace("Item", "1N4001")
     raw = outlined_pdf([[]], [], drawing=drawing)
-    assert _pdf_tables._extract(raw)[1][0][2].startswith(
+    assert extracted(raw)[1][0][2].startswith(
         "|  |  |  |  |\n| --- | --- | --- | --- |\n| 1N4001 | MIN | MAX | Unit |"
     )
 
@@ -226,7 +230,7 @@ def test_widely_spaced_values_are_not_a_shared_label() -> None:
     values = VALUES.replace(
         "(MIN) Tj 100 0 Td (MAX) Tj 100", "(A) Tj 60 0 Td (B) Tj 60 0 Td (C) Tj 80"
     )
-    assert not _pdf_tables._extract(outlined_pdf([[]], [], drawing=drawing + values))
+    assert not extracted(outlined_pdf([[]], [], drawing=drawing + values))
 
 
 def test_bit_strip_with_labels_above_and_below_is_not_a_table() -> None:
@@ -242,13 +246,13 @@ BT /F2 12 Tf 70 660 Td (Control) Tj ET
 BT /F1 12 Tf 70 630 Td (A) Tj 200 0 Td (B) Tj ET
 BT /F1 12 Tf 70 600 Td (Description) Tj ET
 """
-    assert not _pdf_tables._extract(outlined_pdf([[]], [], drawing=drawing))
+    assert not extracted(outlined_pdf([[]], [], drawing=drawing))
 
 
 def test_divider_continues_below_a_boxed_header() -> None:
     rules = RULES.replace("460 590 m", "460 650 m").replace("620 m 360", "620 m 460")
     raw = outlined_pdf([[]], [], drawing=rules + VALUES.replace("375 615", "375 630"))
-    assert "| Alpha |  | +18 | mA |" in dict(_pdf_tables._extract(raw))[1][0][2]
+    assert "| Alpha |  | +18 | mA |" in extracted(raw)[1][0][2]
 
 
 def test_short_segments_can_form_a_long_grid() -> None:
@@ -258,7 +262,7 @@ def test_short_segments_can_form_a_long_grid() -> None:
     )
     values = [f"BT /F1 7 Tf 65 {y} Td (A) Tj 50 0 Td (B) Tj ET" for y in range(62, 660, 10)]
     raw = outlined_pdf([[]], [], drawing="\n".join(rules + values))
-    assert _pdf_tables._extract(raw)[1][0][2].count("| A | B |") == 60
+    assert extracted(raw)[1][0][2].count("| A | B |") == 60
 
 
 def test_pdfium_must_agree_in_each_cell(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -272,7 +276,7 @@ def test_pdfium_must_agree_in_each_cell(monkeypatch: pytest.MonkeyPatch) -> None
         ]
 
     monkeypatch.setattr(_pdf_tables, "_reference", shifted)
-    assert not _pdf_tables._extract(raw)
+    assert not extracted(raw)
 
 
 @pytest.mark.parametrize(
@@ -299,6 +303,16 @@ def test_optional_table_failure_keeps_native_text(
         ],
     )
     assert _docling._pdf(doc, b"pdf", False, [(0, "Limits", 1)]) == "# Limits\n\n-2.5 mA"
+
+
+def test_timeout_keeps_only_complete_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    def expire(*args: Any, **kwargs: Any) -> None:
+        raise subprocess.TimeoutExpired(
+            "table", 5, output=b'[2, [[[1,2,3,4], "A", "B"]]]\n[3, [["\xc2'
+        )
+
+    monkeypatch.setattr(subprocess, "run", expire)
+    assert _pdf_tables.read(b"pdf") == {2: [[[1, 2, 3, 4], "A", "B"]]}
 
 
 def test_table_cannot_remove_a_bookmark() -> None:

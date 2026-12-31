@@ -8,7 +8,8 @@ import sys
 import time
 import unicodedata
 from collections import Counter
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import ExitStack, closing
 from io import BytesIO
 from itertools import pairwise, product
 from typing import Any, NamedTuple
@@ -31,14 +32,18 @@ def read(raw: bytes) -> dict[int, list[Table]]:
     remaining = float(os.environ.get("DOCLING_DEADLINE", "inf")) - time.monotonic() - 0.5
     if remaining <= 0:
         return {}
-    result = subprocess.run(
-        ["setpriv", "--pdeathsig=KILL", "--", sys.executable, "-IBm", __name__],
-        input=raw,
-        stdout=subprocess.PIPE,
-        check=True,
-        timeout=min(5, remaining),
-    )
-    return {int(n): tables for n, tables in json.loads(result.stdout).items()}
+    try:
+        data = subprocess.run(
+            ["setpriv", "--pdeathsig=KILL", "--", sys.executable, "-IBm", __name__],
+            input=raw,
+            stdout=subprocess.PIPE,
+            check=True,
+            timeout=min(5, remaining),
+        ).stdout
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+        data = exc.stdout or b""
+    # A killed child may have written only part of the last UTF-8 record.
+    return dict(json.loads(line) for line in data.split(b"\n")[:-1])
 
 
 def _ruled(page: Any) -> bool:
@@ -249,22 +254,20 @@ def _visible(obj: dict[str, Any]) -> bool:
     )
 
 
-def _extract(raw: bytes) -> dict[int, list[Table]]:
+def _extract(raw: bytes) -> Iterator[tuple[int, list[Table]]]:
     import pypdfium2 as pdfium
 
-    found = {}
-    with pdfium.PdfDocument(raw) as pdf:
-        candidates = []
+    with pdfium.PdfDocument(raw) as pdf, ExitStack() as stack:
+        doc = None
         for index in range(len(pdf)):
             with closing(pdf[index]) as page:
-                if _ruled(page):
-                    candidates.append(index + 1)
-        if not candidates:
-            return {}
-        import pdfplumber
+                if not _ruled(page):
+                    continue
+                if doc is None:
+                    import pdfplumber
 
-        with pdfplumber.open(BytesIO(raw), pages=candidates) as doc:
-            for original in doc.pages:
+                    doc = stack.enter_context(pdfplumber.open(BytesIO(raw)))
+                original = doc.pages[index]
                 source = original.filter(_visible)
                 tables = source.find_tables()
                 # Narrow repeated gutters can draw both sides of a single rule.
@@ -274,16 +277,14 @@ def _extract(raw: bytes) -> dict[int, list[Table]]:
                 ):
                     tables = source.find_tables({"snap_x_tolerance": 6})
                 if tables:
-                    with closing(pdf[source.page_number - 1]) as page:
-                        reference = _reference(page)
+                    reference = _reference(page)
                     native = [
                         Glyph(c["text"], c["x0"], c["top"], c["x1"], c["bottom"], c["fontname"])
                         for c in source.chars
                     ]
                     if kept := [g for t in tables if (g := _grid(t, native, reference))]:
-                        found[source.page_number] = kept
+                        yield source.page_number, kept
                 original.close()
-    return found
 
 
 if __name__ == "__main__":
@@ -292,6 +293,11 @@ if __name__ == "__main__":
 
     no_dumps()
     sys.addaudithook(_offline)
-    data = json.dumps(_extract(sys.stdin.buffer.read(MAX_BYTES + 1)), ensure_ascii=False).encode()
-    if len(data) <= MAX_BYTES:
+    remaining = MAX_BYTES
+    for record in _extract(sys.stdin.buffer.read(MAX_BYTES + 1)):
+        data = json.dumps(record, ensure_ascii=False).encode() + b"\n"
+        remaining -= len(data)
+        if remaining < 0:
+            break
         sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
