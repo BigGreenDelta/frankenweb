@@ -779,3 +779,50 @@ def test_frame_data_alone_does_not_switch_an_article_to_the_whole_page() -> None
     result = convert.html_to_markdown(html, URL, Passthrough(), reader)
     assert not result.whole_page
     assert "Visible text" in reader.calls[0][1] and "123" not in reader.calls[0][1]
+
+
+@pytest.mark.parametrize(
+    "notice",
+    [
+        '<div id="CybotCookiebotDialog"><p>Cookie choices</p><button>Accept</button></div>',
+        "<p>Subscribe to keep reading. "
+        + "Monthly membership includes the archive. " * 25
+        + "</p>",
+    ],
+)
+def test_article_precedes_modal_notice_and_its_links(notice: str) -> None:
+    html = (
+        '<html><head><base href="/news/"><title>Trail report</title></head><body>'
+        f'<div role="dialog" aria-modal="true">{notice}<a href="terms">Terms</a></div>'
+        "<main><article><h1>Trail report</h1><p>The bridge opened on Friday.</p>"
+        '<a href="map">Route map</a></article></main></body></html>'
+    )
+    got = convert.html_to_markdown(html, URL, MAIN, CONV)
+    text = got.markdown
+    assert got.title == "Trail report"
+    label = "Cookie choices" if "Cookie choices" in notice else "Subscribe to keep reading."
+    assert text.index("The bridge opened") < text.index(label) < text.index("[Terms]")
+    assert text.count(label) == 1
+    assert "[Route map](https://x.test/news/map)" in text
+    assert "[Terms](https://x.test/news/terms)" in text
+
+
+def test_external_modals_keep_document_order_and_nested_text_once() -> None:
+    modal = '<div role="dialog" aria-modal="true">'
+    html = f"{modal}First{modal}Nested</div></div><main><p>Article</p></main>{modal}Last</div>"
+    text = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert text.split() == ["Article", "First", "Nested", "Last"]
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<main><section role='dialog' aria-modal='true'>Inside</section></main>",
+        "<section role='dialog' aria-modal='true'><main>Wrapped</main></section>",
+        "<main>A</main><main>B</main><section role='dialog' aria-modal='true'>More</section>",
+        "<main>A</main><section role='dialog' aria-modal='false'>More</section>",
+        "<main>A</main><section hidden role='dialog' aria-modal='true'>Hidden</section>",
+    ],
+)
+def test_only_separate_modals_with_one_main_change_selection(html: str) -> None:
+    assert convert.html_to_markdown(html, URL, Passthrough(), None).markdown == html

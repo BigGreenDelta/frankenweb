@@ -14,6 +14,7 @@ found it needs:
   (links_lost), the whole page goes through the converter's own boilerplate
   removal instead (Converter.convert_page), which keeps them.
 - Product grids: restore omitted cards and prices from storefront markup.
+- Modal dialogs outside a single main: read the page first, then the notices.
 - Links: resolved against the page URL, or its <base href> when it sets one (B2).
 """
 
@@ -56,7 +57,7 @@ _SHOPIFY_RAILS = (
 class Converted:
     title: str
     markdown: str
-    whole_page: bool = False  # the link-loss fallback made this Markdown
+    whole_page: bool = False  # the full-page converter made this Markdown
     # Generic typed blocks (blocks.generic_blocks) of the HTML the Markdown came from:
     # the selection, or the whole page when the fallback ran.
     blocks: tuple[Block, ...] = ()
@@ -252,8 +253,8 @@ def lost_too_many(lost: int, kept: int) -> bool:
     return lost >= LOST_MIN and lost >= LOST_SHARE * kept
 
 
-def _without_page_chrome(html: str) -> str:
-    """Keep consent dialogs and recommendations out of content selection."""
+def _split_page(html: str) -> tuple[str, str]:
+    """Set aside modal notices outside a single main and remove recommendation rails."""
     woo = "woocommerce" in html and any(
         rail in html for rail in ("related", "upsells", "up-sells", "cross-sells")
     )
@@ -261,23 +262,35 @@ def _without_page_chrome(html: str) -> str:
         "shopify" in html and ("related-products" in html or "complementary-products" in html)
     )
     cookiebot = "CybotCookiebotDialog" in html
-    if not (woo or shopify or cookiebot):
-        return html
+    modal = "aria-modal" in html
+    if not (woo or shopify or cookiebot or modal):
+        return html, ""
     try:
         root = fromstring(html)
     except etree.ParserError, ValueError:
-        return html
+        return html, ""
+    dialogs = []
+    if modal and len(root.cssselect("main")) == 1:
+        for node in root.xpath(
+            "//*[@role='dialog'][@aria-modal='true']"
+            "[not(ancestor-or-self::main or .//main or ancestor::template)]"
+            "[not(ancestor::*[@role='dialog'][@aria-modal='true'])]"
+        ):
+            if any(_unavailable(part) for part in (node, *node.iterancestors())):
+                continue
+            dialogs.append(etree.tostring(node, encoding="unicode", method="html", with_tail=False))
+            node.drop_tree()
     rails = (root.cssselect(_WOO_RAILS) if woo else []) + (
         root.cssselect(_SHOPIFY_RAILS) if shopify else []
     )
     if cookiebot:
         rails.extend(root.cssselect("#CybotCookiebotDialog"))
-    if not rails:
-        return html
+    if not rails and not dialogs:
+        return html, ""
     for rail in rails:
         if rail.getparent() is not None:
             rail.drop_tree()
-    return etree.tostring(root, encoding="unicode", method="html")
+    return etree.tostring(root, encoding="unicode", method="html"), "\n".join(dialogs)
 
 
 def _card_fields(card: HtmlElement) -> list[str]:
@@ -521,12 +534,19 @@ def html_to_markdown(
     own boilerplate removal.
     """
     budget.check_size(html)
-    html = _without_page_chrome(html)
+    html, dialogs = _split_page(html)
     page = _Page(html, url)
     html = page.cleaned()
     base = page.base
 
     def result(md: str, source: str, whole: bool = False) -> Converted:
+        if dialogs:
+            popup = _Page(dialogs, base)
+            page.warnings.extend(popup.warnings)
+            notice = popup.cleaned()
+            text = converter.convert(notice, base) if converter is not None else notice
+            md = f"{md.rstrip()}\n\n{absolute_links(text, base, page.warnings)}".lstrip()
+            source += "\n" + notice
         budget.check_size(md)
         blocks = _page_blocks(html, source, url, page)
         return Converted(page.title, md, whole, blocks, tuple(page.warnings))
@@ -539,9 +559,9 @@ def html_to_markdown(
     if converter is None:
         selected = main.select(html, url) if main is not None else html
         return result(absolute_links(selected, base, page.warnings), selected)
-    # Main-content selection can drop both the name and price links from a
-    # grid of widgets. Convert those cards in their original document order.
-    if main is None or (page.frame_data and _linked_fields(page.anchors)):
+    # Even without the modal, selection can reduce a listing to a few links.
+    # Read the page in order, as for names and prices split across widget links.
+    if main is None or dialogs or (page.frame_data and _linked_fields(page.anchors)):
         return whole_page()
     if "productpagewrapper" in html and urlsplit(url).hostname in {
         "laptopsdirect.co.uk",
@@ -581,7 +601,10 @@ def recover_rendered_main(
     html: str, url: str, converter: Converter, markdown: str
 ) -> Converted | None:
     """Retry a sparse render inside its declared main content with the full-page converter."""
-    html = _without_page_chrome(html)
+    html, dialogs = _split_page(html)
+    if dialogs:
+        # Already read with the full-page converter, including the notice.
+        return None
     page = _Page(html, url)
     try:
         root = fromstring(page.cleaned())
