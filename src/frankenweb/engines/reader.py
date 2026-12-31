@@ -18,7 +18,7 @@ _FIELDS = {"a", "span", "time", "small", "cite", "s", "del", "ins", "b", "strong
 # Text split only for styling: brackets, punctuation, paths, a drop cap, the parts of a price.
 _JOINED = re.compile(
     r"[(\[{/]\0|\0[)\]},.;:!?%/]|^\s*(?:[^\W\d_]\0(?=[^\W\d_])(?![A-Z\u0410-\u042f])"
-    r"|[£$€₽]\0|[\d.,]*[.,]\0\d)"
+    r"|[£$€₽]\0|[\d.,]*[.,]\0\d|#\0\d|@\0\w|[vV]\d+(?:\.\d+)*\.\0\d)"
 )
 
 
@@ -31,6 +31,26 @@ def unavailable(node: HtmlElement) -> bool:
     )
 
 
+def unmask_page(root: HtmlElement, primary: list[HtmlElement]) -> None:
+    # A modal can disable the page root. Keep masks on nested controls and
+    # inactive dialogs, and never override hidden or a style.
+    roots = {node for part in primary for node in (part, *part.iterancestors())}
+    if not primary:
+        roots = set(
+            root.xpath("./body/*[not(self::dialog or @role='dialog' or @role='alertdialog')]")
+        )
+    for dialog in root.cssselect(
+        "dialog[open],[role=dialog][aria-modal=true],[role=alertdialog][aria-modal=true]"
+    ):
+        branch = {dialog, *dialog.iterancestors()}
+        if any(node.tag == "template" or unavailable(node) for node in branch):
+            continue
+        for node in roots - branch:
+            if node.getparent() in branch:
+                node.attrib.pop("inert", None)
+                node.attrib.pop("aria-hidden", None)
+
+
 def _menu_key(node: HtmlElement) -> tuple[tuple[str, ...], str]:
     return tuple(node.xpath(".//a/@href")), " ".join(node.text_content().split())
 
@@ -38,10 +58,12 @@ def _menu_key(node: HtmlElement) -> tuple[tuple[str, ...], str]:
 def _remove_chrome(root: HtmlElement) -> None:
     # A mobile list can be a second copy of a declared navigation list.
     navigation = root.cssselect(_NAV)
-    # Broken markup or an open dialog can put main inside a header or an aria-hidden wrapper.
-    wrappers = {
-        node for main in root.cssselect("main,[role=main]") for node in main.iterancestors()
-    }
+    wrappers: set[HtmlElement] = set()
+    for main in root.cssselect("main,[role=main]"):
+        # A consent dialog can disable main without hiding it from view.
+        main.attrib.pop("aria-hidden", None)
+        main.attrib.pop("inert", None)
+        wrappers.update(main.iterancestors())
     if menus := root.cssselect("ul.mobile-menu"):
         copies = {_menu_key(nav) for nav in navigation}
         for menu in menus:
@@ -156,6 +178,8 @@ class MainContent:
             return ""
         if unavailable(root):
             return ""
+        if "aria-modal" in html or "<dialog" in html:
+            unmask_page(root, landmarks(root))
         _remove_chrome(root)
         # Without a body tag the parser leaves header and main inside head.
         for head in root.findall("head"):

@@ -11,7 +11,7 @@ path, never installs a browser, and never launches one before the first page.
 Every page gets its own off-the-record context (launch() plus new_context()):
 cookies a route passes stay in memory and never reach a profile on disk, and the
 context is closed on every path. networkidle is never used (some browsers never
-reach it); the settle rule is the load event, bounded, then the caller's PageWait.
+reach it). After load, follow the caller's PageWait or let a shell finish fetching data.
 """
 
 import asyncio
@@ -24,7 +24,8 @@ from itertools import count
 from typing import Any
 from urllib.parse import unquote, urldefrag, urlsplit
 
-from .. import payloads
+from .. import judge, payloads
+from . import reader
 from .base import (
     BrowserOpts,
     Captured,
@@ -42,6 +43,7 @@ LOG = logging.getLogger(__name__)
 CAPTURE_IDS = count(1)
 
 LOAD_SETTLE_S = 5.0  # the load event, at most this long after domcontentloaded
+SHELL_FETCH_S = 2.0
 REDIRECT_SETTLE_S = 2.0
 POLL_S = 0.1
 # Page-wide limits in addition to the per-body limit. Both drivers buffer
@@ -117,6 +119,10 @@ def _left_ms(deadline: float) -> float:
         raise TimeoutError
     # Both drivers interpret zero as disabling their timeout.
     return max(1.0, left * 1000)
+
+
+def _readable_chars(html: str, url: str) -> int:
+    return judge.visible_text(reader.DEFAULT.select(html, url))[0]
 
 
 def _same_origin(first: str, second: str) -> bool:
@@ -328,6 +334,7 @@ class PageBrowser:
         recovering = bool(opts.recovery_selector)
         reading = asyncio.Lock()
         listening = True
+        refreshing = False
         capture_limited = False
         capture_reason = "no-wait"
 
@@ -351,6 +358,19 @@ class PageBrowser:
 
                 await context.route("**/*", gate)
             page = await context.new_page()
+            # The chain supplies a redirect probe for automatic renders of shells.
+            # Their loading text can disappear before the data reaches the DOM.
+            pending: set[Any] = set()
+            if opts.redirect_probe is not None:
+
+                def track(request: Any) -> None:
+                    if request.resource_type in {"fetch", "xhr"} and _same_origin(url, request.url):
+                        pending.add(request)
+
+                page.on("request", track)
+                page.on("requestfinished", pending.discard)
+                page.on("requestfailed", pending.discard)
+
             document_response: Any = None
             ready_document: Any = None
             document_ready = asyncio.Event()
@@ -382,6 +402,8 @@ class PageBrowser:
                     != "attachment"
                 ):
                     document_response = response
+                if refreshing:
+                    return  # a slow payload must not hold up a page that has settled
                 if (
                     opts.capture_challenge
                     and headers.get("cf-mitigated", "").lower() == "challenge"
@@ -578,9 +600,46 @@ class PageBrowser:
                     _left_ms(deadline)
                     await asyncio.sleep(POLL_S)
             elif opts.redirect_probe is not None and resp is not None and resp.status == 200:
+                initial_url, initial_document = page.url, document_response
                 html, snapshot_url, resp = await self._settle_redirect(
                     page, resp, lambda: document_response, deadline, opts.redirect_probe
                 )
+
+                # Only refresh the original document. A redirect or a failed read
+                # must leave the settled URL, response and snapshot together.
+                def unchanged() -> bool:
+                    return (
+                        initial_url == snapshot_url == page.url
+                        and document_response is initial_document
+                    )
+
+                wait_s = min(SHELL_FETCH_S, deadline - time.monotonic() - 0.2)
+                if pending and html and resp.status == 200 and unchanged() and wait_s > 0:
+                    refreshing = True
+                    candidate = ""
+                    try:
+                        async with asyncio.timeout(wait_s):
+                            # Leave one poll for the snapshot even on long-polling pages.
+                            until = time.monotonic() + wait_s - POLL_S
+                            while unchanged() and (left := until - time.monotonic()) > 0:
+                                quiet = not pending
+                                await asyncio.sleep(min(POLL_S, left))
+                                if quiet and not pending:
+                                    break
+                            if unchanged():
+                                candidate = await page.content()
+                    except Exception:  # noqa: BLE001, S110 - keep the settled snapshot
+                        pass
+                    # A larger page can still contain less text after the reader removes menus.
+                    if (
+                        candidate
+                        and unchanged()
+                        and len(candidate) <= opts.max_bytes
+                        and len(candidate.encode()) <= opts.max_bytes
+                        and _readable_chars(candidate, snapshot_url)
+                        >= _readable_chars(html, snapshot_url)
+                    ):
+                        html = candidate
             code = resp.status if resp is not None else None
             if opts.recovery_probe is not None and code == 200:
                 original_url = page.url or url

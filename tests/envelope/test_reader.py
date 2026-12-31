@@ -106,6 +106,37 @@ def test_main_survives_an_enclosing_header_or_dialog_mask() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "dialog",
+    ["", "<div role=dialog>Cookies?</div>", "<div class=modal>Cookies?</div>"],
+)
+def test_masked_wrapper_keeps_main_without_a_declared_modal(dialog: str) -> None:
+    assert "Text" in read(f"<div id=app aria-hidden=true><main>Text</main></div>{dialog}")
+
+
+@pytest.mark.parametrize("tag", ["main", "article", "div"])
+def test_open_modal_disables_the_page_without_hiding_its_text(tag: str) -> None:
+    mask = "inert aria-hidden=true" if tag == "main" else "aria-hidden=true"
+    page = f"<div id=app {mask}><{tag}>Text<span inert>Copy</span></{tag}></div>"
+    dialog = "<div role=dialog aria-modal=true>Cookies?</div>"
+    assert read(page + dialog).split() == ["Text", "Cookies?"]
+    assert "Text" not in read(page + f"<div hidden>{dialog}</div>")
+
+
+@pytest.mark.parametrize(
+    "main",
+    [
+        "<main id=app aria-hidden=true>Products</main>",
+        "<div role=main inert>Products</div>",
+    ],
+)
+def test_consent_dialog_keeps_disabled_main(main: str) -> None:
+    dialog = "<div role=dialog>Accept cookies</div>"
+    assert read(main + dialog).split() == ["Products", "Accept", "cookies"]
+    for mask in ("hidden", 'style="display:none"'):
+        assert "Products" not in read(main.replace(">", f" {mask}>", 1) + dialog)
+
+
 def test_recipe_banner_inside_main_keeps_its_time() -> None:
     html = "<main><div role=banner><h1>Recipe</h1><p>20 mins</p></div><p>Text</p></main>"
     assert read(html).split() == ["#", "Recipe", "20", "mins", "Text"]
@@ -118,6 +149,11 @@ def test_styled_word_price_and_path_stay_joined() -> None:
     assert read("<span>12</span><span>,345</span>").strip() == "12,345"
     url = "<span>https://</span><span>example.com</span><span>/path</span>"
     assert read(url).strip() == "https://example.com/path"
+
+
+@pytest.mark.parametrize(("left", "right"), [("#", "1234"), ("@", "user"), ("v1.", "2")])
+def test_split_references_and_versions_stay_joined(left: str, right: str) -> None:
+    assert left + right in read(f"<span>{left}</span><span>{right}</span>")
 
 
 def test_sidebar_and_site_header_inside_main_keep_their_text() -> None:
