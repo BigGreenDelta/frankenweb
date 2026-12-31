@@ -1270,6 +1270,18 @@ def test_single_loading_message_is_not_readable_prose(evidence: str, recover: bo
         assert res.status == "partial" and res.step == "http" and LOADING_MESSAGE in res.markdown
 
 
+def test_project_page_waits_for_its_readme() -> None:
+    links = "".join(f'<li><a href="/f{i}">Project file {i}</a></li>' for i in range(30))
+    page = "<main><h1>Tool</h1><div>{}</div><aside><ul>" + links + "</ul></aside></main>"
+    http = FakeFetcher("h", reply=ok(page.format("<span>Loading</span>")))
+    browser = FakeBrowser("b", reply=ok(page.format("<p>Read me first.</p>")))
+    runner = chains.Runner(
+        full(http=["h"], browser=["b"]), slots(http, browser), MAIN, env={}, converter=CONV
+    )
+    result = asyncio.run(runner.run(URL))
+    assert result.step == "browser" and "Read me first." in result.markdown
+
+
 @pytest.mark.parametrize(
     ("fixture", "size", "status", "expected"),
     [

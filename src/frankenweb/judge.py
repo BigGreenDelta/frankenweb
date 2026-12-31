@@ -515,7 +515,7 @@ def _placeholder(line: str) -> bool:
     return any(p.search(bare) for p in _PLACEHOLDERS)
 
 
-def loading_shell(markdown: str) -> str | None:
+def loading_shell(markdown: str, minimum: int = LOADING_MIN_MARKERS) -> str | None:
     """Why markdown looks like a page whose content has not loaded yet.
 
     Loading placeholders or unrendered {{ templates }}, on pages with little other
@@ -530,7 +530,7 @@ def loading_shell(markdown: str) -> str | None:
         return None
     if templates >= LOADING_MIN_TEMPLATES:
         return f"unrendered templates ({templates} {{{{ }}}} expressions)"
-    if len(markers) >= LOADING_MIN_MARKERS:
+    if len(markers) >= minimum:
         return f"loading placeholders ({len(markers)} lines, {real} chars of other text)"
     return None
 
@@ -645,7 +645,9 @@ def _script_verdict(
 
 def needs_browser(markdown: str, html: str, t: Thresholds) -> str | None:
     """Why an accepted http page should still be rendered, or None."""
-    if reason := loading_shell(markdown) or script_shell(markdown, html, t.shell_ratio):
+    # One placeholder is enough for a free render: a project page can name itself and
+    # list its links before the README arrives.
+    if reason := loading_shell(markdown, 1) or script_shell(markdown, html, t.shell_ratio):
         return reason
     if not html:
         return None

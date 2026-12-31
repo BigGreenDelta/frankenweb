@@ -9,6 +9,7 @@ made: [docs/releasing.md](docs/releasing.md).
 
 - The built-in page reader keeps dates, captions, lists of links and comments.
   Answers can be longer, especially on pages with long discussions.
+  If `chains.local.toml` sets `main_content = "trafilatura"`, remove that line before the update.
   ([#217](https://github.com/BigGreenDelta/frankenweb/pull/217))
 
 ## 0.9.0
