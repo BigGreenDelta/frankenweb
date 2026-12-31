@@ -72,10 +72,14 @@ class Page:
         self.url = ""
         self.main_frame = object()
         self.handlers: list = []
+        self.requests: dict[str, Callable] = {}
         self.ready: list = []
         self.waits: list = []
 
     def on(self, event: str, cb) -> None:
+        if event.startswith("request"):
+            self.requests[event] = cb
+            return
         if event == "domcontentloaded":
             self.ready.append(cb)
             return
@@ -254,6 +258,26 @@ def run(e, opts: BrowserOpts, action=None):
             await e.stop()
 
     return asyncio.run(go())
+
+
+def test_shell_finishes_fetch_after_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    api = Api()
+
+    async def load(page: Page, state: str, timeout: float) -> None:
+        class Request:
+            resource_type = "fetch"
+            url = URL + "/data"
+
+        request = Request()
+        if "request" in page.requests:
+            page.requests["request"](request)
+            loop = asyncio.get_running_loop()
+            loop.call_later(0.01, page.requests["requestfinished"], request)
+            loop.call_later(0.02, api.plan.update, {"navigation_hint": "<article>Guide</article>"})
+
+    monkeypatch.setattr(Page, "wait_for_load_state", load)
+    reply = run(engine(api), BrowserOpts(redirect_probe=judge.may_wait_for_redirect))
+    assert "<article>Guide</article>" in reply.html
 
 
 @pytest.mark.parametrize(

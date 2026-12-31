@@ -11,7 +11,7 @@ path, never installs a browser, and never launches one before the first page.
 Every page gets its own off-the-record context (launch() plus new_context()):
 cookies a route passes stay in memory and never reach a profile on disk, and the
 context is closed on every path. networkidle is never used (some browsers never
-reach it); the settle rule is the load event, bounded, then the caller's PageWait.
+reach it). After load, follow the caller's PageWait or let a shell finish fetching data.
 """
 
 import asyncio
@@ -42,6 +42,7 @@ LOG = logging.getLogger(__name__)
 CAPTURE_IDS = count(1)
 
 LOAD_SETTLE_S = 5.0  # the load event, at most this long after domcontentloaded
+SHELL_FETCH_S = 2.0
 REDIRECT_SETTLE_S = 2.0
 POLL_S = 0.1
 # Page-wide limits in addition to the per-body limit. Both drivers buffer
@@ -351,6 +352,19 @@ class PageBrowser:
 
                 await context.route("**/*", gate)
             page = await context.new_page()
+            # The chain supplies a redirect probe for automatic renders of shells.
+            # Their loading text can disappear before the data reaches the DOM.
+            pending: set[Any] = set()
+            if opts.redirect_probe is not None:
+
+                def track(request: Any) -> None:
+                    if request.resource_type in {"fetch", "xhr"} and _same_origin(url, request.url):
+                        pending.add(request)
+
+                page.on("request", track)
+                page.on("requestfinished", pending.discard)
+                page.on("requestfailed", pending.discard)
+
             document_response: Any = None
             ready_document: Any = None
             document_ready = asyncio.Event()
@@ -578,6 +592,14 @@ class PageBrowser:
                     _left_ms(deadline)
                     await asyncio.sleep(POLL_S)
             elif opts.redirect_probe is not None and resp is not None and resp.status == 200:
+                if pending:
+                    # Allow one quiet poll for scripts to render the last response.
+                    until = min(time.monotonic() + SHELL_FETCH_S, deadline - 0.2)
+                    while (left := until - time.monotonic()) > 0:
+                        quiet = not pending
+                        await asyncio.sleep(min(POLL_S, left))
+                        if quiet and not pending:
+                            break
                 html, snapshot_url, resp = await self._settle_redirect(
                     page, resp, lambda: document_response, deadline, opts.redirect_probe
                 )
