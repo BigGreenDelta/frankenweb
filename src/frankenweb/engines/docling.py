@@ -5,6 +5,7 @@ import contextlib
 import itertools
 import os
 import sys
+import time
 from collections.abc import Mapping
 from urllib.parse import urlsplit
 
@@ -155,13 +156,14 @@ class Docling:
         done = asyncio.get_running_loop().create_future()
         self._running.add(done)
         try:
+            deadline = time.monotonic() + seconds
             async with asyncio.timeout(seconds), gate:
-                return await self._spawn(mode, raw)
+                return await self._spawn(mode, raw, deadline)
         finally:
             self._running.discard(done)
             done.set_result(None)
 
-    async def _spawn(self, mode: str, raw: bytes) -> tuple[int, bytes]:
+    async def _spawn(self, mode: str, raw: bytes, deadline: float) -> tuple[int, bytes]:
         if self._stopped:
             raise asyncio.CancelledError
         # The launch runs in a task of its own that no cancellation interrupts. A
@@ -174,6 +176,7 @@ class Docling:
             asyncio.create_subprocess_exec(
                 *_command(mode, self.version),
                 env={
+                    "DOCLING_DEADLINE": str(deadline),
                     "HF_HUB_OFFLINE": "1",
                     "PYTHON_DOTENV_DISABLED": "1",
                     "OPENBLAS_NUM_THREADS": "1",

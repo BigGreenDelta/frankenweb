@@ -3,6 +3,14 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.9.0
+
+### New
+
+- PDFs can now show tables with visible grid lines as Markdown, keeping
+  empty cells and shared labels. Unclear tables stay in plain text.
+  ([#211](https://github.com/BigGreenDelta/frankenweb/pull/211))
+
 ## 0.8.6
 
 ### Fixed

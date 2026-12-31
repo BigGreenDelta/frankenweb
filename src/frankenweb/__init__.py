@@ -1,3 +1,3 @@
 """frankenweb: a web reading router built from a small core and pinned engines."""
 
-__version__ = "0.8.6"
+__version__ = "0.9.0"
