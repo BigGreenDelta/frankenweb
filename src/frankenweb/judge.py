@@ -82,7 +82,7 @@ CHALLENGE_MARKERS = (
     "503 - service unavailable error",
     # Login walls: the page exists but is not readable without an account.
     "log in to use old reddit",
-    # Logged-out Reddit threads: the main-content step keeps only the sign-up banner.
+    # A logged-out Reddit thread can show links and a sign-up banner without comments.
     REDDIT_WALL,
     "log in to continue",
     "sign in to continue",

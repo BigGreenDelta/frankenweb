@@ -10,7 +10,17 @@ CommonMark with GFM tables, and markdownify no longer keeps script and style
 text. The recommendation did not change. html-to-markdown's lead over
 markdownify grew.
 
-## Recommendation
+## Current reader
+
+The [built-in reader](../../src/frankenweb/engines/reader.py) selects HTML for
+html-to-markdown. Trafilatura remains in this benchmark as a historical comparison.
+It is no longer a dependency of the router. The current
+[core tests](../../tests/bench/test_core_pipeline.py) require all 27 corpus
+assertions, at least 96% mean link retention and the original structure checks.
+They also identify four controls that stay in the output. The listing page
+keeps its links in one pass.
+
+## Original recommendation
 
 1. **Converter: html-to-markdown 4.0.3 (MIT).** With the same input it scores
    at least as well as every other converter, and better on structure:
@@ -31,11 +41,11 @@ markdownify grew.
    - It ships an abi3 wheel with a Rust core that runs on Python 3.14.
    - html2text is GPL-3.0-or-later, so the core could only run it out of
      process.
-2. **Main content: keep trafilatura (Apache-2.0) as the default**, with
+2. **The original default was Trafilatura (Apache-2.0)** with
    `output_format="html"` feeding html-to-markdown (`trafilatura+h2m`). That
    keeps one converter for every engine. It scores the same as trafilatura's
    own Markdown (25/27, 9/10 pages green) and costs about 8 ms a page.
-3. **What the core needs around it** (S2.4 normaliser, renderer and judge):
+3. **What the original core needed around it** (S2.4 normaliser, renderer and judge):
    - **Title.** The Markdown format must carry the page title, as plan 8.3 has
      it in the front matter. Without it trafilatura passes 24/27, and the
      example-domain smoke case fails: the recorded page has no heading, only
@@ -76,21 +86,12 @@ markdownify grew.
      no tables, so every table is lost.
    - htomd: returned nothing for the arXiv abstract.
 
-The plan says the bake-off result is shown to the maintainer before the switch.
-The decision stays with the maintainer.
+## Historical core results (S2.4)
 
-## The core's path (S2.4)
-
-The core now runs recommendation 2 with the three needs of recommendation 3
-(`src/frankenweb/envelope/convert.py`): trafilatura 2.4.0 selects, nested
-`<pre>` is flattened, html-to-markdown 4.0.3 converts, and the title goes into
-the front matter. The link-loss fallback takes the `h2m-aggressive` pass when
-at least 20 links lost their target while their text stayed, and that is at
-least half of the links whose text stayed. Only hn-front takes it (84 of 84);
-the worst other page loses 43 of 267.
-
-`tests/bench/test_core_pipeline.py` scores that path with this scorer, in CI,
-and fails if any column falls below the `trafilatura+h2m` row:
+The original core selected HTML with Trafilatura 2.4.0, flattened nested
+`<pre>` tags, converted with html-to-markdown 4.0.3 and included the title in
+front matter. It retried hn-front with `h2m-aggressive` because it lost all
+84 link targets. The table records that earlier measurement.
 
 | Pipeline | Corpus assertions | Body only | Pages green | Tables | Lists | Code | Links kept | No boilerplate | B2 | Amazon ok | ms/page |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -102,8 +103,8 @@ taking the fastest of 15 runs after warm-up. The measurement excludes HTTP,
 worker startup, IPC and judging. The plain pair took 61 to 158 ms on the
 three Amazon stress pages. The full path took 97 to 218 ms.
 
-The core scans real HTML tags for the title, base and up to 5,000 anchors.
-A second scan extracts bounded links, tables and images from the selected
+The original core scanned real HTML tags for the title, base and up to 5,000 anchors.
+A second scan extracted bounded links, tables and images from the selected
 HTML. With these checks the median grew from 8.7 to 17.5 ms. The mean
 per-page link retention on the eight pages with links was 64.85%. Pooled
 across them, the core kept 1,059 of 1,332 distinct targets.
@@ -147,7 +148,7 @@ across them, the core kept 1,059 of 1,332 distinct targets.
   timings include parsing the page with jsdom. CPython 3.14.10, node 26, one
   x86_64 desktop. Compare the numbers with each other, not with other machines.
 - **Settings:**
-  - `trafilatura` uses the options the router's http tier uses today:
+  - `trafilatura` uses the original HTTP settings:
     `favor_recall`, links, tables, no images.
   - `markdownify` gets the HTML with `script`, `style`, `noscript` and
     `template` elements removed. Its own `strip` option keeps their text.
@@ -197,7 +198,7 @@ Versions:
 
 | Pipeline | Main content | Converter | Versions | Note |
 |---|---|---|---|---|
-| trafilatura | trafilatura | trafilatura | trafilatura 2.4.0 | today's http tier settings (favor_recall, links, tables) |
+| trafilatura | trafilatura | trafilatura | trafilatura 2.4.0 | original HTTP settings (favor_recall, links, tables) |
 | trafilatura+h2m | trafilatura (html out) | html-to-markdown | trafilatura 2.4.0, html-to-markdown 4.0.3 |  |
 | trafilatura+markdownify | trafilatura (html out) | markdownify | trafilatura 2.4.0, markdownify 1.2.4 |  |
 | readability-lxml+markdownify | readability-lxml | markdownify | readability-lxml 0.9, markdownify 1.2.4 |  |

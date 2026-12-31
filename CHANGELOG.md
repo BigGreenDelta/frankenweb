@@ -3,6 +3,14 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.10.0
+
+### Changed
+
+- The built-in page reader keeps dates, captions, lists of links and comments.
+  Answers can be longer, especially on pages with long discussions.
+  ([#217](https://github.com/BigGreenDelta/frankenweb/pull/217))
+
 ## 0.9.0
 
 ### New

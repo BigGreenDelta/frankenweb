@@ -72,6 +72,8 @@ warnings: ["Recovery stopped: no eligible action for required evidence",
 ## What it can do
 
 - **Read pages** as Markdown, JSON or both. Every answer names the engine that read it.
+  The built-in HTML reader keeps dates, captions, lists of links and comments.
+  A long discussion can make the answer much longer.
 - **Keep answers short.** Ask for one section, only the tables or the first 2,000
   characters, then continue from a cursor. Repeated reads come from a cache.
 - **Read documents.** PDF and Word files are converted on your own CPU, with OCR for scans.
@@ -203,7 +205,6 @@ Frankenweb is mostly good taste in other people's work. Go and star theirs.
 | [Scrapling](https://github.com/D4Vinci/Scrapling) | Plain HTTP reads | BSD-3-Clause |
 | [Patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright-python) | Stealth browser | Apache-2.0 |
 | [Playwright](https://github.com/microsoft/playwright-python) | Browser for some site readers | Apache-2.0 |
-| [Trafilatura](https://github.com/adbar/trafilatura) | Finds the main content | Apache-2.0 |
 | [html-to-markdown](https://github.com/xberg-io/html-to-markdown) | HTML to Markdown | MIT |
 | [Docling](https://github.com/docling-project/docling) | PDF and Word | MIT |
 | [RapidOCR](https://github.com/RapidAI/RapidOCR) | Text in images and scans | Apache-2.0 |
