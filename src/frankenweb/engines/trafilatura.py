@@ -16,17 +16,68 @@ _VALUE_BUTTONS = (
     "/button[not(ancestor-or-self::*[self::nav or self::form or @hidden or @aria-hidden='true'])]"
 )
 _TEXT_ROWS = (
-    "//div[count(*[normalize-space()]) >= 2]"
+    # Stop at the second possible field before inspecting ancestors and descendants.
+    "//div[*[self::div or self::span][normalize-space()][2]]"
     "[not(ancestor-or-self::*[self::nav or self::form or self::table or self::li"
     " or @role='banner' or @role='menu' or @hidden or @aria-hidden='true'])]"
     "[not(.//*[@hidden or @aria-hidden='true'][normalize-space()])]"
 )
+_DATE_PARTS = {"a", "abbr", "b", "cite", "div", "em", "i", "small", "span", "strong", "time"}
 
 
-def _keep_text_rows(root: HtmlElement) -> None:
+def _separate(part: HtmlElement) -> None:
+    if not part.tail and part.getnext() is not None:
+        part.tail = " "
+
+
+def _keep_date(node: HtmlElement) -> None:
+    """Keep the nearest label or sentence with the date, including nested rows."""
+    if next(node.iterancestors("p", "a", "h1", "h2", "h3", "h4", "h5", "h6"), None) is not None:
+        node.tag = "span"
+        return
+    words = node.text_content().split()
+    box = next((up for up in node.iterancestors() if up.text_content().split() != words), None)
+    if box is None or any(part.tag not in _DATE_PARTS for part in box.iterdescendants("*")):
+        node.tag = "p"
+        return
+    node.tag = "span"
+    part = node
+    while part is not box:
+        _separate(part)
+        if (before := part.getprevious()) is not None:
+            _separate(before)
+        part = part.getparent()
+    for part in box.iterdescendants("div"):
+        part.tag = "span"
+        _separate(part)
+    if box.tag in _DATE_PARTS:
+        box.tag = "p"
+
+
+def _keep_dates_and_captions(root: HtmlElement) -> bool:
+    """Trafilatura removes time and figure elements with all their text."""
+    nodes = root.xpath(
+        "(//time | //figure/figcaption)[normalize-space()]"
+        "[not(ancestor-or-self::*[@hidden or @aria-hidden='true'])]"
+    )
+    for node in nodes:
+        if re.search(r"(?:^|;)\s*display\s*:\s*none\b", node.get("style", ""), re.I):
+            continue
+        if node.tag == "time":
+            _keep_date(node)
+        else:
+            node.getparent().tag = "div"
+            node.tag = "div" if node.xpath(".//p") else "p"
+            for part in node.iterdescendants("div", "span", "small", "cite", "li"):
+                _separate(part)
+    return bool(nodes)
+
+
+def _keep_text_rows(root: HtmlElement) -> bool:
     """Trafilatura skips div text once it finds enough prose. Treat a row of
     plain fields as one paragraph, with spaces between fields.
     """
+    changed = False
     for row in root.xpath(_TEXT_ROWS):
         fields = row.xpath("./*[normalize-space()]")
         if all(
@@ -36,9 +87,11 @@ def _keep_text_rows(root: HtmlElement) -> None:
             )
             for field in fields
         ):
+            changed = True
             row.tag = "p"
             for field in fields[:-1]:
                 field.tail = " " + (field.tail or "")
+    return changed
 
 
 def _keeps_text(old: str, new: str) -> bool:
@@ -51,6 +104,12 @@ def _keeps_text(old: str, new: str) -> bool:
             return False
         at = found + len(part)
     return True
+
+
+def _keeps_words(old: str, new: str) -> bool:
+    """Whether all words of `old` are in `new`, in the same order."""
+    words = iter(re.findall(r"\w+", re.sub(r"<[^>]+>", " ", new)))
+    return all(word in words for word in re.findall(r"\w+", re.sub(r"<[^>]+>", " ", old)))
 
 
 def _keep_button_values(root: HtmlElement) -> None:
@@ -99,11 +158,29 @@ class MainContent:
         if root is None:
             return ""
         _keep_button_values(root)
-        plain = self._extract(root)
-        _keep_text_rows(root)
-        rows = self._extract(root)
+        # Trafilatura serializes every code element as pre. Its inline monospace
+        # tag survives selection as var, which the converter needs as code.
+        inline = [
+            node
+            for node in root.xpath("//code[not(ancestor::pre) and not(.//pre or .//br)]")
+            if "\n" not in node.text_content().strip() or node.xpath("ancestor::p")
+        ]
+        for node in inline:
+            node.tag = "hi"
+            node.set("rend", "#t")
         # More paragraphs can make trafilatura settle for a smaller part of the page.
-        return rows if _keeps_text(plain, rows) else plain
+        selected = self._extract(root)
+        if _keep_text_rows(root):
+            rows = self._extract(root)
+            if _keeps_text(selected, rows):
+                selected = rows
+        if _keep_dates_and_captions(root):
+            dated = self._extract(root)
+            if _keeps_words(selected, dated):
+                selected = dated
+        if inline:
+            selected = selected.replace("<var>", "<code>").replace("</var>", "</code>")
+        return selected
 
     def _extract(self, root: HtmlElement) -> str:
         import trafilatura
