@@ -1549,7 +1549,37 @@ class Runner:
                 cookies=jar,
                 headers=product_headers(url),
             )
-            return await eng.fetch(url, fetch_opts)
+            reply = await eng.fetch(url, fetch_opts)
+            if (
+                step.name == "http"
+                and slot.cost == "free"
+                and not (cookies or opts.session or proxy)
+                and reply.status == "ok"
+                and reply.http_status == 200
+                and not reply.cloudflare_challenge
+                and _is_html(reply.content_type)
+                and not _oversized(reply)
+                and (
+                    alternate := convert_mod.markdown_alternate(reply.html, reply.final_url or url)
+                )
+            ):
+                try:
+                    await self._pace(slot, alternate)
+                    other = await eng.fetch(
+                        alternate, FetchOpts(timeout_s=timeout_s, follow_redirects=False)
+                    )
+                except Exception:
+                    return reply
+                if (
+                    other.status == "ok"
+                    and other.http_status == 200
+                    and not other.cloudflare_challenge
+                    and other.content_type.partition(";")[0].strip().lower() == "text/markdown"
+                    and (other.html or other.markdown).strip()
+                    and not _oversized(other)
+                ):
+                    return other
+            return reply
         raise TypeError(f"{type(eng).__name__} cannot play the {step.name} step")
 
     async def _bytes(

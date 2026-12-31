@@ -142,6 +142,31 @@ class _Page(HTMLParser):
             self._anchor = href, text + data[: TITLE_MAX - len(text)]
 
 
+def markdown_alternate(html: str, url: str) -> str:
+    """Find a same-origin Markdown representation declared in the page head."""
+    if not re.search("text/markdown", html, re.I):
+        return ""
+    try:
+        head = fromstring(html).find("head")
+    except etree.ParserError, ValueError:
+        return ""
+    if head is None:
+        return ""
+    base_tag = head.find("base[@href]")
+    base = (resolve(url, base_tag.get("href")) or url) if base_tag is not None else url
+    origin = urlsplit(url)
+    for link in head.iterfind("link"):
+        if "alternate" not in link.get("rel", "").lower().split():
+            continue
+        if link.get("type", "").partition(";")[0].strip().lower() != "text/markdown":
+            continue
+        target = resolve(base, link.get("href"))
+        parts = urlsplit(target)
+        if target and target != url and parts[:2] == origin[:2] and parts.username is None:
+            return target
+    return ""
+
+
 def page_title(html: str) -> str:
     return _Page(html, "").title
 

@@ -234,6 +234,37 @@ def slots(*engines, cost: str = "free") -> dict[str, chains.Slot]:
     return {e.id: chains.Slot(e, cost) for e in engines}
 
 
+def test_http_reads_declared_markdown() -> None:
+    link = '<link rel="alternate" type="text/markdown" href="p.md">'
+    page = ok(f"<html><head>{link}</head><body>This page requires JavaScript.</body></html>")
+    text = "# View" + "\n\nDocumentation for views." * 100
+    alternate = EngineReply("ok", 200, URL + ".md", "text/markdown; charset=utf-8", html=text)
+    http = FakeFetcher("h", reply=lambda url: page if url == URL else alternate)
+    browser = FakeBrowser("b")
+    result = run(full(http=["h"], browser=["b"]), slots(http, browser))
+    assert result.status == "ok" and result.markdown.startswith("# View")
+    assert http.calls == [URL, URL + ".md"] and not http.opts[-1].follow_redirects
+    assert not browser.calls
+
+
+@pytest.mark.parametrize("href", ["https://other.test/p.md", "p.md"])
+def test_http_keeps_html_for_external_or_missing_markdown(href: str) -> None:
+    link = f'<link rel="alternate" type="text/markdown" href="{href}">'
+    page = ok(ARTICLE.replace("</head>", link + "</head>"))
+    missing = EngineReply("not_found", 404, URL + ".md")
+    http = FakeFetcher("h", reply=lambda url: page if url == URL else missing)
+    result = run(full(http=["h"]), slots(http))
+    assert result.status == "ok" and "Part 3" in result.markdown
+    assert http.calls == ([URL] if href.startswith("https:") else [URL, URL + ".md"])
+
+
+def test_http_ignores_markdown_link_in_body() -> None:
+    link = '<link rel="alternate" type="text/markdown" href="p.md">'
+    http = FakeFetcher("h", reply=ok(ARTICLE.replace("</body>", link + "</body>")))
+    result = run(full(http=["h"]), slots(http))
+    assert result.status == "ok" and http.calls == [URL]
+
+
 def test_http_ok_stops_the_chain():
     http, br = FakeFetcher("h", reply=ok()), FakeBrowser("b", reply=ok())
     res = run(full(http=["h"], browser=["b"]), slots(http, br))
