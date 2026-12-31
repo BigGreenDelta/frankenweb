@@ -81,6 +81,45 @@ def test_a_product_page_gives_the_price_and_stock_of_its_metadata() -> None:
     assert envelope["status"] == "ok"
 
 
+@pytest.mark.parametrize("query", ["?size=small", ""])
+def test_the_selected_offer_supplies_price_and_stock(query: str) -> None:
+    other = product(url="?size=large", sku="L", price=39, availability="InStock")
+    chosen = product(url="?size=small", sku="S", price="24.50", availability="OutOfStock")
+    data = {
+        **product(),
+        "url": SHOP,
+        "sku": "S" if not query else "",
+        "offers": [other["offers"], chosen["offers"]],
+    }
+    html = page(ld(data), TEXT)
+    envelope, _ = fetch(html, SHOP + query)
+    (facts,) = blocks(envelope, "product_facts")
+    assert facts["price"] == {"amount": 24.5, "currency": "GBP"}
+    assert facts["availability"] == "Out of stock"
+    assert envelope["extraction"]["fields"]["variant"]["value"] == "S"
+    router, _ = shop_router(html, SHOP + query)
+    with TestClient(core.make_app(router, admin=True)) as client:
+        response = client.post("/v0/fetch", json={"url": SHOP + query, "format": "markdown"})
+        md = response.json()["blocks"][0]
+    assert "24.5" in md and "GBP" in md and "Out of stock" in md
+
+
+@pytest.mark.parametrize(
+    ("target", "other"), [(SHOP, "?size=small"), (SHOP + "/other", "?size=large")]
+)
+def test_offer_url_must_be_unique_and_belong_to_this_product(target: str, other: str) -> None:
+    data = {
+        **product(),
+        "url": target,
+        "offers": [
+            product(url=other, price=39)["offers"],
+            product(url="?size=small", price=24)["offers"],
+        ],
+    }
+    envelope, _ = fetch(page(ld(data), TEXT), SHOP + "?size=small")
+    assert not blocks(envelope, "product_facts")
+
+
 def test_an_aggregate_offer_says_that_its_price_is_the_lowest() -> None:
     data = product(**{"@type": "AggregateOffer", "lowPrice": 10, "highPrice": 20})
     envelope, _ = fetch(page(ld(data), TEXT), SHOP)

@@ -525,6 +525,24 @@ _SCHEMA_KINDS: dict[str, PageKind] = {
 }
 
 
+def _variant_offer(product: dict[str, Any], base: str) -> dict[str, Any] | None:
+    """A shop can give the product a canonical URL and each offer its own page URL."""
+    offers = product.get("offers")
+    if not isinstance(offers, list):
+        offers = [offers]
+    if len(offers) > _MAX_RECORDS:
+        return None
+    matches = [
+        offer
+        for offer in offers
+        if isinstance(offer, dict)
+        and "Offer" in schema_type(offer)
+        and isinstance(url := offer.get("url"), str)
+        and resolve(base, url) == base
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _metadata(
     nodes: list[dict[str, Any]], base: str, headings: tuple[str, ...], site: str
 ) -> tuple[PageKind, dict[str, Any], list[str]]:
@@ -540,11 +558,15 @@ def _metadata(
             continue
         name = _string(node.get("headline")) or _string(node.get("name"))
         target = _string(node.get("url"))
+        kind = kinds.pop()
+        if kind == "product" and (offer := _variant_offer(node, base)):
+            if target and resolve(base, target) == base.partition("?")[0]:
+                target = base
+            node = {**node, "offers": offer}
         if target and resolve(base, target) != base:
             continue
         if target and name and name not in bound_names:
             bound_names.append(name)
-        kind = kinds.pop()
         if (target and not headings) or (
             name
             and any(
@@ -1355,6 +1377,9 @@ def inspect_html(
                 or not (offer_sku := _string(offer.get("sku")))
                 or offer_sku == variant.value
             ]
+            if len(selected_offers) == 1 and len(offers) > 1 and selected_offers[0].get("sku"):
+                # Give the facts block the same unambiguous SKU as the price field.
+                metadata = {**metadata, "offers": selected_offers[0]}
             prices = [offer.get("price") for offer in selected_offers]
             currencies = [_string(offer.get("priceCurrency")) for offer in selected_offers]
             valid_currencies = all(re.fullmatch(r"[A-Z]{3}", currency) for currency in currencies)
