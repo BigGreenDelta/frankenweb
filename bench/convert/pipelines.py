@@ -102,7 +102,7 @@ def readability_lxml(html: str, url: str) -> str:
 
 
 def trafilatura_md(html: str, url: str) -> str:
-    """trafilatura end to end, with the options the router's http tier uses today."""
+    """trafilatura end to end, with the original HTTP settings."""
     import trafilatura
 
     out = trafilatura.extract(
@@ -212,7 +212,7 @@ register(
         "trafilatura",
         ("trafilatura",),
         "Apache-2.0",
-        "today's http tier settings (favor_recall, links, tables)",
+        "original HTTP settings (favor_recall, links, tables)",
     ),
     trafilatura_md,
 )

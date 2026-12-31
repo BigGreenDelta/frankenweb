@@ -5,7 +5,7 @@ import pytest
 
 from frankenweb.engines.base import EngineContext
 from frankenweb.engines.html_to_markdown import Converter
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.envelope.convert import html_to_markdown
 from frankenweb.envelope.render import parse_options
 from frankenweb.envelope.types import Envelope, Images
@@ -13,7 +13,6 @@ from frankenweb.mcp.catalog import arguments
 from frankenweb.mcp.tools import view
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "product-images"
-MAIN = MainContent(EngineContext("trafilatura", "test"))
 CONVERTER = Converter(EngineContext("html-to-markdown", "test"))
 AMAZON = "https://www.amazon.co.uk/dp/B000000001"
 

@@ -16,7 +16,7 @@ from frankenweb.engines import _browser
 from frankenweb.engines.base import EngineContext, EngineReply
 from frankenweb.engines.fakes import FakeFetcher
 from frankenweb.engines.html_to_markdown import Converter
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.kinds import browsers
 from frankenweb.paths import Paths
 from frankenweb.secrets import TokenHolder
@@ -32,7 +32,6 @@ vpn = []
 docs = []
 paid = []
 [convert]
-main_content = "trafilatura"
 [chain.default]
 steps = ["http", "browser", "paid"]
 min_chars = 400
@@ -43,15 +42,6 @@ min_chars = 0
 
 
 ENGINES_TOML = """
-[engines.trafilatura]
-kind = "pypi"
-group = "core"
-package = "trafilatura"
-version = "==2.3.1"
-entry = "frankenweb.engines.trafilatura:MainContent"
-licence = "Apache-2.0"
-cost = "free"
-
 [engines.playwright-page]
 kind = "pypi"
 group = "core"
@@ -78,11 +68,6 @@ def generation(paths, make_gen):
                     **entry,
                     "resolved": "scrapling==0.5.1",
                     "entry": "frankenweb.engines.scrapling:HttpEngine",
-                },
-                "trafilatura": {
-                    **entry,
-                    "resolved": "trafilatura==2.3.1",
-                    "entry": "frankenweb.engines.trafilatura:MainContent",
                 },
                 "playwright-page": {
                     **entry,
@@ -136,7 +121,7 @@ def test_route_blocks_reach_the_envelope_and_the_stats_row(paths, amazon_quiet):
         tokens=TokenHolder(),
         recorder=rec,
         fetchers=[http],
-        main_content=MainContent(EngineContext("trafilatura", "2.3.1")),
+        main_content=MAIN,
         slots={http.id: chains.Slot(http, "free")},
         chains=chains.parse(d),
         routes=routes.load(),
@@ -202,7 +187,7 @@ def test_crawl_amazon_gallery(
         TokenHolder(),
         recorder,
         fetchers=[http],
-        main_content=MainContent(EngineContext("trafilatura", "test")),
+        main_content=MAIN,
         converter=Converter(EngineContext("html-to-markdown", "test")),
         slots={http.id: chains.Slot(http, "free")},
         chains=plan,

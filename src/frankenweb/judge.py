@@ -82,7 +82,7 @@ CHALLENGE_MARKERS = (
     "503 - service unavailable error",
     # Login walls: the page exists but is not readable without an account.
     "log in to use old reddit",
-    # Logged-out Reddit threads: the main-content step keeps only the sign-up banner.
+    # A logged-out Reddit thread can show links and a sign-up banner without comments.
     REDDIT_WALL,
     "log in to continue",
     "sign in to continue",
@@ -515,7 +515,7 @@ def _placeholder(line: str) -> bool:
     return any(p.search(bare) for p in _PLACEHOLDERS)
 
 
-def loading_shell(markdown: str) -> str | None:
+def loading_shell(markdown: str, minimum: int = LOADING_MIN_MARKERS) -> str | None:
     """Why markdown looks like a page whose content has not loaded yet.
 
     Loading placeholders or unrendered {{ templates }}, on pages with little other
@@ -530,7 +530,7 @@ def loading_shell(markdown: str) -> str | None:
         return None
     if templates >= LOADING_MIN_TEMPLATES:
         return f"unrendered templates ({templates} {{{{ }}}} expressions)"
-    if len(markers) >= LOADING_MIN_MARKERS:
+    if len(markers) >= minimum:
         return f"loading placeholders ({len(markers)} lines, {real} chars of other text)"
     return None
 
@@ -645,7 +645,9 @@ def _script_verdict(
 
 def needs_browser(markdown: str, html: str, t: Thresholds) -> str | None:
     """Why an accepted http page should still be rendered, or None."""
-    if reason := loading_shell(markdown) or script_shell(markdown, html, t.shell_ratio):
+    # One placeholder is enough for a free render: a project page can name itself and
+    # list its links before the README arrives.
+    if reason := loading_shell(markdown, 1) or script_shell(markdown, html, t.shell_ratio):
         return reason
     if not html:
         return None

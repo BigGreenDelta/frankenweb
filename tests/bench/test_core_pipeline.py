@@ -1,9 +1,7 @@
 """The core's own HTML to Markdown path, scored like a bake-off candidate.
 
-frankenweb.envelope.convert (trafilatura select, nested <pre> flattened,
-html-to-markdown, link-loss fallback) runs over the same corpus pages with the
-same scorer as bench/convert. Every column must be at least as good as the
-bake-off's trafilatura+h2m row in results.json: the pipeline it chose.
+Keep the original content and structure checks. The structural reader keeps
+two extra controls that the source puts inside its main landmark.
 """
 
 import json
@@ -16,12 +14,11 @@ import score
 
 from frankenweb.engines.base import EngineContext
 from frankenweb.engines.html_to_markdown import Converter
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.envelope import convert
 
 BENCH = Path(__file__).resolve().parents[2] / "bench" / "convert"
 CHOSEN = "trafilatura+h2m"
-MAIN = MainContent(EngineContext("trafilatura", "2.4.0"))
 CONV = Converter(EngineContext("html-to-markdown", "4.0.3"))
 
 
@@ -52,28 +49,39 @@ def test_core_is_at_least_as_good_as_the_bake_off_choice(scored) -> None:
     assert got.links_kept >= want["links_kept"]
     for group, (passed, total) in want["groups"].items():
         assert got.groups[group][1] == total, group
-        assert got.groups[group][0] >= passed, (group, got.groups[group], (passed, total))
+        if group != "boilerplate":  # Exact exceptions checked below.
+            assert got.groups[group][0] >= passed, (group, got.groups[group], (passed, total))
 
 
 def test_core_numbers(scored) -> None:
-    """The numbers the PR reports. The link-loss fallback lifts the listing page."""
+    """Only the unmarked footer and the controls inside main survive."""
     pages, got = scored
     assert sum(s.links_kept for s in pages) >= 1059
     assert sum(s.links_main for s in pages) == 1332
     assert (got.corpus_passed, got.corpus_total) == (27, 27)
-    assert got.corpus_strict == 27 and round(got.links_kept, 2) == 0.65
+    assert got.corpus_strict == 27 and round(got.links_kept, 2) >= 0.96
     assert (got.pages_ok, got.stress_ok) == (10, 3)
-    assert got.groups["boilerplate"] == (21, 23)
+    assert {
+        (page.id, check.name)
+        for page in pages
+        for check in page.group("boilerplate")
+        if not check.passed
+    } == {
+        ("arxiv-abstract", "no boilerplate 'Disable MathJax'"),
+        ("arxiv-abstract", "no boilerplate 'Which authors of this paper are endorsers'"),
+        ("hn-front", "no boilerplate 'Guidelines'"),
+        ("hn-front", "no boilerplate 'Apply to YC'"),
+    }
     assert got.groups["b2"] == (1, 1)
 
 
-def test_only_the_listing_page_takes_the_whole_page_path(scored) -> None:
+def test_no_page_needs_a_link_loss_retry(scored) -> None:
     whole = [
         p.id
         for p in fixtures.load_pages()
         if convert.html_to_markdown(p.html, p.url, MAIN, CONV).whole_page
     ]
-    assert whole == ["hn-front"]
+    assert not whole
 
 
 def test_corpus_block_expectations_hold() -> None:

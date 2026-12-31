@@ -10,7 +10,7 @@ from frankenweb import chains, judge, routes
 from frankenweb.engines.base import EngineContext, EngineReply, Health
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.engines.html_to_markdown import Converter
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.envelope.types import Price, ProductFacts
 from frankenweb.extraction import Intent
 
@@ -21,7 +21,6 @@ ARTICLE = (
     + "".join(f"<h2>Part {i}</h2><p>{'word ' * 60}</p>" for i in range(8))
     + "</article></body></html>"
 )
-MAIN = MainContent(EngineContext("trafilatura", "2.4.0"))
 CONV = Converter(EngineContext("html-to-markdown", "4.0.3"))
 URL = "https://x.test/p"
 
@@ -53,7 +52,7 @@ def test_repo_chains_toml_is_valid_and_names_known_engines():
     assert c.steps["vpn"] == chains.Step(
         "vpn", ("scrapling-http",), "env:FETCH_VPN_PROXY", "blocked_seen"
     )
-    assert c.main_content == "trafilatura" and c.cache_default_ttl_s == 86400
+    assert c.main_content == "" and c.cache_default_ttl_s == 86400
 
 
 @pytest.mark.parametrize(
@@ -105,11 +104,11 @@ def test_config_is_strict(change, error):
 
 
 def test_unknown_engine_ids_are_errors():
-    with pytest.raises(chains.ChainError, match="scrapling-http, trafilatura"):
+    with pytest.raises(chains.ChainError, match="scrapling-http"):
         chains.parse(BASE, engine_ids={"other"})
     site = doc(site=[{"match": "x.test/*", "browser": "ghost"}])
     with pytest.raises(chains.ChainError, match="ghost"):
-        chains.parse(site, engine_ids={"scrapling-http", "trafilatura"})
+        chains.parse(site, engine_ids={"scrapling-http"})
 
 
 def test_merge_rules():
@@ -133,7 +132,7 @@ def test_merge_rules():
     assert c.chains["default"].min_chars == 100
     assert c.chains["default"].steps == ("http", "browser", "stealth", "vpn", "paid")
     assert c.chains["news"].min_chars == 50
-    assert (c.main_content, c.converter) == ("trafilatura", "h2m")
+    assert (c.main_content, c.converter) == ("", "h2m")
     # Local sites and cache rules go first: the first match wins.
     assert [s.chain for s in c.sites] == [("http", "paid"), ("http",), None]
     site = c.site_for("https://x.test/a")
@@ -1271,6 +1270,18 @@ def test_single_loading_message_is_not_readable_prose(evidence: str, recover: bo
         assert res.status == "partial" and res.step == "http" and LOADING_MESSAGE in res.markdown
 
 
+def test_project_page_waits_for_its_readme() -> None:
+    links = "".join(f'<li><a href="/f{i}">Project file {i}</a></li>' for i in range(30))
+    page = "<main><h1>Tool</h1><div>{}</div><aside><ul>" + links + "</ul></aside></main>"
+    http = FakeFetcher("h", reply=ok(page.format("<span>Loading</span>")))
+    browser = FakeBrowser("b", reply=ok(page.format("<p>Read me first.</p>")))
+    runner = chains.Runner(
+        full(http=["h"], browser=["b"]), slots(http, browser), MAIN, env={}, converter=CONV
+    )
+    result = asyncio.run(runner.run(URL))
+    assert result.step == "browser" and "Read me first." in result.markdown
+
+
 @pytest.mark.parametrize(
     ("fixture", "size", "status", "expected"),
     [
@@ -1280,25 +1291,26 @@ def test_single_loading_message_is_not_readable_prose(evidence: str, recover: bo
         ("lexus", 452_485, "partial", "Explore Genuine Parts"),
     ],
 )
-def test_sparse_render_recovers_main_content(
+def test_sparse_render_keeps_main_content(
     fixture: str, size: int, status: str, expected: str
 ) -> None:
     source = (REPO / "tests" / "fixtures" / "rendered-shell" / f"{fixture}.html").read_text()
     # Restore the size of inline assets removed during scrubbing.
     padding = size - len(source) - len("<style>/**/</style>")
-    html = source.replace("</head>", f"<style>/*{'x' * padding}*/</style></head>")
+    assets = f"<style>/*{'x' * padding}*/</style>"
+    html = source.replace("</head>", assets + "</head>")
     assert len(html) == size
     reply = ok(html)
     _, baseline, _ = chains.convert(reply, MAIN, CONV)
-    assert judge.rendered_shell(baseline, html)
-    assert expected not in baseline
-    http, stealth = FakeFetcher("h", reply=reply), FakeBrowser("s", reply=reply)
+    assert expected in baseline
+    # The HTTP response has just an excerpt. The browser receives the full page.
+    excerpt = "<p>" + "Partial description. " * 25 + "</p>"
+    http = FakeFetcher("h", reply=ok(assets + excerpt))
+    stealth = FakeBrowser("s", reply=reply)
     result = run(full(http=["h"], stealth=["s"]), slots(http, stealth))
     assert result.step == "stealth" and result.status == status, result.tiers_tried
     assert expected in result.markdown
-    assert len(result.markdown) > len(baseline)
-    if status == "partial":
-        assert any("stealth main-content retry" in note for note in result.warnings)
+    assert len(result.markdown) > len(excerpt)
     if fixture == "lexus":
         assert (
             "Our highly trained technicians will only ever fit genuine Lexus parts."
@@ -1314,7 +1326,10 @@ def test_sparse_render_with_hidden_main_stays_partial(attribute: str) -> None:
     html = source.replace("</head>", f"<style>/*{'x' * 350_000}*/</style></head>")
     html = html.replace("<body>", f"<body {attribute}>")
     http, stealth = FakeFetcher("h", reply=ok(html)), FakeBrowser("s", reply=ok(html))
-    result = run(full(http=["h"], stealth=["s"]), slots(http, stealth))
+    native = run(full(http=["h"], stealth=["s"]), slots(http, stealth))
+    assert native.status == "error" and not native.markdown
+    # A visible excerpt still leaves the hidden main alone.
+    result = runner(full(http=["h"], stealth=["s"]), slots(http, stealth), SelectOnly())
     assert result.status == "partial", result.tiers_tried
     assert "Lexus LBX" not in result.markdown
 
@@ -1334,18 +1349,19 @@ def test_short_main_content_on_large_browser_page_continues_to_stealth() -> None
     assert len(result.markdown) > 2_222
 
 
-def test_main_content_retry_survives_comment_and_later_shell() -> None:
+def test_main_content_survives_comment_and_later_shell() -> None:
     source = (REPO / "tests" / "fixtures" / "rendered-shell" / "lexus.html").read_text()
     html = source.replace("</head>", f"<style>/*{'x' * 450_000}*/</style></head>")
     html = html.replace("<main>", "<main><!-- promo slot -->", 1)
-    http = FakeFetcher("h", reply=ok(html))
+    excerpt = "<p>" + "Partial description. " * 25 + "</p>"
+    shell = html.replace("<main>", f"{excerpt}<main hidden>", 1)
+    http = FakeFetcher("h", reply=ok(shell))
     browser = FakeBrowser("b", reply=ok(html))
-    stealth = FakeBrowser("s", reply=ok(html.replace("<main>", "<main hidden>", 1)))
+    stealth = FakeBrowser("s", reply=ok(shell))
     result = run(full(http=["h"], browser=["b"], stealth=["s"]), slots(http, browser, stealth))
     assert any(a.step == "stealth" and a.outcome == "shell" for a in result.attempts)
     assert result.step == "browser" and result.status == "partial"
     assert "Explore Genuine Parts" in result.markdown
-    assert any("browser main-content retry" in note for note in result.warnings)
 
 
 def test_sparse_render_keeps_price_and_excludes_unavailable_main_content() -> None:
@@ -1427,7 +1443,11 @@ def test_loading_render_allows_later_full_recovery() -> None:
 def test_winning_short_render_with_empty_root_stays_partial(key: str, step: str) -> None:
     pages = REPO / "tests" / "fixtures" / "script-app"
     http = FakeFetcher("h", reply=ok((pages / f"{key}.html").read_text()))
-    renderer = FakeBrowser("b", reply=ok((pages / "n1.html").read_text()))
+    # The navigation alone no longer supplies the text of a winning render.
+    source = (pages / "n1.html").read_text()
+    assert not chains.convert(ok(source), MAIN, CONV)[1].strip()
+    render = source.replace("<body>", "<body><p>Products " + "In stock. " * 15 + "</p>")
+    renderer = FakeBrowser("b", reply=ok(render))
     paid = FakeFetcher("p", reply=ok())
     guard = Ledger()
     res = run(
@@ -1627,7 +1647,6 @@ def test_a_select_only_engine_plays_main_content():
 
 
 def test_the_selection_goes_through_the_converter():
-    """select() then the converter: the corpus pipeline of bench/convert (trafilatura+h2m)."""
     res = run(full(http=["h"]), slots(FakeFetcher("h", reply=ok())))
     assert res.title == "A" and "## Part 3" in res.markdown
     assert res.markdown == CONV.convert(MAIN.select(ARTICLE, URL), URL)

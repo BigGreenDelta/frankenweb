@@ -20,7 +20,8 @@ from frankenweb import chains
 from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.engines.html_to_markdown import Converter
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
+from frankenweb.envelope.normalise import link_targets
 
 REPO = Path(__file__).resolve().parents[1]
 CORPUS = tomllib.loads((REPO / "corpus" / "corpus.toml").read_text())
@@ -28,7 +29,6 @@ BASE = tomllib.loads((REPO / "chains.toml").read_text())
 FIXTURES = REPO / "corpus" / "fixtures"
 CASES = {c["id"]: c for c in CORPUS["case"]}
 REPLAYED = sorted(i for i in CASES if (FIXTURES / i / "manifest.json").is_file())
-MAIN = MainContent(EngineContext("trafilatura", "2.4.0"))
 CONV = Converter(EngineContext("html-to-markdown", "4.0.3"))
 
 
@@ -145,10 +145,9 @@ def test_replayed_case(case_id):
 
 def test_docs_case_keeps_the_fragment_path_b2():
     res, _ = replay("python-docs-asyncio-task")
-    links = [part.split(")")[0] for part in res.markdown.split("](")[1:]]
+    links = link_targets(res.markdown)
     assert links and not [h for h in links if h.startswith("#")]
-    # A bare href="#asyncio.create_task" in the page; trafilatura 2.4 drops the sidebar
-    # table of contents (#coroutines and the like), which is boilerplate.
+    # The converter can keep a Markdown title after the fragment URL.
     assert "https://docs.python.org/3/library/asyncio-task.html#asyncio.create_task" in links
     assert "https://docs.python.org/3/glossary.html#term-coroutine" in links
     assert not [h for h in links if h.startswith("https://docs.python.org#")]

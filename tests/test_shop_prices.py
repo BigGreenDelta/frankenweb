@@ -11,7 +11,7 @@ from frankenweb import chains, core
 from frankenweb.engines.base import EngineContext, EngineReply
 from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.engines.html_to_markdown import Converter
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.envelope.types import Price, ProductFacts, Table, VariantRow, Variants
 from frankenweb.extraction import facts
 from frankenweb.paths import resolve
@@ -50,7 +50,7 @@ def shop_router(html: str, url: str, status: int = 200) -> tuple[core.Core, Fake
         core.TokenHolder(),
         None,
         fetchers=[source],
-        main_content=MainContent(EngineContext("trafilatura", "2.4.0")),
+        main_content=MAIN,
         converter=Converter(EngineContext("html-to-markdown", "4.0.3")),
         chains=chains.load(paths, use_local=False, env={}),
         slots={

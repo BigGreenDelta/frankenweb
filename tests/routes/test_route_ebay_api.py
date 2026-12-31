@@ -12,7 +12,7 @@ from frankenweb import cache, chains, core, routes
 from frankenweb.engines.base import EngineContext, EngineReply
 from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.engines.html_to_markdown import Converter
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.envelope.types import Images, Table
 from frankenweb.paths import Paths
 from frankenweb.routes.base import Session
@@ -284,7 +284,7 @@ def test_core_falls_back_with_warning_or_caches_the_api_result(paths: Paths, fai
         None,
         fetchers=[http],
         slots={http.id: chains.Slot(http, "free")},
-        main_content=MainContent(EngineContext("trafilatura", "test")),
+        main_content=MAIN,
         converter=Converter(EngineContext("html-to-markdown", "test")),
         chains=plan,
         routes=routes.load(tokens),

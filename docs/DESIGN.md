@@ -35,6 +35,18 @@ The Python core owns reading policy. Paths below start in
   Try free steps first. A short real page alone never warrants paid work.
 - Send documents to the [document chain](documents.md).
 
+## HTML to Markdown
+
+The general chain uses the built-in [HTML reader](../src/frankenweb/engines/reader.py).
+It looks for a single main region, then a single article. It keeps separate sections,
+labelled regions, tab panels and paragraphs in page order. Without a unique main
+region or article it reads the body. The [conversion step](../src/frankenweb/envelope/convert.py)
+resolves links and passes the selected HTML to html-to-markdown.
+
+A local `[convert]` table can name a free `main_content` engine. If you pinned
+`main_content = "trafilatura"` in `chains.local.toml`, remove that line to use the
+built-in reader. Trafilatura is now only a candidate in the separate converter benchmark.
+
 ## Output and token budget
 
 - Return page results in the shared envelope. Require `format` on reads.

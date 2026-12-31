@@ -22,16 +22,6 @@ cost = "free"
 update = "patch"
 health = { kind = "fetch", url = "https://example.com/", expect = "Example Domain" }
 
-[engines.trafilatura]
-kind = "pypi"
-group = "core"
-package = "trafilatura"
-version = "==2.4.0"
-entry = "frankenweb.engines.trafilatura:MainContent"
-licence = "Apache-2.0"
-caps = ["main_content"]
-cost = "free"
-
 # The one HTML to Markdown converter for every engine (plan 8.1; bench/convert).
 [engines.html-to-markdown]
 kind = "pypi"

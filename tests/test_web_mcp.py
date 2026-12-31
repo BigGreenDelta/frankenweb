@@ -1019,7 +1019,7 @@ def test_search_from_generation(
         (paths.defaults / name).write_bytes((root / name).read_bytes())
     cfg = config.load(paths)
     resolved = {}
-    for key in ("searxng", "scrapling-http", "trafilatura", "html-to-markdown"):
+    for key in ("searxng", "scrapling-http", "html-to-markdown"):
         spec = cfg.spec(key)
         assert spec.enabled
         resolved[key] = dict(

@@ -309,8 +309,7 @@ class Converter(Engine, Protocol):
     def convert_page(self, html: str, base_url: str) -> str:
         """A whole page to Markdown with the converter's own boilerplate removal.
 
-        The core uses it when the main-content selection kept the text of a listing
-        page but dropped its links (frankenweb.envelope.convert.links_lost).
+        The core uses this when no main-content selector is supplied.
         """
         ...
 

@@ -1,4 +1,4 @@
-"""The core's HTML to Markdown glue: title, nested <pre>, base URL, link-loss fallback."""
+"""The core's HTML to Markdown glue: title, nested <pre>, base URL and links."""
 
 import asyncio
 from pathlib import Path
@@ -8,10 +8,9 @@ import pytest
 from frankenweb.engines.base import Converter as ConverterRole
 from frankenweb.engines.base import EngineContext, Health, roles_of
 from frankenweb.engines.html_to_markdown import Converter
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.envelope import convert
 
-MAIN = MainContent(EngineContext("trafilatura", "2.4.0"))
 CONV = Converter(EngineContext("html-to-markdown", "4.0.3"))
 URL = "https://x.test/docs/page.html"
 OVERVIEW_FIXTURES = Path(__file__).parents[1] / "fixtures" / "overview"
@@ -98,16 +97,16 @@ def test_overview_keeps_button_values(listing: str, mileage: str, warranty: str 
     assert "Emission class\n\nEuro 6" in md
     if warranty:
         assert f"Warranty\n\n{warranty}" in md
-    assert "View all spec and features" not in md
+    assert "View all spec and features" in md
 
 
 @pytest.mark.parametrize("label", ["Show more", "Copy link", "Accept all"])
-def test_lone_buttons_after_prose_are_dropped(label: str) -> None:
+def test_unmarked_buttons_after_prose_keep_their_labels(label: str) -> None:
     prose = "This model is covered by the standard manufacturer warranty."
     html = f"<main><p>{prose}</p><p><button>{label}</button></p></main>"
     md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
     assert prose in md
-    assert label not in md
+    assert label in md
 
 
 def test_long_article_keeps_text_rows_with_empty_icons() -> None:
@@ -124,7 +123,7 @@ def test_long_article_keeps_text_rows_with_empty_icons() -> None:
     </article></body></html>
     """
     md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
-    assert "8.6 Comfort\n\nWeight 855 g\n\nThe soles gripped well." in md
+    assert "8.6 Comfort Weight 855 g The soles gripped well." in " ".join(md.split())
     assert "Menu" not in md and "Join now" not in md and "Old result" not in md
 
 
@@ -264,7 +263,7 @@ def test_rejecting_captions_keeps_spaces_in_specification_rows() -> None:
         (
             '<div class="card"><div><a href="/o">Other story</a></div>'
             "<div><time>1 Jan 2020</time></div></div>",
-            "[Other story](https://x.test/o) 1 Jan 2020",
+            "[Other story](https://x.test/o)\n\n1 Jan 2020",
         ),
         (
             "<ul><li>Bring shoes by <time>9:00</time>, please.</li></ul>",
@@ -284,7 +283,9 @@ def test_picture_credit_is_separate_from_the_caption(tag: str) -> None:
         caption = f"<ul>{caption}</ul>"
     html = f"{_INTRO}<figure><img><figcaption>{caption}</figcaption></figure></article>"
     md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
-    assert "The trail at dawn Getty Images" in md
+    assert "The trail at dawn Getty Images" in " ".join(
+        md.replace("*", "").replace("- ", "").split()
+    )
 
 
 def test_article_keeps_dates_and_picture_captions_in_order() -> None:
@@ -339,9 +340,9 @@ def test_article_keeps_dates_and_picture_captions_in_order() -> None:
         ),
         (
             f"{_INTRO}<div><span>Price</span><span><b>£209.00</b></span></div></article>",
-            "Price £209.00",
+            "Price **£209.00**",
         ),
-        (f"{_INTRO}<div><div>Weight</div><div>855 g</div></div></article>", "Weight 855 g"),
+        (f"{_INTRO}<div><div>Weight</div><div>855 g</div></div></article>", "Weight\n\n855 g"),
     ],
     ids=["split-article", "table", "list", "price", "spec"],
 )
@@ -412,63 +413,16 @@ def test_nested_pre_is_fenced_once():
     assert "```\n```" not in md
 
 
-def _listing(n: int, kept_text: bool = True) -> str:
+def test_listing_keeps_every_story_and_target() -> None:
     items = "".join(
         f'<tr><td><a href="item?id={i}">Story number {i} with a long title</a></td></tr>'
-        for i in range(n)
+        for i in range(25)
     )
-    return f"<html><body><table>{items}</table></body></html>"
-
-
-def test_links_lost_counts_text_kept_without_its_target():
-    html = _listing(3)
-    lost = "Story number 0 with a long title. Story number 1 with a long title."
-    assert convert.links_lost(html, lost, URL) == (2, 2)
-    kept = "[Story number 0 with a long title](https://x.test/docs/item?id=0)"
-    assert convert.links_lost(html, kept, URL) == (0, 1)
-    assert convert.links_lost(html, "nothing", URL) == (0, 0)
-
-
-def test_links_lost_ignores_short_anchors_fragments_and_scripts():
-    html = (
-        '<a href="/a">short</a><a href="#x">A fragment link here</a>'
-        '<a href="javascript:void(0)">A script link here too</a><a>No href at all here</a>'
-        '<a href="/ok">Exactly twelve</a>'
-    )
-    md = "short A fragment link here A script link here too No href at all here Exactly twelve"
-    assert convert.links_lost(html, md, URL) == (1, 1)
-    assert len("Exactly twelve") >= convert.ANCHOR_MIN_CHARS > len("short")
-
-
-@pytest.mark.parametrize(
-    ("lost", "kept", "fallback"),
-    [(20, 40, True), (19, 19, False), (20, 41, False), (84, 84, True), (43, 267, False)],
-)
-def test_lost_too_many_boundaries(lost, kept, fallback):
-    assert convert.lost_too_many(lost, kept) is fallback
-
-
-class TextOnly(Recording):
-    """Keeps every story title and drops every link, as trafilatura does on hn-front."""
-
-    def convert(self, html: str, base_url: str) -> str:
-        self.calls.append(("convert", html, base_url))
-        return " ".join(f"Story number {i} with a long title" for i in range(25))
-
-
-def test_a_listing_page_that_lost_its_links_takes_the_whole_page_pass():
-    html = _listing(25)
-    text_only = TextOnly()
-    got = convert.html_to_markdown(html, URL, Passthrough(), text_only)
-    assert got.whole_page and got.markdown == "whole page"
-    assert [c[0] for c in text_only.calls] == ["convert", "page"]
-    assert text_only.calls[1] == ("page", html, URL)
-
-
-def test_a_page_that_kept_its_links_keeps_the_selection():
-    rec = Recording()
-    got = convert.html_to_markdown(_listing(25), URL, Passthrough(), rec)
-    assert not got.whole_page and [c[0] for c in rec.calls] == ["convert"]
+    got = convert.html_to_markdown(f"<table>{items}</table>", URL, MAIN, CONV)
+    assert not got.whole_page
+    for i in range(25):
+        title = f"Story number {i} with a long title"
+        assert f"[{title}](https://x.test/docs/item?id={i})" in got.markdown
 
 
 def test_the_converter_gets_the_flattened_selection_and_the_base():
@@ -712,22 +666,6 @@ def test_woocommerce_post_does_not_recover_embedded_products() -> None:
     )
 
 
-def test_anchors_scan_quotes_tags_entities_and_cap():
-    html = (
-        "<a href=\"/d\">double</a><A HREF='/s'>single</A><a class=x href=/u>unquoted</a>"
-        '<a href="/e?a=1&amp;b=2">A &amp; <b>B</b></a><a name="n">none</a>'
-    )
-    assert convert.anchors(html) == [
-        ("/d", "double"),
-        ("/s", "single"),
-        ("/u", "unquoted"),
-        ("/e?a=1&b=2", "A & B"),
-        ("", "none"),
-    ]
-    many = '<a href="/x">t</a>' * (convert.ANCHORS_MAX + 3)
-    assert len(convert.anchors(many)) == convert.ANCHORS_MAX
-
-
 @pytest.mark.parametrize(
     "raw",
     [
@@ -753,8 +691,8 @@ def test_invalid_targets_and_real_base(raw):
     recorder = Recording()
     convert.html_to_markdown(html, URL, Passthrough(), recorder)
     assert f'href = "{raw}"' not in recorder.calls[0][1]
+    assert f'href="{raw}"' not in recorder.calls[0][1]
     got = convert.html_to_markdown(html, URL, Passthrough(), CONV)
-    assert convert.links_lost(html, "a long anchor label", URL) == (0, 0)
     (links,) = got.blocks
     assert links.type == "links" and [link.href for link in links.items] == [
         "https://x.test/docs/ok"
@@ -772,7 +710,9 @@ def test_oversized_base_and_link_warn_once():
 def test_unclosed_metadata_scan():
     for count in (6000, 12000):
         assert not convert.page_title("<title>" * count)
-        assert len(convert.anchors("<a>" * count)) == convert.ANCHORS_MAX
+        html = "<a>" * count + '<a href="http://[">Last label</a>'
+        got = convert.html_to_markdown(html, URL, Passthrough(), None)
+        assert got.markdown.endswith("<a>Last label</a>")
 
 
 def test_route_page_uses_the_configured_converter_with_generic_blocks():
@@ -876,11 +816,6 @@ def test_modal_keeps_full_listing_when_selection_joins_price_and_link_text() -> 
     )
     text = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
     assert text.index("[£19.99 Learn more](https://x.test/lamp)") < text.index("Cookie choices")
-
-
-def test_full_page_cannot_reuse_words_or_join_separate_fields() -> None:
-    assert not convert._keeps_words("99Learn 99 Learn", "99 Learn")
-    assert not convert._keeps_words("19.99 ex VAT", "19.99ex VAT")
 
 
 def test_external_modals_keep_document_order_and_nested_text_once() -> None:

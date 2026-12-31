@@ -17,7 +17,7 @@ docs = ["docling", "firecrawl-local"]  # local bytes first, optional URL reader 
 paid = []  # S2.3: firecrawl-cloud, behind the spending guard
 
 [convert]
-main_content = "trafilatura"  # one main-content step for every HTML result
+# The built-in reader selects HTML unless main_content names another engine.
 converter = "html-to-markdown"  # one HTML to Markdown converter (bench/convert)
 
 [chain.default]
