@@ -51,15 +51,14 @@ def _ruled(page: Any) -> bool:
     segments = 0
     for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_PATH]):
         segments += pdfium.raw.FPDFPath_CountSegments(obj)
-        if segments > 2600:  # Skip dense drawings.
+        if segments > 10_000:  # Skip dense drawings.
             return False
         left, b, r, t = obj.get_bounds()
-        if r - left >= 40 and t - b <= 4:
-            horizontal.add((round(left / 3), round(r / 3), round(t)))
-        if r - left <= 4 and t - b >= 15:
-            vertical.add((round(left), round(b / 3), round(t / 3)))
-    widths = Counter((x, end) for x, end, _ in horizontal)
-    return len(vertical) >= 2 and any(n >= 3 for n in widths.values())
+        if r - left >= 8 and t - b <= 4:
+            horizontal.add(round(t))
+        if r - left <= 4 and t - b >= 6:
+            vertical.add((round(left), round(b), round(t)))
+    return len(vertical) >= 2 and len(horizontal) >= 3
 
 
 class Glyph(NamedTuple):
@@ -132,9 +131,12 @@ def _grid(table: Any, native: list[Glyph], reference: list[Glyph]) -> Table | No
     rows = table.rows
     xs = [col.bbox[0] for col in table.columns] + [table.bbox[2]]
     ys = [row.bbox[1] for row in rows] + [table.bbox[3]]
-    if not (3 <= len(rows) <= 31 and 2 <= len(xs) - 1 <= 12):
+    if not (3 <= len(rows) <= 60 and 2 <= len(xs) - 1 <= 12):
         return None
     if any(b - a < 9 for a, b in pairwise(xs)) or any(b - a > 105 for a, b in pairwise(ys)):
+        return None
+    # A single divided strip between full-width captions is a diagram.
+    if sum(any(cell and cell[2] < xs[-1] for cell in row.cells) for row in rows) < 2:
         return None
     native = [c for c in native if c.inside(table.bbox)]
     # Expanding a spanning cell could otherwise populate a phantom row.
@@ -142,11 +144,8 @@ def _grid(table: Any, native: list[Glyph], reference: list[Glyph]) -> Table | No
     if any(not any(t <= y < b for y in centers) for t, b in pairwise(ys)):
         return None
     reference = [c for c in reference if c.inside(table.bbox)]
-    # A continuation can start with a product code and an amount. Demand
-    # a typographic distinction between column labels and the body.
-    header_fonts = {c.font for c in native if c.top < ys[1] and c.text.isalpha()}
     body = Counter(c.font for c in native if c.top >= ys[1] and c.text.isalnum())
-    if not header_fonts or not body or body.most_common(1)[0][0] in header_fonts:
+    if not body:
         return None
     grid = [[""] * (len(xs) - 1) for _ in rows]
     covered: set[tuple[int, int]] = set()
@@ -184,6 +183,17 @@ def _grid(table: Any, native: list[Glyph], reference: list[Glyph]) -> Table | No
                     continue
                 part = (xs[x], ys[y], xs[x + 1 if split_x else end], ys[y + 1 if split_y else down])
                 chars = [c for c in native if c.inside(part)]
+                # Widely separated runs in an undivided span may be distinct values.
+                if end > j + 1 and not split_x:
+                    gaps = [
+                        b.left - a.right
+                        for a, b in pairwise(c for c in chars if not c.text.isspace())
+                        if abs(a.bottom - b.bottom) < 3 and b.left - a.right > 8
+                    ]
+                    if len(gaps) > 1 or (
+                        j == 0 and end == len(xs) - 1 and any(g > 20 for g in gaps)
+                    ):
+                        return None
                 owner.update(dict.fromkeys(chars, part))
                 value = _cell(chars, reference, part)
                 if value is None or (split_y and not value):
@@ -207,10 +217,16 @@ def _grid(table: Any, native: list[Glyph], reference: list[Glyph]) -> Table | No
         for a, b in pairwise(native)
     ):
         return None
-    if not any(re.search(r"[^\W\d_]{2}", v) for v in grid[0]):
-        return None
-    if any(re.fullmatch(r"[+±$£−-]?\d+(?:[.,]\d+)*%?", v) for v in grid[0]):
-        return None
+    # A continuation may start with a part number and a price. Only promote
+    # unmistakable labels to a header, otherwise keep every row as data.
+    header_fonts = {c.font for c in native if c.top < ys[1] and c.text.isalpha()}
+    if (
+        not header_fonts
+        or body.most_common(1)[0][0] in header_fonts
+        or not any(re.search(r"[^\W\d_]{2}", v) for v in grid[0])
+        or any(re.fullmatch(r"[+±$£€₽¥−-]?\d+(?:[.,]\d+)*%?", v) for v in grid[0])
+    ):
+        grid.insert(0, [""] * len(grid[0]))
     if any(not any(col) for col in zip(*grid, strict=True)):
         return None
     if any(not any(row[:-1]) for row in grid[1:]):

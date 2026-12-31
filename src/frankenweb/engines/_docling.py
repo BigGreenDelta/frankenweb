@@ -231,7 +231,7 @@ def _prose(text: str) -> str:
     return "\\" + text if ATX.match(text) else text
 
 
-type Replacements = dict[int, tuple[int, str]]  # first line -> (count, Markdown)
+type Replacements = dict[int, tuple[list[int], str]]  # first line -> (matching lines, Markdown)
 
 
 def _tables(document: Any, raw: bytes, missing: list[int]) -> dict[int, Replacements]:
@@ -252,12 +252,12 @@ def _tables(document: Any, raw: bytes, missing: list[int]) -> dict[int, Replacem
                 for i, b in enumerate(boxes)
                 if left <= (b.l + b.r) / 2 < right and top <= (b.t + b.b) / 2 < bottom
             ]
-            if not indices or indices[-1] - indices[0] + 1 != len(indices):
+            if not indices:
                 continue
             # Docling can join adjacent columns or emit the cells out of order.
             text = "".join(page[i].text for i in indices)
             if _pdf_tables.signature(original) == _pdf_tables.signature(text):
-                result.setdefault(n, {})[indices[0]] = (len(indices), markdown)
+                result.setdefault(n, {})[indices[0]] = (indices, markdown)
     return result
 
 
@@ -289,27 +289,28 @@ def _page_blocks(
         if all(cover[line] == 1 for line in range(start, start + size))
     }
     # A table cannot swallow a bookmark or overlap another replacement.
-    for start, (size, _) in tables.items():
-        cover.update(range(start, start + size))
+    for indices, _ in tables.values():
+        cover.update(indices)
+    consumed: set[int] = set()
     blocks: list[str] = []
     text: list[str] = []
-    index = 0
-    while index < len(lines):
-        if index in tables and all(cover[k] == 1 for k in range(index, index + tables[index][0])):
-            size, markdown = tables[index]
+    for index, line in enumerate(lines):
+        if index in consumed:
+            continue
+        if index in tables and all(cover[k] == 1 for k in tables[index][0]):
+            indices, markdown = tables[index]
             blocks.extend([_prose(" ".join(text)), markdown])
             text = []
-            index += size
+            consumed.update(indices)
         elif index in found:
             size, level = found[index]
             blocks.append(_prose(" ".join(text)))
             text = []
             heading = " ".join(lines[index : index + size])
             blocks.append("#" * min(6, level + 1) + " " + _flat(heading))
-            index += size
+            consumed.update(range(index, index + size))
         else:
-            text.append(lines[index])
-            index += 1
+            text.append(line)
     blocks.append(_prose(" ".join(text)))
     return [block for block in blocks if block.strip()]
 

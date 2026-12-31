@@ -110,9 +110,10 @@ The usage record lists the attempted engines.
   infer multi-column reading order.
 - On pages with repeated horizontal and vertical rules, pdfplumber
   locates cells. The reader checks each cell against PDFium and replaces
-  one continuous run of matching native text. Shared labels and units
-  repeat across their rows or columns. Rotated pages and grids without
-  a distinct header font stay in plain text. This optional step has up
+  only the matching native lines, leaving intervening notes intact.
+  Shared labels and units repeat across their rows or columns. An
+  uncertain header leaves all rows in the body under empty headings.
+  Rotated pages stay in plain text. This optional step has up
   to five seconds within the document deadline. If it fails, the original
   text remains available.
 - A short page can be valid. Empty and page-number-only pages need

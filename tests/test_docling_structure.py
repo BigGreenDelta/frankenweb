@@ -165,7 +165,6 @@ def test_shared_label_and_joined_value_column() -> None:
     "drawing",
     [
         VALUES,
-        RULES + VALUES.replace("F2", "F1").replace("Item", "1N4001"),
         RULES + VALUES.replace("(mA)", "(23)"),
         RULES + VALUES.replace("(+18)", "(1 8)"),
         RULES + VALUES.replace("(+18)", "(10) Tj /F1 8 Tf 5 Ts (2)"),
@@ -201,6 +200,65 @@ def test_white_background_does_not_split_a_wrapped_cell() -> None:
     values = VALUES.replace("70 630 Td (Alpha)", "70 636 Td (Alpha) Tj 0 -13 Td (wraps)")
     raw = outlined_pdf([[]], [], drawing=RULES + "1 g 60 634 300 16 re f 0 g\n" + values)
     assert "| Alpha wraps |  | +18 | mA |" in _pdf_tables._extract(raw)[1][0][2]
+
+
+def test_uncertain_header_keeps_first_row_as_data() -> None:
+    drawing = RULES + VALUES.replace("F2", "F1").replace("Item", "1N4001")
+    raw = outlined_pdf([[]], [], drawing=drawing)
+    assert _pdf_tables._extract(raw)[1][0][2].startswith(
+        "|  |  |  |  |\n| --- | --- | --- | --- |\n| 1N4001 | MIN | MAX | Unit |"
+    )
+
+
+def test_table_keeps_interleaved_footnote() -> None:
+    drawing = RULES + VALUES.replace(
+        "BT /F1 12 Tf 375", "BT /F1 12 Tf 70 520 Td (Note) Tj ET\nBT /F1 12 Tf 375"
+    )
+    text = parse(outlined_pdf([[]], [], drawing=drawing), PDF)
+    assert text.count("Note") == 1
+    assert text.count("Alpha") == 1
+    assert "| Beta | -2.5 | 8 | mA |" in text
+    assert text.index("Note") > text.index("| Beta")
+
+
+def test_widely_spaced_values_are_not_a_shared_label() -> None:
+    drawing = RULES.replace("260 650 m 260 680", "260 590 m 260 650")
+    values = VALUES.replace(
+        "(MIN) Tj 100 0 Td (MAX) Tj 100", "(A) Tj 60 0 Td (B) Tj 60 0 Td (C) Tj 80"
+    )
+    assert not _pdf_tables._extract(outlined_pdf([[]], [], drawing=drawing + values))
+
+
+def test_bit_strip_with_labels_above_and_below_is_not_a_table() -> None:
+    drawing = """
+60 680 m 460 680 l S
+60 650 m 460 650 l S
+60 620 m 460 620 l S
+60 590 m 460 590 l S
+60 590 m 60 680 l S
+260 620 m 260 650 l S
+460 590 m 460 680 l S
+BT /F2 12 Tf 70 660 Td (Control) Tj ET
+BT /F1 12 Tf 70 630 Td (A) Tj 200 0 Td (B) Tj ET
+BT /F1 12 Tf 70 600 Td (Description) Tj ET
+"""
+    assert not _pdf_tables._extract(outlined_pdf([[]], [], drawing=drawing))
+
+
+def test_divider_continues_below_a_boxed_header() -> None:
+    rules = RULES.replace("460 590 m", "460 650 m").replace("620 m 360", "620 m 460")
+    raw = outlined_pdf([[]], [], drawing=rules + VALUES.replace("375 615", "375 630"))
+    assert "| Alpha |  | +18 | mA |" in dict(_pdf_tables._extract(raw))[1][0][2]
+
+
+def test_short_segments_can_form_a_long_grid() -> None:
+    rules = [f"{x} 60 m {x} 660 l S" for x in (60, 110, 160)]
+    rules.extend(
+        f"{x} {y} m {x + 10} {y} l S" for y in range(60, 661, 10) for x in range(60, 160, 10)
+    )
+    values = [f"BT /F1 7 Tf 65 {y} Td (A) Tj 50 0 Td (B) Tj ET" for y in range(62, 660, 10)]
+    raw = outlined_pdf([[]], [], drawing="\n".join(rules + values))
+    assert _pdf_tables._extract(raw)[1][0][2].count("| A | B |") == 60
 
 
 def test_pdfium_must_agree_in_each_cell(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -244,7 +302,7 @@ def test_optional_table_failure_keeps_native_text(
 
 
 def test_table_cannot_remove_a_bookmark() -> None:
-    assert _docling._page_blocks(["Title", "Body"], [(0, "Title")], {0: (2, "grid")}) == [
+    assert _docling._page_blocks(["Title", "Body"], [(0, "Title")], {0: ([0, 1], "grid")}) == [
         "# Title",
         "Body",
     ]
