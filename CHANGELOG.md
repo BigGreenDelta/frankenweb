@@ -3,6 +3,13 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.8.6
+
+### Fixed
+
+- Public pages that reload themselves after HTTP 401 return the new page and its status.
+  ([#215](https://github.com/BigGreenDelta/frankenweb/pull/215))
+
 ## 0.8.5
 
 ### Fixed

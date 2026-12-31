@@ -60,7 +60,7 @@ class ReplayPage:
         self.waits: list[tuple[str, float]] = []
 
     def on(self, event: str, _: Any) -> None:
-        assert event == "response"
+        assert event in {"response", "domcontentloaded"}
 
     async def goto(self, url: str, **_: Any) -> SimpleNamespace:
         self.url = url
