@@ -11,7 +11,7 @@ made: [docs/releasing.md](docs/releasing.md).
   ([#209](https://github.com/BigGreenDelta/frankenweb/pull/209))
 - An unavailable eBay item no longer looks like an access block.
   ([#209](https://github.com/BigGreenDelta/frankenweb/pull/209))
-- The HTTP reader follows same-origin Markdown alternatives declared in the page head.
+- The HTTP reader tries a page's own Markdown when the HTML is a shell or too short.
   ([#209](https://github.com/BigGreenDelta/frankenweb/pull/209))
 
 ## 0.8.1

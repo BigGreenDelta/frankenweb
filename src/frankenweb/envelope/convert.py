@@ -162,6 +162,8 @@ def markdown_alternate(html: str, url: str) -> str:
             continue
         target = resolve(base, link.get("href"))
         parts = urlsplit(target)
+        if parts.path.rsplit("/", 1)[-1].lower() in {"llms.txt", "llms-full.txt"}:
+            continue
         if target and target != url and parts[:2] == origin[:2] and parts.username is None:
             return target
     return ""

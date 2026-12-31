@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from routefakes import HERE, REPO, context
+from routefakes import HERE, REPO, Store, context
 
 from frankenweb import cache, chains, core, routes
 from frankenweb.engines.base import EngineContext, EngineReply
@@ -15,6 +15,7 @@ from frankenweb.engines.html_to_markdown import Converter
 from frankenweb.engines.trafilatura import MainContent
 from frankenweb.envelope.types import Images, Table
 from frankenweb.paths import Paths
+from frankenweb.routes.base import Session
 from frankenweb.routes.ebay_api import (
     BROWSE,
     OAUTH_ENDPOINT,
@@ -210,26 +211,49 @@ def test_group_with_and_without_selected_variation(url: str) -> None:
     )
 
 
-@pytest.mark.parametrize("status", [400, 404])
-def test_missing_item_and_group_stop_before_browser(status: int) -> None:
-    def reply(url: str) -> EngineReply:
-        if url in (DETAIL, GROUP):
-            return api_reply(
-                url,
-                {"errors": [{"message": "private diagnostic"}]},
-                404 if url == GROUP else status,
-            )
-        return replay(url)
+@pytest.mark.parametrize(("status", "variation"), [(400, False), (404, False), (404, True)])
+@pytest.mark.parametrize("browser_result", ["refused", "listing", "no session"])
+def test_missing_item_uses_saved_listing_when_readable(
+    status: int, variation: bool, browser_result: str
+) -> None:
+    url = ITEM + ("?var=12345" if variation else "")
+    detail = DETAIL + ("&legacy_variation_id=12345" if variation else "")
+
+    def reply(link: str) -> EngineReply:
+        if link == OAUTH_ENDPOINT:
+            return replay(link)
+        return api_reply(link, {"errors": [{"errorId": 11001}]}, 404 if link == GROUP else status)
 
     http = FakeFetcher("http", reply=reply)
-    browser = FakeBrowser("browser")
-    route = routes.load(Keys())["ebay"]
-    result = asyncio.run(
-        route.run(context(ITEM, fetcher=http, fetcher_id=http.id, browser=browser))
+    html = '<h1 class="x-item-title__mainTitle">Ended dock</h1><p>This listing ended.</p>'
+    page = (
+        EngineReply("ok", 200, url, "text/html", html=html)
+        if browser_result == "listing"
+        else EngineReply("blocked", 403, url, "text/html", html="<h1>Access denied</h1>")
     )
-    assert http.calls == [OAUTH_ENDPOINT, DETAIL, GROUP]
-    assert result.status == "final" and not result.block and not browser.calls
-    assert result.reason == "Item unavailable through the eBay Browse API (HTTP 404)"
+    browser = FakeBrowser("browser", reply=page)
+    cookie = {"name": "s", "value": "v", "domain": ".ebay.co.uk", "path": "/", "secure": True}
+    store = Store({"ebay": Session("ebay", "logged_in", [cookie])})
+    ctx = context(
+        url,
+        fetcher=http,
+        fetcher_id=http.id,
+        browser=browser,
+        browser_id=browser.id,
+        sessions=store if browser_result != "no session" else None,
+        session="ebay",
+    )
+    result = asyncio.run(routes.load(Keys())["ebay"].run(ctx))
+    assert http.calls == [OAUTH_ENDPOINT, detail] + ([] if variation else [GROUP])
+    assert browser.calls == ([] if browser_result == "no session" else [url])
+    assert not result.block and not result.warnings
+    if browser_result == "listing":
+        assert result.status == "ok" and result.title == "Ended dock"
+        assert result.cache_variant == "session"
+    else:
+        subject = "Item or selected variation" if variation else "Item"
+        assert result.status == "final" and result.no_cache
+        assert result.reason == f"{subject} unavailable through the eBay Browse API (HTTP 404)"
 
 
 @pytest.mark.parametrize("failure", ["locked", "rejected", "api error", "malformed", ""])
