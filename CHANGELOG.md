@@ -14,6 +14,17 @@ made: [docs/releasing.md](docs/releasing.md).
   on pages such as Yandex Market.
   ([#213](https://github.com/BigGreenDelta/frankenweb/pull/213))
 
+## 0.8.2
+
+### Fixed
+
+- Empty searches name the engines SearXNG says failed.
+  ([#209](https://github.com/BigGreenDelta/frankenweb/pull/209))
+- An unavailable eBay item no longer looks like an access block.
+  ([#209](https://github.com/BigGreenDelta/frankenweb/pull/209))
+- The HTTP reader tries a page's own Markdown when the HTML is a shell or too short.
+  ([#209](https://github.com/BigGreenDelta/frankenweb/pull/209))
+
 ## 0.8.1
 
 ### Fixed

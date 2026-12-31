@@ -184,9 +184,12 @@ class EbayRoute:
         if not re.fullmatch(r"[0-9]{1,20}", variation) or not variation.strip("0"):
             variation = ""
         result = await self._api.run(ctx, item_id, search, variation)
-        if result.status != "failed" or ctx.browser is None:
+        if result.status not in ("failed", "final") or ctx.browser is None:
             return result
         fallback = await self._read_session(ctx)
+        # A listing missing from Browse can still be visible to a saved session.
+        if result.status == "final":
+            return fallback if fallback.status == "ok" else result
         fallback.warnings[:0] = result.warnings
         fallback.no_cache |= result.no_cache
         return fallback
