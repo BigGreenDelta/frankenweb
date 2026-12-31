@@ -58,10 +58,12 @@ def _menu_key(node: HtmlElement) -> tuple[tuple[str, ...], str]:
 def _remove_chrome(root: HtmlElement) -> None:
     # A mobile list can be a second copy of a declared navigation list.
     navigation = root.cssselect(_NAV)
-    # Broken markup can put main inside a header.
-    wrappers = {
-        node for main in root.cssselect("main,[role=main]") for node in main.iterancestors()
-    }
+    wrappers: set[HtmlElement] = set()
+    for main in root.cssselect("main,[role=main]"):
+        # A consent dialog can disable main without hiding it from view.
+        main.attrib.pop("aria-hidden", None)
+        main.attrib.pop("inert", None)
+        wrappers.update(main.iterancestors())
     if menus := root.cssselect("ul.mobile-menu"):
         copies = {_menu_key(nav) for nav in navigation}
         for menu in menus:

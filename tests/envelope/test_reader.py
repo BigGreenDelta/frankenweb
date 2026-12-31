@@ -123,6 +123,20 @@ def test_open_modal_disables_the_page_without_hiding_its_text(tag: str) -> None:
     assert "Text" not in read(page + f"<div hidden>{dialog}</div>")
 
 
+@pytest.mark.parametrize(
+    "main",
+    [
+        "<main id=app aria-hidden=true>Products</main>",
+        "<div role=main inert>Products</div>",
+    ],
+)
+def test_consent_dialog_keeps_disabled_main(main: str) -> None:
+    dialog = "<div role=dialog>Accept cookies</div>"
+    assert read(main + dialog).split() == ["Products", "Accept", "cookies"]
+    for mask in ("hidden", 'style="display:none"'):
+        assert "Products" not in read(main.replace(">", f" {mask}>", 1) + dialog)
+
+
 def test_recipe_banner_inside_main_keeps_its_time() -> None:
     html = "<main><div role=banner><h1>Recipe</h1><p>20 mins</p></div><p>Text</p></main>"
     assert read(html).split() == ["#", "Recipe", "20", "mins", "Text"]

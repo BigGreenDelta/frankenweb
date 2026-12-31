@@ -261,7 +261,7 @@ def run(e, opts: BrowserOpts, action=None):
 
 
 def test_shell_finishes_fetch_after_load(monkeypatch: pytest.MonkeyPatch) -> None:
-    api = Api()
+    api = Api({"navigation_hint": "<article>Wait</article>"})
 
     async def load(page: Page, state: str, timeout: float) -> None:
         class Request:
@@ -320,7 +320,7 @@ def test_shell_that_fetches_then_leaves_is_followed(monkeypatch: pytest.MonkeyPa
 
 
 def test_fetch_that_clears_the_text_keeps_the_settled_page(monkeypatch: pytest.MonkeyPatch) -> None:
-    api = Api({"navigation_hint": "<main>Story</main>"})
+    api = Api({"navigation_hint": "<main>Story text</main>"})
     monkeypatch.setattr(Page, "wait_for_load_state", fetch_then_navigate)
     content = Page.content
 
@@ -331,6 +331,27 @@ def test_fetch_that_clears_the_text_keeps_the_settled_page(monkeypatch: pytest.M
     monkeypatch.setattr(Page, "content", read)
     reply = run(engine(api), BrowserOpts(redirect_probe=judge.may_wait_for_redirect))
     assert "Story" in reply.html
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        "<nav>All departments and store locations</nav><main>Log in</main>",
+        "<main>" + "£" * 70 + "</main>",  # Within the character limit, over the byte limit.
+    ],
+    ids=["longer-menu", "over-byte-limit"],
+)
+def test_refresh_keeps_the_readable_snapshot(monkeypatch: pytest.MonkeyPatch, later: str) -> None:
+    api = Api()
+    products = "<main id=app>Desk lamp and floor lamp</main>"
+
+    async def read(page: Page) -> str:
+        return later if api.plan.get("navigation_hint") == "Redirecting" else products
+
+    monkeypatch.setattr(Page, "wait_for_load_state", fetch_then_navigate)
+    monkeypatch.setattr(Page, "content", read)
+    reply = run(engine(api), BrowserOpts(max_bytes=128, redirect_probe=judge.may_wait_for_redirect))
+    assert reply.status == "ok" and reply.html == products
 
 
 def test_payload_after_the_page_settled_does_not_hold_it(monkeypatch: pytest.MonkeyPatch) -> None:

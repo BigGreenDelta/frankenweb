@@ -25,6 +25,7 @@ from typing import Any
 from urllib.parse import unquote, urldefrag, urlsplit
 
 from .. import judge, payloads
+from . import reader
 from .base import (
     BrowserOpts,
     Captured,
@@ -118,6 +119,10 @@ def _left_ms(deadline: float) -> float:
         raise TimeoutError
     # Both drivers interpret zero as disabling their timeout.
     return max(1.0, left * 1000)
+
+
+def _readable_chars(html: str, url: str) -> int:
+    return judge.visible_text(reader.DEFAULT.select(html, url))[0]
 
 
 def _same_origin(first: str, second: str) -> bool:
@@ -625,11 +630,14 @@ class PageBrowser:
                                 candidate = await page.content()
                     except Exception:  # noqa: BLE001, S110 - keep the settled snapshot
                         pass
-                    # A script can also replace the text with an error or a login prompt.
+                    # A larger page can still contain less text after the reader removes menus.
                     if (
                         candidate
                         and unchanged()
-                        and judge.visible_text(candidate)[0] >= judge.visible_text(html)[0]
+                        and len(candidate) <= opts.max_bytes
+                        and len(candidate.encode()) <= opts.max_bytes
+                        and _readable_chars(candidate, snapshot_url)
+                        >= _readable_chars(html, snapshot_url)
                     ):
                         html = candidate
             code = resp.status if resp is not None else None
