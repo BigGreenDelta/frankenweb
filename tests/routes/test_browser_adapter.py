@@ -319,6 +319,51 @@ def test_shell_that_fetches_then_leaves_is_followed(monkeypatch: pytest.MonkeyPa
     assert "Redirected page" in reply.html
 
 
+async def fetch_then_navigate(page: Page, state: str, timeout: float) -> None:
+    class Request:
+        resource_type = "fetch"
+        url = URL + "/data"
+
+    request = Request()
+
+    def leave() -> None:
+        page.requests["requestfinished"](request)
+        page.ctx.browser.plan["navigation_hint"] = "Redirecting"
+
+    if page.url == URL:
+        page.requests["request"](request)
+        asyncio.get_running_loop().call_soon(leave)
+
+
+def test_stalled_navigation_after_fetch_keeps_story(monkeypatch: pytest.MonkeyPatch) -> None:
+    api = Api({"navigation_hint": "<main>Story</main><script>location.href='/hang'</script>"})
+    content = Page.content
+
+    async def read(page: Page) -> str:
+        if api.plan["navigation_hint"] == "Redirecting":
+            await asyncio.Event().wait()  # Navigation started but no headers arrived.
+        return await content(page)
+
+    monkeypatch.setattr(Page, "wait_for_load_state", fetch_then_navigate)
+    monkeypatch.setattr(Page, "content", read)
+    reply = run(engine(api), BrowserOpts(timeout_s=0.6, redirect_probe=judge.may_wait_for_redirect))
+    assert reply.status == "ok" and "Story" in reply.html
+
+
+def test_fetch_removing_redirect_script_keeps_denial(monkeypatch: pytest.MonkeyPatch) -> None:
+    target = "https://shop.test/blocked"
+    api = Api(
+        {
+            "navigation_hint": "<script>setTimeout(()=>location.replace('/blocked'),300)</script>",
+            "client_redirect": target,
+            "redirect_status": 403,
+        }
+    )
+    monkeypatch.setattr(Page, "wait_for_load_state", fetch_then_navigate)
+    reply = run(engine(api), BrowserOpts(redirect_probe=judge.may_wait_for_redirect))
+    assert (reply.status, reply.http_status, reply.final_url) == ("blocked", 403, target)
+
+
 @pytest.mark.parametrize(
     ("target", "status", "accepted", "already_navigated"),
     [

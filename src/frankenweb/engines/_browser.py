@@ -210,7 +210,6 @@ class PageBrowser:
         latest: Callable[[], Any],
         deadline: float,
         probe: Callable[[str], bool],
-        pending: set[Any],
     ) -> tuple[str, str, Any]:
         original_url = page.url
         initial_url = resp.url
@@ -219,27 +218,6 @@ class PageBrowser:
         before = await page.content()
         if page.url != original_url:
             return "", "", resp
-        if pending:
-            shown = latest()
-
-            def moved() -> bool:
-                now = latest()
-                return now is not shown and now.url != urldefrag(original_url).url
-
-            # Allow one quiet poll for scripts to render the last response. When the
-            # page leaves for another document, keep the first snapshot for the check below.
-            until = min(time.monotonic() + SHELL_FETCH_S, deadline - 0.2)
-            while not moved() and (left := until - time.monotonic()) > 0:
-                quiet = not pending
-                await asyncio.sleep(min(POLL_S, left))
-                if quiet and not pending:
-                    break
-            try:
-                candidate = await page.content()
-            except Exception:  # noqa: BLE001 - it is leaving: the check below follows it
-                candidate = ""
-            if candidate and not moved() and _same_origin(initial_url, page.url):
-                before, original_url = candidate, page.url
         original_response = latest()
         if original_response is None or original_response.url != urldefrag(original_url).url:
             original_response = resp
@@ -614,9 +592,35 @@ class PageBrowser:
                     _left_ms(deadline)
                     await asyncio.sleep(POLL_S)
             elif opts.redirect_probe is not None and resp is not None and resp.status == 200:
+                initial_url, initial_document = page.url, document_response
                 html, snapshot_url, resp = await self._settle_redirect(
-                    page, resp, lambda: document_response, deadline, opts.redirect_probe, pending
+                    page, resp, lambda: document_response, deadline, opts.redirect_probe
                 )
+
+                # Only refresh the original document. A redirect or a failed read
+                # must leave the settled URL, response and snapshot together.
+                def unchanged() -> bool:
+                    return (
+                        initial_url == snapshot_url == page.url
+                        and document_response is initial_document
+                    )
+
+                wait_s = min(SHELL_FETCH_S, deadline - time.monotonic() - 0.2)
+                if pending and html and resp.status == 200 and unchanged() and wait_s > 0:
+                    try:
+                        async with asyncio.timeout(wait_s):
+                            # Leave one poll for the snapshot even on long-polling pages.
+                            until = time.monotonic() + wait_s - POLL_S
+                            while unchanged() and (left := until - time.monotonic()) > 0:
+                                quiet = not pending
+                                await asyncio.sleep(min(POLL_S, left))
+                                if quiet and not pending:
+                                    break
+                            candidate = await page.content() if unchanged() else ""
+                            if candidate and unchanged():
+                                html = candidate
+                    except Exception:  # noqa: BLE001, S110 - keep the settled snapshot
+                        pass
             code = resp.status if resp is not None else None
             if opts.recovery_probe is not None and code == 200:
                 original_url = page.url or url
