@@ -23,11 +23,70 @@ _TEXT_ROWS = (
     "[not(.//*[@hidden or @aria-hidden='true'][normalize-space()])]"
 )
 _DATE_PARTS = {"a", "abbr", "b", "cite", "div", "em", "i", "small", "span", "strong", "time"}
+_HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+
+
+def _keep_headings(root: HtmlElement) -> None:
+    # Even one empty link makes Trafilatura discard a short wrapper as navigation.
+    for link in root.xpath(
+        "//a[starts-with(@href, '#') and @href != '#' and not(normalize-space() or .//img)]"
+    ):
+        neighbors = link.getparent(), link.getprevious(), link.getnext()
+        if any(node is not None and node.tag in _HEADINGS for node in neighbors):
+            box = link.getparent()
+            link.drop_tree()
+            # A wrapper left with only a linked heading is still pruned as navigation.
+            if (
+                box.tag == "div"
+                and len(box) == 1
+                and box[0].tag in _HEADINGS
+                and not (box.text or "").strip()
+                and not (box[0].tail or "").strip()
+            ):
+                box.drop_tag()
 
 
 def _separate(part: HtmlElement) -> None:
     if not part.tail and part.getnext() is not None:
         part.tail = " "
+
+
+def _keep_list_titles(root: HtmlElement) -> bool:
+    """Keep a linked title and the fields below it in the same list item."""
+    changed = False
+    for link in root.xpath(
+        "//a[@href][.//p[normalize-space()]][ancestor::li]"
+        "[not(ancestor-or-self::*[self::nav or self::footer or @role='menu'"
+        " or @hidden or @aria-hidden='true'])]"
+    ):
+        title = link.find(".//p")
+        if title.text_content().strip() != link.text_content().strip():
+            continue
+        # A block inside a link loses its target. A div around just the link
+        # gets pruned as navigation before the rest of the item is considered.
+        changed = True
+        title.tag = "span"
+        box = link.getparent()
+        if box.tag in _HEADINGS:
+            box = box.getparent()
+        while (
+            box.tag == "div"
+            and len(box) == 1
+            and not (box.text or "").strip()
+            and not (box[0].tail or "").strip()
+        ):
+            box.tag = "span"
+            box = box.getparent()
+        item = next(link.iterancestors("li"))
+        for row in item.xpath(".//li[div[2]]"):
+            for field in row.iterchildren("div"):
+                field.tag = "span"
+                _separate(field)
+    if changed:
+        # Hidden copies of a list would otherwise leave a second set of bare dates.
+        for hidden in root.xpath(".//*[@hidden][.//li//a[@href]//p]"):
+            hidden.drop_tree()
+    return changed
 
 
 def _keep_date(node: HtmlElement) -> None:
@@ -158,6 +217,7 @@ class MainContent:
         if root is None:
             return ""
         _keep_button_values(root)
+        _keep_headings(root)
         # Trafilatura serializes every code element as pre. Its inline monospace
         # tag survives selection as var, which the converter needs as code.
         inline = [
@@ -178,6 +238,10 @@ class MainContent:
             dated = self._extract(root)
             if _keeps_words(selected, dated):
                 selected = dated
+        if _keep_list_titles(root):
+            linked = self._extract(root)
+            if _keeps_text(selected, linked):
+                selected = linked
         if inline:
             selected = selected.replace("<var>", "<code>").replace("</var>", "</code>")
         return selected

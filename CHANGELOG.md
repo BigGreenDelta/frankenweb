@@ -3,6 +3,15 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.8.4
+
+### Fixed
+
+- Section headings stay in the text when an empty link points to the section.
+  ([#214](https://github.com/BigGreenDelta/frankenweb/pull/214))
+- Lists keep linked story titles with their dates and separate the date from its label.
+  ([#214](https://github.com/BigGreenDelta/frankenweb/pull/214))
+
 ## 0.8.3
 
 ### Fixed
