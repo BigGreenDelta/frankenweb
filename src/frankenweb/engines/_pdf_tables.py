@@ -93,8 +93,7 @@ def _text(chars: list[Glyph]) -> str:
     return "".join(c.text for c in chars if not c.text.isspace())
 
 
-def _cell(native: list[Glyph], reference: list[Glyph], box: Box) -> str | None:
-    chars = [c for c in native if c.inside(box)]
+def _cell(chars: list[Glyph], reference: list[Glyph], box: Box) -> str | None:
     check = [c for c in reference if c.inside(box)]
     # PDFium marks a hyphen at a line break with STX.
     if _text(chars) != _text(check).replace("\x02", "-"):
@@ -108,16 +107,19 @@ def _cell(native: list[Glyph], reference: list[Glyph], box: Box) -> str | None:
     previous = None
     for c in chars:
         if previous:
-            gap = c.left - previous.right
-            if c.left < previous.left - 0.5 or gap > 1.8 or c.top >= previous.bottom:
-                parts.append(" ")
             # A raised digit or sign must never become part of the base number.
-            elif (
+            if (
                 c.text in "0123456789+-−\u2013"
                 and previous.text.isalnum()
                 and (c.bottom < previous.bottom - (previous.bottom - previous.top) * 0.2)
             ):
                 return None
+            if (
+                c.left < previous.left - 0.5
+                or c.left - previous.right > 1.8
+                or c.top >= previous.bottom
+            ):
+                parts.append(" ")
         parts.append(c.text)
         previous = c
     value = " ".join("".join(parts).split())
@@ -135,6 +137,10 @@ def _grid(table: Any, native: list[Glyph], reference: list[Glyph]) -> Table | No
     if any(b - a < 9 for a, b in pairwise(xs)) or any(b - a > 105 for a, b in pairwise(ys)):
         return None
     native = [c for c in native if c.inside(table.bbox)]
+    # Expanding a spanning cell could otherwise populate a phantom row.
+    centers = [(c.top + c.bottom) / 2 for c in native if not c.text.isspace()]
+    if any(not any(t <= y < b for y in centers) for t, b in pairwise(ys)):
+        return None
     reference = [c for c in reference if c.inside(table.bbox)]
     # A continuation can start with a product code and an amount. Demand
     # a typographic distinction between column labels and the body.
@@ -144,6 +150,7 @@ def _grid(table: Any, native: list[Glyph], reference: list[Glyph]) -> Table | No
         return None
     grid = [[""] * (len(xs) - 1) for _ in rows]
     covered: set[tuple[int, int]] = set()
+    owner: dict[Glyph, Box] = {}
     for i, row in enumerate(rows):
         for j, box in enumerate(row.cells):
             if (i, j) in covered:
@@ -176,17 +183,30 @@ def _grid(table: Any, native: list[Glyph], reference: list[Glyph]) -> Table | No
                     grid[y][x] = grid[row_index][col_index]
                     continue
                 part = (xs[x], ys[y], xs[x + 1 if split_x else end], ys[y + 1 if split_y else down])
-                value = _cell(native, reference, part)
+                chars = [c for c in native if c.inside(part)]
+                owner.update(dict.fromkeys(chars, part))
+                value = _cell(chars, reference, part)
                 if value is None or (split_y and not value):
                     return None
                 # A shared count would look like separate counts.
                 if down > i + 1 and not split_y and re.match(r"[^\w]*\d", value):
                     return None
-                if re.search(r"\d\s+[+±−-]?\s*\d", value) and (
+                if re.search(r"\d\s+[+±−$£€₽¥-]*\s*\d", value) and (
                     numeric or not any(c.isalpha() for c in value)
                 ):
                     return None
                 grid[y][x] = value
+    # Both readers can agree even when a divider cuts through a word.
+    if any(
+        not a.text.isspace()
+        and not b.text.isspace()
+        and abs(a.bottom - b.bottom) < 1
+        and b.left > a.left
+        and b.left - a.right < 0.9
+        and owner[a] != owner[b]
+        for a, b in pairwise(native)
+    ):
+        return None
     if not any(re.search(r"[^\W\d_]{2}", v) for v in grid[0]):
         return None
     if any(re.fullmatch(r"[+±$£−-]?\d+(?:[.,]\d+)*%?", v) for v in grid[0]):
@@ -200,6 +220,17 @@ def _grid(table: Any, native: list[Glyph], reference: list[Glyph]) -> Table | No
         "| " + " | ".join(v.replace("|", r"\|") for v in row) + " |" for row in grid
     )
     return table.bbox, _text(native), markdown.replace("\u2013", "-").replace("\u2014", "-")
+
+
+def _visible(obj: dict[str, Any]) -> bool:
+    # A white background behind text contributes no visible cell edges.
+    return not (
+        obj["object_type"] == "rect"
+        and not obj["stroke"]
+        and obj["width"] > 8
+        and obj["height"] > 8
+        and obj["non_stroking_color"] in (1, (1,), (1, 1, 1), (0, 0, 0, 0))
+    )
 
 
 def _extract(raw: bytes) -> dict[int, list[Table]]:
@@ -217,7 +248,8 @@ def _extract(raw: bytes) -> dict[int, list[Table]]:
         import pdfplumber
 
         with pdfplumber.open(BytesIO(raw), pages=candidates) as doc:
-            for source in doc.pages:
+            for original in doc.pages:
+                source = original.filter(_visible)
                 tables = source.find_tables()
                 # Narrow repeated gutters can draw both sides of a single rule.
                 if any(
@@ -234,7 +266,7 @@ def _extract(raw: bytes) -> dict[int, list[Table]]:
                     ]
                     if kept := [g for t in tables if (g := _grid(t, native, reference))]:
                         found[source.page_number] = kept
-                source.close()
+                original.close()
     return found
 
 

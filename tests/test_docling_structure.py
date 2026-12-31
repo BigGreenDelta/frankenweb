@@ -177,6 +177,32 @@ def test_unruled_or_ambiguous_pdf_stays_text(drawing: str) -> None:
     assert not _pdf_tables._extract(outlined_pdf([[]], [], drawing=drawing))
 
 
+@pytest.mark.parametrize(
+    "drawing",
+    [
+        RULES + VALUES.replace("200 0 Td (+18)", "94 0 Td (See Thermal Information)"),
+        RULES.replace("260 650", "260 590")
+        + "360 644 m 460 644 l S\n"
+        + VALUES.replace("MIN", "Size").replace("MAX", "Price").replace("+18", "OK"),
+        RULES.replace("260 650", "260 590")
+        + VALUES.replace("MAX", "Price")
+        .replace("630", "636")
+        .replace("(+18)", "($1.00) Tj 0 -12 Td ($2.00)"),
+        RULES.replace("260 650", "260 590")
+        + VALUES.replace("MAX", "Price").replace("(+18)", "(10) Tj /F1 7 Tf 16 6 Td (-6 Ohm)"),
+    ],
+    ids=["split-word", "empty-row-band", "stacked-prices", "raised-exponent-after-gap"],
+)
+def test_ambiguous_cell_stays_text(drawing: str) -> None:
+    assert not _pdf_tables._extract(outlined_pdf([[]], [], drawing=drawing))
+
+
+def test_white_background_does_not_split_a_wrapped_cell() -> None:
+    values = VALUES.replace("70 630 Td (Alpha)", "70 636 Td (Alpha) Tj 0 -13 Td (wraps)")
+    raw = outlined_pdf([[]], [], drawing=RULES + "1 g 60 634 300 16 re f 0 g\n" + values)
+    assert "| Alpha wraps |  | +18 | mA |" in _pdf_tables._extract(raw)[1][0][2]
+
+
 def test_pdfium_must_agree_in_each_cell(monkeypatch: pytest.MonkeyPatch) -> None:
     raw = outlined_pdf([[]], [], drawing=RULES + VALUES)
     original = _pdf_tables._reference
