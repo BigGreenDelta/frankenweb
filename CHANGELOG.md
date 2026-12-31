@@ -3,7 +3,7 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
-## 0.8.3
+## 0.8.4
 
 ### Fixed
 
@@ -13,6 +13,15 @@ made: [docs/releasing.md](docs/releasing.md).
 - Product cards keep names and prices together without the hidden widget data
   on pages such as Yandex Market.
   ([#213](https://github.com/BigGreenDelta/frankenweb/pull/213))
+
+## 0.8.3
+
+### Fixed
+
+- Product pages show the selected offer's price and stock.
+  ([#210](https://github.com/BigGreenDelta/frankenweb/pull/210))
+- Articles keep dates and picture captions. Inline code stays in its sentence.
+  ([#210](https://github.com/BigGreenDelta/frankenweb/pull/210))
 
 ## 0.8.2
 
