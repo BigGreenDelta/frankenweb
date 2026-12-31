@@ -132,6 +132,30 @@ _PROSE = "We test every shoe on the same trail and we buy all of them ourselves.
 _INTRO = f"<article><h1>Trail shoes</h1><p>{_PROSE * 13}</p>"
 
 
+@pytest.mark.parametrize(
+    "heading",
+    [
+        '<h2>Wet trails</h2><a href="#wet"><svg></svg></a>',
+        '<a href="#wet"></a><h2>Wet trails</h2>',
+        '<h2>Wet trails<a href="#wet"></a></h2>',
+    ],
+)
+def test_empty_permalinks_do_not_hide_headings(heading: str) -> None:
+    html = f"""{_INTRO}<div>{heading}</div>
+    <p>Read the <a href="#dry">dry trail guide</a>.</p></article>"""
+    md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert "## Wet trails\n\nRead the [dry trail guide](https://x.test/docs/page.html#dry)" in md
+    assert "#wet" not in md
+
+
+def test_linked_headings_survive_empty_permalinks() -> None:
+    html = f"""<html><head><title>Trail shoes</title></head><body>{_INTRO}
+    <div><h2><a href="https://e.com/x">Alpha</a></h2><a href="#a"><svg></svg></a></div>
+    <p>Alpha text follows here for the reader.</p></article></body></html>"""
+    md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert "## [Alpha](https://e.com/x)\n\nAlpha text follows here for the reader." in md
+
+
 def test_inline_code_stays_in_sentences_and_preformatted_code_stays_fenced() -> None:
     html = f"""
     {_INTRO}
@@ -161,6 +185,32 @@ def test_multiline_code_stays_fenced(markup: str, expected: str) -> None:
     md = convert.html_to_markdown(f"{_INTRO}{markup}</article>", URL, MAIN, CONV).markdown
     assert md.count("```") == 2
     assert expected in md.split("```")[1]
+
+
+@pytest.mark.parametrize("wrapper", ["div", "h3"])
+def test_list_items_keep_linked_paragraphs_with_their_dates(wrapper: str) -> None:
+    items = "".join(
+        f'<li><div><{wrapper}><a href="/path{i}"><span><p>Trail {i} reopens</p></span></a>'
+        f"</{wrapper}></div>"
+        f"<ul><li><div>Posted</div><div><span>{i} June</span></div></li></ul></li>"
+        for i in range(1, 4)
+    )
+    html = f"""{_INTRO}<div hidden><ul>{items}</ul></div><ul>{items}</ul>
+    <nav><ul>{items.replace("Trail", "Menu")}</ul></nav></article>"""
+    md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    for i in range(1, 4):
+        assert f"[Trail {i} reopens](https://x.test/path{i}) * Posted {i} June" in " ".join(
+            md.split()
+        )
+    assert md.count("Posted") == 3
+    assert "Menu" not in md
+
+
+def test_link_density_cannot_cost_the_rest_of_a_list_item() -> None:
+    html = f"""{_INTRO}<ul><li>
+    <div><a href="/story"><p>A long headline about a trail in the hills</p></a></div>
+    <time>4 June</time></li></ul></article>"""
+    assert "4 June" in convert.html_to_markdown(html, URL, MAIN, CONV).markdown
 
 
 def test_dates_do_not_replace_headlines() -> None:
