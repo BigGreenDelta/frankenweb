@@ -23,6 +23,22 @@ _TEXT_ROWS = (
 )
 
 
+def _keep_dates_and_captions(root: HtmlElement) -> None:
+    """Trafilatura removes time and figure elements with all their text."""
+    for node in root.xpath(
+        "//*[self::time or self::figcaption][normalize-space()]"
+        "[not(ancestor-or-self::*[@hidden or @aria-hidden='true'])]"
+    ):
+        if node.tag == "time":
+            # Keep dates within sentences inline. Standalone dates need a paragraph
+            # so they survive selection on pages with a long article.
+            inline = node.iterancestors("p", "a", "h1", "h2", "h3", "h4", "h5", "h6")
+            node.tag = "span" if next(inline, None) is not None else "p"
+        elif (figure := node.getparent()) is not None and figure.tag == "figure":
+            figure.tag = "div"
+            node.tag = "div" if node.xpath(".//p") else "p"
+
+
 def _keep_text_rows(root: HtmlElement) -> None:
     """Trafilatura skips div text once it finds enough prose. Treat a row of
     plain fields as one paragraph, with spaces between fields.
@@ -99,6 +115,7 @@ class MainContent:
         if root is None:
             return ""
         _keep_button_values(root)
+        _keep_dates_and_captions(root)
         plain = self._extract(root)
         _keep_text_rows(root)
         rows = self._extract(root)

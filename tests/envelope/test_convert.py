@@ -132,6 +132,36 @@ _PROSE = "We test every shoe on the same trail and we buy all of them ourselves.
 _INTRO = f"<article><h1>Trail shoes</h1><p>{_PROSE * 13}</p>"
 
 
+def test_article_keeps_dates_and_picture_captions_in_order() -> None:
+    html = f"""
+    <article><h1>Trail shoes</h1>
+      <figure><img src="trail.jpg">
+        <figcaption><div><p>The trail at dawn.</p></div></figcaption>
+      </figure>
+      <ul><li><div>Published</div>
+        <div><span><time datetime="2025-04-01">1 April 2025</time></span></div>
+      </li></ul>
+      <p>{_PROSE * 13}</p>
+      <figure><img src="shoe.jpg"><figcaption>Wet shoes after the run.</figcaption></figure>
+      <p>We returned on <time>Friday</time> for another run.</p>
+      <figure hidden><figcaption>Hidden caption</figcaption></figure>
+      <time aria-hidden="true">Hidden date</time>
+    </article>
+    """
+    md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    parts = [
+        "The trail at dawn.",
+        "Published",
+        "1 April 2025",
+        _PROSE,
+        "Wet shoes after the run.",
+        "We returned on Friday for another run.",
+    ]
+    positions = [md.index(part) for part in parts]
+    assert positions == sorted(positions)
+    assert "Hidden" not in md
+
+
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
