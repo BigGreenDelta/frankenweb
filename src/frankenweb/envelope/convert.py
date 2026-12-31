@@ -14,17 +14,20 @@ found it needs:
   (links_lost), the whole page goes through the converter's own boilerplate
   removal instead (Converter.convert_page), which keeps them.
 - Product grids: restore omitted cards and prices from storefront markup.
+- Modal dialogs outside a single main: read the page first, then the notices.
 - Links: resolved against the page URL, or its <base href> when it sets one (B2).
 """
 
+import json
 import re
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlsplit
 
 from lxml import etree
-from lxml.html import HtmlElement, fromstring
+from lxml.html import HtmlElement, document_fromstring, fromstring
 
 from ..engines.base import Converter, MainContent
 from . import budget
@@ -55,7 +58,7 @@ _SHOPIFY_RAILS = (
 class Converted:
     title: str
     markdown: str
-    whole_page: bool = False  # the link-loss fallback made this Markdown
+    whole_page: bool = False  # the full-page converter made this Markdown
     # Generic typed blocks (blocks.generic_blocks) of the HTML the Markdown came from:
     # the selection, or the whole page when the fallback ran.
     blocks: tuple[Block, ...] = ()
@@ -78,11 +81,12 @@ class _Page(HTMLParser):
         self._line = 1
         self._offset = 0
         self._edits: list[tuple[int, int, str]] = []
+        self.frame_data = False
         self.feed(html)
         self.close()
         self._end_anchor()
 
-    def _replace_tag(self, tag: str) -> None:
+    def _replace(self, replacement: str, length: int | None = None) -> None:
         # Even the selector can discard the entire article on a malformed base.
         # Use parser positions so comments and script literals stay intact.
         line, col = self.getpos()
@@ -90,7 +94,9 @@ class _Page(HTMLParser):
             self._offset = self._html.index("\n", self._offset) + 1
             self._line += 1
         start = self._offset + col
-        self._edits.append((start, start + len(self.get_starttag_text() or ""), tag))
+        if length is None:
+            length = len(self.get_starttag_text() or "")
+        self._edits.append((start, start + length, replacement))
 
     def cleaned(self) -> str:
         if not self._edits:
@@ -117,13 +123,13 @@ class _Page(HTMLParser):
             if base and urlsplit(base).scheme in ("http", "https"):
                 self.base = base
             else:
-                self._replace_tag("")
+                self._replace("")
         elif tag == "a":
             self._end_anchor()
             if len(self.anchors) < ANCHORS_MAX:
                 href = dict(attrs).get("href") or ""
                 if href and not resolve(self.base, href, self.warnings):
-                    self._replace_tag("<a>")
+                    self._replace("<a>")
                     href = ""
                 self._anchor = href, ""
 
@@ -135,6 +141,17 @@ class _Page(HTMLParser):
             self._title = None
 
     def handle_data(self, data: str) -> None:
+        # Python's HTML parser delivers a noframes body as one raw text node.
+        # Remove JSON before either reader sees it, keeping legacy fallback prose.
+        if self.cdata_elem == "noframes" and data.lstrip().startswith(("{", "[")):
+            try:
+                json.loads(data)
+            except ValueError, RecursionError:
+                pass
+            else:
+                self._replace("", len(data))
+                self.frame_data = True
+                return
         if self._title is not None:
             self._title += data[: TITLE_MAX - len(self._title)]
         if self._anchor:
@@ -237,8 +254,8 @@ def lost_too_many(lost: int, kept: int) -> bool:
     return lost >= LOST_MIN and lost >= LOST_SHARE * kept
 
 
-def _without_page_chrome(html: str) -> str:
-    """Keep consent dialogs and recommendations out of content selection."""
+def _split_page(html: str) -> tuple[str, str]:
+    """Set aside modal notices outside a single main and remove recommendation rails."""
     woo = "woocommerce" in html and any(
         rail in html for rail in ("related", "upsells", "up-sells", "cross-sells")
     )
@@ -246,23 +263,36 @@ def _without_page_chrome(html: str) -> str:
         "shopify" in html and ("related-products" in html or "complementary-products" in html)
     )
     cookiebot = "CybotCookiebotDialog" in html
-    if not (woo or shopify or cookiebot):
-        return html
+    modal = "aria-modal" in html
+    if not (woo or shopify or cookiebot or modal):
+        return html, ""
     try:
-        root = fromstring(html)
+        # Keep fragments readable after detaching a modal leaves just one main.
+        root = document_fromstring(html) if modal else fromstring(html)
     except etree.ParserError, ValueError:
-        return html
+        return html, ""
+    dialogs = []
+    if modal and len(root.cssselect("main")) == 1:
+        for node in root.xpath(
+            "//*[@role='dialog'][@aria-modal='true']"
+            "[not(ancestor-or-self::main or .//main or ancestor::template)]"
+            "[not(ancestor::*[@role='dialog'][@aria-modal='true'])]"
+        ):
+            if any(_unavailable(part) for part in (node, *node.iterancestors())):
+                continue
+            dialogs.append(etree.tostring(node, encoding="unicode", method="html", with_tail=False))
+            node.drop_tree()
     rails = (root.cssselect(_WOO_RAILS) if woo else []) + (
         root.cssselect(_SHOPIFY_RAILS) if shopify else []
     )
     if cookiebot:
         rails.extend(root.cssselect("#CybotCookiebotDialog"))
-    if not rails:
-        return html
+    if not rails and not dialogs:
+        return html, ""
     for rail in rails:
         if rail.getparent() is not None:
             rail.drop_tree()
-    return etree.tostring(root, encoding="unicode", method="html")
+    return etree.tostring(root, encoding="unicode", method="html"), "\n".join(dialogs)
 
 
 def _card_fields(card: HtmlElement) -> list[str]:
@@ -484,6 +514,29 @@ def _product_cards(html: str, markdown: str, base: str) -> str:
     return etree.tostring(listing, encoding="unicode", method="html") if len(listing) else ""
 
 
+def _linked_fields(anchors: list[tuple[str, str]]) -> bool:
+    """Do distinct fields link to the same item, as in a name and a price?"""
+    seen: dict[str, str] = {}
+    for href, text in anchors:
+        if not href or href.startswith(("#", "javascript:")):
+            continue
+        label = " ".join(text.split())
+        if label and seen.setdefault(href, label) != label:
+            return True
+    return False
+
+
+def _keeps_words(markdown: str, whole: str) -> bool:
+    selected = Counter(re.findall(r"\w+", _flat(markdown)))
+    kept = Counter(re.findall(r"\w+", _flat(whole)))
+    if not (missing := selected - kept):
+        return True
+    # Selection can join a price to its label ("99Learn"). Count the separated
+    # parts only against words not already needed elsewhere in the selection.
+    parts = Counter(part for word in missing.elements() for part in re.findall(r"\d+|\w+", word))
+    return parts <= kept - selected
+
+
 def html_to_markdown(
     html: str, url: str, main: MainContent | None, converter: Converter | None
 ) -> Converted:
@@ -494,12 +547,19 @@ def html_to_markdown(
     own boilerplate removal.
     """
     budget.check_size(html)
-    html = _without_page_chrome(html)
+    html, dialogs = _split_page(html)
     page = _Page(html, url)
     html = page.cleaned()
     base = page.base
 
     def result(md: str, source: str, whole: bool = False) -> Converted:
+        if dialogs:
+            popup = _Page(dialogs, base)
+            page.warnings.extend(popup.warnings)
+            notice = popup.cleaned()
+            text = converter.convert(notice, base) if converter is not None else notice
+            md = f"{md.rstrip()}\n\n{absolute_links(text, base, page.warnings)}".lstrip()
+            source += "\n" + notice
         budget.check_size(md)
         blocks = _page_blocks(html, source, url, page)
         return Converted(page.title, md, whole, blocks, tuple(page.warnings))
@@ -512,7 +572,8 @@ def html_to_markdown(
     if converter is None:
         selected = main.select(html, url) if main is not None else html
         return result(absolute_links(selected, base, page.warnings), selected)
-    if main is None:
+    # Keep names and prices split across widget links in document order.
+    if main is None or (page.frame_data and _linked_fields(page.anchors)):
         return whole_page()
     if "productpagewrapper" in html and urlsplit(url).hostname in {
         "laptopsdirect.co.uk",
@@ -533,6 +594,11 @@ def html_to_markdown(
     md = absolute_links(converter.convert(selected, base), base, page.warnings)
     if lost_too_many(*_loss(page.anchors, md, base)):
         return whole_page()
+    if dialogs:
+        # The full page can restore listing details but drop text in tab panels.
+        whole = whole_page()
+        if _keeps_words(md, whole.markdown):
+            return whole
     if cards := _product_cards(html, md, base):
         products = absolute_links(converter.convert(cards, base), base, page.warnings)
         return result(f"{md.rstrip()}\n\n{products}".lstrip(), f"{selected}\n{cards}")
@@ -552,7 +618,10 @@ def recover_rendered_main(
     html: str, url: str, converter: Converter, markdown: str
 ) -> Converted | None:
     """Retry a sparse render inside its declared main content with the full-page converter."""
-    html = _without_page_chrome(html)
+    html, dialogs = _split_page(html)
+    if dialogs:
+        # Retrying just the main region would drop the notice.
+        return None
     page = _Page(html, url)
     try:
         root = fromstring(page.cleaned())
