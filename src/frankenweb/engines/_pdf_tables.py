@@ -47,24 +47,25 @@ def read(raw: bytes) -> dict[int, list[Table]]:
     return dict(json.loads(line) for line in data.split(b"\n")[:-1])
 
 
-def _ruled(page: Any) -> bool:
+def _ruled(page: Any) -> int:
+    """Path segments on a page that may hold a grid, 0 for any other page."""
     import pypdfium2 as pdfium
 
     if page.get_rotation():
-        return False
+        return 0
     horizontal = set()
     vertical = set()
     segments = 0
     for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_PATH]):
         segments += pdfium.raw.FPDFPath_CountSegments(obj)
         if segments > 10_000:  # Skip dense drawings.
-            return False
+            return 0
         left, b, r, t = obj.get_bounds()
         if r - left >= 8 and t - b <= 4:
             horizontal.add(round(t))
         if r - left <= 4 and t - b >= 6:
             vertical.add((round(left), round(b), round(t)))
-    return len(vertical) >= 2 and len(horizontal) >= 3
+    return segments if len(vertical) >= 2 and len(horizontal) >= 3 else 0
 
 
 class Glyph(NamedTuple):
@@ -291,10 +292,14 @@ def _extract(raw: bytes) -> Iterator[tuple[int, list[Table]]]:
 
     with pdfium.PdfDocument(raw) as pdf, ExitStack() as stack:
         doc = None
+        costs = []
         for index in range(len(pdf)):
             with closing(pdf[index]) as page:
-                if not _ruled(page):
-                    continue
+                if cost := _ruled(page):
+                    costs.append((cost, index))
+        # Drawings come last, so a timeout costs them before any plain table.
+        for _, index in sorted(costs):
+            with closing(pdf[index]) as page:
                 if doc is None:
                     import pdfplumber
 

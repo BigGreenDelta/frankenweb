@@ -153,6 +153,22 @@ def extracted(raw: bytes) -> dict[int, list[_pdf_tables.Table]]:
     return dict(_pdf_tables._extract(raw))
 
 
+def test_cheaper_page_is_read_first_but_rendered_second() -> None:
+    import pypdfium2 as pdfium
+
+    with pdfium.PdfDocument.new() as document:
+        for title, extra in (("First", "20 20 m 30 30 l S"), ("Second", "")):
+            drawing = RULES + VALUES.replace("Alpha", title) + extra
+            with pdfium.PdfDocument(outlined_pdf([[]], [], drawing=drawing)) as page:
+                document.import_pages(page)
+        buffer = BytesIO()
+        document.save(buffer)
+    raw = buffer.getvalue()
+    assert list(extracted(raw)) == [2, 1]
+    markdown = parse(raw, PDF)
+    assert markdown.index("| First |") < markdown.index("| Second |")
+
+
 def test_snapping_double_rules_cannot_drop_the_unit_column() -> None:
     # The outer rule snaps beyond the ends of the horizontal lines.
     doubles = "".join(f"{x} 590 m {x} 680 l S\n" for x in (64, 164, 364, 466, 466))
