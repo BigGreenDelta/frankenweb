@@ -132,6 +132,22 @@ _PROSE = "We test every shoe on the same trail and we buy all of them ourselves.
 _INTRO = f"<article><h1>Trail shoes</h1><p>{_PROSE * 13}</p>"
 
 
+def test_inline_code_stays_in_sentences_and_preformatted_code_stays_fenced() -> None:
+    html = f"""
+    {_INTRO}
+      <ul><li>Replace <code>one</code>, <code>two</code> and <code>three</code>.</li></ul>
+      <p>Run <a href="/help"><code>help</code></a> to check <code>x &lt; y</code>.</p>
+      <pre><code>one
+two</code></pre>
+    </article>
+    """
+    md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert "- Replace `one`, `two` and `three`." in md
+    assert "Run [`help`](https://x.test/help) to check `x < y`." in md
+    assert md.count("```") == 2
+    assert md.split("```")[1].strip() == "one\ntwo"
+
+
 def test_article_keeps_dates_and_picture_captions_in_order() -> None:
     html = f"""
     <article><h1>Trail shoes</h1>

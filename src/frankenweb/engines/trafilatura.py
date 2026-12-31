@@ -116,11 +116,20 @@ class MainContent:
             return ""
         _keep_button_values(root)
         _keep_dates_and_captions(root)
+        # Trafilatura serializes every code element as pre. Its inline monospace
+        # tag survives selection as var, which the converter needs as code.
+        inline = root.xpath("//code[not(ancestor::pre)]")
+        for node in inline:
+            node.tag = "hi"
+            node.set("rend", "#t")
         plain = self._extract(root)
         _keep_text_rows(root)
         rows = self._extract(root)
         # More paragraphs can make trafilatura settle for a smaller part of the page.
-        return rows if _keeps_text(plain, rows) else plain
+        selected = rows if _keeps_text(plain, rows) else plain
+        if inline:
+            selected = selected.replace("<var>", "<code>").replace("</var>", "</code>")
+        return selected
 
     def _extract(self, root: HtmlElement) -> str:
         import trafilatura
