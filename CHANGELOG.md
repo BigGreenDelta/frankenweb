@@ -3,6 +3,13 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.8.2
+
+### Fixed
+
+- Empty searches name the engines SearXNG says failed.
+  ([#209](https://github.com/BigGreenDelta/frankenweb/pull/209))
+
 ## 0.8.1
 
 ### Fixed

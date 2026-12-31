@@ -1047,13 +1047,23 @@ def test_search_from_generation(
             if len(seen) == 1:
                 self.send_error(503)
                 return
+            if form["q"] in (["empty"], ["failed"]):
+                failures = (
+                    [["qwant", "CAPTCHA"], ["bing", "timeout"]] if form["q"] == ["failed"] else []
+                )
+                self.reply(
+                    "application/json",
+                    json.dumps(dict(results=[], unresponsive_engines=failures)).encode(),
+                )
+                return
             self.reply(
                 "application/json",
                 json.dumps(
                     dict(
+                        unresponsive_engines=[["qwant", "CAPTCHA"]],
                         results=[
                             dict(url=base + "/item", title="Loopback result", content="Excerpt")
-                        ]
+                        ],
                     )
                 ).encode(),
             )
@@ -1103,6 +1113,14 @@ def test_search_from_generation(
                 assert seen[0][1]["engines"] == ["one,two"]
                 assert seen[0][1]["q"] == ["topic words"] and seen[0][1]["pageno"] == ["2"]
                 assert seen[2][0] == "/item" and not any(row[-1] for row in seen)
+                assert pages[0]["status"] == "ok" and not pages[0]["warnings"]
+                empty = call(client, "search", query="empty", format="json")
+                page = json.loads(empty["content"][0]["text"])
+                assert page["status"] == "ok" and page["markdown"] == "No results"
+                failed = call(client, "search", query="failed", format="json")
+                page = json.loads(failed["content"][0]["text"])
+                assert page["status"] == "error" and not page["markdown"]
+                assert page["warnings"] == ["SearXNG reported failed search engines: qwant, bing"]
         finally:
             server.shutdown()
             thread.join()
