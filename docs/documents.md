@@ -39,8 +39,8 @@ requires the same explicit `FW_UNSAFE_SAME_UID_OP=1` opt-in as other
 workers. Conversions share a bounded pool of `DOCLING_WORKERS` slots
 (1 to 16, default 1). The readiness probe starts a fresh
 child in a slot of its own, so it never waits for a conversion and a
-conversion never waits for it. At most the pool plus one child run at
-once, each under the 2 GiB limit below.
+conversion never waits for it. Each conversion can also run one
+short-lived table reader under the same per-process memory limit.
 The document deadline is the request's `timeout`, counted from the
 start of the URL's chain. For a URL that names a document, it covers
 pacing, download, queueing, conversion and any local retry. A URL
@@ -106,8 +106,16 @@ The usage record lists the attempted engines.
   packages have limits of 5,000 entries, 100,000,000 expanded bytes and
   100,000 grid positions per table.
 - Native PDF extraction uses the document's text layer in parser order.
-  It does not infer headings, multi-column reading order or PDF tables.
-  A short page can be valid. Empty and page-number-only pages need
+  Only the PDF's own bookmarks can add headings. The reader does not
+  infer multi-column reading order.
+- On pages with repeated horizontal and vertical rules, pdfplumber
+  locates cells. The reader checks each cell against PDFium and replaces
+  one continuous run of matching native text. Shared labels and units
+  repeat across their rows or columns. Rotated pages and grids without
+  a distinct header font stay in plain text. This optional step has up
+  to five seconds within the document deadline. If it fails, the original
+  text remains available.
+- A short page can be valid. Empty and page-number-only pages need
   recovery. With `ocr=true`, RapidOCR reads those pages using CPU models
   shipped in the pinned wheel. Without OCR, a missing page prevents a
   successful primary result. Partial text on a scan may be ambiguous.

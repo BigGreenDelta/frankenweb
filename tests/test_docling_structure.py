@@ -2,13 +2,14 @@
 
 import asyncio
 import re
+import subprocess
 from io import BytesIO
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from frankenweb.engines import _docling
+from frankenweb.engines import _docling, _pdf_tables
 from frankenweb.engines.base import EngineContext
 from frankenweb.engines.docling import DOCX, PDF, Docling
 from frankenweb.envelope import normalise
@@ -40,7 +41,9 @@ def routed(markdown: str) -> str:
     return normalise.deduplicate(normalise.normalise(markdown, "https://example.invalid/x"))
 
 
-def outlined_pdf(pages: list[list[str]], marks: list[Mark], *, loop: bool = False) -> bytes:
+def outlined_pdf(
+    pages: list[list[str]], marks: list[Mark], *, loop: bool = False, drawing: str = ""
+) -> bytes:
     """A PDF 1.4 with one Helvetica text line per entry and an optional outline.
 
     loop makes the last top-level bookmark point back to the first as its next one.
@@ -51,13 +54,14 @@ def outlined_pdf(pages: list[list[str]], marks: list[Mark], *, loop: bool = Fals
         ops = ["BT", "/F1 12 Tf", "72 720 Td", "20 TL"]
         for line in lines:
             ops.append(f"({line}) Tj T*")
-        stream = "\n".join([*ops, "ET"]).encode()
+        stream = "\n".join([*ops, "ET", drawing if not page_ids else ""]).encode()
         objects.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
         objects.append(b"")  # page, filled below
         page_ids.append(len(objects))
         objects[-1] = (
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-            b"/Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>" % (len(objects) - 1)
+            b"/Resources << /Font << /F1 3 0 R /F2 << /Type /Font /Subtype /Type1 "
+            b"/BaseFont /Helvetica-Bold >> >> >> /Contents %d 0 R >>" % (len(objects) - 1)
         )
 
     def add(items: list[Mark], parent: int) -> tuple[int, int]:
@@ -108,6 +112,116 @@ def outlined_pdf(pages: list[list[str]], marks: list[Mark], *, loop: bool = Fals
     out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n".encode()
     out += f"startxref\n{xref}\n%%EOF\n".encode()
     return bytes(out)
+
+
+# Body rows share a unit and have no line between MIN and MAX.
+RULES = """
+60 680 m 460 680 l S
+60 650 m 460 650 l S
+60 620 m 360 620 l S
+60 590 m 460 590 l S
+60 590 m 60 680 l S
+160 590 m 160 680 l S
+260 650 m 260 680 l S
+360 590 m 360 680 l S
+460 590 m 460 680 l S
+"""
+VALUES = """
+BT /F2 12 Tf 70 660 Td (Item) Tj 100 0 Td (MIN) Tj 100 0 Td (MAX) Tj 100 0 Td (Unit) Tj ET
+BT /F1 12 Tf 70 630 Td (Alpha) Tj 200 0 Td (+18) Tj ET
+BT /F1 12 Tf 375 615 Td (mA) Tj ET
+BT /F1 12 Tf 70 600 Td (Beta) Tj 100 0 Td (-2.5) Tj 100 0 Td (8) Tj ET
+BT /F1 12 Tf 70 560 Td (After) Tj ET
+"""
+
+
+def test_ruled_pdf_in_place_with_empty_min_and_shared_unit() -> None:
+    raw = outlined_pdf([["Limits"], ["Next page"]], [("Limits", 0, [])], drawing=RULES + VALUES)
+    markdown = routed(parse(raw, PDF))
+    assert markdown == (
+        "# Limits\n\n"
+        "| Item | MIN | MAX | Unit |\n"
+        "| --- | --- | --- | --- |\n"
+        "| Alpha |  | +18 | mA |\n"
+        "| Beta | -2.5 | 8 | mA |\n\n"
+        "After\n\nNext page\n"
+    )
+    assert len(markdown_tables(markdown)) == 1
+
+
+def test_shared_label_and_joined_value_column() -> None:
+    # With a shared header, retain the ruled body columns.
+    drawing = RULES.replace("260 650 m 260 680", "260 590 m 260 650")
+    values = VALUES.replace("(MIN) Tj 100 0 Td (MAX) Tj 100", "(Limits) Tj 200")
+    raw = outlined_pdf([[]], [], drawing=drawing + values)
+    assert "| Item | Limits | Limits | Unit |" in _pdf_tables._extract(raw)[1][0][2]
+    drawing = RULES.replace("620 m 360", "620 m 160").replace("260 650", "260 590")
+    values = VALUES.replace("200 0 Td (+18)", "100 0 Td (-7) Tj 100 0 Td (+18)")
+    raw = outlined_pdf([[]], [], drawing=drawing + values)
+    assert "| Alpha | -7 | +18 | mA |" in _pdf_tables._extract(raw)[1][0][2]
+
+
+@pytest.mark.parametrize(
+    "drawing",
+    [
+        VALUES,
+        RULES + VALUES.replace("F2", "F1").replace("Item", "1N4001"),
+        RULES + VALUES.replace("(mA)", "(23)"),
+        RULES + VALUES.replace("(+18)", "(1 8)"),
+        RULES + VALUES.replace("(+18)", "(10) Tj /F1 8 Tf 5 Ts (2)"),
+        RULES + VALUES.replace("200 0 Td", "185 0 Td"),
+        RULES.replace("620 m 360", "620 m 160").replace("260 650", "260 590") + VALUES,
+    ],
+)
+def test_unruled_or_ambiguous_pdf_stays_text(drawing: str) -> None:
+    assert not _pdf_tables._extract(outlined_pdf([[]], [], drawing=drawing))
+
+
+def test_pdfium_must_agree_in_each_cell(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = outlined_pdf([[]], [], drawing=RULES + VALUES)
+    original = _pdf_tables._reference
+
+    def shifted(page: Any) -> list[_pdf_tables.Glyph]:
+        return [
+            c._replace(left=c.left - 100, right=c.right - 100) if c.text == "+" else c
+            for c in original(page)
+        ]
+
+    monkeypatch.setattr(_pdf_tables, "_reference", shifted)
+    assert not _pdf_tables._extract(raw)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        MemoryError(),
+        ValueError(),
+        subprocess.TimeoutExpired("table", 5),
+        subprocess.CalledProcessError(-9, "table"),
+    ],
+)
+def test_optional_table_failure_keeps_native_text(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def fail(_: bytes) -> None:
+        raise error
+
+    monkeypatch.setattr(_pdf_tables, "read", fail)
+    doc = SimpleNamespace(
+        pages={1: None},
+        texts=[
+            SimpleNamespace(text=x, prov=[SimpleNamespace(page_no=1)])
+            for x in ["Limits", "-2.5 mA"]
+        ],
+    )
+    assert _docling._pdf(doc, b"pdf", False, [(0, "Limits", 1)]) == "# Limits\n\n-2.5 mA"
+
+
+def test_table_cannot_remove_a_bookmark() -> None:
+    assert _docling._page_blocks(["Title", "Body"], [(0, "Title")], {0: (2, "grid")}) == [
+        "# Title",
+        "Body",
+    ]
 
 
 PAGES = [

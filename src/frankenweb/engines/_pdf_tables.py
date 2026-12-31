@@ -1,0 +1,249 @@
+"""Optional ruled-table pass. Only the child loads pdfplumber."""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import unicodedata
+from collections import Counter
+from contextlib import closing
+from io import BytesIO
+from itertools import pairwise, product
+from typing import Any, NamedTuple
+
+from ..envelope.budget import MAX_BYTES
+
+type Box = tuple[float, float, float, float]
+type Table = tuple[Box, str, str]  # bounds, original characters, Markdown
+
+# Docling normalises typographic punctuation in its text items.
+_PUNCT = str.maketrans("\u2013\u2014−‘’“”", "---''\"\"")
+
+
+def signature(text: str) -> Counter[str]:
+    return Counter("".join(unicodedata.normalize("NFKC", text).translate(_PUNCT).split()))
+
+
+def read(raw: bytes) -> dict[int, list[Table]]:
+    """Leave room for the worker to return the plain text before its deadline."""
+    remaining = float(os.environ.get("DOCLING_DEADLINE", "inf")) - time.monotonic() - 0.5
+    if remaining <= 0:
+        return {}
+    result = subprocess.run(
+        ["setpriv", "--pdeathsig=KILL", "--", sys.executable, "-IBm", __name__],
+        input=raw,
+        stdout=subprocess.PIPE,
+        check=True,
+        timeout=min(5, remaining),
+    )
+    return {int(n): tables for n, tables in json.loads(result.stdout).items()}
+
+
+def _ruled(page: Any) -> bool:
+    import pypdfium2 as pdfium
+
+    if page.get_rotation():
+        return False
+    horizontal = set()
+    vertical = set()
+    segments = 0
+    for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_PATH]):
+        segments += pdfium.raw.FPDFPath_CountSegments(obj)
+        if segments > 2600:  # Skip dense drawings.
+            return False
+        left, b, r, t = obj.get_bounds()
+        if r - left >= 40 and t - b <= 4:
+            horizontal.add((round(left / 3), round(r / 3), round(t)))
+        if r - left <= 4 and t - b >= 15:
+            vertical.add((round(left), round(b / 3), round(t / 3)))
+    widths = Counter((x, end) for x, end, _ in horizontal)
+    return len(vertical) >= 2 and any(n >= 3 for n in widths.values())
+
+
+class Glyph(NamedTuple):
+    text: str
+    left: float
+    top: float
+    right: float
+    bottom: float
+    font: str = ""
+
+    def inside(self, box: Box) -> bool:
+        left, t, r, b = box
+        return left <= (self.left + self.right) / 2 < r and t <= (self.top + self.bottom) / 2 < b
+
+
+def _reference(page: Any) -> list[Glyph]:
+    import pypdfium2 as pdfium
+
+    height = page.get_height()
+    chars = []
+    with closing(page.get_textpage()) as text:
+        for i in range(text.count_chars()):
+            char = chr(pdfium.raw.FPDFText_GetUnicode(text, i))
+            if not char.isspace():
+                left, b, r, t = text.get_charbox(i)
+                chars.append(Glyph(char, left, height - t, r, height - b))
+    return chars
+
+
+def _text(chars: list[Glyph]) -> str:
+    return "".join(c.text for c in chars if not c.text.isspace())
+
+
+def _cell(native: list[Glyph], reference: list[Glyph], box: Box) -> str | None:
+    chars = [c for c in native if c.inside(box)]
+    check = [c for c in reference if c.inside(box)]
+    # PDFium marks a hyphen at a line break with STX.
+    if _text(chars) != _text(check).replace("\x02", "-"):
+        return None
+    left, t, r, b = box
+    if any(
+        c.left < left - 1 or c.right > r + 1 or c.top < t - 1 or c.bottom > b + 1 for c in check
+    ):
+        return None
+    parts = []
+    previous = None
+    for c in chars:
+        if previous:
+            gap = c.left - previous.right
+            if c.left < previous.left - 0.5 or gap > 1.8 or c.top >= previous.bottom:
+                parts.append(" ")
+            # A raised digit or sign must never become part of the base number.
+            elif (
+                c.text in "0123456789+-−\u2013"
+                and previous.text.isalnum()
+                and (c.bottom < previous.bottom - (previous.bottom - previous.top) * 0.2)
+            ):
+                return None
+        parts.append(c.text)
+        previous = c
+    value = " ".join("".join(parts).split())
+    if len(value) > 300 or re.search(r"\d[.]\s+\d", value):
+        return None
+    return value
+
+
+def _grid(table: Any, native: list[Glyph], reference: list[Glyph]) -> Table | None:
+    rows = table.rows
+    xs = [col.bbox[0] for col in table.columns] + [table.bbox[2]]
+    ys = [row.bbox[1] for row in rows] + [table.bbox[3]]
+    if not (3 <= len(rows) <= 31 and 2 <= len(xs) - 1 <= 12):
+        return None
+    if any(b - a < 9 for a, b in pairwise(xs)) or any(b - a > 105 for a, b in pairwise(ys)):
+        return None
+    native = [c for c in native if c.inside(table.bbox)]
+    reference = [c for c in reference if c.inside(table.bbox)]
+    # A continuation can start with a product code and an amount. Demand
+    # a typographic distinction between column labels and the body.
+    header_fonts = {c.font for c in native if c.top < ys[1] and c.text.isalpha()}
+    body = Counter(c.font for c in native if c.top >= ys[1] and c.text.isalnum())
+    if not header_fonts or not body or body.most_common(1)[0][0] in header_fonts:
+        return None
+    grid = [[""] * (len(xs) - 1) for _ in rows]
+    covered: set[tuple[int, int]] = set()
+    for i, row in enumerate(rows):
+        for j, box in enumerate(row.cells):
+            if (i, j) in covered:
+                continue
+            if box is None:
+                # A missing outside stroke is bounded by the header above.
+                if not i or j != len(xs) - 2:
+                    return None
+                box = (xs[j], ys[i], xs[-1], ys[i + 1])
+            _, _, right, bottom = box
+            if right not in xs or bottom not in ys:
+                return None
+            end, down = xs.index(right), ys.index(bottom)
+            headers = [v.lower() for v in grid[0][j:end]] if i else []
+            # Some sheets draw the MIN/MAX divider in the header alone.
+            split_x = headers == ["min", "max"]
+            numeric = bool(headers) and headers[0] in {"min", "max", "typ", "value"}
+            if numeric and end > j + 1 and not split_x:
+                return None
+            split_y = numeric and down > i + 1
+            # Expand shared labels and units. For a divided numeric cell
+            # read each part independently, including any empty MIN slot.
+            for y, x in product(range(i, down), range(j, end)):
+                if (y, x) in covered:
+                    return None
+                covered.add((y, x))
+                row_index = y if split_y else i
+                col_index = x if split_x else j
+                if (y, x) != (row_index, col_index):
+                    grid[y][x] = grid[row_index][col_index]
+                    continue
+                part = (xs[x], ys[y], xs[x + 1 if split_x else end], ys[y + 1 if split_y else down])
+                value = _cell(native, reference, part)
+                if value is None or (split_y and not value):
+                    return None
+                # A shared count would look like separate counts.
+                if down > i + 1 and not split_y and re.match(r"[^\w]*\d", value):
+                    return None
+                if re.search(r"\d\s+[+±−-]?\s*\d", value) and (
+                    numeric or not any(c.isalpha() for c in value)
+                ):
+                    return None
+                grid[y][x] = value
+    if not any(re.search(r"[^\W\d_]{2}", v) for v in grid[0]):
+        return None
+    if any(re.fullmatch(r"[+±$£−-]?\d+(?:[.,]\d+)*%?", v) for v in grid[0]):
+        return None
+    if any(not any(col) for col in zip(*grid, strict=True)):
+        return None
+    if any(not any(row[:-1]) for row in grid[1:]):
+        return None
+    grid.insert(1, ["---"] * len(grid[0]))
+    markdown = "\n".join(
+        "| " + " | ".join(v.replace("|", r"\|") for v in row) + " |" for row in grid
+    )
+    return table.bbox, _text(native), markdown.replace("\u2013", "-").replace("\u2014", "-")
+
+
+def _extract(raw: bytes) -> dict[int, list[Table]]:
+    import pypdfium2 as pdfium
+
+    found = {}
+    with pdfium.PdfDocument(raw) as pdf:
+        candidates = []
+        for index in range(len(pdf)):
+            with closing(pdf[index]) as page:
+                if _ruled(page):
+                    candidates.append(index + 1)
+        if not candidates:
+            return {}
+        import pdfplumber
+
+        with pdfplumber.open(BytesIO(raw), pages=candidates) as doc:
+            for source in doc.pages:
+                tables = source.find_tables()
+                # Narrow repeated gutters can draw both sides of a single rule.
+                if any(
+                    sum(b.bbox[0] - a.bbox[0] < 7 for a, b in pairwise(t.columns)) > 2
+                    for t in tables
+                ):
+                    tables = source.find_tables({"snap_x_tolerance": 6})
+                if tables:
+                    with closing(pdf[source.page_number - 1]) as page:
+                        reference = _reference(page)
+                    native = [
+                        Glyph(c["text"], c["x0"], c["top"], c["x1"], c["bottom"], c["fontname"])
+                        for c in source.chars
+                    ]
+                    if kept := [g for t in tables if (g := _grid(t, native, reference))]:
+                        found[source.page_number] = kept
+                source.close()
+    return found
+
+
+if __name__ == "__main__":
+    from ..hardening import no_dumps
+    from ._docling import _offline
+
+    no_dumps()
+    sys.addaudithook(_offline)
+    data = json.dumps(_extract(sys.stdin.buffer.read(MAX_BYTES + 1)), ensure_ascii=False).encode()
+    if len(data) <= MAX_BYTES:
+        sys.stdout.buffer.write(data)

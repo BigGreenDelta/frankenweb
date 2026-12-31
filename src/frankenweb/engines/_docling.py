@@ -7,6 +7,7 @@ import sys
 import unicodedata
 from collections import Counter
 from collections.abc import Sequence
+from contextlib import suppress
 from importlib import import_module
 from importlib.metadata import version
 from io import BytesIO
@@ -18,6 +19,7 @@ from ..envelope.budget import MAX_BYTES
 from ..envelope.tokens import ATX
 from ..hardening import no_dumps
 from ..workers.host import check_privileges
+from . import _pdf_tables
 
 MAX_PAGES = 250
 MAX_EXPANDED = 100_000_000
@@ -229,12 +231,45 @@ def _prose(text: str) -> str:
     return "\\" + text if ATX.match(text) else text
 
 
-def _page_blocks(lines: list[str], outline: list[tuple[int, str]]) -> list[str]:
+type Replacements = dict[int, tuple[int, str]]  # first line -> (count, Markdown)
+
+
+def _tables(document: Any, raw: bytes, missing: list[int]) -> dict[int, Replacements]:
+    proposals = _pdf_tables.read(raw)
+    if not proposals:
+        return {}
+    items: dict[int, list[Any]] = {}
+    for item in document.texts:
+        if item.prov and (n := item.prov[0].page_no) in proposals and n not in missing:
+            items.setdefault(n, []).append(item)
+    result: dict[int, Replacements] = {}
+    for n, page in items.items():
+        height = document.pages[n].size.height
+        boxes = [item.prov[0].bbox.to_top_left_origin(page_height=height) for item in page]
+        for (left, top, right, bottom), original, markdown in proposals[n]:
+            indices = [
+                i
+                for i, b in enumerate(boxes)
+                if left <= (b.l + b.r) / 2 < right and top <= (b.t + b.b) / 2 < bottom
+            ]
+            if not indices or indices[-1] - indices[0] + 1 != len(indices):
+                continue
+            # Docling can join adjacent columns or emit the cells out of order.
+            text = "".join(page[i].text for i in indices)
+            if _pdf_tables.signature(original) == _pdf_tables.signature(text):
+                result.setdefault(n, {})[indices[0]] = (len(indices), markdown)
+    return result
+
+
+def _page_blocks(
+    lines: list[str], outline: list[tuple[int, str]], tables: Replacements | None = None
+) -> list[str]:
     """Promote whole lines that match one outline title exactly and once.
 
     Candidates whose lines overlap are all dropped: the text alone cannot say which
     bookmark owns the shared lines, and the outline order must not decide it.
     """
+    tables = tables or {}
     keys = [_key(line) for line in lines]
     windows: dict[str, list[tuple[int, int]]] = {}  # text: (first line, line count)
     for size in range(1, HEADING_LINES + 1):
@@ -253,11 +288,19 @@ def _page_blocks(lines: list[str], outline: list[tuple[int, str]]) -> list[str]:
         for start, size, level in candidates
         if all(cover[line] == 1 for line in range(start, start + size))
     }
+    # A table cannot swallow a bookmark or overlap another replacement.
+    for start, (size, _) in tables.items():
+        cover.update(range(start, start + size))
     blocks: list[str] = []
     text: list[str] = []
     index = 0
     while index < len(lines):
-        if index in found:
+        if index in tables and all(cover[k] == 1 for k in range(index, index + tables[index][0])):
+            size, markdown = tables[index]
+            blocks.extend([_prose(" ".join(text)), markdown])
+            text = []
+            index += size
+        elif index in found:
             size, level = found[index]
             blocks.append(_prose(" ".join(text)))
             text = []
@@ -290,13 +333,25 @@ def _pdf(document: Any, raw: bytes, ocr: bool, outline: Sequence[tuple[int, str,
     for level, title, number in outline:
         if number in pages and number not in missing:  # OCR lines are not matched.
             marks.setdefault(number, []).append((level, title))
-    if not marks:
-        return "\n\n".join(" ".join(pages[n]) for n in sorted(pages))
-    # With headings in play, an unmarked page's text is escaped the same way.
-    return "\n\n".join(
-        "\n\n".join(_page_blocks(pages[n], marks[n])) if n in marks else _prose(" ".join(pages[n]))
-        for n in sorted(pages)
-    )
+
+    def render(tables: dict[int, Replacements]) -> str:
+        prose = _prose if marks else str
+        return "\n\n".join(
+            "\n\n".join(_page_blocks(pages[n], marks.get(n, []), tables.get(n)))
+            if n in marks or n in tables
+            else prose(" ".join(pages[n]))
+            for n in sorted(pages)
+        )
+
+    if raw:
+        # The optional pass cannot cost the native read.
+        with suppress(Exception):
+            tables = _tables(document, raw, missing)
+            if tables:
+                text = render(tables)
+                if len(text.encode()) <= MAX_BYTES:
+                    return text
+    return render({})
 
 
 def convert(raw: bytes, mode: str) -> str:
