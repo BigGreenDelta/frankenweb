@@ -148,6 +148,74 @@ two</code></pre>
     assert md.split("```")[1].strip() == "one\ntwo"
 
 
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        ("<code>line one\n  line two\nline three</code>", "line one\n  line two\nline three"),
+        ("<ul><li>Do:<code>a = 1\nb = 2</code></li></ul>", "a = 1\n  b = 2"),
+        ("<code>one<br>two<br>three</code>", "one\ntwo\nthree"),
+        ("<code><pre>one\n  two\n</pre></code>", "one\n"),
+    ],
+)
+def test_multiline_code_stays_fenced(markup: str, expected: str) -> None:
+    md = convert.html_to_markdown(f"{_INTRO}{markup}</article>", URL, MAIN, CONV).markdown
+    assert md.count("```") == 2
+    assert expected in md.split("```")[1]
+
+
+def test_dates_do_not_replace_headlines() -> None:
+    cards = "".join(
+        f'<div><h3><a href="/s{i}">A fairly long headline about shoes and trails, story {i}</a>'
+        "</h3><time>31 December 2026</time></div>"
+        for i in range(12)
+    )
+    html = f"<html><body><div><h1>Trail shoes</h1>{cards}</div></body></html>"
+    md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert md.count("headline") == md.count("31 December 2026") == 12
+
+
+def test_captions_do_not_replace_the_article_body() -> None:
+    body = "".join(
+        f"<div>Body sentence {i} tells the reader a new fact about the trail and the shoes "
+        f"we wore on it.</div><figure><img src='a{i}.jpg'><figcaption>A long caption about "
+        f"the shoe on the wet trail in the early morning light number {i}.</figcaption></figure>"
+        for i in range(60)
+    )
+    html = f"<html><body><article><h1>Trail shoes</h1>{body}</article></body></html>"
+    md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert md.count("Body sentence") == 60
+
+
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        ("<div>Last updated <time>4 May 2026</time></div>", "Last updated 4 May 2026"),
+        (
+            '<div class="card"><div><a href="/o">Other story</a></div>'
+            "<div><time>1 Jan 2020</time></div></div>",
+            "[Other story](https://x.test/o) 1 Jan 2020",
+        ),
+        (
+            "<ul><li>Bring shoes by <time>9:00</time>, please.</li></ul>",
+            "Bring shoes by 9:00, please.",
+        ),
+    ],
+)
+def test_dates_stay_with_their_labels_and_sentences(markup: str, expected: str) -> None:
+    html = f"<article><h1>Trail shoes</h1>{markup}<p>{_PROSE * 13}</p></article>"
+    assert expected in convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+
+
+@pytest.mark.parametrize("tag", ["div", "span", "small", "cite", "li"])
+def test_picture_credit_is_separate_from_the_caption(tag: str) -> None:
+    caption = f"<{tag}>The trail at dawn</{tag}><{tag}>Getty Images</{tag}>"
+    if tag == "li":
+        caption = f"<ul>{caption}</ul>"
+    html = f"{_INTRO}<figure><img><figcaption>{caption}</figcaption></figure></article>"
+    md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert "The trail at dawn Getty Images" in md
+
+
 def test_article_keeps_dates_and_picture_captions_in_order() -> None:
     html = f"""
     <article><h1>Trail shoes</h1>

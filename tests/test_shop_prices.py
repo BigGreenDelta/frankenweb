@@ -120,9 +120,69 @@ def test_offer_url_must_be_unique_and_belong_to_this_product(target: str, other:
     assert not blocks(envelope, "product_facts")
 
 
-def test_an_aggregate_offer_says_that_its_price_is_the_lowest() -> None:
-    data = product(**{"@type": "AggregateOffer", "lowPrice": 10, "highPrice": 20})
+@pytest.mark.parametrize("query", ["?size=large", "?size=large&utm=1"])
+def test_requested_offer_overrides_the_default_product_sku(query: str) -> None:
+    data = {
+        **product(),
+        "sku": "S",
+        "offers": [
+            product(sku="S", url="?size=small", price=20, availability="InStock")["offers"],
+            product(sku="L", url="?size=large", price=39, availability="OutOfStock")["offers"],
+        ],
+    }
+    envelope, _ = fetch(page(ld(data), TEXT), SHOP + query)
+    (facts,) = blocks(envelope, "product_facts")
+    assert facts["price"] == {"amount": 39, "currency": "GBP"}
+    assert facts["availability"] == "Out of stock"
+    fields = envelope["extraction"]["fields"]
+    assert fields["price"]["value"] == "39"
+    assert fields["variant"]["value"] == "L"
+
+
+@pytest.mark.parametrize("with_urls", [False, True])
+def test_a_query_cannot_fall_back_to_the_default_sku(with_urls: bool) -> None:
+    small = {"url": "?size=small"} if with_urls else {}
+    large = {"url": "?size=large"} if with_urls else {}
+    data = {
+        **product(),
+        "sku": "S",
+        "offers": [
+            product(sku="S", price=20, availability="InStock", **small)["offers"],
+            product(sku="L", price=39, availability="OutOfStock", **large)["offers"],
+        ],
+    }
+    query = "?size=large&color=red" if with_urls else "?size=large"
+    envelope, _ = fetch(page(ld(data), TEXT), SHOP + query)
+    assert not blocks(envelope, "product_facts")
+    assert envelope["extraction"]["fields"]["price"]["value"] is None
+
+
+def test_an_offer_without_a_url_makes_the_match_ambiguous() -> None:
+    data = {
+        **product(),
+        "offers": [product(url=SHOP, price=20)["offers"], product(price=39)["offers"]],
+    }
     envelope, _ = fetch(page(ld(data), TEXT), SHOP)
+    assert not blocks(envelope, "product_facts")
+    assert envelope["extraction"]["fields"]["price"]["state"] == "conflicting"
+
+
+def test_the_product_url_can_bind_one_offer_but_cannot_override_a_different_url() -> None:
+    url = SHOP + "?size=large"
+    data = {**product(price=39, availability="OutOfStock"), "url": url}
+    envelope, _ = fetch(page(ld(data), TEXT), url)
+    (facts,) = blocks(envelope, "product_facts")
+    assert facts["price"]["amount"] == 39 and facts["availability"] == "Out of stock"
+    other = {**product(url="?size=small", availability="InStock"), "url": url}
+    envelope, _ = fetch(page(ld(other), TEXT), url)
+    assert not blocks(envelope, "product_facts")
+
+
+@pytest.mark.parametrize("query", ["", "?product=lamp"])
+def test_an_aggregate_offer_says_that_its_price_is_the_lowest(query: str) -> None:
+    url = {"url": SHOP + query} if query else {}
+    data = product(**{"@type": "AggregateOffer", "lowPrice": 10, "highPrice": 20}, **url)
+    envelope, _ = fetch(page(ld(data), TEXT), SHOP + query)
     (facts,) = blocks(envelope, "product_facts")
     assert facts["price"]["amount"] == 10
     assert facts["prices"] == "the lowest price the page states for its offers"

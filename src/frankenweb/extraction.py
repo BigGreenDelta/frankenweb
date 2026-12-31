@@ -532,15 +532,26 @@ def _variant_offer(product: dict[str, Any], base: str) -> dict[str, Any] | None:
         offers = [offers]
     if len(offers) > _MAX_RECORDS:
         return None
-    matches = [
-        offer
-        for offer in offers
-        if isinstance(offer, dict)
-        and "Offer" in schema_type(offer)
-        and isinstance(url := offer.get("url"), str)
-        and resolve(base, url) == base
-    ]
-    return matches[0] if len(matches) == 1 else None
+    # A campaign tag on the incoming link does not select a different variant.
+    page = urlsplit(base)
+    query = "&".join(
+        part for part in page.query.split("&") if not part.startswith(("utm=", "utm_"))
+    )
+    target = page._replace(query=query).geturl()
+    match = None
+    for offer in offers:
+        if not isinstance(offer, dict) or not isinstance(url := offer.get("url"), str):
+            return None
+        if not (resolved := resolve(base, url)):
+            return None
+        if resolved in (base, target):
+            types = schema_type(offer)
+            if "Offer" not in types and not (len(offers) == 1 and "AggregateOffer" in types):
+                return None
+            if match is not None:
+                return None
+            match = offer
+    return match
 
 
 def _metadata(
@@ -559,10 +570,25 @@ def _metadata(
         name = _string(node.get("headline")) or _string(node.get("name"))
         target = _string(node.get("url"))
         kind = kinds.pop()
-        if kind == "product" and (offer := _variant_offer(node, base)):
-            if target and resolve(base, target) == base.partition("?")[0]:
-                target = base
-            node = {**node, "offers": offer}
+        if kind == "product":
+            if offer := _variant_offer(node, base):
+                if target and resolve(base, target) == base.partition("?")[0]:
+                    target = base
+                node = {**node, "offers": offer}
+                if urlsplit(base).query and "Offer" in schema_type(offer):
+                    node["sku"] = offer.get("sku")
+            elif urlsplit(base).query and node.get("offers"):
+                # The product SKU can describe the default option. Without a URL
+                # match it cannot pick a price or stock state for this query.
+                offers = node["offers"]
+                if isinstance(offers, list) and len(offers) == 1:
+                    offers = offers[0]
+                if (
+                    not isinstance(offers, dict)
+                    or offers.get("url")
+                    or resolve(base, target) != base
+                ):
+                    node = {**node, "offers": [], "sku": None}
         if target and resolve(base, target) != base:
             continue
         if target and name and name not in bound_names:
