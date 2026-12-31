@@ -15,6 +15,11 @@ _HIDDEN = re.compile(
 _NAV = "nav,[role=navigation],[role=menu],[role=menubar]"
 _CONTENT = "main,[role=main],article,[role=article],section,aside,[role=region],[role=tabpanel]"
 _FIELDS = {"a", "span", "time", "small", "cite", "s", "del", "ins", "b", "strong", "label"}
+# Text split only for styling: brackets, punctuation, paths, a drop cap, the parts of a price.
+_JOINED = re.compile(
+    r"[(\[{/]\0|\0[)\]},.;:!?%/]|^\s*(?:[^\W\d_]\0(?=[^\W\d_])(?![A-Z\u0410-\u042f])"
+    r"|[£$€₽]\0|[\d.,]*[.,]\0\d)"
+)
 
 
 def unavailable(node: HtmlElement) -> bool:
@@ -33,28 +38,45 @@ def _menu_key(node: HtmlElement) -> tuple[tuple[str, ...], str]:
 def _remove_chrome(root: HtmlElement) -> None:
     # A mobile list can be a second copy of a declared navigation list.
     navigation = root.cssselect(_NAV)
+    # Broken markup or an open dialog can put main inside a header or an aria-hidden wrapper.
+    wrappers = {
+        node for main in root.cssselect("main,[role=main]") for node in main.iterancestors()
+    }
     if menus := root.cssselect("ul.mobile-menu"):
         copies = {_menu_key(nav) for nav in navigation}
         for menu in menus:
             if menu.find(".//a[@href]") is not None and _menu_key(menu) in copies:
                 menu.drop_tree()
-    for node in navigation + root.cssselect(
-        "script,style,template,[role=banner],[role=contentinfo]"
-    ):
-        if node.getparent() is not None:
+    # A banner inside main belongs to the content.
+    outside = root.xpath(
+        "//*[@role='banner' or @role='contentinfo']"
+        "[not(ancestor::main or ancestor::*[@role='main'])]"
+    )
+    for node in navigation + outside + root.cssselect("script,style,template,title"):
+        if node.getparent() is not None and node not in wrappers:
             node.drop_tree()
     content = set(root.cssselect(_CONTENT))
     for node in root.cssselect("header,footer,[hidden],[inert],[aria-hidden],[style]"):
+        if node in wrappers:
+            node.attrib.pop("aria-hidden", None)
         # A tab panel is explicitly alternate content, even when another tab is active.
         if node.get("role") == "tabpanel":
             node.attrib.pop("hidden", None)
-        outer = node.tag in {"header", "footer"} and content.isdisjoint(node.iterancestors())
+        outer = (
+            node.tag in {"header", "footer"}
+            and node not in wrappers
+            and content.isdisjoint(node.iterancestors())
+        )
         if (outer or unavailable(node)) and node.getparent() is not None:
             node.drop_tree()
 
 
 def landmarks(root: HtmlElement) -> list[HtmlElement]:
-    return root.cssselect("main,[role=main]") or root.cssselect("article,[role=article]")
+    # An empty main is a shell for a script. The page text is then elsewhere.
+    for names in ("main,[role=main]", "article,[role=article]"):
+        if found := [node for node in root.cssselect(names) if node.text_content().strip()]:
+            return found
+    return []
 
 
 def _regions(root: HtmlElement) -> list[HtmlElement]:
@@ -81,6 +103,9 @@ def _format(root: HtmlElement) -> None:
         form.tag = "div"
         for submit in form.cssselect("button[type=submit]"):
             submit.drop_tree()
+    # The converter also drops these when their class says sidebar or site-header.
+    for node in root.iter("aside", "header"):
+        node.tag = "div"
     for code in root.xpath(".//code[not(ancestor::pre)]"):
         if code.find(".//pre") is not None:
             code.drop_tag()
@@ -93,7 +118,8 @@ def _format(root: HtmlElement) -> None:
         if next(node.iterancestors("pre", "code"), None) is not None:
             continue
         if not node.tail and after is not None and after.tag in _FIELDS:
-            node.tail = " "
+            if not _JOINED.search(f"{node.text_content()}\0{after.text_content()}"):
+                node.tail = " "
         elif (
             node.tail
             and not node.tail[0].isspace()
@@ -131,11 +157,13 @@ class MainContent:
         if unavailable(root):
             return ""
         _remove_chrome(root)
-        body = root.find("body")
-        if body is None or (not len(body) and not (body.text or "").strip()):
+        # Without a body tag the parser leaves header and main inside head.
+        for head in root.findall("head"):
+            head.tag = "div"
+        if not root.text_content().strip():
             return ""
         result = []
-        for region in _regions(body):
+        for region in _regions(root):
             _format(region)
             result.append(
                 etree.tostring(region, encoding="unicode", method="html", with_tail=False)
