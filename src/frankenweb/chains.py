@@ -2493,6 +2493,7 @@ class Runner:
                         if (
                             name == "http"
                             and verdict.kind in ("shell", "thin")
+                            and opts.intent is None
                             and slot.cost == "free"
                             and not (cookies or opts.session or proxy)
                             and reply.http_status == 200

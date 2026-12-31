@@ -12,6 +12,7 @@ from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.engines.html_to_markdown import Converter
 from frankenweb.engines.trafilatura import MainContent
 from frankenweb.envelope.types import Price, ProductFacts
+from frankenweb.extraction import Intent
 
 REPO = Path(__file__).resolve().parents[1]
 BASE = tomllib.loads((REPO / "chains.toml").read_text())
@@ -279,6 +280,26 @@ def test_http_reads_declared_markdown(shell: bool) -> None:
     assert "[Next](https://x.test/docs/next.md)" in result.markdown
     assert http.calls == [URL, target] and not http.opts[-1].follow_redirects
     assert not browser.calls
+
+
+def test_shell_with_intent_skips_markdown_and_reads_browser_evidence() -> None:
+    page = script_page(markdown_link("p.md"))
+    alternate = EngineReply("ok", 200, URL + ".md", "text/markdown", html="Dock details. " * 60)
+    http = FakeFetcher("h", reply=lambda url: page if url == URL else alternate)
+    product = (
+        '<html><head><title>Dock</title><script type="application/ld+json">'
+        '{"@context":"https://schema.org","@type":"Product","name":"Dock","sku":"A1",'
+        '"offers":{"@type":"Offer","price":"12.00","priceCurrency":"GBP"}}</script>'
+        f"</head><body><main><h1>Dock</h1><p>{'Dock details. ' * 60}</p></main></body></html>"
+    )
+    browser = FakeBrowser("b", reply=ok(product))
+    runner = chains.Runner(
+        full(http=["h"], browser=["b"]), slots(http, browser), MAIN, env={}, converter=CONV
+    )
+    result = asyncio.run(runner.run(URL, 5, opts=chains.RequestOpts(intent=Intent("product"))))
+    assert http.calls == [URL] and browser.calls == [URL]
+    assert result.status == "ok" and result.extraction and not result.extraction.gaps
+    assert result.extraction.fields["price"].value == "12.00"
 
 
 @pytest.mark.parametrize(
