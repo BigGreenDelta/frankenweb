@@ -3,6 +3,15 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.10.1
+
+### Fixed
+
+- The browser waits for pending page data so it can read project READMEs that load late.
+  The reader keeps page text behind open dialogs and joins issue numbers, handles
+  and versions split across inline tags.
+  ([#218](https://github.com/BigGreenDelta/frankenweb/pull/218))
+
 ## 0.10.0
 
 ### Changed
