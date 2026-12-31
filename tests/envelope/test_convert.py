@@ -604,3 +604,43 @@ def test_route_page_uses_the_configured_converter_with_generic_blocks():
     )
     (links,) = page.blocks
     assert links.type == "links" and links.items[0].href == "https://x.test/shop/one"
+
+
+def test_widget_cards_keep_names_and_prices_without_their_frame_data() -> None:
+    data = '<noframes data-state>{"widgets":{"label":"<b>internal</b>"}}</noframes>'
+    cards = "".join(
+        f'<div><a href="/{i}"><span>Lamp {i}</span></a>{data}'
+        f'<a href="/{i}"><span>{i}5 RUB</span></a></div>'
+        for i in range(1, 4)
+    )
+    html = f"<main><h1>Lamps</h1>{cards}<p>Delivery included.</p></main>"
+    got = convert.html_to_markdown(html, URL, MAIN, CONV)
+    assert "widgets" not in got.markdown and "internal" not in got.markdown
+    assert "Delivery included." in got.markdown
+    text = got.markdown
+    for i in range(1, 4):
+        link = f"(https://x.test/{i})"
+        name, price = f"[Lamp {i}]{link}", f"[{i}5 RUB]{link}"
+        assert name in text and price in text
+        assert text.index(name) < text.index(price)
+        text = text.split(price, 1)[1]
+
+
+def test_only_frame_data_is_removed_at_its_parser_position() -> None:
+    data = '{"widgets":{"n":1}}'
+    html = (
+        f"<p>Visible {data}</p>\n<NOFRAMES>\n {data}\n</NOFRAMES>Tail"
+        f"<script>let example = '<noframes>{data}</noframes>';</script>"
+        "<noframes>Read this instead</noframes><noframes>[1, 2]</noframes>"
+        "<noframes>[Link] to the index</noframes><p>Last</p>"
+    )
+    got = convert.html_to_markdown(html, URL, Passthrough(), None)
+    assert got.markdown == html.replace(f"\n {data}\n", "").replace("[1, 2]", "")
+
+
+def test_frame_data_alone_does_not_switch_an_article_to_the_whole_page() -> None:
+    html = '<article><p>Visible text</p><noframes>{"data": 123}</noframes></article>'
+    reader = Recording()
+    result = convert.html_to_markdown(html, URL, Passthrough(), reader)
+    assert not result.whole_page
+    assert "Visible text" in reader.calls[0][1] and "123" not in reader.calls[0][1]

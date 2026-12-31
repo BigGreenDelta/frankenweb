@@ -10,6 +10,9 @@ made: [docs/releasing.md](docs/releasing.md).
 - Youla listings keep their price, description, condition, seller, location and
   publication date while the page loads.
   ([#213](https://github.com/BigGreenDelta/frankenweb/pull/213))
+- Product cards keep names and prices together without the hidden widget data
+  on pages such as Yandex Market.
+  ([#213](https://github.com/BigGreenDelta/frankenweb/pull/213))
 
 ## 0.8.1
 

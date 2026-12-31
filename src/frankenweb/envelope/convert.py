@@ -17,6 +17,7 @@ found it needs:
 - Links: resolved against the page URL, or its <base href> when it sets one (B2).
 """
 
+import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -78,11 +79,12 @@ class _Page(HTMLParser):
         self._line = 1
         self._offset = 0
         self._edits: list[tuple[int, int, str]] = []
+        self.frame_data = False
         self.feed(html)
         self.close()
         self._end_anchor()
 
-    def _replace_tag(self, tag: str) -> None:
+    def _replace(self, replacement: str, length: int | None = None) -> None:
         # Even the selector can discard the entire article on a malformed base.
         # Use parser positions so comments and script literals stay intact.
         line, col = self.getpos()
@@ -90,7 +92,9 @@ class _Page(HTMLParser):
             self._offset = self._html.index("\n", self._offset) + 1
             self._line += 1
         start = self._offset + col
-        self._edits.append((start, start + len(self.get_starttag_text() or ""), tag))
+        if length is None:
+            length = len(self.get_starttag_text() or "")
+        self._edits.append((start, start + length, replacement))
 
     def cleaned(self) -> str:
         if not self._edits:
@@ -117,13 +121,13 @@ class _Page(HTMLParser):
             if base and urlsplit(base).scheme in ("http", "https"):
                 self.base = base
             else:
-                self._replace_tag("")
+                self._replace("")
         elif tag == "a":
             self._end_anchor()
             if len(self.anchors) < ANCHORS_MAX:
                 href = dict(attrs).get("href") or ""
                 if href and not resolve(self.base, href, self.warnings):
-                    self._replace_tag("<a>")
+                    self._replace("<a>")
                     href = ""
                 self._anchor = href, ""
 
@@ -135,6 +139,17 @@ class _Page(HTMLParser):
             self._title = None
 
     def handle_data(self, data: str) -> None:
+        # Python's HTML parser delivers a noframes body as one raw text node.
+        # Remove JSON before either reader sees it, keeping legacy fallback prose.
+        if self.cdata_elem == "noframes" and data.lstrip().startswith(("{", "[")):
+            try:
+                json.loads(data)
+            except ValueError, RecursionError:
+                pass
+            else:
+                self._replace("", len(data))
+                self.frame_data = True
+                return
         if self._title is not None:
             self._title += data[: TITLE_MAX - len(self._title)]
         if self._anchor:
@@ -457,6 +472,18 @@ def _product_cards(html: str, markdown: str, base: str) -> str:
     return etree.tostring(listing, encoding="unicode", method="html") if len(listing) else ""
 
 
+def _linked_fields(anchors: list[tuple[str, str]]) -> bool:
+    """Do distinct fields link to the same item, as in a name and a price?"""
+    seen: dict[str, str] = {}
+    for href, text in anchors:
+        if not href or href.startswith(("#", "javascript:")):
+            continue
+        label = " ".join(text.split())
+        if label and seen.setdefault(href, label) != label:
+            return True
+    return False
+
+
 def html_to_markdown(
     html: str, url: str, main: MainContent | None, converter: Converter | None
 ) -> Converted:
@@ -485,7 +512,9 @@ def html_to_markdown(
     if converter is None:
         selected = main.select(html, url) if main is not None else html
         return result(absolute_links(selected, base, page.warnings), selected)
-    if main is None:
+    # Main-content selection can drop both the name and price links from a
+    # grid of widgets. Convert those cards in their original document order.
+    if main is None or (page.frame_data and _linked_fields(page.anchors)):
         return whole_page()
     if "productpagewrapper" in html and urlsplit(url).hostname in {
         "laptopsdirect.co.uk",
