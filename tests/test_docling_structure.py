@@ -41,17 +41,22 @@ def routed(markdown: str) -> str:
 
 
 def outlined_pdf(pages: list[list[str]], marks: list[Mark], *, loop: bool = False) -> bytes:
-    """A PDF 1.4 with one Helvetica text line per entry and an optional outline.
+    streams = []
+    for lines in pages:
+        ops = ["BT", "/F1 12 Tf", "72 720 Td", "20 TL"]
+        ops.extend(f"({line}) Tj T*" for line in lines)
+        streams.append("\n".join([*ops, "ET"]).encode())
+    return pdf_streams(streams, marks, loop=loop)
+
+
+def pdf_streams(streams: list[bytes], marks: list[Mark], *, loop: bool = False) -> bytes:
+    """A PDF 1.4 with Helvetica text streams and an optional outline.
 
     loop makes the last top-level bookmark point back to the first as its next one.
     """
     objects: list[bytes] = [b"", b"", b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
     page_ids = []
-    for lines in pages:
-        ops = ["BT", "/F1 12 Tf", "72 720 Td", "20 TL"]
-        for line in lines:
-            ops.append(f"({line}) Tj T*")
-        stream = "\n".join([*ops, "ET"]).encode()
+    for stream in streams:
         objects.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
         objects.append(b"")  # page, filled below
         page_ids.append(len(objects))
@@ -110,6 +115,75 @@ def outlined_pdf(pages: list[list[str]], marks: list[Mark], *, loop: bool = Fals
     return bytes(out)
 
 
+def test_pdf_layout_without_bookmarks() -> None:
+    ops = ["BT /F1 24 Tf 1 0 0 1 72 720 Tm (Electrical limits) Tj", "/F1 12 Tf"]
+    grid = [
+        ["Part", "Minimum", "Maximum", "Unit"],
+        ["Supply", "-1.25", "+3.00", "V"],
+        ["Clock", "100", "250", "MHz"],
+        ["Output", "0.5", "1.5", "mA"],
+        ["Power", "1.2", "2.4", "W"],
+    ]
+    for row, cells in enumerate(grid):
+        for col, cell in enumerate(cells):
+            ops.append(f"1 0 0 1 {72 + col * 120} {645 - row * 18} Tm ({cell}) Tj")
+    ops.append("1 0 0 1 72 510 Tm (End of specifications.) Tj ET")
+    markdown = routed(parse(pdf_streams(["\n".join(ops).encode()], []), PDF))
+    assert markdown.startswith("# Electrical limits\n")
+    assert markdown.endswith("End of specifications.\n")
+    (table,) = markdown_tables(markdown)
+    assert table.type == "table"
+    assert [table.columns, *table.rows] == grid
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["1.0 · 1020 µA", "-1.0 · 1020 mA", "+1.0 · 1020 µA", "-1.0 · 10 20 µA", "-1.0 · 10 µA"],
+)
+def test_pdf_rejects_damaged_table_even_with_detached_exponent(value: str) -> None:
+    lines = ["Limits", "Item", "Value", "A", "-1.0 · 1020 µA", "B", "£17.00"]
+    layout = f"# Limits\n\n|Item|Value|\n|---|---|\n|A|{value}|\n|B|£17.00|\n\n<sup>20</sup>"
+    assert _docling._page_blocks(lines, [], layout) == [
+        "# Limits",
+        "Item Value A -1.0 · 1020 µA B £17.00",
+    ]
+
+
+def test_pdf_layout_preserves_order_and_bookmarks() -> None:
+    lines = ["Intro", "Part", "Price", "A", "£17.00", "B", "£24.00", "End"]
+    layout = "# End\n\n|Part|Price|\n|---|---|\n|B|£24.00|\n|A|£17.00|\n\n# Intro"
+    assert _docling._page_blocks(lines, [(1, "Intro")], layout) == [
+        "## Intro",
+        "Part Price A £17.00 B £24.00",
+        "# End",
+    ]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["Product Price", "A £17.00"],
+        ["Product Price A", "£17.0", "0"],
+        ["Product Price", "A £17.0 0", "Product Price", "A £17.0 0"],
+        ["Product Price", "A £17.0 0 V"],
+    ],
+)
+def test_pdf_rejects_split_ambiguous_or_partial_table(lines: list[str]) -> None:
+    layout = "|Product|Price|\n|---|---|\n|A|£17.0 0|"
+    assert _docling._page_blocks(lines, [], layout) == [" ".join(lines)]
+
+
+def test_pdf_layout_failure_keeps_plain_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    import pdf_inspector
+
+    def fail(raw: bytes) -> None:
+        raise ValueError("invalid structure")
+
+    monkeypatch.setattr(pdf_inspector, "extract_pages_markdown_bytes", fail)
+    raw = outlined_pdf([["Limits", "Supply -3.5 V"]], [])
+    assert _docling.convert(raw, "pdf") == "Limits Supply -3.5 V"
+
+
 PAGES = [
     ["Field Report", "1 Introduction", "Why this study.", "Note", "Note", "Scope"],
     ["2 Methods", "Wrapped Long", "Heading Tail", "How it ran."],
@@ -158,6 +232,10 @@ def test_damaged_outline_keeps_the_text() -> None:
 
 
 def test_ocr_pages_are_not_matched(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected(*args: object) -> None:
+        pytest.fail("OCR and layout extraction must not share the worker memory budget")
+
+    monkeypatch.setattr(_docling._pdf_layout, "inspect", unexpected)
     doc = SimpleNamespace(
         pages={1: None},
         texts=[SimpleNamespace(text="Page 1", prov=[SimpleNamespace(page_no=1)])],

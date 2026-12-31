@@ -3,6 +3,14 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.9.0
+
+### New
+
+- PDFs can now show headings and tables where the layout matches the
+  original text. Tables with missing or reordered values stay in plain text.
+  ([#211](https://github.com/BigGreenDelta/frankenweb/pull/211))
+
 ## 0.8.1
 
 ### Fixed
