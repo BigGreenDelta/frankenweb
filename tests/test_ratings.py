@@ -44,7 +44,7 @@ def test_a_magazine_score_is_under_the_title_and_in_the_facts() -> None:
     line = "**Review score:** Lamp 2, 4.5 out of 5, by Made-up Magazine\n\n"
     envelope = magazine(review())
     assert scores(envelope) == (4.5, 5, "Made-up Magazine")
-    assert envelope["markdown"].startswith(f"{line}A made-up lamp")
+    assert envelope["markdown"].startswith(f"# Lamp 2 review: bright\n\n{line}A made-up lamp")
     html = page(ld(review(name="Made-up lamp", url=MAGAZINE)), TEXT).replace(
         "<head>", f"<head>{ARTICLE}"
     )
@@ -84,6 +84,7 @@ def test_a_best_list_gives_each_product_its_own_scores_in_order() -> None:
     data = {"mainEntity": {"@type": "ItemList", "itemListElement": items}}
     envelope = magazine(data, heading="The best lamps")
     assert envelope["markdown"].startswith(
+        "# The best lamps\n\n"
         "**Review score:** Desk lamp, 4.5 out of 5, by Made-up Magazine\n\n"
         "**Review score:** Floor lamp, 8 out of 10, by Lamp Monthly\n\n"
         "**Rating:** Floor lamp, 4 out of 5, the average of 36 customer ratings\n\n"

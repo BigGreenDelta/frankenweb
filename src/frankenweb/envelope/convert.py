@@ -9,12 +9,12 @@ found it needs:
   (plan 8.3), so a page whose only heading is its <title> still names itself.
 - Nested <pre>: some main-content HTML nests <pre><pre>, and any converter then
   fences the code twice. Inner <pre> tags are dropped first.
-- Listing pages: on a page like a news front page, main-content selection keeps
-  the text of the items but drops their links. When many links lost that way
+- Other selectors: on a page like a news front page, a selector can keep
+  the text of the items but drop their links. When many links are lost that way
   (links_lost), the whole page goes through the converter's own boilerplate
   removal instead (Converter.convert_page), which keeps them.
 - Product grids: restore omitted cards and prices from storefront markup.
-- Modal dialogs outside a single main: read the page first, then the notices.
+- Modal dialogs outside a single main or article follow the body.
 - Links: resolved against the page URL, or its <base href> when it sets one (B2).
 """
 
@@ -29,6 +29,7 @@ from urllib.parse import parse_qs, urlsplit
 from lxml import etree
 from lxml.html import HtmlElement, document_fromstring, fromstring
 
+from ..engines import reader
 from ..engines.base import Converter, MainContent
 from . import budget
 from .blocks import LINKS_MAX, generic_blocks
@@ -38,7 +39,6 @@ from .types import Block, Images
 from .urls import resolve
 
 _PRE_TAG = re.compile(r"<(/?)pre\b[^<>]*>", re.I)
-_DISPLAY_NONE = re.compile(r"(?:^|;)\s*display\s*:\s*none\s*(?:!\s*important\s*)?(?:;|$)", re.I)
 ANCHORS_MAX = 5000
 TITLE_MAX = 1024
 
@@ -255,7 +255,7 @@ def lost_too_many(lost: int, kept: int) -> bool:
 
 
 def _split_page(html: str) -> tuple[str, str]:
-    """Set aside modal notices outside a single main and remove recommendation rails."""
+    """Separate page notices from a single main or article and remove recommendation rails."""
     woo = "woocommerce" in html and any(
         rail in html for rail in ("related", "upsells", "up-sells", "cross-sells")
     )
@@ -263,7 +263,7 @@ def _split_page(html: str) -> tuple[str, str]:
         "shopify" in html and ("related-products" in html or "complementary-products" in html)
     )
     cookiebot = "CybotCookiebotDialog" in html
-    modal = "aria-modal" in html
+    modal = "aria-modal" in html or "<dialog" in html
     if not (woo or shopify or cookiebot or modal):
         return html, ""
     try:
@@ -272,13 +272,19 @@ def _split_page(html: str) -> tuple[str, str]:
     except etree.ParserError, ValueError:
         return html, ""
     dialogs = []
-    if modal and len(root.cssselect("main")) == 1:
-        for node in root.xpath(
-            "//*[@role='dialog'][@aria-modal='true']"
-            "[not(ancestor-or-self::main or .//main or ancestor::template)]"
-            "[not(ancestor::*[@role='dialog'][@aria-modal='true'])]"
+    if modal and len(primary := reader.landmarks(root)) == 1:
+        main = primary[0]
+        wrappers = set(main.iterancestors())
+        for node in root.cssselect(
+            "dialog,[role=dialog][aria-modal=true],[role=alertdialog][aria-modal=true]"
         ):
-            if any(_unavailable(part) for part in (node, *node.iterancestors())):
+            ancestors = list(node.iterancestors())
+            # A nested dialog already left with its parent.
+            if root not in ancestors or main in ancestors or node in wrappers or node is main:
+                continue
+            if any(
+                part.tag == "template" or reader.unavailable(part) for part in (node, *ancestors)
+            ):
                 continue
             dialogs.append(etree.tostring(node, encoding="unicode", method="html", with_tail=False))
             node.drop_tree()
@@ -557,6 +563,8 @@ def html_to_markdown(
             popup = _Page(dialogs, base)
             page.warnings.extend(popup.warnings)
             notice = popup.cleaned()
+            if isinstance(main, reader.MainContent):
+                notice = flatten_pre(main.select(notice, base))
             text = converter.convert(notice, base) if converter is not None else notice
             md = f"{md.rstrip()}\n\n{absolute_links(text, base, page.warnings)}".lstrip()
             source += "\n" + notice
@@ -573,7 +581,8 @@ def html_to_markdown(
         selected = main.select(html, url) if main is not None else html
         return result(absolute_links(selected, base, page.warnings), selected)
     # Keep names and prices split across widget links in document order.
-    if main is None or (page.frame_data and _linked_fields(page.anchors)):
+    native = isinstance(main, reader.MainContent)
+    if main is None or (not native and page.frame_data and _linked_fields(page.anchors)):
         return whole_page()
     if "productpagewrapper" in html and urlsplit(url).hostname in {
         "laptopsdirect.co.uk",
@@ -592,26 +601,17 @@ def html_to_markdown(
             return result(md, source)
     selected = flatten_pre(main.select(html, url))
     md = absolute_links(converter.convert(selected, base), base, page.warnings)
-    if lost_too_many(*_loss(page.anchors, md, base)):
+    if not native and lost_too_many(*_loss(page.anchors, md, base)):
         return whole_page()
-    if dialogs:
+    if dialogs and not native:
         # The full page can restore listing details but drop text in tab panels.
         whole = whole_page()
         if _keeps_words(md, whole.markdown):
             return whole
-    if cards := _product_cards(html, md, base):
+    if cards := _product_cards(selected if native else html, md, base):
         products = absolute_links(converter.convert(cards, base), base, page.warnings)
         return result(f"{md.rstrip()}\n\n{products}".lstrip(), f"{selected}\n{cards}")
     return result(md, selected)
-
-
-def _unavailable(node: HtmlElement) -> bool:
-    return (
-        "hidden" in node.attrib
-        or "inert" in node.attrib
-        or node.get("aria-hidden") == "true"
-        or bool(_DISPLAY_NONE.search(node.get("style") or ""))
-    )
 
 
 def recover_rendered_main(
@@ -631,12 +631,12 @@ def recover_rendered_main(
     if len(regions) != 1:
         return None
     region = regions[0]
-    if any(_unavailable(node) for node in (region, *region.iterancestors())):
+    if any(reader.unavailable(node) for node in (region, *region.iterancestors())):
         return None
     for node in list(region.iterdescendants()):
         if not isinstance(node.tag, str):
             continue
-        if node.tag in ("nav", "aside", "footer", "form", "template") or _unavailable(node):
+        if node.tag in ("nav", "aside", "footer", "form", "template") or reader.unavailable(node):
             node.drop_tree()
     source = etree.tostring(region, encoding="unicode", method="html")
     md = absolute_links(converter.convert_page(source, page.base), page.base, page.warnings)

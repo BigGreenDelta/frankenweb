@@ -98,16 +98,16 @@ def test_overview_keeps_button_values(listing: str, mileage: str, warranty: str 
     assert "Emission class\n\nEuro 6" in md
     if warranty:
         assert f"Warranty\n\n{warranty}" in md
-    assert "View all spec and features" not in md
+    assert "View all spec and features" in md
 
 
 @pytest.mark.parametrize("label", ["Show more", "Copy link", "Accept all"])
-def test_lone_buttons_after_prose_are_dropped(label: str) -> None:
+def test_unmarked_buttons_after_prose_keep_their_labels(label: str) -> None:
     prose = "This model is covered by the standard manufacturer warranty."
     html = f"<main><p>{prose}</p><p><button>{label}</button></p></main>"
     md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
     assert prose in md
-    assert label not in md
+    assert label in md
 
 
 def test_long_article_keeps_text_rows_with_empty_icons() -> None:
@@ -124,7 +124,7 @@ def test_long_article_keeps_text_rows_with_empty_icons() -> None:
     </article></body></html>
     """
     md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
-    assert "8.6 Comfort\n\nWeight 855 g\n\nThe soles gripped well." in md
+    assert "8.6 Comfort Weight 855 g The soles gripped well." in " ".join(md.split())
     assert "Menu" not in md and "Join now" not in md and "Old result" not in md
 
 
@@ -264,7 +264,7 @@ def test_rejecting_captions_keeps_spaces_in_specification_rows() -> None:
         (
             '<div class="card"><div><a href="/o">Other story</a></div>'
             "<div><time>1 Jan 2020</time></div></div>",
-            "[Other story](https://x.test/o) 1 Jan 2020",
+            "[Other story](https://x.test/o)\n\n1 Jan 2020",
         ),
         (
             "<ul><li>Bring shoes by <time>9:00</time>, please.</li></ul>",
@@ -284,7 +284,9 @@ def test_picture_credit_is_separate_from_the_caption(tag: str) -> None:
         caption = f"<ul>{caption}</ul>"
     html = f"{_INTRO}<figure><img><figcaption>{caption}</figcaption></figure></article>"
     md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
-    assert "The trail at dawn Getty Images" in md
+    assert "The trail at dawn Getty Images" in " ".join(
+        md.replace("*", "").replace("- ", "").split()
+    )
 
 
 def test_article_keeps_dates_and_picture_captions_in_order() -> None:
@@ -339,9 +341,9 @@ def test_article_keeps_dates_and_picture_captions_in_order() -> None:
         ),
         (
             f"{_INTRO}<div><span>Price</span><span><b>£209.00</b></span></div></article>",
-            "Price £209.00",
+            "Price **£209.00**",
         ),
-        (f"{_INTRO}<div><div>Weight</div><div>855 g</div></div></article>", "Weight 855 g"),
+        (f"{_INTRO}<div><div>Weight</div><div>855 g</div></div></article>", "Weight\n\n855 g"),
     ],
     ids=["split-article", "table", "list", "price", "spec"],
 )

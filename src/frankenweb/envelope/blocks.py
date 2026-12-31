@@ -40,7 +40,7 @@ class _Scan(HTMLParser):
         self.base = base
         self.warnings = warnings
         self.remaining = BLOCK_BYTES_MAX
-        self.links: dict[str, str] = {}  # href -> first text, in page order
+        self.links: dict[str, str] = {}  # href -> first nonempty text, in page order
         self.images: dict[str, str] = {}  # src -> alt
         self.tables: list[Table] = []
         self._a: tuple[str, str] | None = None
@@ -68,14 +68,18 @@ class _Scan(HTMLParser):
                 text = _clip(text)
                 if self._reserve(href, text):
                     self.links[href] = text
+            elif href and self.links.get(href) == "" and (label := _clip(text)):
+                if self._reserve(label):
+                    self.links[href] = label
             self._a = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         a = dict(attrs)
         if tag == "a":
             self._end_anchor()
-            if len(self.links) < LINKS_MAX:
-                self._a = resolve(self.base, a.get("href"), self.warnings), ""
+            href = resolve(self.base, a.get("href"), self.warnings)
+            if len(self.links) < LINKS_MAX or self.links.get(href) == "":
+                self._a = href, ""
         elif tag == "img":
             src = image_source(self.base, a)
             if src and src not in self.images and len(self.images) < IMAGES_MAX:

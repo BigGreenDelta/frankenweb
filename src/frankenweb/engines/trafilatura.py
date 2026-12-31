@@ -1,13 +1,11 @@
-"""trafilatura as the main-content step (plan 8.1): page HTML in, main-content HTML
-out. The converter bake-off (bench/convert) kept it as the default; the core's
-converter turns its HTML into Markdown.
-"""
+"""Keep the configured entry point while the old adapter awaits removal."""
 
 import re
 
 from lxml.html import HtmlElement
 
 from .base import EngineContext, Health
+from .reader import MainContent as MainContent
 
 _VALUE_BUTTONS = (
     "(//p[preceding-sibling::*[1][self::p and normalize-space()"
@@ -185,7 +183,7 @@ def _keep_button_values(root: HtmlElement) -> None:
             button.drop_tag()
 
 
-class MainContent:
+class _LegacyMainContent:
     caps = frozenset({"main_content"})
 
     def __init__(self, ctx: EngineContext) -> None:

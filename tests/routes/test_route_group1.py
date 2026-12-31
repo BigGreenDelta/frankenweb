@@ -137,7 +137,9 @@ def test_http_shell_escalates_when_the_generic_chain_runs() -> None:
     html = (FIXTURES / "listing-shell.html").read_text()
     converter = Converter(EngineContext("html-to-markdown", "test"))
     main = MainContent(EngineContext("trafilatura", "test"))
-    md = html_to_markdown(html, LISTING, main, converter).markdown
+    assert not html_to_markdown(html, LISTING, main, converter).markdown.strip()
+    # Keep testing the judge with a full-page conversion that includes the footer.
+    md = converter.convert(html, LISTING)
     assert "Financial Conduct Authority" in md
     assert len(md) >= judge.DEFAULT_MIN_CHARS
     reply = EngineReply("ok", 200, LISTING, "text/html", html=html, markdown=md)

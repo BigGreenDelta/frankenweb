@@ -1290,13 +1290,17 @@ def test_sparse_render_recovers_main_content(
     assert len(html) == size
     reply = ok(html)
     _, baseline, _ = chains.convert(reply, MAIN, CONV)
-    assert judge.rendered_shell(baseline, html)
-    assert expected not in baseline
+    assert expected in baseline
     http, stealth = FakeFetcher("h", reply=reply), FakeBrowser("s", reply=reply)
-    result = run(full(http=["h"], stealth=["s"]), slots(http, stealth))
+    native = run(full(http=["h"], stealth=["s"]), slots(http, stealth))
+    assert native.status == status and expected in native.markdown
+    # Exercise the recovery contract with a selector that actually omits the details.
+    short = "Partial description. " * 25
+    assert judge.rendered_shell(short, html)
+    result = runner(full(http=["h"], stealth=["s"]), slots(http, stealth), TableMain({html: short}))
     assert result.step == "stealth" and result.status == status, result.tiers_tried
     assert expected in result.markdown
-    assert len(result.markdown) > len(baseline)
+    assert len(result.markdown) > len(short)
     if status == "partial":
         assert any("stealth main-content retry" in note for note in result.warnings)
     if fixture == "lexus":
@@ -1314,7 +1318,10 @@ def test_sparse_render_with_hidden_main_stays_partial(attribute: str) -> None:
     html = source.replace("</head>", f"<style>/*{'x' * 350_000}*/</style></head>")
     html = html.replace("<body>", f"<body {attribute}>")
     http, stealth = FakeFetcher("h", reply=ok(html)), FakeBrowser("s", reply=ok(html))
-    result = run(full(http=["h"], stealth=["s"]), slots(http, stealth))
+    native = run(full(http=["h"], stealth=["s"]), slots(http, stealth))
+    assert native.status == "error" and not native.markdown
+    # With a visible excerpt, the retry must still leave the hidden main alone.
+    result = runner(full(http=["h"], stealth=["s"]), slots(http, stealth), SelectOnly())
     assert result.status == "partial", result.tiers_tried
     assert "Lexus LBX" not in result.markdown
 
@@ -1341,7 +1348,11 @@ def test_main_content_retry_survives_comment_and_later_shell() -> None:
     http = FakeFetcher("h", reply=ok(html))
     browser = FakeBrowser("b", reply=ok(html))
     stealth = FakeBrowser("s", reply=ok(html.replace("<main>", "<main hidden>", 1)))
-    result = run(full(http=["h"], browser=["b"], stealth=["s"]), slots(http, browser, stealth))
+    native = run(full(http=["h"], browser=["b"], stealth=["s"]), slots(http, browser, stealth))
+    assert native.status == "partial" and "Explore Genuine Parts" in native.markdown
+    result = runner(
+        full(http=["h"], browser=["b"], stealth=["s"]), slots(http, browser, stealth), SelectOnly()
+    )
     assert any(a.step == "stealth" and a.outcome == "shell" for a in result.attempts)
     assert result.step == "browser" and result.status == "partial"
     assert "Explore Genuine Parts" in result.markdown
@@ -1427,7 +1438,11 @@ def test_loading_render_allows_later_full_recovery() -> None:
 def test_winning_short_render_with_empty_root_stays_partial(key: str, step: str) -> None:
     pages = REPO / "tests" / "fixtures" / "script-app"
     http = FakeFetcher("h", reply=ok((pages / f"{key}.html").read_text()))
-    renderer = FakeBrowser("b", reply=ok((pages / "n1.html").read_text()))
+    # The navigation alone no longer supplies the text of a winning render.
+    source = (pages / "n1.html").read_text()
+    assert not chains.convert(ok(source), MAIN, CONV)[1].strip()
+    render = source.replace("<body>", "<body><p>Products " + "In stock. " * 15 + "</p>")
+    renderer = FakeBrowser("b", reply=ok(render))
     paid = FakeFetcher("p", reply=ok())
     guard = Ledger()
     res = run(

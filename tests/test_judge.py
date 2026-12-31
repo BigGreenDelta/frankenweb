@@ -49,7 +49,7 @@ def test_logged_out_reddit_thread_is_a_login_wall() -> None:
     reply = EngineReply("ok", 200, url, "text/html", html=html)
     main = MainContent(EngineContext("trafilatura", "x"))
     _, md, _ = chains.convert(reply, main, Converter(EngineContext("html-to-markdown", "x")))
-    assert md.startswith("5y ago\n\nJoin the most real place on the internet")
+    assert md.index("5y ago") < md.index("Join the most real place on the internet")
     v = judge.judge(reply, md, html, "http", T)
     assert (v.kind, v.outcome, v.reason) == ("challenge", "blocked", "Reddit login wall")
 

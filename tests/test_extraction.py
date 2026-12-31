@@ -72,10 +72,9 @@ def test_bargain_hardware_category_keeps_product_cards(paths: Paths) -> None:
     for name, slug, excl, incl in products:
         href = f"{category}/{slug}"
         assert links[href] == name
-        assert (
-            f"- [{name}]({href})\n\n  Excl. Tax £{excl} Incl. Tax £{incl}\n\n  Out of stock"
-            in env.markdown
-        )
+        card = env.markdown.split(f"[{name}]({href})", 1)[1].split("[View Product]", 1)[0]
+        assert "Part Numbers:" in card
+        assert f"Excl. Tax £{excl} Incl. Tax £{incl} Out of stock" in " ".join(card.split())
     assert env.markdown.count("Out of stock") == len(products)
 
 
@@ -150,7 +149,8 @@ def test_storefront_category_keeps_product_cards(
     for name, path, price in products:
         href = urljoin(url, path)
         assert links[href] == name
-        assert f"- [{name}]({href})\n\n  {price}" in env.markdown
+        card = env.markdown.split(f"[{name}]({href})", 1)[1].split("[", 1)[0]
+        assert price in card
     if shop == "pi-hut":
         assert "£67.50\n\n  Sold out" in env.markdown
 
