@@ -41,7 +41,12 @@ def _keep_date(node: HtmlElement) -> None:
         node.tag = "p"
         return
     node.tag = "span"
-    _separate(node)
+    part = node
+    while part is not box:
+        _separate(part)
+        if (before := part.getprevious()) is not None:
+            _separate(before)
+        part = part.getparent()
     for part in box.iterdescendants("div"):
         part.tag = "span"
         _separate(part)
@@ -164,15 +169,15 @@ class MainContent:
             node.tag = "hi"
             node.set("rend", "#t")
         # More paragraphs can make trafilatura settle for a smaller part of the page.
-        bare = self._extract(root)
-        dates_or_captions = _keep_dates_and_captions(root)
-        selected = self._extract(root) if dates_or_captions else bare
+        selected = self._extract(root)
         if _keep_text_rows(root):
             rows = self._extract(root)
             if _keeps_text(selected, rows):
                 selected = rows
-        if dates_or_captions and not _keeps_words(bare, selected):
-            selected = bare
+        if _keep_dates_and_captions(root):
+            dated = self._extract(root)
+            if _keeps_words(selected, dated):
+                selected = dated
         if inline:
             selected = selected.replace("<var>", "<code>").replace("</var>", "</code>")
         return selected

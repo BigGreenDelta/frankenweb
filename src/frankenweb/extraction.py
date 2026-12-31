@@ -583,11 +583,9 @@ def _metadata(
                 offers = node["offers"]
                 if isinstance(offers, list) and len(offers) == 1:
                     offers = offers[0]
-                if (
-                    not isinstance(offers, dict)
-                    or offers.get("url")
-                    or resolve(base, target) != base
-                ):
+                if not isinstance(offers, dict):
+                    node = {**node, "sku": None}
+                elif urlsplit(_string(offers.get("url"))).query:
                     node = {**node, "offers": [], "sku": None}
         if target and resolve(base, target) != base:
             continue

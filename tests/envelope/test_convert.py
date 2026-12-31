@@ -186,9 +186,30 @@ def test_captions_do_not_replace_the_article_body() -> None:
     assert md.count("Body sentence") == 60
 
 
+def test_rejecting_captions_keeps_spaces_in_specification_rows() -> None:
+    rows = (
+        '<div class="specs"><div><span>Weight</span><span>280 g</span></div>'
+        "<div><span>Drop</span><span>8 mm</span></div>"
+        "<div><span>Stack height</span><span>34 mm</span></div></div>"
+    )
+    body = "".join(
+        f"<div>Body sentence {i} tells the reader a new fact about the trail and the shoes "
+        f"we wore on it.</div><figure><img src='a{i}.jpg'><figcaption>A long caption about "
+        f"the shoe on the wet trail in the early morning light number {i}.</figcaption></figure>"
+        for i in range(5)
+    )
+    html = f"<html><body><article><h1>Trail shoes</h1>{rows}{body}</article></body></html>"
+    md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert "Weight 280 g" in md
+    assert "Drop 8 mm" in md
+    assert "Stack height 34 mm" in md
+    assert md.count("Body sentence") == 5
+
+
 @pytest.mark.parametrize(
     ("markup", "expected"),
     [
+        ("<div><span>Updated</span><time>4 May 2026</time></div>", "Updated 4 May 2026"),
         ("<div>Last updated <time>4 May 2026</time></div>", "Last updated 4 May 2026"),
         (
             '<div class="card"><div><a href="/o">Other story</a></div>'

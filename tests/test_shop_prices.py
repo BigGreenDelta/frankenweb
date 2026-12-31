@@ -157,6 +157,17 @@ def test_a_query_cannot_fall_back_to_the_default_sku(with_urls: bool) -> None:
     assert envelope["extraction"]["fields"]["price"]["value"] is None
 
 
+def test_a_query_keeps_a_single_offer_without_a_url() -> None:
+    data = product(sku="S", price=20, availability="InStock")
+    data["offers"] = [data["offers"]]
+    envelope, _ = fetch(page(ld(data), TEXT), SHOP + "?gclid=1")
+    assert envelope["status"] == "ok"
+    (facts,) = blocks(envelope, "product_facts")
+    assert facts["price"] == {"amount": 20, "currency": "GBP"}
+    assert facts["availability"] == "In stock"
+    assert envelope["extraction"]["fields"]["price"]["value"] == "20"
+
+
 def test_an_offer_without_a_url_makes_the_match_ambiguous() -> None:
     data = {
         **product(),
