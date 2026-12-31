@@ -12,6 +12,10 @@ from .base import EngineContext, Health, SearchHit, SearchQuery
 MAX_RESPONSE = 4 * 1024 * 1024
 
 
+class UnresponsiveEngines(Exception):
+    """SearXNG returned no hits and named failed engines."""
+
+
 class Remote:
     caps = frozenset({"search"})
 
@@ -59,9 +63,18 @@ class Remote:
             raw = response.read(MAX_RESPONSE + 1)
             if len(raw) > MAX_RESPONSE:
                 raise ValueError("Search response too large")
-            rows = json.loads(raw)["results"]
+            payload = json.loads(raw)
+            rows = payload["results"]
             if not isinstance(rows, list):
                 raise ValueError("Expected search results")
+            if not rows:
+                failed = [
+                    entry[0]
+                    for entry in payload.get("unresponsive_engines") or []
+                    if isinstance(entry, list) and entry and isinstance(entry[0], str) and entry[0]
+                ]
+                if failed:
+                    raise UnresponsiveEngines(", ".join(failed))
             return rows
 
     async def search(self, q: SearchQuery) -> list[SearchHit]:

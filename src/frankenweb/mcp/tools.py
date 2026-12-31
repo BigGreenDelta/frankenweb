@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from .. import cache, chains, logs, payloads, plates, stats
 from ..core import Core, payload_selection, request_opts
 from ..engines.base import EngineReply, Fetcher, Searcher, SearchQuery
+from ..engines.searxng import UnresponsiveEngines
 from ..envelope import budget, cursor, normalise
 from ..envelope.render import (
     OPTION_KEYS,
@@ -423,6 +424,11 @@ class Invocation:
             start = time.monotonic()
             try:
                 hits = await engine.search(q)
+            except UnresponsiveEngines as exc:
+                env.engine = EngineRef(eid, engine.version, self.core.generation, "search")
+                env.status = "error"
+                env.warnings.append(f"SearXNG reported failed search engines: {exc}")
+                return
             finally:
                 attempt.wall_s = time.monotonic() - start
             links = [LinkItem(h.title or h.url, h.url) for h in hits[: q.limit] if valid(h.url)]

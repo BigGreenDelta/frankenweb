@@ -309,6 +309,16 @@ def _price_range(items: list[JsonObject]) -> str:
     return f"{currency} {low}" if low == high else f"{currency} {low} to {currency} {high}"
 
 
+def _unavailable(ctx: RouteContext, variation: str) -> RouteResult:
+    subject = "Item or selected variation" if variation else "Item"
+    return RouteResult(
+        "final",
+        ctx.fetcher_id,
+        reason=f"{subject} unavailable through the eBay Browse API (HTTP 404)",
+        no_cache=True,
+    )
+
+
 def _listing(
     ctx: RouteContext, item: JsonObject, group: JsonObject, *, selected: bool = True
 ) -> RouteResult:
@@ -616,6 +626,8 @@ class EbayApi:
         if variation:
             params["legacy_variation_id"] = variation
         reply, item = await self._browse(ctx, app, token, "/item/get_item_by_legacy_id", params)
+        if variation and reply.http_status == 404:
+            return _unavailable(ctx, variation)
         group_id = _text(_object(item.get("primaryItemGroup")).get("itemGroupId"))
         # A bare legacy ID can identify a group without selecting any child.
         if not variation and reply.http_status in (400, 404):
@@ -625,6 +637,8 @@ class EbayApi:
             group_reply, group = await self._browse(
                 ctx, app, token, "/item/get_items_by_item_group", {"item_group_id": group_id}
             )
+            if group_reply.http_status == 404 and reply.http_status in (400, 404):
+                return _unavailable(ctx, variation)
             self._check_reply(group_reply, group)
             items = _objects(group.get("items"))
             if not items:
