@@ -132,6 +132,22 @@ _PROSE = "We test every shoe on the same trail and we buy all of them ourselves.
 _INTRO = f"<article><h1>Trail shoes</h1><p>{_PROSE * 13}</p>"
 
 
+@pytest.mark.parametrize(
+    "heading",
+    [
+        '<h2>Wet trails</h2><a href="#wet"><svg></svg></a>',
+        '<a href="#wet"></a><h2>Wet trails</h2>',
+        '<h2>Wet trails<a href="#wet"></a></h2>',
+    ],
+)
+def test_empty_permalinks_do_not_hide_headings(heading: str) -> None:
+    html = f"""{_INTRO}<div>{heading}</div>
+    <p>Read the <a href="#dry">dry trail guide</a>.</p></article>"""
+    md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert "## Wet trails\n\nRead the [dry trail guide](https://x.test/docs/page.html#dry)" in md
+    assert "#wet" not in md
+
+
 def test_inline_code_stays_in_sentences_and_preformatted_code_stays_fenced() -> None:
     html = f"""
     {_INTRO}

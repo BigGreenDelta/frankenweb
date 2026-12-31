@@ -23,6 +23,17 @@ _TEXT_ROWS = (
     "[not(.//*[@hidden or @aria-hidden='true'][normalize-space()])]"
 )
 _DATE_PARTS = {"a", "abbr", "b", "cite", "div", "em", "i", "small", "span", "strong", "time"}
+_HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+
+
+def _keep_headings(root: HtmlElement) -> None:
+    # Even one empty link makes Trafilatura discard a short wrapper as navigation.
+    for link in root.xpath(
+        "//a[starts-with(@href, '#') and @href != '#' and not(normalize-space() or .//img)]"
+    ):
+        neighbors = link.getparent(), link.getprevious(), link.getnext()
+        if any(node is not None and node.tag in _HEADINGS for node in neighbors):
+            link.drop_tree()
 
 
 def _separate(part: HtmlElement) -> None:
@@ -158,6 +169,7 @@ class MainContent:
         if root is None:
             return ""
         _keep_button_values(root)
+        _keep_headings(root)
         # Trafilatura serializes every code element as pre. Its inline monospace
         # tag survives selection as var, which the converter needs as code.
         inline = [
