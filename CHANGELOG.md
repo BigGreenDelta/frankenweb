@@ -11,6 +11,15 @@ made: [docs/releasing.md](docs/releasing.md).
   empty cells and shared labels. Unclear tables stay in plain text.
   ([#211](https://github.com/BigGreenDelta/frankenweb/pull/211))
 
+## 0.8.3
+
+### Fixed
+
+- Product pages show the selected offer's price and stock.
+  ([#210](https://github.com/BigGreenDelta/frankenweb/pull/210))
+- Articles keep dates and picture captions. Inline code stays in its sentence.
+  ([#210](https://github.com/BigGreenDelta/frankenweb/pull/210))
+
 ## 0.8.2
 
 ### Fixed
