@@ -20,13 +20,14 @@ found it needs:
 
 import json
 import re
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlsplit
 
 from lxml import etree
-from lxml.html import HtmlElement, fromstring
+from lxml.html import HtmlElement, document_fromstring, fromstring
 
 from ..engines.base import Converter, MainContent
 from . import budget
@@ -266,7 +267,8 @@ def _split_page(html: str) -> tuple[str, str]:
     if not (woo or shopify or cookiebot or modal):
         return html, ""
     try:
-        root = fromstring(html)
+        # Keep fragments readable after detaching a modal leaves just one main.
+        root = document_fromstring(html) if modal else fromstring(html)
     except etree.ParserError, ValueError:
         return html, ""
     dialogs = []
@@ -524,6 +526,17 @@ def _linked_fields(anchors: list[tuple[str, str]]) -> bool:
     return False
 
 
+def _keeps_words(markdown: str, whole: str) -> bool:
+    selected = Counter(re.findall(r"\w+", _flat(markdown)))
+    kept = Counter(re.findall(r"\w+", _flat(whole)))
+    if not (missing := selected - kept):
+        return True
+    # Selection can join a price to its label ("99Learn"). Count the separated
+    # parts only against words not already needed elsewhere in the selection.
+    parts = Counter(part for word in missing.elements() for part in re.findall(r"\d+|\w+", word))
+    return parts <= kept - selected
+
+
 def html_to_markdown(
     html: str, url: str, main: MainContent | None, converter: Converter | None
 ) -> Converted:
@@ -559,9 +572,8 @@ def html_to_markdown(
     if converter is None:
         selected = main.select(html, url) if main is not None else html
         return result(absolute_links(selected, base, page.warnings), selected)
-    # Even without the modal, selection can reduce a listing to a few links.
-    # Read the page in order, as for names and prices split across widget links.
-    if main is None or dialogs or (page.frame_data and _linked_fields(page.anchors)):
+    # Keep names and prices split across widget links in document order.
+    if main is None or (page.frame_data and _linked_fields(page.anchors)):
         return whole_page()
     if "productpagewrapper" in html and urlsplit(url).hostname in {
         "laptopsdirect.co.uk",
@@ -582,6 +594,11 @@ def html_to_markdown(
     md = absolute_links(converter.convert(selected, base), base, page.warnings)
     if lost_too_many(*_loss(page.anchors, md, base)):
         return whole_page()
+    if dialogs:
+        # The full page can restore listing details but drop text in tab panels.
+        whole = whole_page()
+        if _keeps_words(md, whole.markdown):
+            return whole
     if cards := _product_cards(html, md, base):
         products = absolute_links(converter.convert(cards, base), base, page.warnings)
         return result(f"{md.rstrip()}\n\n{products}".lstrip(), f"{selected}\n{cards}")
@@ -603,7 +620,7 @@ def recover_rendered_main(
     """Retry a sparse render inside its declared main content with the full-page converter."""
     html, dialogs = _split_page(html)
     if dialogs:
-        # Already read with the full-page converter, including the notice.
+        # Retrying just the main region would drop the notice.
         return None
     page = _Page(html, url)
     try:

@@ -3,7 +3,7 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
-## 0.8.4
+## 0.8.5
 
 ### Fixed
 

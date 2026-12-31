@@ -807,6 +807,32 @@ def test_article_precedes_modal_notice_and_its_links(notice: str) -> None:
     assert "[Terms](https://x.test/news/terms)" in text
 
 
+def test_external_modal_keeps_text_in_a_hidden_tab_panel() -> None:
+    html = (
+        "<main><h1>Shelving unit</h1><p>Includes mounting hardware.</p>"
+        '<div role="tabpanel" hidden><p>Anchor the shelf to the wall.</p></div></main>'
+        '<div role="dialog" aria-modal="true">Cookie choices</div>'
+    )
+    text = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert text.index("Anchor the shelf to the wall.") < text.index("Cookie choices")
+    assert text.count("Cookie choices") == 1
+
+
+def test_modal_keeps_full_listing_when_selection_joins_price_and_link_text() -> None:
+    html = (
+        "<html><body><main><h1>Lamps</h1><ul><li>Desk lamp "
+        '<a href="/lamp"><div>£19.99</div><div>Learn more</div></a></li></ul></main>'
+        '<div role="dialog" aria-modal="true">Cookie choices</div></body></html>'
+    )
+    text = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert text.index("[£19.99 Learn more](https://x.test/lamp)") < text.index("Cookie choices")
+
+
+def test_full_page_cannot_reuse_words_or_join_separate_fields() -> None:
+    assert not convert._keeps_words("99Learn 99 Learn", "99 Learn")
+    assert not convert._keeps_words("19.99 ex VAT", "19.99ex VAT")
+
+
 def test_external_modals_keep_document_order_and_nested_text_once() -> None:
     modal = '<div role="dialog" aria-modal="true">'
     html = f"{modal}First{modal}Nested</div></div><main><p>Article</p></main>{modal}Last</div>"
