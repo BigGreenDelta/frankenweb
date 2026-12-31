@@ -18,7 +18,6 @@ from ..envelope.budget import MAX_BYTES
 from ..envelope.tokens import ATX
 from ..hardening import no_dumps
 from ..workers.host import check_privileges
-from . import _pdf_layout
 
 MAX_PAGES = 250
 MAX_EXPANDED = 100_000_000
@@ -230,14 +229,12 @@ def _prose(text: str) -> str:
     return "\\" + text if ATX.match(text) else text
 
 
-def _bookmarks(lines: list[str], outline: list[tuple[int, str]]) -> dict[int, tuple[int, str]]:
+def _page_blocks(lines: list[str], outline: list[tuple[int, str]]) -> list[str]:
     """Promote whole lines that match one outline title exactly and once.
 
     Candidates whose lines overlap are all dropped: the text alone cannot say which
     bookmark owns the shared lines, and the outline order must not decide it.
     """
-    if not outline:
-        return {}
     keys = [_key(line) for line in lines]
     windows: dict[str, list[tuple[int, int]]] = {}  # text: (first line, line count)
     for size in range(1, HEADING_LINES + 1):
@@ -251,33 +248,21 @@ def _bookmarks(lines: list[str], outline: list[tuple[int, str]]) -> dict[int, tu
         if len(spots) == 1 and titles[want] == 1:
             candidates.append((*spots[0], level))
     cover = Counter(line for start, size, _ in candidates for line in range(start, start + size))
-    found = {}
-    for start, size, level in candidates:
-        if all(cover[line] == 1 for line in range(start, start + size)):
-            heading = _flat(" ".join(lines[start : start + size]))
-            found[start] = (size, "#" * min(6, level + 1) + " " + heading)
-    return found
-
-
-def _page_blocks(lines: list[str], outline: list[tuple[int, str]], layout: str) -> list[str]:
-    found = _bookmarks(lines, outline)
-    if layout:
-        # The document's own bookmarks take precedence over inferred layout.
-        used = {i for start, (size, _) in found.items() for i in range(start, start + size)}
-        for start, size, block in _pdf_layout.matches(lines, layout):
-            span = range(start, start + size)
-            if used.isdisjoint(span):
-                found[start] = (size, block)
-                used.update(span)
+    found = {
+        start: (size, level)
+        for start, size, level in candidates
+        if all(cover[line] == 1 for line in range(start, start + size))
+    }
     blocks: list[str] = []
     text: list[str] = []
     index = 0
     while index < len(lines):
         if index in found:
-            size, block = found[index]
+            size, level = found[index]
             blocks.append(_prose(" ".join(text)))
             text = []
-            blocks.append(block)
+            heading = " ".join(lines[index : index + size])
+            blocks.append("#" * min(6, level + 1) + " " + _flat(heading))
             index += size
         else:
             text.append(lines[index])
@@ -301,17 +286,15 @@ def _pdf(document: Any, raw: bytes, ocr: bool, outline: Sequence[tuple[int, str,
         _read_scan(raw, missing, pages)
     if not pages or any(sparse(lines) for lines in pages.values()):
         return ""
-    # Keep the full memory budget for OCR on scans and mixed documents.
-    hints = {} if missing else _pdf_layout.inspect(raw, len(pages))
     marks: dict[int, list[tuple[int, str]]] = {}
     for level, title, number in outline:
         if number in pages and number not in missing:  # OCR lines are not matched.
             marks.setdefault(number, []).append((level, title))
-    if not marks and not hints:
+    if not marks:
         return "\n\n".join(" ".join(pages[n]) for n in sorted(pages))
     # With headings in play, an unmarked page's text is escaped the same way.
     return "\n\n".join(
-        "\n\n".join(_page_blocks(pages[n], marks.get(n, []), hints.get(n, "")))
+        "\n\n".join(_page_blocks(pages[n], marks[n])) if n in marks else _prose(" ".join(pages[n]))
         for n in sorted(pages)
     )
 

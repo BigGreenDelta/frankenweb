@@ -1,6 +1,7 @@
 import asyncio
 import copy
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.engines.html_to_markdown import Converter
 from frankenweb.engines.trafilatura import MainContent
 from frankenweb.envelope.types import Price, ProductFacts
+from frankenweb.extraction import Intent
 
 REPO = Path(__file__).resolve().parents[1]
 BASE = tomllib.loads((REPO / "chains.toml").read_text())
@@ -232,6 +234,111 @@ def full(**engines: object) -> chains.Chains:
 
 def slots(*engines, cost: str = "free") -> dict[str, chains.Slot]:
     return {e.id: chains.Slot(e, cost) for e in engines}
+
+
+def markdown_link(href: str) -> str:
+    return f'<link rel="alternate" type="text/markdown" href="{href}">'
+
+
+def script_page(links: str) -> EngineReply:
+    return ok(
+        f"<html><head><title>Views</title>{links}</head>"
+        '<body><div id="root">This page requires JavaScript.</div>'
+        '<script src="/app.js"></script></body></html>'
+    )
+
+
+def test_readable_page_skips_alternate_and_keeps_html_output() -> None:
+    article = ARTICLE.replace("</p>", '<a href="/next">Next</a></p>')
+    page = replace(ok(article), wall_s=0.1)
+    baseline = run(full(http=["h"]), slots(FakeFetcher("h", reply=page)))
+    linked = replace(page, html=article.replace("</head>", markdown_link("p.md") + "</head>"))
+    http = FakeFetcher("h", reply=linked)
+    result = run(full(http=["h"]), slots(http))
+    assert http.calls == [URL]
+    assert result.status == "ok" and result.title == "A" and result.blocks
+    assert result.html == linked.html
+    assert replace(result, html=article) == baseline
+
+
+@pytest.mark.parametrize("shell", [True, False])
+def test_http_reads_declared_markdown(shell: bool) -> None:
+    links = markdown_link("/llms.txt") + markdown_link("docs/p.md")
+    page = (
+        script_page(links)
+        if shell
+        else ok(f"<head><title>Views</title>{links}</head><body>Brief</body>")
+    )
+    text = "# View\n\n[Next](next.md)\n\n" + "Documentation for views. " * 30
+    target = "https://x.test/docs/p.md"
+    alternate = EngineReply("ok", 200, target, "text/markdown; charset=utf-8", html=text)
+    http = FakeFetcher("h", reply=lambda url: page if url == URL else alternate)
+    browser = FakeBrowser("b")
+    result = run(full(http=["h"], browser=["b"]), slots(http, browser))
+    assert result.status == "ok" and result.markdown.startswith("# View")
+    assert result.title == "Views" and not result.html and not result.warnings
+    assert "[Next](https://x.test/docs/next.md)" in result.markdown
+    assert http.calls == [URL, target] and not http.opts[-1].follow_redirects
+    assert not browser.calls
+
+
+def test_shell_with_intent_skips_markdown_and_reads_browser_evidence() -> None:
+    page = script_page(markdown_link("p.md"))
+    alternate = EngineReply("ok", 200, URL + ".md", "text/markdown", html="Dock details. " * 60)
+    http = FakeFetcher("h", reply=lambda url: page if url == URL else alternate)
+    product = (
+        '<html><head><title>Dock</title><script type="application/ld+json">'
+        '{"@context":"https://schema.org","@type":"Product","name":"Dock","sku":"A1",'
+        '"offers":{"@type":"Offer","price":"12.00","priceCurrency":"GBP"}}</script>'
+        f"</head><body><main><h1>Dock</h1><p>{'Dock details. ' * 60}</p></main></body></html>"
+    )
+    browser = FakeBrowser("b", reply=ok(product))
+    runner = chains.Runner(
+        full(http=["h"], browser=["b"]), slots(http, browser), MAIN, env={}, converter=CONV
+    )
+    result = asyncio.run(runner.run(URL, 5, opts=chains.RequestOpts(intent=Intent("product"))))
+    assert http.calls == [URL] and browser.calls == [URL]
+    assert result.status == "ok" and result.extraction and not result.extraction.gaps
+    assert result.extraction.fields["price"].value == "12.00"
+
+
+@pytest.mark.parametrize(
+    "href", ["https://other.test/p.md", "/llms.txt", "/docs/LLMS-Full.TXT?v=1"]
+)
+def test_shell_skips_external_markdown_and_site_indexes(href: str) -> None:
+    page = script_page(markdown_link(href))
+    index = EngineReply(
+        "ok", 200, URL + ".md", "text/markdown", html="# Index\n\n" + "All pages. " * 60
+    )
+    http = FakeFetcher("h", reply=lambda url: page if url == URL else index)
+    browser = FakeBrowser("b", reply=ok())
+    result = run(full(http=["h"], browser=["b"]), slots(http, browser))
+    assert result.status == "ok" and "Part 3" in result.markdown
+    assert http.calls == [URL] and browser.calls == [URL]
+
+
+@pytest.mark.parametrize("text", ["", "# Sign in\n\nPlease log in to continue.", "Too short"])
+def test_rejected_markdown_keeps_the_shell_and_tries_browser(text: str) -> None:
+    page = script_page(markdown_link("p.md"))
+    alternate = (
+        EngineReply("ok", 200, URL + ".md", "text/markdown", html=text)
+        if text
+        else EngineReply("not_found", 404, URL + ".md")
+    )
+    http = FakeFetcher("h", reply=lambda url: page if url == URL else alternate)
+    browser = FakeBrowser("b", reply=ok())
+    result = run(full(http=["h"], browser=["b"]), slots(http, browser))
+    assert http.calls == [URL, URL + ".md"] and browser.calls == [URL]
+    assert result.attempts[0].outcome == "shell"
+    assert result.status == "ok" and "Part 3" in result.markdown and not result.warnings
+
+
+def test_http_ignores_markdown_link_in_body() -> None:
+    page = script_page("").html.replace("</body>", markdown_link("p.md") + "</body>")
+    http = FakeFetcher("h", reply=ok(page))
+    browser = FakeBrowser("b", reply=ok())
+    result = run(full(http=["h"], browser=["b"]), slots(http, browser))
+    assert result.status == "ok" and http.calls == [URL] and browser.calls == [URL]
 
 
 def test_http_ok_stops_the_chain():

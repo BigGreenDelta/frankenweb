@@ -105,14 +105,8 @@ The usage record lists the attempted engines.
   2 GiB address-space limit and accepts PDFs up to 250 pages. DOCX
   packages have limits of 5,000 entries, 100,000,000 expanded bytes and
   100,000 grid positions per table.
-- Native PDF extraction keeps Docling's text in parser order, including
-  for multiple columns. For documents with native text on every page,
-  the worker uses pdf-inspector to find headings and tables. A heading
-  must match a unique line. A whole table must match consecutive lines
-  exactly, with rows in the same order. A mismatch leaves the original
-  text in place. Bookmarks take precedence over inferred layout. Complex
-  headers and merged cells can still share a column.
-- Scans and mixed documents skip layout detection to leave memory for OCR.
+- Native PDF extraction uses the document's text layer in parser order.
+  It does not infer headings, multi-column reading order or PDF tables.
   A short page can be valid. Empty and page-number-only pages need
   recovery. With `ocr=true`, RapidOCR reads those pages using CPU models
   shipped in the pinned wheel. Without OCR, a missing page prevents a
