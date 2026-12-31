@@ -41,6 +41,44 @@ def _separate(part: HtmlElement) -> None:
         part.tail = " "
 
 
+def _keep_list_titles(root: HtmlElement) -> bool:
+    """Keep a linked title and the fields below it in the same list item."""
+    changed = False
+    for link in root.xpath(
+        "//a[@href][.//p[normalize-space()]][ancestor::li]"
+        "[not(ancestor-or-self::*[self::nav or self::footer or @role='menu'"
+        " or @hidden or @aria-hidden='true'])]"
+    ):
+        title = link.find(".//p")
+        if title.text_content().strip() != link.text_content().strip():
+            continue
+        # A block inside a link loses its target. A div around just the link
+        # gets pruned as navigation before the rest of the item is considered.
+        changed = True
+        title.tag = "span"
+        box = link.getparent()
+        if box.tag in _HEADINGS:
+            box = box.getparent()
+        while (
+            box.tag == "div"
+            and len(box) == 1
+            and not (box.text or "").strip()
+            and not (box[0].tail or "").strip()
+        ):
+            box.tag = "span"
+            box = box.getparent()
+        item = next(link.iterancestors("li"))
+        for row in item.xpath(".//li[div[2]]"):
+            for field in row.iterchildren("div"):
+                field.tag = "span"
+                _separate(field)
+    if changed:
+        # Hidden copies of a list would otherwise leave a second set of bare dates.
+        for hidden in root.xpath(".//*[@hidden][.//li//a[@href]//p]"):
+            hidden.drop_tree()
+    return changed
+
+
 def _keep_date(node: HtmlElement) -> None:
     """Keep the nearest label or sentence with the date, including nested rows."""
     if next(node.iterancestors("p", "a", "h1", "h2", "h3", "h4", "h5", "h6"), None) is not None:
@@ -190,6 +228,10 @@ class MainContent:
             dated = self._extract(root)
             if _keeps_words(selected, dated):
                 selected = dated
+        if _keep_list_titles(root):
+            linked = self._extract(root)
+            if _keeps_text(selected, linked):
+                selected = linked
         if inline:
             selected = selected.replace("<var>", "<code>").replace("</var>", "</code>")
         return selected

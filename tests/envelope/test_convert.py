@@ -179,6 +179,32 @@ def test_multiline_code_stays_fenced(markup: str, expected: str) -> None:
     assert expected in md.split("```")[1]
 
 
+@pytest.mark.parametrize("wrapper", ["div", "h3"])
+def test_list_items_keep_linked_paragraphs_with_their_dates(wrapper: str) -> None:
+    items = "".join(
+        f'<li><div><{wrapper}><a href="/path{i}"><span><p>Trail {i} reopens</p></span></a>'
+        f"</{wrapper}></div>"
+        f"<ul><li><div>Posted</div><div><span>{i} June</span></div></li></ul></li>"
+        for i in range(1, 4)
+    )
+    html = f"""{_INTRO}<div hidden><ul>{items}</ul></div><ul>{items}</ul>
+    <nav><ul>{items.replace("Trail", "Menu")}</ul></nav></article>"""
+    md = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    for i in range(1, 4):
+        assert f"[Trail {i} reopens](https://x.test/path{i}) * Posted {i} June" in " ".join(
+            md.split()
+        )
+    assert md.count("Posted") == 3
+    assert "Menu" not in md
+
+
+def test_link_density_cannot_cost_the_rest_of_a_list_item() -> None:
+    html = f"""{_INTRO}<ul><li>
+    <div><a href="/story"><p>A long headline about a trail in the hills</p></a></div>
+    <time>4 June</time></li></ul></article>"""
+    assert "4 June" in convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+
+
 def test_dates_do_not_replace_headlines() -> None:
     cards = "".join(
         f'<div><h3><a href="/s{i}">A fairly long headline about shoes and trails, story {i}</a>'
