@@ -18,7 +18,7 @@ _FIELDS = {"a", "span", "time", "small", "cite", "s", "del", "ins", "b", "strong
 # Text split only for styling: brackets, punctuation, paths, a drop cap, the parts of a price.
 _JOINED = re.compile(
     r"[(\[{/]\0|\0[)\]},.;:!?%/]|^\s*(?:[^\W\d_]\0(?=[^\W\d_])(?![A-Z\u0410-\u042f])"
-    r"|[£$€₽]\0|[\d.,]*[.,]\0\d)"
+    r"|[£$€₽]\0|[\d.,]*[.,]\0\d|#\0\d|@\0\w|[vV]\d+(?:\.\d+)*\.\0\d)"
 )
 
 

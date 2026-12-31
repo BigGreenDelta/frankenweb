@@ -129,6 +129,11 @@ def test_styled_word_price_and_path_stay_joined() -> None:
     assert read(url).strip() == "https://example.com/path"
 
 
+@pytest.mark.parametrize(("left", "right"), [("#", "1234"), ("@", "user"), ("v1.", "2")])
+def test_split_references_and_versions_stay_joined(left: str, right: str) -> None:
+    assert left + right in read(f"<span>{left}</span><span>{right}</span>")
+
+
 def test_sidebar_and_site_header_inside_main_keep_their_text() -> None:
     html = "<main><header class=site-header>Title</header><aside class=sidebar>Box</aside></main>"
     assert read(html).split() == ["Title", "Box"]
