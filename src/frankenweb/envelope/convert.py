@@ -198,6 +198,8 @@ def _split_page(html: str) -> tuple[str, str]:
         return html, ""
     dialogs = []
     if modal and len(primary := reader.landmarks(root)) == 1:
+        # The reader will see the page and the external notices separately.
+        reader.unmask_page(root, primary)
         main = primary[0]
         wrappers = set(main.iterancestors())
         for node in root.cssselect(

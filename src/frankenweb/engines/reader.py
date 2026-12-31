@@ -31,6 +31,26 @@ def unavailable(node: HtmlElement) -> bool:
     )
 
 
+def unmask_page(root: HtmlElement, primary: list[HtmlElement]) -> None:
+    # A modal can disable the page root. Keep masks on nested controls and
+    # inactive dialogs, and never override hidden or a style.
+    roots = {node for part in primary for node in (part, *part.iterancestors())}
+    if not primary:
+        roots = set(
+            root.xpath("./body/*[not(self::dialog or @role='dialog' or @role='alertdialog')]")
+        )
+    for dialog in root.cssselect(
+        "dialog[open],[role=dialog][aria-modal=true],[role=alertdialog][aria-modal=true]"
+    ):
+        branch = {dialog, *dialog.iterancestors()}
+        if any(node.tag == "template" or unavailable(node) for node in branch):
+            continue
+        for node in roots - branch:
+            if node.getparent() in branch:
+                node.attrib.pop("inert", None)
+                node.attrib.pop("aria-hidden", None)
+
+
 def _menu_key(node: HtmlElement) -> tuple[tuple[str, ...], str]:
     return tuple(node.xpath(".//a/@href")), " ".join(node.text_content().split())
 
@@ -38,7 +58,7 @@ def _menu_key(node: HtmlElement) -> tuple[tuple[str, ...], str]:
 def _remove_chrome(root: HtmlElement) -> None:
     # A mobile list can be a second copy of a declared navigation list.
     navigation = root.cssselect(_NAV)
-    # Broken markup or an open dialog can put main inside a header or an aria-hidden wrapper.
+    # Broken markup can put main inside a header.
     wrappers = {
         node for main in root.cssselect("main,[role=main]") for node in main.iterancestors()
     }
@@ -57,8 +77,6 @@ def _remove_chrome(root: HtmlElement) -> None:
             node.drop_tree()
     content = set(root.cssselect(_CONTENT))
     for node in root.cssselect("header,footer,[hidden],[inert],[aria-hidden],[style]"):
-        if node in wrappers:
-            node.attrib.pop("aria-hidden", None)
         # A tab panel is explicitly alternate content, even when another tab is active.
         if node.get("role") == "tabpanel":
             node.attrib.pop("hidden", None)
@@ -156,6 +174,8 @@ class MainContent:
             return ""
         if unavailable(root):
             return ""
+        if "aria-modal" in html or "<dialog" in html:
+            unmask_page(root, landmarks(root))
         _remove_chrome(root)
         # Without a body tag the parser leaves header and main inside head.
         for head in root.findall("head"):

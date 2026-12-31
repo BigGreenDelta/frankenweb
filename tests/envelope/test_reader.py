@@ -106,6 +106,15 @@ def test_main_survives_an_enclosing_header_or_dialog_mask() -> None:
     ]
 
 
+@pytest.mark.parametrize("tag", ["main", "article", "div"])
+def test_open_modal_disables_the_page_without_hiding_its_text(tag: str) -> None:
+    mask = "inert aria-hidden=true" if tag == "main" else "aria-hidden=true"
+    page = f"<div id=app {mask}><{tag}>Text<span inert>Copy</span></{tag}></div>"
+    dialog = "<div role=dialog aria-modal=true>Cookies?</div>"
+    assert read(page + dialog).split() == ["Text", "Cookies?"]
+    assert "Text" not in read(page + f"<div hidden>{dialog}</div>")
+
+
 def test_recipe_banner_inside_main_keeps_its_time() -> None:
     html = "<main><div role=banner><h1>Recipe</h1><p>20 mins</p></div><p>Text</p></main>"
     assert read(html).split() == ["#", "Recipe", "20", "mins", "Text"]
