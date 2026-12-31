@@ -771,6 +771,18 @@ def _conversion_page(reply: EngineReply, mask: logs.CookieMask | None) -> Engine
     return masked
 
 
+type _PageRead = tuple[
+    str,
+    str,
+    list[Block],
+    list[str],
+    judge.Verdict,
+    extraction_mod.PageExtraction | None,
+    payloads.Discovery,
+    convert_mod.Converted | None,
+]
+
+
 def _read_page(
     reply: EngineReply,
     main: MainContent | None,
@@ -781,16 +793,7 @@ def _read_page(
     intent: extraction_mod.Intent,
     discover_payloads: bool,
     site: Site | None,
-) -> tuple[
-    str,
-    str,
-    list[Block],
-    list[str],
-    judge.Verdict,
-    extraction_mod.PageExtraction | None,
-    payloads.Discovery,
-    convert_mod.Converted | None,
-]:
+) -> _PageRead:
     warnings: list[str] = []
     discovery = payloads.Discovery()
     try:
@@ -1551,6 +1554,41 @@ class Runner:
             )
             return await eng.fetch(url, fetch_opts)
         raise TypeError(f"{type(eng).__name__} cannot play the {step.name} step")
+
+    async def _read_markdown(
+        self,
+        slot: Slot,
+        alternate: str,
+        timeout_s: float,
+        read: Callable[[EngineReply], _PageRead],
+    ) -> tuple[EngineReply, _PageRead] | None:
+        """A public alternate is optional. A failure leaves the HTML verdict in force."""
+        try:
+            await self._pace(slot, alternate)
+            other = await slot.engine.fetch(
+                alternate, FetchOpts(timeout_s=timeout_s, follow_redirects=False)
+            )
+        except Exception:
+            return None
+        if (
+            other.status != "ok"
+            or other.http_status != 200
+            or other.cloudflare_challenge
+            or other.content_type.partition(";")[0].strip().lower() != "text/markdown"
+            or _oversized(other)
+            or not (other.html or other.markdown).strip()
+        ):
+            return None
+        # HTTP engines put text in html. Use the Markdown path to resolve links.
+        reply = EngineReply(
+            "ok", 200, alternate, other.content_type, markdown=other.html or other.markdown
+        )
+        try:
+            page = await asyncio.to_thread(budget.run, bind(read, reply), timeout_s)
+        except budget.LimitExceeded, _ConversionError:
+            return None
+        _, _, _, _, verdict, *_ = page
+        return (reply, page) if verdict.kind == "ok" else None
 
     async def _bytes(
         self,
@@ -2434,33 +2472,44 @@ class Runner:
                         reply = await asyncio.to_thread(_conversion_page, reply, mask)
                         reply.captured = list(observed[:32])
                         reply.capture_limited |= len(observed) > 32
-                        job = bind(
+                        read = bind(
                             _read_page,
-                            reply,
-                            self.main,
-                            self.converter,
-                            shape,
-                            t,
-                            opts.keep_duplicates,
-                            recovery_intent if recovering else intent,
-                            not cookies and not opts.session and not proxy,
-                            site,
+                            main=self.main,
+                            converter=self.converter,
+                            shape=shape,
+                            thresholds=t,
+                            keep_duplicates=opts.keep_duplicates,
+                            intent=recovery_intent if recovering else intent,
+                            discover_payloads=not cookies and not opts.session and not proxy,
+                            site=site,
                         )
                         seconds = (
                             deadline - time.monotonic() if reading or recovering else timeout_s
                         )
                         if (reading or recovering) and seconds <= 0:
                             raise budget.LimitExceeded
-                        (
-                            title,
-                            md,
-                            blocks,
-                            notes,
-                            verdict,
-                            report,
-                            discovery,
-                            retry,
-                        ) = await asyncio.to_thread(budget.run, job, seconds)
+                        page = await asyncio.to_thread(budget.run, bind(read, reply), seconds)
+                        title, md, blocks, notes, verdict, report, discovery, retry = page
+                        if (
+                            name == "http"
+                            and verdict.kind in ("shell", "thin")
+                            and opts.intent is None
+                            and slot.cost == "free"
+                            and not (cookies or opts.session or proxy)
+                            and reply.http_status == 200
+                            and _is_html(reply.content_type)
+                            and (
+                                alternate := convert_mod.markdown_alternate(
+                                    reply.html, reply.final_url or url
+                                )
+                            )
+                        ):
+                            picked = await self._read_markdown(slot, alternate, timeout_s, read)
+                            attempt.wall_s = time.monotonic() - started
+                            if picked:
+                                reply, page = picked
+                                # Keep the title supplied by the HTML document.
+                                _, md, blocks, notes, verdict, report, discovery, retry = page
                         warnings.extend(notes)
                 except budget.LimitExceeded:
                     reason = "conversion resource limit"
