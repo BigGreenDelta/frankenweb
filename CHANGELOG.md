@@ -10,6 +10,17 @@ made: [docs/releasing.md](docs/releasing.md).
 - Public pages that reload themselves after HTTP 401 return the new page and its status.
   ([#215](https://github.com/BigGreenDelta/frankenweb/pull/215))
 
+## 0.8.5
+
+### Fixed
+
+- Pages such as Youla listings show the main content first and the popup
+  notice after it.
+  ([#213](https://github.com/BigGreenDelta/frankenweb/pull/213))
+- Product cards keep names and prices together without the hidden widget data
+  on pages such as Yandex Market.
+  ([#213](https://github.com/BigGreenDelta/frankenweb/pull/213))
+
 ## 0.8.4
 
 ### Fixed

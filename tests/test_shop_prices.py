@@ -405,3 +405,31 @@ def test_a_dyson_block_stays_blocked() -> None:
     envelope, browser = fetch("<h1>Sorry, you have been blocked</h1>", DYSON, status=403)
     assert envelope["status"] == "blocked"
     assert browser.calls == []
+
+
+@pytest.mark.parametrize("repeats", [1, 50])
+def test_rendered_listing_precedes_a_modal_advert(repeats: int) -> None:
+    router, browser = shop_router('<div id="app"></div><script src="/app.js"></script>', SHOP)
+    html = (
+        "<html><body><main><h1>Green lamp</h1><div>125 RUB</div>"
+        "<div>Example town</div><div>Working bulb included</div>"
+        '<a href="/shop">Lamp shop</a><time>31 December</time></main>'
+        '<div role="dialog" aria-modal="true"><p>Watch a film tonight. '
+        + "Choose a film. " * repeats
+        + "</p></div></body></html>"
+    )
+    browser.reply = EngineReply("ok", 200, SHOP, "text/html", html=html)
+    result, _ = asyncio.run(router.fetch(SHOP, timeout_s=5))
+    assert browser.calls == [SHOP]
+    text = result["markdown"]
+    listing, advert, _ = text.partition("Watch a film tonight.")
+    assert advert
+    for field in (
+        "Green lamp",
+        "125 RUB",
+        "Example town",
+        "Working bulb included",
+        "Lamp shop",
+        "31 December",
+    ):
+        assert field in listing

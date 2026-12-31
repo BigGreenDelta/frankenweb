@@ -789,3 +789,116 @@ def test_route_page_uses_the_configured_converter_with_generic_blocks():
     )
     (links,) = page.blocks
     assert links.type == "links" and links.items[0].href == "https://x.test/shop/one"
+
+
+def test_widget_cards_keep_names_and_prices_without_their_frame_data() -> None:
+    data = '<noframes data-state>{"widgets":{"label":"<b>internal</b>"}}</noframes>'
+    cards = "".join(
+        f'<div><a href="/{i}"><span>Lamp {i}</span></a>{data}'
+        f'<a href="/{i}"><span>{i}5 RUB</span></a></div>'
+        for i in range(1, 4)
+    )
+    html = f"<main><h1>Lamps</h1>{cards}<p>Delivery included.</p></main>"
+    got = convert.html_to_markdown(html, URL, MAIN, CONV)
+    assert "widgets" not in got.markdown and "internal" not in got.markdown
+    assert "Delivery included." in got.markdown
+    text = got.markdown
+    for i in range(1, 4):
+        link = f"(https://x.test/{i})"
+        name, price = f"[Lamp {i}]{link}", f"[{i}5 RUB]{link}"
+        assert name in text and price in text
+        assert text.index(name) < text.index(price)
+        text = text.split(price, 1)[1]
+
+
+def test_only_frame_data_is_removed_at_its_parser_position() -> None:
+    data = '{"widgets":{"n":1}}'
+    html = (
+        f"<p>Visible {data}</p>\n<NOFRAMES>\n {data}\n</NOFRAMES>Tail"
+        f"<script>let example = '<noframes>{data}</noframes>';</script>"
+        "<noframes>Read this instead</noframes><noframes>[1, 2]</noframes>"
+        "<noframes>[Link] to the index</noframes><p>Last</p>"
+    )
+    got = convert.html_to_markdown(html, URL, Passthrough(), None)
+    assert got.markdown == html.replace(f"\n {data}\n", "").replace("[1, 2]", "")
+
+
+def test_frame_data_alone_does_not_switch_an_article_to_the_whole_page() -> None:
+    html = '<article><p>Visible text</p><noframes>{"data": 123}</noframes></article>'
+    reader = Recording()
+    result = convert.html_to_markdown(html, URL, Passthrough(), reader)
+    assert not result.whole_page
+    assert "Visible text" in reader.calls[0][1] and "123" not in reader.calls[0][1]
+
+
+@pytest.mark.parametrize(
+    "notice",
+    [
+        '<div id="CybotCookiebotDialog"><p>Cookie choices</p><button>Accept</button></div>',
+        "<p>Subscribe to keep reading. "
+        + "Monthly membership includes the archive. " * 25
+        + "</p>",
+    ],
+)
+def test_article_precedes_modal_notice_and_its_links(notice: str) -> None:
+    html = (
+        '<html><head><base href="/news/"><title>Trail report</title></head><body>'
+        f'<div role="dialog" aria-modal="true">{notice}<a href="terms">Terms</a></div>'
+        "<main><article><h1>Trail report</h1><p>The bridge opened on Friday.</p>"
+        '<a href="map">Route map</a></article></main></body></html>'
+    )
+    got = convert.html_to_markdown(html, URL, MAIN, CONV)
+    text = got.markdown
+    assert got.title == "Trail report"
+    label = "Cookie choices" if "Cookie choices" in notice else "Subscribe to keep reading."
+    assert text.index("The bridge opened") < text.index(label) < text.index("[Terms]")
+    assert text.count(label) == 1
+    assert "[Route map](https://x.test/news/map)" in text
+    assert "[Terms](https://x.test/news/terms)" in text
+
+
+def test_external_modal_keeps_text_in_a_hidden_tab_panel() -> None:
+    html = (
+        "<main><h1>Shelving unit</h1><p>Includes mounting hardware.</p>"
+        '<div role="tabpanel" hidden><p>Anchor the shelf to the wall.</p></div></main>'
+        '<div role="dialog" aria-modal="true">Cookie choices</div>'
+    )
+    text = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert text.index("Anchor the shelf to the wall.") < text.index("Cookie choices")
+    assert text.count("Cookie choices") == 1
+
+
+def test_modal_keeps_full_listing_when_selection_joins_price_and_link_text() -> None:
+    html = (
+        "<html><body><main><h1>Lamps</h1><ul><li>Desk lamp "
+        '<a href="/lamp"><div>£19.99</div><div>Learn more</div></a></li></ul></main>'
+        '<div role="dialog" aria-modal="true">Cookie choices</div></body></html>'
+    )
+    text = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert text.index("[£19.99 Learn more](https://x.test/lamp)") < text.index("Cookie choices")
+
+
+def test_full_page_cannot_reuse_words_or_join_separate_fields() -> None:
+    assert not convert._keeps_words("99Learn 99 Learn", "99 Learn")
+    assert not convert._keeps_words("19.99 ex VAT", "19.99ex VAT")
+
+
+def test_external_modals_keep_document_order_and_nested_text_once() -> None:
+    modal = '<div role="dialog" aria-modal="true">'
+    html = f"{modal}First{modal}Nested</div></div><main><p>Article</p></main>{modal}Last</div>"
+    text = convert.html_to_markdown(html, URL, MAIN, CONV).markdown
+    assert text.split() == ["Article", "First", "Nested", "Last"]
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<main><section role='dialog' aria-modal='true'>Inside</section></main>",
+        "<section role='dialog' aria-modal='true'><main>Wrapped</main></section>",
+        "<main>A</main><main>B</main><section role='dialog' aria-modal='true'>More</section>",
+        "<main>A</main><section role='dialog' aria-modal='false'>More</section>",
+        "<main>A</main><section hidden role='dialog' aria-modal='true'>Hidden</section>",
+    ],
+)
+def test_only_separate_modals_with_one_main_change_selection(html: str) -> None:
+    assert convert.html_to_markdown(html, URL, Passthrough(), None).markdown == html
