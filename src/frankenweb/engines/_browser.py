@@ -372,13 +372,16 @@ class PageBrowser:
                 nonlocal capture_limited, listening, document_response
                 if not listening:
                     return
+                headers = response.headers or {}
                 if (
                     (opts.redirect_probe is not None or public_read)
                     and response.request.resource_type == "document"
                     and response.request.frame == page.main_frame
+                    and response.status not in (204, 205)
+                    and headers.get("content-disposition", "").partition(";")[0].strip().lower()
+                    != "attachment"
                 ):
                     document_response = response
-                headers = response.headers or {}
                 if (
                     opts.capture_challenge
                     and headers.get("cf-mitigated", "").lower() == "challenge"
