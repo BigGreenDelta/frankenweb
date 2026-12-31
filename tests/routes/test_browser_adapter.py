@@ -319,6 +319,45 @@ def test_shell_that_fetches_then_leaves_is_followed(monkeypatch: pytest.MonkeyPa
     assert "Redirected page" in reply.html
 
 
+def test_fetch_that_clears_the_text_keeps_the_settled_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    api = Api({"navigation_hint": "<main>Story</main>"})
+    monkeypatch.setattr(Page, "wait_for_load_state", fetch_then_navigate)
+    content = Page.content
+
+    async def read(page: Page) -> str:
+        cleared = api.plan["navigation_hint"] == "Redirecting"
+        return "<body>Log in</body>" if cleared else await content(page)
+
+    monkeypatch.setattr(Page, "content", read)
+    reply = run(engine(api), BrowserOpts(redirect_probe=judge.may_wait_for_redirect))
+    assert "Story" in reply.html
+
+
+def test_payload_after_the_page_settled_does_not_hold_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Stalled(Response):
+        async def body(self) -> bytes:
+            await asyncio.Event().wait()
+            return b""
+
+    late = Stalled("https://shop.test/data.json")
+    late.headers |= {"content-length": "9", "cache-control": "public"}
+    api = Api({"responses": [(0.05, late)]})
+
+    async def load(page: Page, state: str, timeout: float) -> None:
+        class Request:
+            resource_type = "fetch"
+            url = URL + "/data"
+
+        page.requests["request"](Request())
+
+    monkeypatch.setattr(Page, "wait_for_load_state", load)
+    monkeypatch.setattr(_browser, "SHELL_FETCH_S", 0.3)
+    opts = BrowserOpts(
+        timeout_s=1, public_payloads=True, redirect_probe=judge.may_wait_for_redirect
+    )
+    assert run(engine(api), opts).status == "ok"
+
+
 async def fetch_then_navigate(page: Page, state: str, timeout: float) -> None:
     class Request:
         resource_type = "fetch"

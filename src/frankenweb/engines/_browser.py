@@ -24,7 +24,7 @@ from itertools import count
 from typing import Any
 from urllib.parse import unquote, urldefrag, urlsplit
 
-from .. import payloads
+from .. import judge, payloads
 from .base import (
     BrowserOpts,
     Captured,
@@ -329,6 +329,7 @@ class PageBrowser:
         recovering = bool(opts.recovery_selector)
         reading = asyncio.Lock()
         listening = True
+        refreshing = False
         capture_limited = False
         capture_reason = "no-wait"
 
@@ -396,6 +397,8 @@ class PageBrowser:
                     != "attachment"
                 ):
                     document_response = response
+                if refreshing:
+                    return  # a slow payload must not hold up a page that has settled
                 if (
                     opts.capture_challenge
                     and headers.get("cf-mitigated", "").lower() == "challenge"
@@ -607,6 +610,8 @@ class PageBrowser:
 
                 wait_s = min(SHELL_FETCH_S, deadline - time.monotonic() - 0.2)
                 if pending and html and resp.status == 200 and unchanged() and wait_s > 0:
+                    refreshing = True
+                    candidate = ""
                     try:
                         async with asyncio.timeout(wait_s):
                             # Leave one poll for the snapshot even on long-polling pages.
@@ -616,11 +621,17 @@ class PageBrowser:
                                 await asyncio.sleep(min(POLL_S, left))
                                 if quiet and not pending:
                                     break
-                            candidate = await page.content() if unchanged() else ""
-                            if candidate and unchanged():
-                                html = candidate
+                            if unchanged():
+                                candidate = await page.content()
                     except Exception:  # noqa: BLE001, S110 - keep the settled snapshot
                         pass
+                    # A script can also replace the text with an error or a login prompt.
+                    if (
+                        candidate
+                        and unchanged()
+                        and judge.visible_text(candidate)[0] >= judge.visible_text(html)[0]
+                    ):
+                        html = candidate
             code = resp.status if resp is not None else None
             if opts.recovery_probe is not None and code == 200:
                 original_url = page.url or url
