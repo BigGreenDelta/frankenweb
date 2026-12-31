@@ -106,6 +106,14 @@ def test_main_survives_an_enclosing_header_or_dialog_mask() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "dialog",
+    ["", "<div role=dialog>Cookies?</div>", "<div class=modal>Cookies?</div>"],
+)
+def test_masked_wrapper_keeps_main_without_a_declared_modal(dialog: str) -> None:
+    assert "Text" in read(f"<div id=app aria-hidden=true><main>Text</main></div>{dialog}")
+
+
 @pytest.mark.parametrize("tag", ["main", "article", "div"])
 def test_open_modal_disables_the_page_without_hiding_its_text(tag: str) -> None:
     mask = "inert aria-hidden=true" if tag == "main" else "aria-hidden=true"

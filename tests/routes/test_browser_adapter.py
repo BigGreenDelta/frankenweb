@@ -280,6 +280,45 @@ def test_shell_finishes_fetch_after_load(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "<article>Guide</article>" in reply.html
 
 
+def test_shell_that_fetches_then_leaves_is_followed(monkeypatch: pytest.MonkeyPatch) -> None:
+    target = "https://shop.test/notice"
+    api = Api(
+        {
+            "client_redirect": target,
+            "navigation_hint": "<script>location.replace('/notice')</script>",
+        }
+    )
+    leaving = False
+    content = Page.content
+
+    async def load(page: Page, state: str, timeout: float) -> None:
+        class Request:
+            resource_type = "fetch"
+            url = URL + "/me"
+
+        request = Request()
+
+        def leave() -> None:
+            nonlocal leaving
+            leaving = True
+            page.requests["requestfinished"](request)
+
+        if page.url == URL:
+            page.requests["request"](request)
+            asyncio.get_running_loop().call_later(0.01, leave)
+
+    async def read(page: Page) -> str:
+        if leaving and page.url == URL:
+            raise RuntimeError("the page is navigating")
+        return await content(page)
+
+    monkeypatch.setattr(Page, "wait_for_load_state", load)
+    monkeypatch.setattr(Page, "content", read)
+    reply = run(engine(api), BrowserOpts(redirect_probe=judge.may_wait_for_redirect))
+    assert (reply.status, reply.final_url) == ("ok", target)
+    assert "Redirected page" in reply.html
+
+
 @pytest.mark.parametrize(
     ("target", "status", "accepted", "already_navigated"),
     [

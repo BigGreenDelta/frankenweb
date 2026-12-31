@@ -77,6 +77,8 @@ def _remove_chrome(root: HtmlElement) -> None:
             node.drop_tree()
     content = set(root.cssselect(_CONTENT))
     for node in root.cssselect("header,footer,[hidden],[inert],[aria-hidden],[style]"):
+        if node in wrappers:
+            node.attrib.pop("aria-hidden", None)
         # A tab panel is explicitly alternate content, even when another tab is active.
         if node.get("role") == "tabpanel":
             node.attrib.pop("hidden", None)
