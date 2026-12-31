@@ -153,6 +153,12 @@ def extracted(raw: bytes) -> dict[int, list[_pdf_tables.Table]]:
     return dict(_pdf_tables._extract(raw))
 
 
+def test_snapping_double_rules_cannot_drop_the_unit_column() -> None:
+    # The outer rule snaps beyond the ends of the horizontal lines.
+    doubles = "".join(f"{x} 590 m {x} 680 l S\n" for x in (64, 164, 364, 466, 466))
+    assert not extracted(outlined_pdf([[]], [], drawing=RULES + doubles + VALUES))
+
+
 def test_shared_label_and_joined_value_column() -> None:
     # With a shared header, retain the ruled body columns.
     drawing = RULES.replace("260 650 m 260 680", "260 590 m 260 650")

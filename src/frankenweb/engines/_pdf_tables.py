@@ -277,6 +277,15 @@ def _visible(obj: dict[str, Any]) -> bool:
     )
 
 
+def _overlap(a: Box, b: Box) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def _outside(c: dict[str, Any], box: Box) -> bool:
+    x = (c["x0"] + c["x1"]) / 2
+    return not c["text"].isspace() and not box[0] <= x < box[2]
+
+
 def _extract(raw: bytes) -> Iterator[tuple[int, list[Table]]]:
     import pypdfium2 as pdfium
 
@@ -298,7 +307,19 @@ def _extract(raw: bytes) -> Iterator[tuple[int, list[Table]]]:
                     sum(b.bbox[0] - a.bbox[0] < 7 for a, b in pairwise(t.columns)) > 2
                     for t in tables
                 ):
-                    tables = source.find_tables({"snap_x_tolerance": 6})
+                    # Snapping can drop an outer column. Every character of the
+                    # first grid must still be inside.
+                    first = tables
+                    tables = [
+                        t
+                        for t in source.find_tables({"snap_x_tolerance": 6})
+                        if not any(
+                            _outside(c, t.bbox)
+                            for f in first
+                            if _overlap(f.bbox, t.bbox)
+                            for c in source.crop(f.bbox, strict=False).chars
+                        )
+                    ]
                 if tables:
                     reference = _reference(page)
                     native = [
