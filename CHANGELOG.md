@@ -11,6 +11,13 @@ made: [docs/releasing.md](docs/releasing.md).
   empty cells and shared labels. Unclear tables stay in plain text.
   ([#211](https://github.com/BigGreenDelta/frankenweb/pull/211))
 
+## 0.8.6
+
+### Fixed
+
+- Public pages that reload themselves after HTTP 401 return the new page and its status.
+  ([#215](https://github.com/BigGreenDelta/frankenweb/pull/215))
+
 ## 0.8.5
 
 ### Fixed

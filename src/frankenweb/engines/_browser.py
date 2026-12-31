@@ -352,6 +352,19 @@ class PageBrowser:
                 await context.route("**/*", gate)
             page = await context.new_page()
             document_response: Any = None
+            ready_document: Any = None
+            document_ready = asyncio.Event()
+            public_read = (
+                opts.public_payloads and not cookies and not opts.proxy and not opts.capture
+            )
+
+            def on_ready() -> None:
+                nonlocal ready_document
+                ready_document = document_response
+                document_ready.set()
+
+            if public_read:
+                page.on("domcontentloaded", on_ready)
 
             # Response hook and task registration follow the maintainer's
             # crawler/site_routes.py changes in fork commit 7ec3d32.
@@ -359,13 +372,16 @@ class PageBrowser:
                 nonlocal capture_limited, listening, document_response
                 if not listening:
                     return
+                headers = response.headers or {}
                 if (
-                    opts.redirect_probe is not None
+                    (opts.redirect_probe is not None or public_read)
                     and response.request.resource_type == "document"
                     and response.request.frame == page.main_frame
+                    and response.status not in (204, 205)
+                    and headers.get("content-disposition", "").partition(";")[0].strip().lower()
+                    != "attachment"
                 ):
                     document_response = response
-                headers = response.headers or {}
                 if (
                     opts.capture_challenge
                     and headers.get("cf-mitigated", "").lower() == "challenge"
@@ -530,7 +546,38 @@ class PageBrowser:
             html = ""
             recovery_note = ""
             snapshot_url = ""
-            if opts.redirect_probe is not None and resp is not None and resp.status == 200:
+            # A public page can reload itself at the same URL after a 401.
+            # Keep the response paired with the DOM, even during the initial settle.
+            if (
+                public_read
+                and resp is not None
+                and resp.status == 401
+                and "www-authenticate" not in resp.headers
+            ):
+                wait_s = min(LOAD_SETTLE_S, deadline - time.monotonic() - 0.2)
+                if wait_s > 0 and (ready_document is None or ready_document is resp):
+                    document_ready.clear()
+                    try:
+                        async with asyncio.timeout(wait_s):
+                            await document_ready.wait()
+                    except TimeoutError:
+                        pass
+                first = resp
+                while ready_document is not None and ready_document is not resp:
+                    if not ready_document.url == first.url == urldefrag(page.url).url:
+                        break
+                    shown = ready_document
+                    await self._settle(page, opts.wait, deadline)
+                    try:
+                        candidate = await page.content()
+                    except Exception:  # noqa: BLE001 - it navigated again: read the next one
+                        candidate = ""
+                    if candidate and shown is ready_document is document_response:
+                        resp, html, snapshot_url = shown, candidate, page.url
+                        break
+                    _left_ms(deadline)
+                    await asyncio.sleep(POLL_S)
+            elif opts.redirect_probe is not None and resp is not None and resp.status == 200:
                 html, snapshot_url, resp = await self._settle_redirect(
                     page, resp, lambda: document_response, deadline, opts.redirect_probe
                 )
