@@ -21,6 +21,7 @@ type Table = tuple[Box, str, str]  # bounds, original characters, Markdown
 
 # Docling normalises typographic punctuation in its text items.
 _PUNCT = str.maketrans("\u2013\u2014−‘’“”", "---''\"\"")
+_NUMERIC = {"min", "max", "typ", "value"}
 
 
 def signature(text: str) -> Counter[str]:
@@ -144,16 +145,13 @@ def _grid(table: Any, native: list[Glyph], reference: list[Glyph]) -> Table | No
     if sum(any(cell and cell[2] < xs[-1] for cell in row.cells) for row in rows) < 2:
         return None
     native = [c for c in native if c.inside(table.bbox)]
-    # Expanding a spanning cell could otherwise populate a phantom row.
-    centers = [(c.top + c.bottom) / 2 for c in native if not c.text.isspace()]
-    if any(not any(t <= y < b for y in centers) for t, b in pairwise(ys)):
-        return None
     reference = [c for c in reference if c.inside(table.bbox)]
     body = Counter(c.font for c in native if c.top >= ys[1] and c.text.isalnum())
     if not body:
         return None
     grid = [[""] * (len(xs) - 1) for _ in rows]
     covered: set[tuple[int, int]] = set()
+    populated: set[int] = set()
     owner: dict[Glyph, Box] = {}
     for i, row in enumerate(rows):
         for j, box in enumerate(row.cells):
@@ -171,7 +169,7 @@ def _grid(table: Any, native: list[Glyph], reference: list[Glyph]) -> Table | No
             headers = [v.lower() for v in grid[0][j:end]] if i else []
             # Some sheets draw the MIN/MAX divider in the header alone.
             split_x = headers == ["min", "max"]
-            numeric = bool(headers) and headers[0] in {"min", "max", "typ", "value"}
+            numeric = bool(headers) and headers[0] in _NUMERIC
             if numeric and end > j + 1 and not split_x:
                 return None
             split_y = numeric and down > i + 1
@@ -203,14 +201,39 @@ def _grid(table: Any, native: list[Glyph], reference: list[Glyph]) -> Table | No
                 value = _cell(chars, reference, part)
                 if value is None or (split_y and not value):
                     return None
-                # A shared count would look like separate counts.
-                if down > i + 1 and not split_y and re.match(r"[^\w]*\d", value):
+                # A drawing can be the entire value of a seemingly empty cell.
+                if not value and any(
+                    part[0] < obj["x0"] < obj["x1"] < part[2]
+                    and part[1] < obj["top"] < obj["bottom"] < part[3]
+                    for obj in table.page.curves + table.page.images
+                ):
+                    return None
+                # Repeating a number across rows or into a measurement
+                # column would invent separate counts or readings.
+                if re.match(r"[^\w]*\d", value) and (
+                    (down > i + 1 and not split_y)
+                    or (not split_x and _NUMERIC.intersection(headers[1:]))
+                ):
                     return None
                 if re.search(r"\d\s+[+±−$£€₽¥-]*\s*\d", value) and (
                     numeric or not any(c.isalpha() for c in value)
                 ):
                     return None
                 grid[y][x] = value
+                if value and (down == i + 1 or split_y):
+                    populated.add(y)
+    # Each band needs text of its own. A wrapped label spanning several
+    # bands cannot establish that any one of them is a real row.
+    if len(populated) != len(rows):
+        return None
+    # A short rule over a pin name can negate it.
+    for mark in table.page.lines + table.page.rects:
+        if mark["height"] > 1 or mark["width"] < 3 or not ys[0] < mark["top"] < ys[-1]:
+            continue
+        if not any(left + 1 < mark["x0"] and mark["x1"] < r - 1 for left, r in pairwise(xs)):
+            continue
+        if any(abs(c.left - mark["x0"]) < 1 and abs(c.top - mark["top"]) < 2 for c in native):
+            return None
     # Both readers can agree even when a divider cuts through a word.
     if any(
         not a.text.isspace()

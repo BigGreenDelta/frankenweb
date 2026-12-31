@@ -200,6 +200,41 @@ def test_ambiguous_cell_stays_text(drawing: str) -> None:
     assert not extracted(outlined_pdf([[]], [], drawing=drawing))
 
 
+@pytest.mark.parametrize(
+    "mark",
+    [
+        "70 640 m 101 640 l S",
+        "70 639 31 1 re f",
+        "180 630 m 185 640 190 640 195 635 c S",
+    ],
+    ids=["overline", "filled-overline", "drawing-in-empty-min"],
+)
+def test_drawn_symbols_are_not_plain_text(mark: str) -> None:
+    assert not extracted(outlined_pdf([[]], [], drawing=RULES + VALUES + mark))
+
+
+def test_wrapped_label_cannot_populate_an_extra_row() -> None:
+    rules = RULES.replace("260 650", "260 590") + "160 665 m 460 665 l S\n"
+    values = VALUES.replace(
+        "70 660 Td (Item) Tj 100 0 Td", "70 669 Td (First) Tj 0 -13 Td (Item) Tj 100 0 Td"
+    )
+    assert not extracted(outlined_pdf([[]], [], drawing=rules + values))
+
+
+def test_numeric_header_at_right_of_span_does_not_duplicate_a_value() -> None:
+    values = VALUES.replace("(MIN)", "()").replace("(MAX)", "(Value)").replace("(-2.5)", "()")
+    assert not extracted(outlined_pdf([[]], [], drawing=RULES + values))
+
+
+def test_section_label_can_span_measurement_columns() -> None:
+    rules = RULES + "60 540 m 460 540 l 460 590 l S 60 540 m 60 590 l S\n"
+    values = VALUES.replace("(After)", "(Section)")
+    assert (
+        "| Section | Section | Section | Section |"
+        in extracted(outlined_pdf([[]], [], drawing=rules + values))[1][0][2]
+    )
+
+
 def test_white_background_does_not_split_a_wrapped_cell() -> None:
     values = VALUES.replace("70 630 Td (Alpha)", "70 636 Td (Alpha) Tj 0 -13 Td (wraps)")
     raw = outlined_pdf([[]], [], drawing=RULES + "1 g 60 634 300 16 re f 0 g\n" + values)
