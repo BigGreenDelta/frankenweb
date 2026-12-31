@@ -314,7 +314,14 @@ def test_public_page_reloads_itself(
     monkeypatch.setattr(_browser, "LOAD_SETTLE_S", 0.1)
     api = Api({"status": 401, "navigation_hint": '<script src="/start.js"></script>'})
 
+    settled = False
+
     async def settle(page: Page, state: str, timeout: float) -> None:
+        nonlocal settled
+        if settled:
+            return
+        settled = True
+
         def reload_page() -> None:
             response = Response(URL, status, "text/html")
             response.request = SimpleNamespace(resource_type="document", frame=page.main_frame)
@@ -337,6 +344,62 @@ def test_public_page_reloads_itself(
     assert reply.http_status == expected
     assert reply.status == ("ok" if expected == 200 else "blocked")
     assert ("Redirected page" in reply.html) is (delay is not None)
+
+
+def show_document(page: Page, status: int) -> None:
+    response = Response(URL, status, "text/html")
+    response.request = SimpleNamespace(resource_type="document", frame=page.main_frame)
+    for handler in page.handlers:
+        handler(response)
+    for ready in page.ready:
+        ready()
+
+
+def test_reload_during_snapshot_keeps_denial_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    api = Api({"status": 401})
+    monkeypatch.setattr(_browser, "POLL_S", 0)
+
+    async def load(page: Page, state: str, timeout: float) -> None:
+        if not page.waits:
+            show_document(page, 200)
+        page.waits.append(("load", state))
+
+    async def content(page: Page) -> str:
+        # The intermediate 200 reloads again while the snapshot is in flight.
+        if not api.plan.get("denied"):
+            api.plan["denied"] = True
+            show_document(page, 403)
+        return "<body>DENIED 403</body>"
+
+    monkeypatch.setattr(Page, "wait_for_load_state", load)
+    monkeypatch.setattr(Page, "content", content)
+    reply = run(engine(api), BrowserOpts(public_payloads=True))
+    assert (reply.status, reply.http_status) == ("blocked", 403)
+    assert "DENIED 403" in reply.html
+
+
+def test_reloaded_article_waits_for_async_script(monkeypatch: pytest.MonkeyPatch) -> None:
+    api = Api({"status": 401})
+    article = "<p>Opening paragraph</p>"
+
+    async def load(page: Page, state: str, timeout: float) -> None:
+        nonlocal article
+        if not page.waits:
+            show_document(page, 200)
+        else:
+            # The async script finishes between DOMContentLoaded and load.
+            article += "<p>Main article text</p>"
+        page.waits.append(("load", state))
+
+    async def content(page: Page) -> str:
+        return article
+
+    monkeypatch.setattr(Page, "wait_for_load_state", load)
+    monkeypatch.setattr(Page, "content", content)
+    reply = run(engine(api), BrowserOpts(public_payloads=True, wait=PageWait(ms=10)))
+    assert (reply.status, reply.http_status) == ("ok", 200)
+    assert "Main article text" in reply.html
+    assert api.browser.contexts[0].page.waits[-2:] == [("load", "load"), ("ms", 10)]
 
 
 def test_passive_public_payload_capture() -> None:

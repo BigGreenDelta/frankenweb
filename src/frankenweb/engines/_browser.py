@@ -551,20 +551,29 @@ class PageBrowser:
                 and resp.status == 401
                 and "www-authenticate" not in resp.headers
             ):
-                remaining = min(LOAD_SETTLE_S, deadline - time.monotonic() - 0.2)
-                if remaining > 0 and (ready_document is None or ready_document is resp):
+                wait_s = min(LOAD_SETTLE_S, deadline - time.monotonic() - 0.2)
+                if wait_s > 0 and (ready_document is None or ready_document is resp):
                     document_ready.clear()
                     try:
-                        async with asyncio.timeout(remaining):
+                        async with asyncio.timeout(wait_s):
                             await document_ready.wait()
                     except TimeoutError:
                         pass
-                if (
-                    ready_document is not None
-                    and ready_document is not resp
-                    and ready_document.url == resp.url == urldefrag(page.url).url
-                ):
-                    resp = ready_document
+                first = resp
+                while ready_document is not None and ready_document is not resp:
+                    if not ready_document.url == first.url == urldefrag(page.url).url:
+                        break
+                    shown = ready_document
+                    await self._settle(page, opts.wait, deadline)
+                    try:
+                        candidate = await page.content()
+                    except Exception:  # noqa: BLE001 - it navigated again: read the next one
+                        candidate = ""
+                    if candidate and shown is ready_document is document_response:
+                        resp, html, snapshot_url = shown, candidate, page.url
+                        break
+                    _left_ms(deadline)
+                    await asyncio.sleep(POLL_S)
             elif opts.redirect_probe is not None and resp is not None and resp.status == 200:
                 html, snapshot_url, resp = await self._settle_redirect(
                     page, resp, lambda: document_response, deadline, opts.redirect_probe
