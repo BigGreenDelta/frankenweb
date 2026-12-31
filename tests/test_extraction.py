@@ -152,6 +152,8 @@ def test_storefront_category_keeps_product_cards(
         card = env.markdown.split(f"[{name}]({href})", 1)[1].split("[", 1)[0]
         assert price in card
     if shop == "pi-hut":
+        assert env.markdown.count("Sold out") == 2
+        assert "From £132.40\n\n  Sold out" in env.markdown
         assert "£67.50\n\n  Sold out" in env.markdown
 
 
