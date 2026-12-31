@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from .. import cache, chains, config
+from ..engines import reader
 from ..engines.base import EngineReply
 from ..envelope.types import EngineRef
 from ..routes import reddit
@@ -117,6 +118,8 @@ def isolated(core: Core, case: Case, profile: Profile | None = None) -> Core:
         and (key != "docling" or current["engines"][key]["version"] == f"=={s.engine.version}")
     }
     for engine in (core.main_content, core.converter):
+        if engine is reader.DEFAULT:  # Built into the core, outside the generation lock.
+            continue
         if engine and (engine.id not in slots or core.slots[engine.id].engine is not engine):
             raise ValueError("conversion engine must be free")
     return replace(

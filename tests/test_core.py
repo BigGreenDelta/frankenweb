@@ -9,7 +9,7 @@ from starlette.testclient import TestClient
 from frankenweb import chains, core, stats
 from frankenweb.engines.base import EngineContext, EngineReply, Fetcher, FetchOpts, Health
 from frankenweb.engines.html_to_markdown import Converter
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.paths import Paths
 from frankenweb.secrets import TokenHolder
 
@@ -39,14 +39,13 @@ class FakeFetcher:
 
 def _core(paths, *fetchers):
     rec = stats.Recorder(paths.stats_db)
-    main = MainContent(EngineContext("trafilatura", "2.4.0"))
     c = core.Core(
         paths=paths,
         generation="gen1",
         tokens=TokenHolder(),
         recorder=rec,
         fetchers=list(fetchers),
-        main_content=main,
+        main_content=MAIN,
         converter=Converter(EngineContext("html-to-markdown", "4.0.3")),
         slots={f.id: chains.Slot(f, "free") for f in fetchers},
     )
@@ -338,14 +337,14 @@ def test_core_error_log_carries_no_url(paths, caplog):
     assert "secret1" not in caplog.text
 
 
-TRAFILATURA_TOML = """
-[engines.trafilatura]
+CONVERSION_TOML = """
+[engines.custom]
 kind = "pypi"
 group = "core"
-package = "trafilatura"
-version = "==2.4.0"
-entry = "frankenweb.engines.trafilatura:MainContent"
-licence = "Apache-2.0"
+package = "lxml"
+version = "==6.0.0"
+entry = "frankenweb.engines.reader:MainContent"
+licence = "BSD-3-Clause"
 cost = "free"
 
 [engines.html-to-markdown]
@@ -368,7 +367,6 @@ vpn = []
 docs = []
 paid = []
 [convert]
-main_content = "trafilatura"
 [chain.default]
 steps = ["http", "browser", "paid"]
 min_chars = 400
@@ -380,7 +378,7 @@ min_chars = 0
 
 def _loadable(paths, make_gen):
     engines_toml = paths.defaults / "engines.toml"
-    engines_toml.write_text(engines_toml.read_text() + TRAFILATURA_TOML)
+    engines_toml.write_text(engines_toml.read_text() + CONVERSION_TOML)
     (paths.defaults / "chains.toml").write_text(
         CHAINS_TOML.replace("[chain.default]", 'converter = "html-to-markdown"\n[chain.default]')
     )
@@ -396,10 +394,10 @@ def _loadable(paths, make_gen):
                     "resolved": "scrapling==0.5.1",
                     "entry": "frankenweb.engines.scrapling:HttpEngine",
                 },
-                "trafilatura": {
+                "custom": {
                     **entry,
-                    "resolved": "trafilatura==2.4.0",
-                    "entry": "frankenweb.engines.trafilatura:MainContent",
+                    "resolved": "lxml==6.0.0",
+                    "entry": "frankenweb.engines.reader:MainContent",
                 },
                 "html-to-markdown": {
                     **entry,
@@ -417,19 +415,19 @@ def test_load_wires_roles_chains_and_costs(paths, make_gen, monkeypatch):
     monkeypatch.delenv("FETCH_TIERS", raising=False)
     _loadable(paths, make_gen)
     c = core.Core.load(paths, "g1", TokenHolder(), None)
-    assert (
-        set(c.slots) == {"http", "trafilatura", "html-to-markdown"}
-        and c.slots["http"].cost == "free"
-    )
-    assert [f.id for f in c.fetchers] == ["http"] and c.main_content.id == "trafilatura"
+    assert set(c.slots) == {"http", "custom", "html-to-markdown"} and c.slots["http"].cost == "free"
+    assert [f.id for f in c.fetchers] == ["http"] and c.main_content is MAIN
     assert c.chains is not None and c.chains.chains["default"].steps == ("http", "browser", "paid")
     assert isinstance(c.guard, chains.DenyAll)
     assert c.converter is c.slots["html-to-markdown"].engine
     assert c.runner().converter is c.converter and c.runner().main is c.main_content
-    assert len(c.engines()) == 3
+    assert len(c.engines()) == 4
+    (paths.local / "chains.local.toml").write_text('[convert]\nmain_content = "custom"\n')
+    custom = core.Core.load(paths, "g1", TokenHolder(), None)
+    assert custom.main_content is custom.slots["custom"].engine
     # A converter the chains name but the generation did not load stops the core.
-    (paths.local / "chains.local.toml").write_text('[convert]\nconverter = "trafilatura"\n')
-    with pytest.raises(chains.ChainError, match="converter trafilatura: not loaded as a converter"):
+    (paths.local / "chains.local.toml").write_text('[convert]\nconverter = "custom"\n')
+    with pytest.raises(chains.ChainError, match="converter custom: not loaded as a converter"):
         core.Core.load(paths, "g1", TokenHolder(), None)
     # chains.local.toml merges in; a typo there stops the core at boot.
     (paths.local / "chains.local.toml").write_text("[chain.default]\nmin_chars = 50\n")
@@ -449,15 +447,15 @@ def test_paid_main_content_cannot_run_as_selection_fallback_or_probe(
     paths, make_gen, monkeypatch: pytest.MonkeyPatch, cost: str
 ) -> None:
     _loadable(paths, make_gen)
-    (paths.local / "engines.local.toml").write_text(f'[engines.trafilatura]\ncost = "{cost}"\n')
+    (paths.local / "engines.local.toml").write_text(f'[engines.custom]\ncost = "{cost}"\n')
+    override = paths.local / "chains.local.toml"
+    override.write_text('[convert]\nmain_content = "custom"\n')
     with pytest.raises(chains.ChainError, match="main_content"):
         core.Core.load(paths, "g1", TokenHolder(), None)
-    (paths.defaults / "chains.toml").write_text(
-        CHAINS_TOML.replace('main_content = "trafilatura"', "")
-    )
+    override.unlink()
     c = core.Core.load(paths, "g1", TokenHolder(), None)
-    assert c.paid_ids() == {"trafilatura"} and c.main_content is None
-    main = c.slots["trafilatura"].engine
+    assert c.paid_ids() == {"custom"} and c.main_content is MAIN
+    main = c.slots["custom"].engine
     monkeypatch.setattr(main, "health", lambda: pytest.fail("paid probe"))
     monkeypatch.setattr(main, "select", lambda *_: pytest.fail("paid conversion"))
     c.slots["http"].engine = FakeFetcher(
@@ -465,7 +463,7 @@ def test_paid_main_content_cannot_run_as_selection_fallback_or_probe(
     )
     c.fetchers = [c.slots["http"].engine]
     asyncio.run(c.check_health())
-    assert c.health["trafilatura"]["ok"] is None
+    assert c.health["custom"]["ok"] is None
     asyncio.run(c.fetch("https://x.test/"))
     assert c.fetchers[0].calls == 1
     with pytest.raises(chains.ChainError, match="main_content"):
@@ -541,12 +539,10 @@ def _paid_setup(
         )
 
     http_e = "frankenweb.engines.scrapling:HttpEngine"
-    main_e = "frankenweb.engines.trafilatura:MainContent"
     (paths.defaults / "engines.toml").write_text(
         'schema = 1\n[defaults]\nupdate = "patch"\n'
         + eng("cloud", http_e, "scrapling[fetchers]", "0.5.1", "BSD-3-Clause", "paid")
         + eng("scrapling-http", http_e, "scrapling[fetchers]", "0.5.1", "BSD-3-Clause", "free")
-        + eng("trafilatura", main_e, "trafilatura", "2.4.0", "Apache-2.0", "free")
         + repo_extra
     )
     (paths.defaults / "chains.toml").write_text(
@@ -571,7 +567,6 @@ def _paid_setup(
                 "cloud": entry,
                 "scrapling-http": entry,
                 "brw": entry,
-                "trafilatura": {**entry, "resolved": "trafilatura==2.4.0", "entry": main_e},
             },
         },
     )

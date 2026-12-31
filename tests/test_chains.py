@@ -10,7 +10,7 @@ from frankenweb import chains, judge, routes
 from frankenweb.engines.base import EngineContext, EngineReply, Health
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.engines.html_to_markdown import Converter
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.envelope.types import Price, ProductFacts
 from frankenweb.extraction import Intent
 
@@ -21,7 +21,6 @@ ARTICLE = (
     + "".join(f"<h2>Part {i}</h2><p>{'word ' * 60}</p>" for i in range(8))
     + "</article></body></html>"
 )
-MAIN = MainContent(EngineContext("trafilatura", "2.4.0"))
 CONV = Converter(EngineContext("html-to-markdown", "4.0.3"))
 URL = "https://x.test/p"
 
@@ -53,7 +52,7 @@ def test_repo_chains_toml_is_valid_and_names_known_engines():
     assert c.steps["vpn"] == chains.Step(
         "vpn", ("scrapling-http",), "env:FETCH_VPN_PROXY", "blocked_seen"
     )
-    assert c.main_content == "trafilatura" and c.cache_default_ttl_s == 86400
+    assert c.main_content == "" and c.cache_default_ttl_s == 86400
 
 
 @pytest.mark.parametrize(
@@ -105,11 +104,11 @@ def test_config_is_strict(change, error):
 
 
 def test_unknown_engine_ids_are_errors():
-    with pytest.raises(chains.ChainError, match="scrapling-http, trafilatura"):
+    with pytest.raises(chains.ChainError, match="scrapling-http"):
         chains.parse(BASE, engine_ids={"other"})
     site = doc(site=[{"match": "x.test/*", "browser": "ghost"}])
     with pytest.raises(chains.ChainError, match="ghost"):
-        chains.parse(site, engine_ids={"scrapling-http", "trafilatura"})
+        chains.parse(site, engine_ids={"scrapling-http"})
 
 
 def test_merge_rules():
@@ -133,7 +132,7 @@ def test_merge_rules():
     assert c.chains["default"].min_chars == 100
     assert c.chains["default"].steps == ("http", "browser", "stealth", "vpn", "paid")
     assert c.chains["news"].min_chars == 50
-    assert (c.main_content, c.converter) == ("trafilatura", "h2m")
+    assert (c.main_content, c.converter) == ("", "h2m")
     # Local sites and cache rules go first: the first match wins.
     assert [s.chain for s in c.sites] == [("http", "paid"), ("http",), None]
     site = c.site_for("https://x.test/a")
@@ -1642,7 +1641,6 @@ def test_a_select_only_engine_plays_main_content():
 
 
 def test_the_selection_goes_through_the_converter():
-    """select() then the converter: the corpus pipeline of bench/convert (trafilatura+h2m)."""
     res = run(full(http=["h"]), slots(FakeFetcher("h", reply=ok())))
     assert res.title == "A" and "## Part 3" in res.markdown
     assert res.markdown == CONV.convert(MAIN.select(ARTICLE, URL), URL)

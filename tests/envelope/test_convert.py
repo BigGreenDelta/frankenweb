@@ -8,10 +8,9 @@ import pytest
 from frankenweb.engines.base import Converter as ConverterRole
 from frankenweb.engines.base import EngineContext, Health, roles_of
 from frankenweb.engines.html_to_markdown import Converter
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.envelope import convert
 
-MAIN = MainContent(EngineContext("trafilatura", "2.4.0"))
 CONV = Converter(EngineContext("html-to-markdown", "4.0.3"))
 URL = "https://x.test/docs/page.html"
 OVERVIEW_FIXTURES = Path(__file__).parents[1] / "fixtures" / "overview"

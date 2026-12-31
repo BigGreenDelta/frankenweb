@@ -10,9 +10,9 @@ import pytest
 from routefakes import CORPUS, REPO, Replay, Store, broken_store, context
 
 from frankenweb import chains, routes
-from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
+from frankenweb.engines.base import EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.envelope.convert import Converted, html_to_markdown
 from frankenweb.envelope.types import Price, ProductFacts, Variants
 from frankenweb.routes import amazon
@@ -22,7 +22,6 @@ URL_1D = "https://www.amazon.co.uk/dp/B0GC4RH7HT"
 URL_2D = "https://www.amazon.co.uk/dp/B06XW46R2R"
 PAGE_1D = gzip.decompress((CORPUS / "amazon-variants-1d" / "00.html.gz").read_bytes()).decode()
 BASE = tomllib.loads((REPO / "chains.toml").read_text())
-MAIN = MainContent(EngineContext("trafilatura", "2.3.1"))
 COOKIES = [
     {"name": "at-acbuk", "value": "fake-1", "domain": ".amazon.co.uk", "path": "/"},
     {"name": "other", "value": "fake-2", "domain": ".example.com", "path": "/"},

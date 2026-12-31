@@ -17,7 +17,7 @@ from frankenweb import chains, core, logs, routes, stats
 from frankenweb.engines import fakes
 from frankenweb.engines.base import EngineContext, EngineReply
 from frankenweb.engines.html_to_markdown import Converter
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.envelope import cursor, schema
 from frankenweb.envelope.types import Cursor
 from frankenweb.guard import Budget, BudgetGuard, Ledger
@@ -78,7 +78,7 @@ def make_core(paths, *engines, reader: TokenHolder | None = None, site_session: 
         tokens=reader,
         recorder=rec,
         fetchers=list(engines),
-        main_content=MainContent(EngineContext("trafilatura", "2.4.0")),
+        main_content=MAIN,
         converter=Converter(EngineContext("html-to-markdown", "4.0.3")),
         chains=plan,
         slots={e.id: chains.Slot(e, "free") for e in engines},
@@ -562,7 +562,7 @@ def test_no_paid_call_without_allow_and_one_spent_each(step, kind, cost, url, ou
     runner = chains.Runner(
         plan,
         {"free": chains.Slot(free, "free"), "p": chains.Slot(eng, cost)},
-        MainContent(EngineContext("trafilatura", "2.4.0")),
+        MAIN,
         Seq(g),
     )
     asyncio.run(runner.run(url, 5))

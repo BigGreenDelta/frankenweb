@@ -20,7 +20,7 @@ from frankenweb import chains
 from frankenweb.engines.base import EngineContext, EngineReply, FetchOpts
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
 from frankenweb.engines.html_to_markdown import Converter
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.envelope.normalise import link_targets
 
 REPO = Path(__file__).resolve().parents[1]
@@ -29,7 +29,6 @@ BASE = tomllib.loads((REPO / "chains.toml").read_text())
 FIXTURES = REPO / "corpus" / "fixtures"
 CASES = {c["id"]: c for c in CORPUS["case"]}
 REPLAYED = sorted(i for i in CASES if (FIXTURES / i / "manifest.json").is_file())
-MAIN = MainContent(EngineContext("trafilatura", "2.4.0"))
 CONV = Converter(EngineContext("html-to-markdown", "4.0.3"))
 
 

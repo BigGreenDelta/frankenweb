@@ -14,12 +14,11 @@ import score
 
 from frankenweb.engines.base import EngineContext
 from frankenweb.engines.html_to_markdown import Converter
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.envelope import convert
 
 BENCH = Path(__file__).resolve().parents[2] / "bench" / "convert"
 CHOSEN = "trafilatura+h2m"
-MAIN = MainContent(EngineContext("trafilatura", "2.4.0"))
 CONV = Converter(EngineContext("html-to-markdown", "4.0.3"))
 
 

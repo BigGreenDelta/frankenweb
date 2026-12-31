@@ -4,11 +4,10 @@ import pytest
 
 from frankenweb.engines.base import EngineContext
 from frankenweb.engines.html_to_markdown import Converter
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.envelope import blocks, convert
 from frankenweb.envelope.types import LinkItem, Links
 
-MAIN = MainContent(EngineContext("trafilatura", "test"))
 CONVERTER = Converter(EngineContext("html-to-markdown", "test"))
 URL = "https://example.test/"
 

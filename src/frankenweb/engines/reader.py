@@ -5,6 +5,7 @@ import re
 from lxml import etree
 from lxml.html import HtmlElement, HTMLParser, document_fromstring
 
+from .. import __version__
 from .base import EngineContext, Health
 
 _HIDDEN = re.compile(
@@ -140,3 +141,6 @@ class MainContent:
                 etree.tostring(region, encoding="unicode", method="html", with_tail=False)
             )
         return "\n".join(result)
+
+
+DEFAULT = MainContent(EngineContext("reader", __version__))

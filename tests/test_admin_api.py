@@ -23,8 +23,8 @@ from frankenweb import launcher as launcher_mod
 from frankenweb.admin import api as api_mod
 from frankenweb.admin import statsview
 from frankenweb.engines.base import EngineContext
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.engines.scrapling import HttpEngine
-from frankenweb.engines.trafilatura import MainContent
 from frankenweb.launcher import Launcher
 from frankenweb.secrets import TokenHolder
 from frankenweb.settings import server as srv
@@ -607,7 +607,7 @@ def test_the_routers_own_fetcher_cannot_reach_the_admin_api(paths, monkeypatch):
             tokens=TokenHolder(),
             recorder=None,
             fetchers=[http],
-            main_content=MainContent(EngineContext("trafilatura", "x")),
+            main_content=MAIN,
             # Free, as engines.toml has it: a fetcher with no known cost counts as
             # paid and DenyAll would stop it before it fetched anything.
             slots={"http": chains.Slot(http, "free")},

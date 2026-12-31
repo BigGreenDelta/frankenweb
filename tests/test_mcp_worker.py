@@ -12,7 +12,7 @@ from frankenweb import chains
 from frankenweb.core import Core
 from frankenweb.engines.base import EngineContext, SearchQuery
 from frankenweb.engines.html_to_markdown import Converter
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.paths import Paths
 from frankenweb.secrets import TokenHolder
 from frankenweb.workers import client
@@ -61,7 +61,7 @@ def test_generation_worker(paths: Paths, make_gen: Any, monkeypatch: pytest.Monk
     engine = core.slots["searxncrawl"].engine
     assert engine.id not in core.generation_free
     core.chains = chains.http_only([engine.id], min_chars=0)
-    core.main_content = MainContent(EngineContext("trafilatura", "test"))
+    core.main_content = MAIN
     core.converter = Converter(EngineContext("html-to-markdown", "test"))
 
     async def check() -> None:

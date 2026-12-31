@@ -594,11 +594,9 @@ def shipped_runner(browser, *, load=True):
         "patchright-stealth": chains.Slot(browser, "free"),
     }
     plan = chains.parse(tomllib.loads((REPO / "chains.toml").read_text()))
-    from frankenweb.engines.base import EngineContext
-    from frankenweb.engines.trafilatura import MainContent
+    from frankenweb.engines.reader import DEFAULT as MAIN
 
-    main = MainContent(EngineContext("trafilatura", "2.3.1"))
-    return chains.Runner(plan, engines, main, env={}, routes=routes.load() if load else {}), http
+    return chains.Runner(plan, engines, MAIN, env={}, routes=routes.load() if load else {}), http
 
 
 @pytest.mark.parametrize(

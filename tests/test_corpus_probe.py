@@ -58,7 +58,6 @@ def reader(paths: Paths, http: FakeFetcher) -> Core:
         generation_free=frozenset(
             (
                 http.id,
-                MAIN.id,
                 CONV.id,
                 "patchright-stealth",
                 "firecrawl-local",
@@ -70,7 +69,7 @@ def reader(paths: Paths, http: FakeFetcher) -> Core:
         converter=CONV,
         routes=routes.load(),
         chains=chains.parse(cfg),
-        slots={e.id: chains.Slot(e, "free") for e in (http, MAIN, CONV)},
+        slots={e.id: chains.Slot(e, "free") for e in (http, CONV)},
     )
 
 
@@ -365,9 +364,7 @@ def test_both_cost_sources(
 
     http = FakeFetcher("http")
     monkeypatch.setattr(scrapling, "HttpEngine", lambda _: http)
-    (paths.defaults / "chains.toml").write_text(
-        CHAINS_TOML.replace('main_content = "trafilatura"', "")
-    )
+    (paths.defaults / "chains.toml").write_text(CHAINS_TOML)
     spec = {
         "entry": "frankenweb.engines.scrapling:HttpEngine",
         "run_mode": "inproc",
@@ -403,7 +400,7 @@ def test_credits_abort_even_on_failed_reply(paths: Paths, key: str) -> None:
     result = asyncio.run(probe(core, CASES[key], stats.Call("crawl"), attempts))
     assert result["failed"] == ["cost"] and chains.total_cost(attempts) == ("paid", 2)
     assert len(http.calls) == 1 and not fallback.calls
-    core.generation_free -= {MAIN.id}
+    core.generation_free -= {CONV.id}
     with pytest.raises(ValueError, match="conversion"):
         isolated(core, CASES[key])
 

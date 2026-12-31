@@ -8,14 +8,13 @@ import pytest
 from routefakes import REPO, Store
 
 from frankenweb import chains, routes
-from frankenweb.engines.base import EngineContext, EngineReply
+from frankenweb.engines.base import EngineReply
 from frankenweb.engines.fakes import FakeBrowser, FakeDocParser, FakeFetcher
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.envelope.types import LinkItem, Links
 from frankenweb.routes.base import RouteResult
 
 BASE = tomllib.loads((REPO / "chains.toml").read_text())
-MAIN = MainContent(EngineContext("trafilatura", "2.3.1"))
 URL = "https://site.test/item/1"
 ARTICLE = (
     "<html><head><title>A</title></head><body><article>"

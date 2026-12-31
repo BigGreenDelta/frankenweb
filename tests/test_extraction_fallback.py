@@ -9,9 +9,8 @@ import pytest
 from test_recovery import URL, app, reply
 
 from frankenweb import chains, extraction, routes
-from frankenweb.engines.base import EngineContext
 from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.paths import Paths
 
 
@@ -167,7 +166,7 @@ def test_discontinued_laptops_direct_uses_product_body(paths: Paths) -> None:
         Path(__file__).parent / "fixtures/extraction/laptops-direct-discontinued.html"
     ).read_text()
     router, _ = app(paths, reply(html, url))
-    router.main_content = MainContent(EngineContext("trafilatura", "test"))
+    router.main_content = MAIN
     envelope, result = asyncio.run(router.fetch(url, timeout_s=5))
     assert result.status == "partial", (result.warnings, result.attempts)
     assert "HP ZGX Nano G1n" in envelope["markdown"]

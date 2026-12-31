@@ -19,15 +19,14 @@ import pytest
 from routefakes import CORPUS, REPO, Replay
 
 from frankenweb import chains, routes
-from frankenweb.engines.base import Captured, EngineContext, EngineReply
+from frankenweb.engines.base import Captured, EngineReply
 from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.envelope.types import Links, ProductFacts, Table, Variants
 from frankenweb.routes import amazon
 
 CASES = {c["id"]: c for c in tomllib.loads((REPO / "corpus" / "corpus.toml").read_text())["case"]}
 BASE = tomllib.loads((REPO / "chains.toml").read_text())
-MAIN = MainContent(EngineContext("trafilatura", "2.3.1"))
 ROUTED = sorted(
     cid
     for cid, case in CASES.items()

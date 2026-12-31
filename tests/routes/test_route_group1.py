@@ -9,7 +9,7 @@ from frankenweb import chains, core, judge, routes
 from frankenweb.engines.base import Captured, EngineContext, EngineReply
 from frankenweb.engines.fakes import FakeBrowser, FakeFetcher
 from frankenweb.engines.html_to_markdown import Converter
-from frankenweb.engines.trafilatura import MainContent
+from frankenweb.engines.reader import DEFAULT as MAIN
 from frankenweb.envelope.convert import html_to_markdown
 from frankenweb.paths import resolve
 
@@ -136,8 +136,7 @@ def test_listing_returns_live_price_mileage_and_specs() -> None:
 def test_http_shell_escalates_when_the_generic_chain_runs() -> None:
     html = (FIXTURES / "listing-shell.html").read_text()
     converter = Converter(EngineContext("html-to-markdown", "test"))
-    main = MainContent(EngineContext("trafilatura", "test"))
-    assert not html_to_markdown(html, LISTING, main, converter).markdown.strip()
+    assert not html_to_markdown(html, LISTING, MAIN, converter).markdown.strip()
     # Keep testing the judge with a full-page conversion that includes the footer.
     md = converter.convert(html, LISTING)
     assert "Financial Conduct Authority" in md

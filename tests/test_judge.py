@@ -41,14 +41,13 @@ def test_logged_out_reddit_thread_is_a_login_wall() -> None:
     from frankenweb import chains
     from frankenweb.engines.base import EngineContext
     from frankenweb.engines.html_to_markdown import Converter
-    from frankenweb.engines.trafilatura import MainContent
+    from frankenweb.engines.reader import DEFAULT as MAIN
 
     fixture = Path(__file__).parent / "routes/fixtures/reddit/thread-logged-out.html"
     html = fixture.read_text()
     url = "https://www.reddit.com/r/AndroidAuto/comments/w06edn/"
     reply = EngineReply("ok", 200, url, "text/html", html=html)
-    main = MainContent(EngineContext("trafilatura", "x"))
-    _, md, _ = chains.convert(reply, main, Converter(EngineContext("html-to-markdown", "x")))
+    _, md, _ = chains.convert(reply, MAIN, Converter(EngineContext("html-to-markdown", "x")))
     assert md.index("5y ago") < md.index("Join the most real place on the internet")
     v = judge.judge(reply, md, html, "http", T)
     assert (v.kind, v.outcome, v.reason) == ("challenge", "blocked", "Reddit login wall")

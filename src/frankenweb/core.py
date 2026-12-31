@@ -46,6 +46,7 @@ from . import config, documents, extraction, hardening, judge, logs, payloads, s
 from . import guard as guard_mod
 from . import routes as routes_mod
 from .corpus import proof
+from .engines import reader
 from .engines.base import EngineContext, PageWait, roles_of
 from .envelope import cursor as cursor_mod
 from .envelope.render import InputError, RenderOpts, parse_options, render, restore_cursor, to_json
@@ -276,9 +277,7 @@ class Core:
         paid = core.paid_ids()
         if wanted in mains and wanted in paid:
             raise chains_mod.ChainError(f"convert.main_content: {wanted} is paid or metered")
-        core.main_content = mains.get(wanted) or next(
-            (engine for eid, engine in mains.items() if eid not in paid), None
-        )
+        core.main_content = mains.get(wanted, reader.DEFAULT)
         wanted = core.chains.converter
         if wanted and wanted not in converters:
             raise chains_mod.ChainError(f"[convert] converter {wanted}: not loaded as a converter")
