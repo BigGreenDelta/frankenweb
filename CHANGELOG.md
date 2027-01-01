@@ -3,6 +3,14 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.10.4
+
+### Fixed
+
+- The browser can read short article links when a page reloads itself after HTTP 401
+  and the server redirects it to the full article address.
+  ([#223](https://github.com/BigGreenDelta/frankenweb/pull/223))
+
 ## 0.10.3
 
 ### Fixed

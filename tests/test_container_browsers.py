@@ -191,6 +191,63 @@ asyncio.run(check(PlaywrightBrowser(EngineContext("playwright-page", "test"))))
     stack.exec(py, "-I", "-B", "-c", probe)
 
 
+def test_browser_reads_redirected_reload(stack: Stack) -> None:
+    py = _resolved(stack)["groups"]["core"]["venv"] + "/bin/python"
+    probe = """
+import asyncio
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+
+from frankenweb import store
+from frankenweb.engines.base import BrowserOpts, EngineContext
+from frankenweb.engines.patchright import PatchrightBrowser
+from frankenweb.engines.playwright import PlaywrightBrowser
+from frankenweb.kinds import browsers
+from frankenweb.paths import resolve
+
+assert browsers.prepare_environ(store.resolved(resolve())) is None
+
+async def check(engine):
+    requests = []
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/42" and not requests:
+                status, body = 401, b"<script>onload = () => location.reload()</script>"
+            elif self.path == "/42":
+                status, body = 301, b""
+            elif self.path == "/42/article":
+                status, body = 200, b"<main>Article text</main>"
+            else:
+                self.send_error(404)
+                return
+            requests.append((self.path, status))
+            self.send_response(status)
+            if status == 301:
+                self.send_header("Location", "/42/article")
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/42"
+            reply = await engine.run_page(url, BrowserOpts(public_payloads=True))
+            assert requests == [("/42", 401), ("/42", 301), ("/42/article", 200)], requests
+            assert (reply.status, reply.http_status) == ("ok", 200), (engine.id, reply.status)
+            assert reply.final_url == url + "/article"
+            assert "<main>Article text</main>" in reply.html
+        finally:
+            server.shutdown()
+            await engine.stop()
+
+asyncio.run(check(PatchrightBrowser(EngineContext("patchright-stealth", "test"))))
+asyncio.run(check(PlaywrightBrowser(EngineContext("playwright-page", "test"))))
+"""
+    stack.exec(py, "-I", "-B", "-c", probe)
+
+
 def test_generation_can_load_ocr_and_keep_standard_typing(stack: Stack) -> None:
     py = _resolved(stack)["groups"]["core"]["venv"] + "/bin/python"
     probe = """

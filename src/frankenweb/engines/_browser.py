@@ -130,6 +130,23 @@ def _same_origin(first: str, second: str) -> bool:
     return a.scheme in {"http", "https"} and (a.scheme, a.netloc) == (b.scheme, b.netloc)
 
 
+async def _redirected_reload(original: str, document: Any) -> bool:
+    """The server permanently expanded a reloaded short URL by one path segment."""
+    if document.status != 200 or not _same_origin(original, document.url):
+        return False
+    source, target = urlsplit(original), urlsplit(document.url)
+    parent, _, slug = target.path.rstrip("/").rpartition("/")
+    if not parent or parent != source.path.rstrip("/") or target.query != source.query:
+        return False
+    if not slug or unquote(slug).casefold() in {"login", "log-in", "signin", "sign-in"}:
+        return False
+    previous = document.request.redirected_from
+    if previous is None or previous.url != original or previous.redirected_from is not None:
+        return False
+    redirect = await previous.response()
+    return redirect is not None and redirect.status in (301, 308)
+
+
 class PageBrowser:
     """Base class: subclasses set module ("playwright" or "patchright") and caps."""
 
@@ -573,7 +590,7 @@ class PageBrowser:
             html = ""
             recovery_note = ""
             snapshot_url = ""
-            # A public page can reload itself at the same URL after a 401.
+            # A public page can reload itself after a 401, possibly via a permanent redirect.
             # Keep the response paired with the DOM, even during the initial settle.
             if (
                 public_read
@@ -591,9 +608,11 @@ class PageBrowser:
                         pass
                 first = resp
                 while ready_document is not None and ready_document is not resp:
-                    if not ready_document.url == first.url == urldefrag(page.url).url:
-                        break
                     shown = ready_document
+                    if shown.url != urldefrag(page.url).url:
+                        break
+                    if shown.url != first.url and not await _redirected_reload(first.url, shown):
+                        break
                     await self._settle(page, opts.wait, deadline)
                     try:
                         candidate = await page.content()
