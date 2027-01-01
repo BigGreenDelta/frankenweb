@@ -54,7 +54,7 @@ _ATTACHMENT_SUFFIXES = frozenset(
 )
 # A closing bracket normally ends the match, except inside a login before @.
 _LINK_URL = re.compile(
-    r"(?:https?://|(?<![\w/])//)(?:[^\s/?#@<>\x22\x27)\\\x60]*@)?"
+    r"(?:https?://|(?<![\w/])//)(?:(?:[^\s/?#@<>\x22\x27)\\\x60\[\]]++|\[[^\s/?#@<>\x22\x27)\\\x60\]]*+\]?+)*+@)?"
     r"[^\s<>\x22\x27)\]\\\x60]+|(?<![\w/])/[^\s<>\x22\x27)\]\\\x60]+",
     re.I,
 )
@@ -232,10 +232,7 @@ def _login(authority: str, following: str) -> bool:
     if user.rfind("[") > user.rfind("]"):
         # The match stops before a closing bracket or a quoted attribute value.
         return not (
-            following == "]"
-            or "=" in host
-            or host.endswith(",")
-            or (user.endswith(("[", "(")) and "." not in host)
+            following == "]" or "=" in host or (user.endswith(("[", "(")) and "." not in host)
         )
     return True
 

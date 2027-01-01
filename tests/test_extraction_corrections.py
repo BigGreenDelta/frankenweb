@@ -559,6 +559,8 @@ _XPATH = (
     '//{tag}[@class="x"]',
     '//%s[@class="x"]',
     "http://[your-host]/path",
+    "[https://example.test](mailto:info@example.test)",
+    "[url=https://example.test]info@example.test[/url]",
 )
 
 
@@ -596,6 +598,7 @@ def test_html_xpath_examples(paths: Paths) -> None:
         "//user:p[ass@host/a",
         "//user(@host/a",
         "//user:@host/a",
+        "//user:p[ass@host.test,",
     ],
 )
 def test_embedded_logins(paths: Paths, address: str) -> None:
@@ -604,3 +607,12 @@ def test_embedded_logins(paths: Paths, address: str) -> None:
     router, _ = app(paths, page)
     env, _ = asyncio.run(router.fetch(URL))
     assert env["markdown"] == "Text  and [t]() end"
+
+
+def test_address_as_text_of_mail_link(paths: Paths) -> None:
+    page = reply(
+        '<main><p>Site: <a href="mailto:info@example.test">https://example.test</a></p></main>'
+    )
+    router, _ = app(paths, page)
+    env, _ = asyncio.run(router.fetch(page.final_url))
+    assert "[https://example.test](mailto:info@example.test)" in env["markdown"]
