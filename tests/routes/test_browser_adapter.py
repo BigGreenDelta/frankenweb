@@ -530,6 +530,53 @@ def test_public_page_reloads_itself(
     assert ("Redirected page" in reply.html) is (delay is not None)
 
 
+@pytest.mark.parametrize(
+    ("destination", "redirect", "expected"),
+    [
+        (URL + "/story", 301, 200),
+        (URL + "/story", 308, 200),
+        (URL + "/story", None, 401),
+        (URL + "/story", 302, 401),
+        ("https://shop.test/login", 301, 401),
+        (URL + "/sign-in", 301, 401),
+        (URL + "/login?return_to=/", 301, 401),
+        (URL + "2/story", 301, 401),
+        ("https://other.test/item/1.html/story", 301, 401),
+    ],
+)
+def test_public_reload_redirect(
+    monkeypatch: pytest.MonkeyPatch, destination: str, redirect: int | None, expected: int
+) -> None:
+    api = Api({"status": 401, "client_redirect": destination})
+
+    async def previous_response() -> SimpleNamespace:
+        return SimpleNamespace(status=redirect)
+
+    async def load(page: Page, state: str, timeout: float) -> None:
+        if page.url == destination:
+            return
+        page.url = destination
+        previous = SimpleNamespace(url=URL, redirected_from=None, response=previous_response)
+        response = Response(destination, 200, "text/html")
+        response.request = SimpleNamespace(
+            resource_type="document",
+            frame=page.main_frame,
+            redirected_from=previous if redirect else None,
+        )
+        for handler in page.handlers:
+            handler(response)
+        for ready in page.ready:
+            ready()
+
+    monkeypatch.setattr(Page, "wait_for_load_state", load)
+    reply = run(engine(api), BrowserOpts(public_payloads=True))
+    assert reply.http_status == expected
+    assert reply.status == ("ok" if expected == 200 else "blocked")
+    if expected == 200:
+        assert reply.final_url == destination
+        assert "Redirected page" in reply.html
+
+
 def show_document(page: Page, status: int) -> None:
     response = Response(URL, status, "text/html")
     response.request = SimpleNamespace(resource_type="document", frame=page.main_frame)
