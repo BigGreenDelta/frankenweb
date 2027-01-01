@@ -135,7 +135,7 @@ async def _redirected_reload(original: str, document: Any) -> bool:
     if document.status != 200 or not _same_origin(original, document.url):
         return False
     source, target = urlsplit(original), urlsplit(document.url)
-    parent, _, slug = target.path.rpartition("/")
+    parent, _, slug = target.path.rstrip("/").rpartition("/")
     if not parent or parent != source.path.rstrip("/") or target.query != source.query:
         return False
     if not slug or unquote(slug).casefold() in {"login", "log-in", "signin", "sign-in"}:
@@ -619,8 +619,6 @@ class PageBrowser:
                     except Exception:  # noqa: BLE001 - it navigated again: read the next one
                         candidate = ""
                     if candidate and shown is ready_document is document_response:
-                        if shown.url != urldefrag(page.url).url:
-                            break
                         resp, html, snapshot_url = shown, candidate, page.url
                         break
                     _left_ms(deadline)

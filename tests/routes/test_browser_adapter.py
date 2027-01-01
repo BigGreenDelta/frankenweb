@@ -534,6 +534,9 @@ def test_public_page_reloads_itself(
     ("destination", "redirect", "expected"),
     [
         (URL + "/story", 301, 200),
+        (URL + "/story/", 301, 200),
+        (URL + "/", 301, 401),
+        (URL + "/login/", 301, 401),
         (URL + "/story", 308, 200),
         (URL + "/story", None, 401),
         (URL + "/story", 302, 401),
@@ -547,14 +550,39 @@ def test_public_page_reloads_itself(
 def test_public_reload_redirect(
     monkeypatch: pytest.MonkeyPatch, destination: str, redirect: int | None, expected: int
 ) -> None:
-    api = Api({"status": 401, "client_redirect": destination})
+    reply = _public_reload(monkeypatch, destination, redirect, destination)
+    assert reply.http_status == expected
+    assert reply.status == ("ok" if expected == 200 else "blocked")
+    if expected == 200:
+        assert reply.final_url == destination
+        assert "Redirected page" in reply.html
+
+
+@pytest.mark.parametrize(("destination", "redirect"), [(URL, None), (URL + "/story", 301)])
+def test_public_reload_replace_state_during_settle(
+    monkeypatch: pytest.MonkeyPatch, destination: str, redirect: int | None
+) -> None:
+    final_url = destination + "?ref=1"
+    reply = _public_reload(monkeypatch, destination, redirect, final_url)
+    assert (reply.status, reply.http_status) == ("ok", 200)
+    assert reply.final_url == final_url
+    assert "Redirected page" in reply.html
+
+
+def _public_reload(
+    monkeypatch: pytest.MonkeyPatch, destination: str, redirect: int | None, final_url: str
+) -> EngineReply:
+    api = Api({"status": 401, "client_redirect": final_url})
 
     async def previous_response() -> SimpleNamespace:
         return SimpleNamespace(status=redirect)
 
     async def load(page: Page, state: str, timeout: float) -> None:
-        if page.url == destination:
+        if page.waits:
+            # history.replaceState can change the URL without loading a new document.
+            page.url = final_url
             return
+        page.waits.append(("load", state))
         page.url = destination
         previous = SimpleNamespace(url=URL, redirected_from=None, response=previous_response)
         response = Response(destination, 200, "text/html")
@@ -569,12 +597,7 @@ def test_public_reload_redirect(
             ready()
 
     monkeypatch.setattr(Page, "wait_for_load_state", load)
-    reply = run(engine(api), BrowserOpts(public_payloads=True))
-    assert reply.http_status == expected
-    assert reply.status == ("ok" if expected == 200 else "blocked")
-    if expected == 200:
-        assert reply.final_url == destination
-        assert "Redirected page" in reply.html
+    return run(engine(api), BrowserOpts(public_payloads=True))
 
 
 def show_document(page: Page, status: int) -> None:
