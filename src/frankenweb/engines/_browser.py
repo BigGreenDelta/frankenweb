@@ -367,9 +367,14 @@ class PageBrowser:
                     if request.resource_type in {"fetch", "xhr"} and _same_origin(url, request.url):
                         pending.add(request)
 
+                # Patchright stores its wrapper on the callback. Built-in methods
+                # such as set.discard cannot hold that attribute.
+                def untrack(request: Any) -> None:
+                    pending.discard(request)
+
                 page.on("request", track)
-                page.on("requestfinished", pending.discard)
-                page.on("requestfailed", pending.discard)
+                page.on("requestfinished", untrack)
+                page.on("requestfailed", untrack)
 
             document_response: Any = None
             ready_document: Any = None
@@ -613,11 +618,10 @@ class PageBrowser:
                         and document_response is initial_document
                     )
 
-                wait_s = min(SHELL_FETCH_S, deadline - time.monotonic() - 0.2)
-                if pending and html and resp.status == 200 and unchanged() and wait_s > 0:
-                    refreshing = True
-                    candidate = ""
-                    try:
+                try:
+                    wait_s = min(SHELL_FETCH_S, deadline - time.monotonic() - 0.2)
+                    if pending and html and resp.status == 200 and unchanged() and wait_s > 0:
+                        refreshing = True
                         async with asyncio.timeout(wait_s):
                             # Leave one poll for the snapshot even on long-polling pages.
                             until = time.monotonic() + wait_s - POLL_S
@@ -626,20 +630,19 @@ class PageBrowser:
                                 await asyncio.sleep(min(POLL_S, left))
                                 if quiet and not pending:
                                     break
-                            if unchanged():
-                                candidate = await page.content()
-                    except Exception:  # noqa: BLE001, S110 - keep the settled snapshot
-                        pass
-                    # A larger page can still contain less text after the reader removes menus.
-                    if (
-                        candidate
-                        and unchanged()
-                        and len(candidate) <= opts.max_bytes
-                        and len(candidate.encode()) <= opts.max_bytes
-                        and _readable_chars(candidate, snapshot_url)
-                        >= _readable_chars(html, snapshot_url)
-                    ):
-                        html = candidate
+                            candidate = await page.content() if unchanged() else ""
+                        # A larger page can have less text once the reader removes menus.
+                        if (
+                            candidate
+                            and unchanged()
+                            and len(candidate) <= opts.max_bytes
+                            and len(candidate.encode()) <= opts.max_bytes
+                            and _readable_chars(candidate, snapshot_url)
+                            >= _readable_chars(html, snapshot_url)
+                        ):
+                            html = candidate
+                except Exception:  # noqa: BLE001, S110 - keep the settled snapshot
+                    pass
             code = resp.status if resp is not None else None
             if opts.recovery_probe is not None and code == 200:
                 original_url = page.url or url

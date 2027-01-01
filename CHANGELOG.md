@@ -3,6 +3,14 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.10.2
+
+### Fixed
+
+- The stealth browser can read pages that load data late, including GitLab project
+  READMEs. If the browser cannot compare the updated page, it keeps the first snapshot.
+  ([#219](https://github.com/BigGreenDelta/frankenweb/pull/219))
+
 ## 0.10.1
 
 ### Fixed

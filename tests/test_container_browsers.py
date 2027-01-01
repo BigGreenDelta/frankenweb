@@ -136,6 +136,61 @@ def test_browser_passes_health(stack, browser):
     assert stack.exec("fw", "engines", "verify", check=False).returncode == 0
 
 
+def test_browser_reads_late_fetch(stack: Stack) -> None:
+    py = _resolved(stack)["groups"]["core"]["venv"] + "/bin/python"
+    probe = """
+import asyncio
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
+
+from frankenweb import judge, store
+from frankenweb.engines.base import BrowserOpts, EngineContext
+from frankenweb.engines.patchright import PatchrightBrowser
+from frankenweb.engines.playwright import PlaywrightBrowser
+from frankenweb.kinds import browsers
+from frankenweb.paths import resolve
+
+assert browsers.prepare_environ(store.resolved(resolve())) is None
+
+async def check(engine):
+    settled = Event()
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/data":
+                settled.wait(timeout=10)
+                body = b"Late README text"
+            else:
+                body = (b"<main>Wait</main><script>fetch('/data').then(r => r.text())"
+                        b".then(t => document.querySelector('main').textContent = t)</script>")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body)
+
+    def probe(html):
+        # Release the fetch only after the browser took its first snapshot.
+        settled.set()
+        return judge.may_wait_for_redirect(html)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/"
+            opts = BrowserOpts(redirect_probe=probe, public_payloads=True)
+            reply = await engine.run_page(url, opts)
+            assert reply.status == "ok", (engine.id, reply.transport_failure)
+            assert "<main>Late README text</main>" in reply.html, (engine.id, reply.html)
+        finally:
+            server.shutdown()
+            await engine.stop()
+
+asyncio.run(check(PatchrightBrowser(EngineContext("patchright-stealth", "test"))))
+asyncio.run(check(PlaywrightBrowser(EngineContext("playwright-page", "test"))))
+"""
+    stack.exec(py, "-I", "-B", "-c", probe)
+
+
 def test_generation_can_load_ocr_and_keep_standard_typing(stack: Stack) -> None:
     py = _resolved(stack)["groups"]["core"]["venv"] + "/bin/python"
     probe = """

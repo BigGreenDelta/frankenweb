@@ -354,6 +354,22 @@ def test_refresh_keeps_the_readable_snapshot(monkeypatch: pytest.MonkeyPatch, la
     assert reply.status == "ok" and reply.html == products
 
 
+def test_refresh_comparison_error_keeps_the_settled_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    api = Api({"navigation_hint": "<main>Story</main>"})
+    compared = []
+
+    def unreadable(html: str, url: str) -> int:
+        compared.append(html)
+        raise AttributeError
+
+    monkeypatch.setattr(Page, "wait_for_load_state", fetch_then_navigate)
+    monkeypatch.setattr(_browser, "_readable_chars", unreadable)
+    reply = run(engine(api), BrowserOpts(redirect_probe=judge.may_wait_for_redirect))
+    assert compared and "Redirecting" in compared[0]
+    assert (reply.status, reply.http_status, reply.final_url) == ("ok", 200, URL)
+    assert "<main>Story</main>" in reply.html
+
+
 def test_payload_after_the_page_settled_does_not_hold_it(monkeypatch: pytest.MonkeyPatch) -> None:
     class Stalled(Response):
         async def body(self) -> bytes:
