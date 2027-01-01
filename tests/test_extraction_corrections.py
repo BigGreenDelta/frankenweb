@@ -544,6 +544,18 @@ _XPATH = (
     "//*[@class]",
     "// ask @name",
     "//share/folder/@name",
+    "//@href",
+    "x = //@data-id | //b",
+    "//TODO(@name): x",
+    "//@ts-ignore",
+    "//@Override",
+    "//@scope/pkg",
+    "//self::*[@id]",
+    "//child::*[@id]",
+    "//ancestor::div[@id]",
+    '//{tag}[@class="x"]',
+    '//%s[@class="x"]',
+    "http://[your-host]/path",
 )
 
 
@@ -567,3 +579,13 @@ def test_html_xpath_examples(paths: Paths) -> None:
     for line in _XPATH:
         assert line in env["markdown"]
     assert "user:pass" not in json.dumps(env)
+
+
+@pytest.mark.parametrize("login", ["user:p[ass", "user[1]:pass"])
+def test_bracketed_logins(paths: Paths, login: str) -> None:
+    address = f"//{login}@host.test/a"
+    text = f"Text {address} and [t]({address}) end"
+    page = EngineReply("ok", 200, URL, "text/plain", html=text, raw=text.encode())
+    router, _ = app(paths, page)
+    env, _ = asyncio.run(router.fetch(URL))
+    assert env["markdown"] == "Text  and [t]() end"
