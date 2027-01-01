@@ -533,3 +533,35 @@ def test_recovery_charges_captures_against_both_attempts(
     assert any("response size limit" in warning for warning in env["warnings"])
     assert env["extraction"]["fields"]["files"]["state"] == "missing"
     assert source.calls == rendered.calls == [initial.final_url]
+
+
+_XPATH = (
+    'body: //article[contains(@class, "-ArticleWrapper")]',
+    'title: //h1[@class="story-header"]',
+    'author: //meta[@name="author"]/@content',
+    'strip: //article//header',
+    '// ask @name',
+    '//share/folder/@name',
+)
+
+
+def test_plain_xpath_file(paths: Paths) -> None:
+    text = "\n".join(_XPATH)
+    page = EngineReply("ok", 200, URL, "text/plain", html=text, raw=text.encode())
+    router, _ = app(paths, page)
+    env, _ = asyncio.run(router.fetch(URL))
+    assert env["markdown"] == text
+
+
+def test_html_xpath_examples(paths: Paths) -> None:
+    body = (
+        f"<main><p>{_XPATH[0]}</p><p><code>{_XPATH[1]}</code></p>"
+        f"<pre><code>{'\n'.join(_XPATH[2:])}</code></pre>"
+        "<p>https://user:pass@example.test/a and //user:pass@example.test/b</p></main>"
+    )
+    page = reply(body)
+    router, _ = app(paths, page)
+    env, _ = asyncio.run(router.fetch(page.final_url))
+    for line in _XPATH:
+        assert line in env["markdown"]
+    assert "user:pass" not in json.dumps(env)
