@@ -52,11 +52,13 @@ _ATTACHMENT_SUFFIXES = frozenset(
     "m4a mkv mov mp3 mp4 obj ods odt ogg parquet pdf ply png ppt pptx rar stl svg "
     "tar tiff tsv wav webm webp xls xlsx xz zip geojson".split()
 )
-# A node followed by a predicate (//article[...]) is not a URL authority.
-# Keep it out of urlsplit, which rejects the unmatched bracket in a text match.
+# A closing bracket normally ends the match, except inside a login before @.
 _LINK_URL = re.compile(
-    r"(?:https?://|(?<![\w/])/(?!/[\w.*-]+(?::[\w.*-]+)?\[))[^\s<>\x22\x27)\]\\\x60]+", re.I
+    r"(?:https?://|(?<![\w/])//)(?:[^\s/?#@<>\x22\x27)\\\x60]*@)?"
+    r"[^\s<>\x22\x27)\]\\\x60]+|(?<![\w/])/[^\s<>\x22\x27)\]\\\x60]+",
+    re.I,
 )
+_AUTHORITY = re.compile(r"((?:https?:)?//)([^/?#]*)", re.I)
 _SIGNING_KEY = re.compile(
     r"^(?:key$|x-(?:amz|goog)-.+)|"
     r"(?:^|[-_])(?:sig|signature|token|auth|credential|password|secret|jwt|hmac|hash|"
@@ -218,6 +220,26 @@ def public_location(url: str) -> str:
     return parts._replace(netloc=parts.netloc.rsplit("@", 1)[-1], path=path, query=query).geturl()
 
 
+def _login(authority: str, following: str) -> bool:
+    """Tell //user:pass@host from XPath (//h1[@class]) and comments (//@name)."""
+    user, at, host = authority.partition("@")
+    if not at or not user:
+        return False
+    if following in {"/", "?", "#"}:
+        return True
+    if user.endswith("(") and ":" not in user and following == ")" and "." not in host:
+        return False
+    if user.rfind("[") > user.rfind("]"):
+        # The match stops before a closing bracket or a quoted attribute value.
+        return not (
+            following == "]"
+            or "=" in host
+            or host.endswith(",")
+            or (user.endswith(("[", "(")) and "." not in host)
+        )
+    return True
+
+
 def strip_private_links(text: str, base: str, private_targets: frozenset[str]) -> str:
     def replace_link(match: re.Match[str]) -> str:
         raw = match[0]
@@ -225,13 +247,22 @@ def strip_private_links(text: str, base: str, private_targets: frozenset[str]) -
         if match.start() and text[match.start() - 1] == "_":
             url = url.rstrip("_")
         suffix = raw[len(url) :]
+        if found := _AUTHORITY.match(url):
+            prefix, name = found.groups()
+            end = match.start() + found.end()
+            following = text[end : end + 1]
+            if _login(name, following) or (prefix != "//" and "@" in name):
+                return suffix
+            # Not a login: quote what urlsplit rejects or would read as one.
+            name = name.replace("[", "%5B").replace("]", "%5D").replace("@", "%40")
+            url = prefix + name + url[found.end() :]
         try:
             parts = urlsplit(url)
             if (
                 resolve(base, url) in private_targets
                 or _private_link(parts)
                 or _public_path(parts.path) != parts.path
-                or (attachment_name(url) and _PRIVATE_PATH.search(unquote(parts.path)))
+                or (_attachment_path(parts.path) and _PRIVATE_PATH.search(unquote(parts.path)))
             ):
                 return suffix
         except ValueError:

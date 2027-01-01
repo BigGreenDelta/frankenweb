@@ -551,6 +551,9 @@ _XPATH = (
     "//@Override",
     "//@scope/pkg",
     "//self::*[@id]",
+    "//div[1+@id]",
+    "//div[1][@id]",
+    "//div[@data.id]",
     "//child::*[@id]",
     "//ancestor::div[@id]",
     '//{tag}[@class="x"]',
@@ -571,7 +574,8 @@ def test_html_xpath_examples(paths: Paths) -> None:
     body = (
         f"<main><p>{_XPATH[0]}</p><p><code>{_XPATH[1]}</code></p>"
         f"<pre><code>{'\n'.join(_XPATH[2:])}</code></pre>"
-        "<p>https://user:pass@example.test/a and //user:pass@example.test/b</p></main>"
+        "<p>https://user:pass@example.test/a and //user:pass@example.test/b</p>"
+        "<p>//user:p[ass@host.test/a and [t](//user[1]:pass@host.test/a)</p></main>"
     )
     page = reply(body)
     router, _ = app(paths, page)
@@ -579,11 +583,22 @@ def test_html_xpath_examples(paths: Paths) -> None:
     for line in _XPATH:
         assert line in env["markdown"]
     assert "user:pass" not in json.dumps(env)
+    assert "pass@host" not in json.dumps(env)
+    assert "p[ass" not in json.dumps(env)
 
 
-@pytest.mark.parametrize("login", ["user:p[ass", "user[1]:pass"])
-def test_bracketed_logins(paths: Paths, login: str) -> None:
-    address = f"//{login}@host.test/a"
+@pytest.mark.parametrize(
+    "address",
+    [
+        "//user:p[ass@host.test/a",
+        "//user[1]:pass@host.test/a",
+        "//user:p=@host/a",
+        "//user:p[ass@host/a",
+        "//user(@host/a",
+        "//user:@host/a",
+    ],
+)
+def test_embedded_logins(paths: Paths, address: str) -> None:
     text = f"Text {address} and [t]({address}) end"
     page = EngineReply("ok", 200, URL, "text/plain", html=text, raw=text.encode())
     router, _ = app(paths, page)
