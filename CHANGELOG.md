@@ -7,7 +7,8 @@ made: [docs/releasing.md](docs/releasing.md).
 
 ### Fixed
 
-- Plain text and HTML pages keep XPath expressions such as `//h1[@class]` intact.
+- Plain text and HTML pages keep ordinary text containing `//` and `@`,
+  including XPath expressions and code comments.
   ([#221](https://github.com/BigGreenDelta/frankenweb/pull/221))
 
 ## 0.10.2
