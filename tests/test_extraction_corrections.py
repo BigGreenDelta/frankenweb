@@ -533,3 +533,86 @@ def test_recovery_charges_captures_against_both_attempts(
     assert any("response size limit" in warning for warning in env["warnings"])
     assert env["extraction"]["fields"]["files"]["state"] == "missing"
     assert source.calls == rendered.calls == [initial.final_url]
+
+
+_XPATH = (
+    'body: //article[contains(@class, "-ArticleWrapper")]',
+    'title: //h1[@class="story-header"]',
+    'author: //meta[@name="author"]/@content',
+    "strip: //article//header",
+    "//html:div[@id]",
+    "//*[@class]",
+    "// ask @name",
+    "//share/folder/@name",
+    "//@href",
+    "x = //@data-id | //b",
+    "//TODO(@name): x",
+    "//@ts-ignore",
+    "//@Override",
+    "//@scope/pkg",
+    "//self::*[@id]",
+    "//div[1+@id]",
+    "//div[1][@id]",
+    "//div[@data.id]",
+    "//child::*[@id]",
+    "//ancestor::div[@id]",
+    '//{tag}[@class="x"]',
+    '//%s[@class="x"]',
+    "http://[your-host]/path",
+    "[https://example.test](mailto:info@example.test)",
+    "[url=https://example.test]info@example.test[/url]",
+)
+
+
+def test_plain_xpath_file(paths: Paths) -> None:
+    text = "\n".join(_XPATH)
+    page = EngineReply("ok", 200, URL, "text/plain", html=text, raw=text.encode())
+    router, _ = app(paths, page)
+    env, _ = asyncio.run(router.fetch(URL))
+    assert env["markdown"] == text
+
+
+def test_html_xpath_examples(paths: Paths) -> None:
+    body = (
+        f"<main><p>{_XPATH[0]}</p><p><code>{_XPATH[1]}</code></p>"
+        f"<pre><code>{'\n'.join(_XPATH[2:])}</code></pre>"
+        "<p>https://user:pass@example.test/a and //user:pass@example.test/b</p>"
+        "<p>//user:p[ass@host.test/a and [t](//user[1]:pass@host.test/a)</p></main>"
+    )
+    page = reply(body)
+    router, _ = app(paths, page)
+    env, _ = asyncio.run(router.fetch(page.final_url))
+    for line in _XPATH:
+        assert line in env["markdown"]
+    assert "user:pass" not in json.dumps(env)
+    assert "pass@host" not in json.dumps(env)
+    assert "p[ass" not in json.dumps(env)
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "//user:p[ass@host.test/a",
+        "//user[1]:pass@host.test/a",
+        "//user:p=@host/a",
+        "//user:p[ass@host/a",
+        "//user(@host/a",
+        "//user:@host/a",
+        "//user:p[ass@host.test,",
+    ],
+)
+def test_embedded_logins(paths: Paths, address: str) -> None:
+    text = f"Text {address} and [t]({address}) end"
+    page = EngineReply("ok", 200, URL, "text/plain", html=text, raw=text.encode())
+    router, _ = app(paths, page)
+    env, _ = asyncio.run(router.fetch(URL))
+    assert env["markdown"] == "Text  and [t]() end"
+
+
+def test_address_as_text_of_mail_link(paths: Paths) -> None:
+    page = reply(
+        '<main><p>Site: <a href="mailto:info@example.test">https://example.test</a></p></main>'
+    )
+    router, _ = app(paths, page)
+    env, _ = asyncio.run(router.fetch(page.final_url))
+    assert "[https://example.test](mailto:info@example.test)" in env["markdown"]
