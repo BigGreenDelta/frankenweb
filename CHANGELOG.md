@@ -3,6 +3,13 @@
 What changed for people who run Frankenweb, newest version first. How versions are
 made: [docs/releasing.md](docs/releasing.md).
 
+## 0.10.3
+
+### Fixed
+
+- Plain text and HTML pages keep XPath expressions such as `//h1[@class]` intact.
+  ([#221](https://github.com/BigGreenDelta/frankenweb/pull/221))
+
 ## 0.10.2
 
 ### Fixed
