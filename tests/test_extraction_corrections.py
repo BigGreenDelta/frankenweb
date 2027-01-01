@@ -539,9 +539,11 @@ _XPATH = (
     'body: //article[contains(@class, "-ArticleWrapper")]',
     'title: //h1[@class="story-header"]',
     'author: //meta[@name="author"]/@content',
-    'strip: //article//header',
-    '// ask @name',
-    '//share/folder/@name',
+    "strip: //article//header",
+    "//html:div[@id]",
+    "//*[@class]",
+    "// ask @name",
+    "//share/folder/@name",
 )
 
 

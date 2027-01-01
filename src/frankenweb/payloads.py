@@ -52,7 +52,11 @@ _ATTACHMENT_SUFFIXES = frozenset(
     "m4a mkv mov mp3 mp4 obj ods odt ogg parquet pdf ply png ppt pptx rar stl svg "
     "tar tiff tsv wav webm webp xls xlsx xz zip geojson".split()
 )
-_LINK_URL = re.compile(r"(?:https?://|(?<![\w/])/)[^\s<>\x22\x27)\]\\\x60]+", re.I)
+# A node followed by a predicate (//article[...]) is not a URL authority.
+# Keep it out of urlsplit, which rejects the unmatched bracket in a text match.
+_LINK_URL = re.compile(
+    r"(?:https?://|(?<![\w/])/(?!/[\w.*-]+(?::[\w.*-]+)?\[))[^\s<>\x22\x27)\]\\\x60]+", re.I
+)
 _SIGNING_KEY = re.compile(
     r"^(?:key$|x-(?:amz|goog)-.+)|"
     r"(?:^|[-_])(?:sig|signature|token|auth|credential|password|secret|jwt|hmac|hash|"
